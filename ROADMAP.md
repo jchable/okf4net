@@ -159,8 +159,7 @@ are the concrete entry points.
 - **Bundle providers beyond the filesystem — follow-ups.** The seam, its
   asynchronous contract and the filesystem, embedded-resource and S3 providers
   shipped in 0.8.0 (see "Shipped, with notes"); what follows is tracked as
-  issues: `okf-mcp` over S3
-  ([#238](https://github.com/jchable/okf4net/issues/238)), the S3 follow-ups
+  issues: the S3 follow-ups
   [#283](https://github.com/jchable/okf4net/issues/283) to
   [#292](https://github.com/jchable/okf4net/issues/292), and a per-user OS lock
   closing the cross-process window of the filesystem provider's conditional

@@ -24,9 +24,24 @@ public static class OkfMcpToolset
     /// <param name="readOnly">When true, omit the write tools.</param>
     /// <returns>The MCP tools to register on the server.</returns>
     /// <exception cref="ArgumentException"><paramref name="bundleRoot"/> does not exist.</exception>
-    public static IReadOnlyList<McpServerTool> Build(string bundleRoot, bool readOnly)
+    public static IReadOnlyList<McpServerTool> Build(string bundleRoot, bool readOnly) =>
+        Build(new OkfBundleTools(bundleRoot), readOnly);
+
+    /// <summary>
+    /// <see cref="Build(string, bool)"/> over a tool set the caller built, for a bundle that is not
+    /// a directory. A provider that cannot write is offered no write tool, whatever
+    /// <paramref name="readOnly"/> says.
+    /// </summary>
+    /// <param name="okf">The tool set to expose.</param>
+    /// <param name="readOnly">When true, omit the write tools.</param>
+    /// <returns>The MCP tools to register on the server.</returns>
+    public static IReadOnlyList<McpServerTool> Build(OkfBundleTools okf, bool readOnly) =>
+        Build(okf, readOnly, afterCall: null);
+
+    /// <summary><see cref="Build(OkfBundleTools, bool)"/>, running <paramref name="afterCall"/> after each tool call, whatever its outcome.</summary>
+    internal static IReadOnlyList<McpServerTool> Build(OkfBundleTools okf, bool readOnly, Action? afterCall)
     {
-        var okf = new OkfBundleTools(bundleRoot);
+        ArgumentNullException.ThrowIfNull(okf);
 
         // The filtering lives in OkfToolMode.ReadOnly rather than here: this
         // used to re-implement it against WriteToolNames, a second copy of a
@@ -36,7 +51,7 @@ public static class OkfMcpToolset
         var result = new List<McpServerTool>();
         foreach (var tool in okf.GetTools(mode))
         {
-            result.Add(McpServerTool.Create(new TextResultFunction((AIFunction)tool)));
+            result.Add(McpServerTool.Create(new TextResultFunction((AIFunction)tool, afterCall)));
         }
 
         return result;
@@ -53,13 +68,20 @@ public static class OkfMcpToolset
     /// observation-checking wrappers <see cref="OkfBundleTools.GetTools(OkfToolMode)"/>
     /// binds still run.
     /// </summary>
-    private sealed class TextResultFunction(AIFunction inner) : DelegatingAIFunction(inner)
+    private sealed class TextResultFunction(AIFunction inner, Action? afterCall) : DelegatingAIFunction(inner)
     {
         protected override async ValueTask<object?> InvokeCoreAsync(
             AIFunctionArguments arguments, CancellationToken cancellationToken)
         {
-            var value = await base.InvokeCoreAsync(arguments, cancellationToken).ConfigureAwait(false);
-            return value is JsonElement { ValueKind: JsonValueKind.String } text ? text.GetString() : value;
+            try
+            {
+                var value = await base.InvokeCoreAsync(arguments, cancellationToken).ConfigureAwait(false);
+                return value is JsonElement { ValueKind: JsonValueKind.String } text ? text.GetString() : value;
+            }
+            finally
+            {
+                afterCall?.Invoke();
+            }
         }
     }
 }
