@@ -50,19 +50,7 @@ Supported assemblies: those loaded at run time from a file, a single-file bundle
 
 ## In a knowledge catalog
 
-`OKF4net.Catalog` reads `catalog.json` sources through `IBundleProviderFactory`. Until a built-in factory exists ([#236](https://github.com/jchable/okf4net/issues/236)), register your own:
-
-```csharp
-sealed class EmbeddedFactory(Assembly assembly) : IBundleProviderFactory
-{
-    public string ProviderType => "embedded";
-    public IReadOnlySet<string> AcceptedSettings { get; } = new HashSet<string> { "prefix" };
-    public IBundleProvider Create(KnowledgeCatalogSource source) =>
-        new EmbeddedResourceBundleProvider(assembly, source.Settings["prefix"]);
-}
-```
-
-Pass the assembly explicitly: never let a manifest choose what code is loaded.
+A `catalog.json` source may name `"provider": "embedded"` through the separate package [`OKF4net.Catalog.EmbeddedResources`](https://github.com/jchable/okf4net/blob/main/src/OKF4net.Catalog.EmbeddedResources/README.md), which serves only the assemblies your code passes to it: a manifest never chooses what code is loaded.
 
 ## Tests
 

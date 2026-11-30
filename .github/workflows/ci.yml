@@ -666,4 +666,5 @@ jobs:
           }
 
       - name: Test the S3 provider slice
-        run: dotnet test tests/OKF4net.Tests -c Release --no-build --filter "FullyQualifiedName~Providers.S3&Category!=S3Integration"
+        # The catalog's S3 factory builds real providers and runs the same SDK pipeline.
+        run: dotnet test tests/OKF4net.Tests -c Release --no-build --filter "(FullyQualifiedName~Providers.S3|FullyQualifiedName~S3BundleProviderFactoryTests)&Category!=S3Integration"

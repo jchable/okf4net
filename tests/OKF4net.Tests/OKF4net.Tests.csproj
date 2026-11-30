@@ -32,6 +32,8 @@
     <ProjectReference Include="..\..\src\OKF4net.Viewer\OKF4net.Viewer.csproj" />
     <ProjectReference Include="..\..\src\OKF4net.Providers.EmbeddedResources\OKF4net.Providers.EmbeddedResources.csproj" />
     <ProjectReference Include="..\..\src\OKF4net.Providers.S3\OKF4net.Providers.S3.csproj" />
+    <ProjectReference Include="..\..\src\OKF4net.Catalog.EmbeddedResources\OKF4net.Catalog.EmbeddedResources.csproj" />
+    <ProjectReference Include="..\..\src\OKF4net.Catalog.S3\OKF4net.Catalog.S3.csproj" />
   </ItemGroup>
 
   <ItemGroup>
