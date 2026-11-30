@@ -77,6 +77,18 @@ jobs:
           -p:Version=$VERSION
           -p:ContinuousIntegrationBuild=true
 
+      - name: Pack (Catalog.EmbeddedResources)
+        run: >
+          dotnet pack src/OKF4net.Catalog.EmbeddedResources/OKF4net.Catalog.EmbeddedResources.csproj -c Release -o artifacts
+          -p:Version=$VERSION
+          -p:ContinuousIntegrationBuild=true
+
+      - name: Pack (Catalog.S3)
+        run: >
+          dotnet pack src/OKF4net.Catalog.S3/OKF4net.Catalog.S3.csproj -c Release -o artifacts
+          -p:Version=$VERSION
+          -p:ContinuousIntegrationBuild=true
+
       - name: Pack (Attestation)
         run: >
           dotnet pack src/OKF4net.Attestation/OKF4net.Attestation.csproj -c Release -o artifacts
@@ -110,6 +122,7 @@ jobs:
       - name: Every packed package is in artifacts/
         run: |
           for id in OKF4net OKF4net.Agents OKF4net.Catalog OKF4net.Providers.EmbeddedResources OKF4net.Providers.S3 \
+                    OKF4net.Catalog.EmbeddedResources OKF4net.Catalog.S3 \
                     OKF4net.Attestation OKF4net.Catalog.Hosting OKF4net.Mcp OKF4net.Cli; do
             test -f "artifacts/$id.$VERSION.nupkg" || { echo "::error::artifacts/ holds no $id.$VERSION.nupkg"; exit 1; }
           done

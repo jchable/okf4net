@@ -81,6 +81,8 @@ other project layers a specific integration on top and points back to it.
 | `OKF4net.Agents`         | `OKF4net.Agents`          | Microsoft Agent Framework tools + `OkfContextProvider` (context & memory). | [Microsoft Agent Framework](#using-okf4net-with-microsoft-agent-framework) |
 | `OKF4net.Catalog`        | `OKF4net.Catalog`         | Catalog of OKF bundles (local or any provider): `catalog.json` + resolver. | [Local catalog](#local-catalog-okf4netcatalog) · [README](src/OKF4net.Catalog/README.md) |
 | `OKF4net.Catalog.Hosting`| `OKF4net.Catalog.Hosting` | `IServiceCollection` integration (`AddKnowledge`) for the catalog.         | [README](src/OKF4net.Catalog.Hosting/README.md)              |
+| `OKF4net.Catalog.EmbeddedResources` | `OKF4net.Catalog.EmbeddedResources` | `"provider": "embedded"` in `catalog.json`: a bundle embedded in an assembly the host hands over. | [README](src/OKF4net.Catalog.EmbeddedResources/README.md) |
+| `OKF4net.Catalog.S3` | `OKF4net.Catalog.S3` | `"provider": "s3"` in `catalog.json`, over connections the host declares. | [README](src/OKF4net.Catalog.S3/README.md) |
 | `OKF4net.Providers.EmbeddedResources` | `OKF4net.Providers.EmbeddedResources` | A bundle shipped inside your assembly: the `OkfBundle` MSBuild item and a read-only provider; BCL only. | [README](src/OKF4net.Providers.EmbeddedResources/README.md) |
 | `OKF4net.Providers.S3` | `OKF4net.Providers.S3` | A bundle in Amazon S3 or an S3-compatible store (read-only, async; depends on `AWSSDK.S3`). | [README](src/OKF4net.Providers.S3/README.md) |
 | `OKF4net.Mcp`            | `OKF4net.Mcp`             | Local MCP server exposing an OKF bundle to Claude Desktop / Claude Code.    | [Use OKF in Claude (MCP)](#use-okf-in-claude-mcp) · [README](src/OKF4net.Mcp/README.md) |
@@ -1204,6 +1206,7 @@ binary is original work, LGPL-3.0-or-later in its entirety. The `okf` binary
 and the packages published to NuGet — `OKF4net`, `OKF4net.Agents`,
 `OKF4net.Catalog`, `OKF4net.Catalog.Hosting`, `OKF4net.Attestation`,
 `OKF4net.Providers.EmbeddedResources`, `OKF4net.Providers.S3`,
+`OKF4net.Catalog.EmbeddedResources`, `OKF4net.Catalog.S3`,
 `OKF4net.Cli`, `OKF4net.Mcp` — carry that one licence and include no third-party source
 code.
 

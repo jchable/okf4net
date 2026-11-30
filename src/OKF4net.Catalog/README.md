@@ -360,8 +360,10 @@ under `memory-user/` and `memory-session/`. No other identifier changes.
 
 - Bundles under the catalog root unless the host registers a provider
   factory (see above); no provider factory but the filesystem ships with
-  this package (an embedded-resource one is #236), and memory sources named
-  in `catalog.json` are always on the filesystem.
+  this package — the embedded-resource and S3 ones are the separate packages
+  [`OKF4net.Catalog.EmbeddedResources`](../OKF4net.Catalog.EmbeddedResources/README.md)
+  and [`OKF4net.Catalog.S3`](../OKF4net.Catalog.S3/README.md) — and memory
+  sources named in `catalog.json` are always on the filesystem.
 - One shared catalog per `FileKnowledgeCatalog` instance.
 - No semantic/fuzzy deduplication — two concepts with similar content in
   genuinely different bundles are both returned. Only under the two merged
