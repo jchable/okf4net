@@ -2,6 +2,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using OKF4net.Agents;
 
 namespace OKF4net.Mcp;
 
@@ -14,10 +15,14 @@ internal static class OkfMcpHost
     /// setup collects them into the server's tool collection. Returns the builder so the caller can
     /// attach a transport (e.g. stdio). Does NOT register a transport itself.
     /// </summary>
-    internal static IMcpServerBuilder ConfigureServices(IServiceCollection services, string bundleRoot, bool readOnly, string version)
+    internal static IMcpServerBuilder ConfigureServices(IServiceCollection services, string bundleRoot, bool readOnly, string version) =>
+        ConfigureServices(services, new OkfBundleTools(bundleRoot), readOnly, version);
+
+    /// <summary><see cref="ConfigureServices(IServiceCollection, string, bool, string)"/> over a tool set the caller built.</summary>
+    internal static IMcpServerBuilder ConfigureServices(IServiceCollection services, OkfBundleTools okf, bool readOnly, string version)
     {
         var mcp = services.AddMcpServer(options => options.ServerInfo = new Implementation { Name = "okf", Version = version });
-        foreach (var tool in OkfMcpToolset.Build(bundleRoot, readOnly))
+        foreach (var tool in OkfMcpToolset.Build(okf, readOnly))
         {
             services.AddSingleton(tool);
         }

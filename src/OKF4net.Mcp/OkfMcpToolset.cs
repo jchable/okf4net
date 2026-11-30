@@ -24,9 +24,20 @@ public static class OkfMcpToolset
     /// <param name="readOnly">When true, omit the write tools.</param>
     /// <returns>The MCP tools to register on the server.</returns>
     /// <exception cref="ArgumentException"><paramref name="bundleRoot"/> does not exist.</exception>
-    public static IReadOnlyList<McpServerTool> Build(string bundleRoot, bool readOnly)
+    public static IReadOnlyList<McpServerTool> Build(string bundleRoot, bool readOnly) =>
+        Build(new OkfBundleTools(bundleRoot), readOnly);
+
+    /// <summary>
+    /// <see cref="Build(string, bool)"/> over a tool set the caller built, for a bundle that is not
+    /// a directory. A provider that cannot write is offered no write tool, whatever
+    /// <paramref name="readOnly"/> says.
+    /// </summary>
+    /// <param name="okf">The tool set to expose.</param>
+    /// <param name="readOnly">When true, omit the write tools.</param>
+    /// <returns>The MCP tools to register on the server.</returns>
+    public static IReadOnlyList<McpServerTool> Build(OkfBundleTools okf, bool readOnly)
     {
-        var okf = new OkfBundleTools(bundleRoot);
+        ArgumentNullException.ThrowIfNull(okf);
 
         // The filtering lives in OkfToolMode.ReadOnly rather than here: this
         // used to re-implement it against WriteToolNames, a second copy of a
