@@ -52,12 +52,23 @@ internal static partial class OkfMcpS3Config
         var rest = root[Scheme.Length..];
         var slash = rest.IndexOf('/', StringComparison.Ordinal);
         var bucket = slash < 0 ? rest : rest[..slash];
-        var prefix = slash < 0 ? string.Empty : rest[(slash + 1)..].TrimEnd('/');
+        var path = slash < 0 ? string.Empty : rest[(slash + 1)..];
         if (bucket.Length == 0)
         {
             error = "an s3:// bundle root needs a bucket: s3://<bucket> or s3://<bucket>/<prefix>.";
             return false;
         }
+
+        // One trailing slash is ignored, never more: "s3://bucket/$TEAM/" with TEAM empty is
+        // "s3://bucket//", and trimming that away would serve the whole bucket. A stray slash
+        // left in a longer prefix is the provider's to refuse.
+        if (path == "/")
+        {
+            error = "the s3:// root ends in '//', which names no prefix: use s3://<bucket> to serve the whole bucket.";
+            return false;
+        }
+
+        var prefix = path.EndsWith('/') ? path[..^1] : path;
 
         var refresh = DefaultRefreshSeconds;
         if (Value(getEnv, RefreshSecondsEnv) is { } seconds

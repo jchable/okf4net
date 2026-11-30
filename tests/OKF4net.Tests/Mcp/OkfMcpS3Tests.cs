@@ -121,6 +121,24 @@ public sealed class OkfMcpS3Tests
     }
 
     [Theory]
+    [InlineData("s3://my-bucket//")]
+    [InlineData("s3://my-bucket///")]
+    [InlineData("s3://my-bucket/docs//")]
+    [InlineData("s3://my-bucket//docs")]
+    public void A_stray_slash_is_refused_not_trimmed_into_a_wider_bundle(string root)
+    {
+        // "s3://bucket/$TEAM/" with TEAM empty is "s3://bucket//": trimmed away, it would serve the
+        // whole bucket to the model.
+        var parsed = OkfMcpS3Config.TryParse(root, Env(("OKF_MCP_S3_REGION", "eu-west-3")), out var options, out _);
+
+        if (parsed)
+        {
+            // What the configuration lets through, the provider must refuse.
+            Assert.False(OkfMcpS3Bundle.TryOpen(options!, () => S3Test.Creds, out _, out _));
+        }
+    }
+
+    [Theory]
     [InlineData("0")]
     [InlineData("-1")]
     [InlineData("soon")]
