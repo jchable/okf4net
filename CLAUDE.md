@@ -73,9 +73,11 @@ yet**: it implements v0.2, `OkfSpec.Version` stays `"0.2"` until the last lot of
 the upgrade, the known gaps are exactly the open rows of
 `docs/spec-conformance/2026-11-30-okf-spec-gap-report.md`, and the lots are in
 `docs/superpowers/specs/2026-11-30-okf-v0.3-upgrade-design.md`.
-`docs/spec/SPEC-v0.2.md` is the previous text, also verbatim: a `§` citation of
-the OKF spec written before 2026-11-30 (code, tests, documents) is read against
-it until the lot that touches that code rewrites it. The section numbers agree
+`docs/spec/SPEC-v0.2.md` is the previous text, also verbatim: anything written
+before 2026-11-30 that cites the OKF spec — by the path `docs/spec/SPEC.md`, by
+line number or by `§`, in a document (dated or not), a CHANGELOG entry or a
+code or test comment — is read against it until the lot that touches that code
+rewrites it. The section numbers agree
 between the two texts except that old §13 is now Appendix B (§13.1 → B.1,
 §13.2 → B.2), §11 is split into §11.1 and §11.2, and "Considered and deferred"
 is §12.2. **Read the v0.3 text before answering any conformance question, and

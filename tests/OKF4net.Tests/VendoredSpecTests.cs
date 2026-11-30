@@ -4,8 +4,9 @@ using System.Security.Cryptography;
 namespace OKF4net.Tests;
 
 /// <summary>
-/// The two specification texts vendored under <c>docs/spec/</c> are stored byte
-/// for byte, and their provenance table records the bytes that are there.
+/// The two specification texts vendored under <c>docs/spec/</c> have the size
+/// and the <c>sha256</c> written below, and <c>docs/spec/README.md</c> carries
+/// each <c>sha256</c> somewhere in its text.
 /// <para>
 /// What this guards: the <c>-text</c> attribute <c>.gitattributes</c> puts on both
 /// paths (a checkout that rewrites line endings changes the size and the hash,
@@ -13,7 +14,9 @@ namespace OKF4net.Tests;
 /// and a re-vendoring that leaves <c>docs/spec/README.md</c> behind.
 /// </para>
 /// <para>
-/// What it does not show: that either text is the one upstream published. The
+/// What it does not show: that the rest of the provenance table (commit, date,
+/// line count, which column a hash sits in) is right, nor that either text is
+/// the one upstream published. The
 /// expected values below were taken from upstream once, at the commits the
 /// provenance table names; this test only says the files have not moved since.
 /// </para>

@@ -33,11 +33,12 @@ open rows of the
 The licence text is `LICENSE.Apache-2.0` at the repo root; see also the `NOTICE`
 entry.
 
-Upstream moved twice. The specification was first published in
-`GoogleCloudPlatform/knowledge-catalog`, then in
-`GoogleCloudPlatform/open-knowledge-format`, and is now maintained in
-`open-knowledge-format/open-knowledge-format`. The first two are frozen at
-v0.2. Upstream has no tag and no release, which is why a commit is pinned.
+The specification exists in three repositories:
+`GoogleCloudPlatform/knowledge-catalog`,
+`GoogleCloudPlatform/open-knowledge-format` (marked deprecated), and
+`open-knowledge-format/open-knowledge-format`, where it is maintained now. The
+first two stayed at v0.2. Upstream has no tag and no release, which is why a
+commit is pinned.
 
 `.gitattributes` marks both files `-text`, so they are stored and checked out
 byte for byte on every platform, exactly like `bundles/acme_retail/**` and
@@ -55,7 +56,9 @@ sha256sum docs/spec/SPEC.md docs/spec/SPEC-v0.2.md
   columns of the provenance table and the values in `VendoredSpecTests`, and
   say in the commit message what changed normatively.
 - Two tests read these files, and nothing ships them. `VendoredSpecTests`
-  hashes both against the table above.
+  checks the size and the `sha256` of each file against the values written in
+  the test, and checks that this README carries each `sha256`. It reads nothing
+  else of the table above: a stale commit, date or line count is not caught.
   `OkfTimestampTests.Every_timestamp_the_spec_itself_writes_is_conformant`
   reads the v0.2 text as the oracle of the date grammar in place; it moves to
   the v0.3 text with lot 4 of the upgrade. Conformance itself is asserted by
@@ -66,12 +69,14 @@ sha256sum docs/spec/SPEC.md docs/spec/SPEC-v0.2.md
 
 ## Citations written before 2026-11-30
 
-Until 2026-11-30, `docs/spec/SPEC.md` was the v0.2 text. A document dated
-before that day, a published `CHANGELOG.md` entry, or a code comment its lot
-has not rewritten yet, that cites `docs/spec/SPEC.md` or a section (`§`) of the
-OKF specification, means the **v0.2** text: read `SPEC-v0.2.md`. Those
-documents are not rewritten. A citation that names its version, or that cites
-another document than the OKF specification, means what it says.
+Until 2026-11-30, `docs/spec/SPEC.md` was the v0.2 text. Anything written
+before that day that cites the OKF specification, by the path
+`docs/spec/SPEC.md`, by line number or by section (`§`), means the **v0.2**
+text: read `SPEC-v0.2.md`. That covers documents, dated or not, published
+`CHANGELOG.md` entries, and code and test comments the upgrade has not
+rewritten yet. Those documents are not rewritten. A citation that names its
+version, or that cites another document than the OKF specification, means what
+it says.
 
 The section numbers agree between the two texts, with three exceptions:
 
@@ -81,20 +86,26 @@ The section numbers agree between the two texts, with three exceptions:
 | §11 | split into §11.1 (bundle conformance) and §11.2 (consumer rules) |
 | "Considered and deferred", an unnumbered part of §12 | §12.2 |
 
-v0.3 also adds sections that have no v0.2 counterpart: §3.2, §6.4, §8.1 and
-§12.1.
+v0.3 also has section numbers v0.2 did not have: §3.2 (it replaces, and
+reverses, a sentence of v0.2 §3.1 on which `.md` files are concepts), §6.4,
+§8.1 (it extends the `okf_version` exception of v0.2 §8 and §12), §12.1 and
+§13.3. A rule cited under its v0.2 number can therefore sit under another
+number in v0.3.
 
 ## The sample bundles and the date-only form
 
 `bundles/acme_retail/` and `bundles/ga4/` are upstream copies too, taken when
 upstream was at v0.2 (see `NOTICE` and `bundles/README.md`).
-`okf validate bundles/acme_retail` reports their date-only `stale_after`,
-`sources[].last_modified` and `usage_window` values as
-`LegacyDateOnlyTimestamp`.
+`okf validate bundles/acme_retail` reports the date-only `stale_after`,
+`sources[].last_modified` and `usage_window` values of `acme_retail` as
+`LegacyDateOnlyTimestamp` (`ga4` has none).
 
 Against v0.2 §5, which required a datetime with an explicit UTC offset, that
 was drift in the reference content. v0.3 §5 accepts a date-only value. So
 until lot 4 of the upgrade closes row 5-2 of the gap report, that warning is
 OKF4net's gap, not the bundle's. Neither the bundles nor a spec copy is edited
 to hide it. `bundles/README.md` carries the current warning breakdown: counts
-live there, not here, so they drift in one place only.
+live there, not here, so they drift in one place only. Its text still calls
+these values drift from v0.2 §5, to report upstream; it is rewritten with the
+bundles in the last lot of the upgrade, and until then this section is the one
+to follow.
