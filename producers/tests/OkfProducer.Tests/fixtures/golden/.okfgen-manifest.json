@@ -3,7 +3,8 @@
   "ownedPrefix": "code",
   "scope": {
     "includeTests": false,
-    "includeInternal": false
+    "includeInternal": false,
+    "rule": 2
   },
   "extractedFiles": [
     "src/Registry.cs",

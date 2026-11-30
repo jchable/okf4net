@@ -15,6 +15,18 @@ namespace OkfProducer.Core.CodeGraph;
 /// </summary>
 public static class FileEligibility
 {
+    /// <summary>
+    /// Which rule <see cref="IsInScope(SymbolFact, IReadOnlyDictionary{ValueTuple{string, string}, SymbolFact}, ScopeOptions)"/>
+    /// applies, recorded in the generation manifest beside the flags (#168). The same flags cover a
+    /// different set under another rule, so a run never prunes against a manifest carrying another
+    /// number. <b>Bump it whenever a change here can take a symbol OUT of scope under unchanged
+    /// flags</b>; <c>ScopeTests.The_scope_rule_number_moves_with_the_decisions_it_names</c> pins the
+    /// number with the decisions. <c>2</c> is the effective-visibility rule; the declared-modifier
+    /// rule before it was never recorded. File-level exclusion needs no number: a file a run does not
+    /// visit and finds on disk already keeps its concepts.
+    /// </summary>
+    public const int ScopeRule = 2;
+
     private const string TestSdkPackageId = "Microsoft.NET.Test.Sdk";
 
     private static readonly string[] ExcludedDirectorySegments = ["bin", "obj", "node_modules", ".git"];
