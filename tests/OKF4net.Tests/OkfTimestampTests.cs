@@ -105,10 +105,19 @@ public class OkfTimestampTests
     /// not the spec: see <c>docs/superpowers/specs/2026-08-31-okf-timestamp-spelling-design.md</c>
     /// §4.
     /// </summary>
+    /// <remarks>
+    /// The text read here is the v0.2 one, <c>docs/spec/SPEC-v0.2.md</c>, because
+    /// the grammar in place is the v0.2 grammar: its oracle is the text it was
+    /// written against. <c>docs/spec/SPEC.md</c> is the v0.3 text since
+    /// 2026-11-30; it writes 17 such literals, and also date-only values, which
+    /// this grammar still classifies as legacy. Lot 4 of the v0.3 upgrade (row
+    /// 5-2 of <c>docs/spec-conformance/2026-11-30-okf-spec-gap-report.md</c>)
+    /// changes the grammar and moves this test to <c>SPEC.md</c>.
+    /// </remarks>
     [Fact]
     public void Every_timestamp_the_spec_itself_writes_is_conformant()
     {
-        var specPath = Path.Combine(TestPaths.RepoRoot(), "docs", "spec", "SPEC.md");
+        var specPath = Path.Combine(TestPaths.RepoRoot(), "docs", "spec", "SPEC-v0.2.md");
         var spec = File.ReadAllText(specPath);
 
         var literals = Regex.Matches(spec, @"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+([Z]|[+-][0-9:]+)")
@@ -190,7 +199,7 @@ public class OkfTimestampTests
     // Fix round 2: the negative zero offset. ISO 8601 forbids it (2004
     // §4.2.5.2 / 2019 §4.3.13) — a zero difference from UTC takes a plus sign,
     // so "Z" and "+00:00" spell it and "-00:00" does not. Only RFC 3339 §4.3
-    // permits it, and SPEC.md cites no RFC. Both precisions are covered
+    // permits it, and SPEC-v0.2.md cites no RFC. Both precisions are covered
     // because the grammar accepts both. "+00:00" sits above as Conformant on
     // purpose: it is the spelling of one of the spec's own 18 literals
     // (2026-05-28T22:53:05+00:00), so the sign is what decides here, not the
@@ -294,7 +303,7 @@ public class OkfTimestampTests
     /// reads none of them (verified by execution, not by reading the BCL docs).
     /// They therefore classify <see cref="TimestampForm.Unreadable"/> and yield
     /// no instant, so they are never evaluated for staleness. Adding them would
-    /// be a parser rewrite, and no literal in <c>docs/spec/SPEC.md</c> uses any
+    /// be a parser rewrite, and no literal in <c>docs/spec/SPEC-v0.2.md</c> uses any
     /// of these forms — see the design doc's "Out of scope" section. The
     /// validator's message for this bucket says only that the value could not be
     /// read, deliberately never that it is not ISO 8601, because of these rows.

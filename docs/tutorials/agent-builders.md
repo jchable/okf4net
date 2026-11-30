@@ -11,7 +11,7 @@ This tutorial gives an agent access to an OKF bundle in two ways:
   `okf-mcp` server.
 
 Section numbers (§n) refer to the OKF v0.2 specification, vendored at
-[`docs/spec/SPEC.md`](../spec/SPEC.md). To work with bundles from C# without
+[`docs/spec/SPEC-v0.2.md`](../spec/SPEC-v0.2.md). To work with bundles from C# without
 an agent, read [the library users' tutorial](library-users.md).
 
 ## Which steps need a model

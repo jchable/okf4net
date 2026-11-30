@@ -35,19 +35,31 @@ Google.
 
 ------------------------------------------------------------------------------
 
-docs/spec/SPEC.md is the Open Knowledge Format specification (v0.2), copied
-verbatim from okf/SPEC.md in the OKF reference implementation
+docs/spec/SPEC.md is the Open Knowledge Format specification (v0.3), copied
+verbatim from SPEC.md in the Open Knowledge Format repository
+
+    Open Knowledge Format (OKF)
+    Copyright Google LLC
+    https://github.com/open-knowledge-format/open-knowledge-format
+
+commit 527e81aff55992be21507e97004286789126f88c, licensed under the Apache
+License, Version 2.0 (see LICENSE.Apache-2.0).
+
+docs/spec/SPEC-v0.2.md is the previous version of the same specification
+(v0.2), copied verbatim from okf/SPEC.md in the OKF reference implementation
 
     Open Knowledge Format (OKF)
     Copyright Google LLC
     https://github.com/GoogleCloudPlatform/knowledge-catalog
 
 commit 62432a095456147ee71e70ac6e4dc0d2dea3ac30, licensed under the Apache
-License, Version 2.0 (see LICENSE.Apache-2.0). It is vendored unmodified so
-the normative text this project implements is available offline and at a
+License, Version 2.0 (see LICENSE.Apache-2.0).
+
+Both are vendored unmodified so the normative text this project targets, and
+the one its current code was written against, are available offline and at a
 fixed version; see docs/spec/README.md for the provenance table and its
-sha256. It is reference documentation only — no OKF4net library or binary
-ships or reads it.
+sha256 values. They are reference documentation only — no OKF4net library or
+binary ships or reads them.
 
 ------------------------------------------------------------------------------
 

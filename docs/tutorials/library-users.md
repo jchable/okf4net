@@ -11,7 +11,7 @@ then checks it with the `okf` command-line tool. By the end you will have:
 - run `okf validate`, `okf info`, `okf graph`, `okf verify` and `okf audit` on it.
 
 Section numbers (§n) refer to the OKF v0.2 specification, vendored at
-[`docs/spec/SPEC.md`](../spec/SPEC.md).
+[`docs/spec/SPEC-v0.2.md`](../spec/SPEC-v0.2.md).
 
 If you build agents rather than call the library yourself, read
 [the agent builders' tutorial](agent-builders.md) instead.
