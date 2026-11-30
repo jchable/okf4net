@@ -147,49 +147,13 @@ The package declares `AWSSDK.S3 >= 4.1.0` (a minimum, not an exact pin), which a
 
 ## In a knowledge catalog
 
-`OKF4net.Catalog` reads `catalog.json` sources through `IBundleProviderFactory`. There is no built-in S3 factory ([#239](https://github.com/jchable/okf4net/issues/239)): write one, about fifteen lines, and keep the credentials in the factory, never in `catalog.json`.
+A `catalog.json` source may name `"provider": "s3"` through the separate package [`OKF4net.Catalog.S3`](https://github.com/jchable/okf4net/blob/main/src/OKF4net.Catalog.S3/README.md). Your application declares named connections — endpoint or region, credentials, and every option bearing on where they go — and a manifest chooses only a connection, a bucket, a prefix and a display name.
 
-```csharp
-sealed class S3Factory(AWSCredentials credentials) : IBundleProviderFactory, IDisposable
-{
-    private readonly ConcurrentBag<S3BundleProvider> _created = [];
-
-    public string ProviderType => "s3";
-    public IReadOnlySet<string> AcceptedSettings { get; } = new HashSet<string>
-        { "bucket", "prefix", "region", "serviceUrl", "forcePathStyle", "displayName" };
-
-    public IBundleProvider Create(KnowledgeCatalogSource source)
-    {
-        var s = source.Settings;
-        var provider = new S3BundleProvider(credentials, new S3BundleSource
-        {
-            Bucket = s["bucket"],
-            Prefix = s.GetValueOrDefault("prefix", ""),
-            DisplayName = s.GetValueOrDefault("displayName"),
-            Region = s.TryGetValue("region", out var region) ? RegionEndpoint.GetBySystemName(region) : null,
-            ServiceUrl = s.TryGetValue("serviceUrl", out var url) ? new Uri(url) : null,
-            ForcePathStyle = s.GetValueOrDefault("forcePathStyle") == "true",
-        });
-        _created.Add(provider);
-        return provider;
-    }
-
-    public void Dispose() { foreach (var p in _created) p.Dispose(); }
-}
-```
-
-```json
-{ "version": 1, "sources": [ { "id": "remote", "provider": "s3",
-  "settings": { "bucket": "my-knowledge", "prefix": "okf/prod", "region": "eu-west-3", "displayName": "prod-kb" } } ] }
-```
-
-Register it with `KnowledgeCatalogOptions.ProviderFactories`. The catalog never disposes a provider, and this factory keeps every provider it creates until the factory itself is disposed: a reload that changes a source's configuration replaces that source's handle but not the old provider (nor its `HttpClient`), and a rejected reload leaves behind the providers built for the other sources. That is acceptable for a catalog that reloads rarely; a host that reloads often should track providers per source and dispose the ones whose handle left.
-
-**One bad source freezes the whole catalog.** A setting the factory does not list (`IllegalSetting`), or a factory that throws (`ProviderUnavailable`, naming the exception type only), rejects the **whole** reload: the catalog keeps serving its previous snapshot and reports the problem in `LastReloadDiagnostics` (at construction, the first load throws `CatalogException` instead). With the factory above, any of these does it, for every source of the catalog: a missing `bucket`; a `prefix` with a trailing `/` (`okf/`) or any other value `S3BundleSource` refuses; an `http://` `serviceUrl` (`allowInsecureHttp` is not an accepted setting, so a catalog source cannot reach a plain-HTTP store through this factory); a `region` outside the `amazonaws.com` partition (`cn-north-1`). Validate your manifest before you deploy it.
+If you write your own `IBundleProviderFactory` instead, **do not let a manifest name the endpoint**: the host a request is signed for receives the access key id, the signature and any session token, and what it answers is content a model will read. Note also that the catalog never disposes a provider and asks for one again at every rebuild of a source's handle, so a factory has to reuse and dispose what it builds.
 
 ## Testing
 
-Two layers. The unit tests run in CI with no service: the real SDK against scripted responses, with the guard in place, plus a child-process probe under a hostile environment. The `S3Integration` tests (37 in all: 12 scenario tests and 25 parity cases) start a store themselves, each image pinned by its multi-architecture index digest so that a re-tagged image cannot change what runs, driven by Podman if it answers, otherwise Docker. `OKF_S3IT_STORE` chooses the store: `rustfs` (the default, `docker.io/rustfs/rustfs:1.0.3@sha256:9ca95595…`) or `minio` (`cgr.dev/chainguard/minio@sha256:dc5e0989…`, because MinIO Inc. no longer publishes its community image; Chainguard keeps only recent tags, so a pruned digest fails the pull, never silently). An unknown value fails the run. Run the suite once per store, each at **0 skipped**:
+Two layers. The unit tests run in CI with no service: the real SDK against scripted responses, with the guard in place, plus a child-process probe under a hostile environment. The `S3Integration` tests (40 in all: 12 scenario tests, 25 parity cases and 3 through the `OKF4net.Catalog.S3` factory) start a store themselves, each image pinned by its multi-architecture index digest so that a re-tagged image cannot change what runs, driven by Podman if it answers, otherwise Docker. `OKF_S3IT_STORE` chooses the store: `rustfs` (the default, `docker.io/rustfs/rustfs:1.0.3@sha256:9ca95595…`) or `minio` (`cgr.dev/chainguard/minio@sha256:dc5e0989…`, because MinIO Inc. no longer publishes its community image; Chainguard keeps only recent tags, so a pruned digest fails the pull, never silently). An unknown value fails the run. Run the suite once per store, each at **0 skipped**:
 
 ```sh
 dotnet test tests/OKF4net.Tests --filter Category=S3Integration                          # RustFS

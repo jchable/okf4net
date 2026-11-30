@@ -190,6 +190,80 @@ public sealed class S3BundleProviderFactoryTests
         Assert.Throws<ArgumentException>(() => one.Create(Source(("prefix", "kb"))));
     }
 
+    [Fact]
+    public async Task Two_connections_reading_one_bucket_and_prefix_are_two_sources_to_a_fused_search()
+    {
+        // The provider's own id knows the endpoint, bucket and prefix, not who is asking. On a
+        // compatible store with tenants, or under two access policies, those are not the same
+        // content -- and a fused search drops a source whose id it has already seen, unread.
+        var fake = S3Test.Serving(S3Test.Objects(("kb/a.md", Note)));
+        using var factory = new S3BundleProviderFactory(
+            new Dictionary<string, S3CatalogConnection>(StringComparer.Ordinal) { ["first"] = Local, ["second"] = Local },
+            (connection, source) => new S3BundleProvider(connection.Credentials!, source, fake));
+        using var root = new TempDir();
+        using var catalog = Open(
+            root,
+            Remote($"\"connection\": \"first\", \"bucket\": \"{Bucket}\", \"prefix\": \"kb\"", "one") + ", "
+                + Remote($"\"connection\": \"second\", \"bucket\": \"{Bucket}\", \"prefix\": \"kb\"", "two"),
+            factory);
+
+        var result = await new MergedKnowledgeResolver(catalog).SearchAsync(new KnowledgeQuery("purchaser"));
+
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == KnowledgeDiagnosticCode.DuplicateDirectory);
+        Assert.Equal(["one", "two"], result.Passages.Select(p => p.SourceId).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task Two_sources_reading_the_same_thing_through_one_connection_are_still_deduplicated()
+    {
+        using var factory = Faked(S3Test.Serving(S3Test.Objects(("kb/a.md", Note))));
+        using var root = new TempDir();
+        using var catalog = Open(
+            root,
+            Remote($"\"bucket\": \"{Bucket}\", \"prefix\": \"kb\"", "one") + ", "
+                + Remote($"\"bucket\": \"{Bucket}\", \"prefix\": \"kb\", \"displayName\": \"other\"", "two"),
+            factory);
+
+        var result = await new MergedKnowledgeResolver(catalog).SearchAsync(new KnowledgeQuery("purchaser"));
+
+        Assert.Contains(result.Diagnostics, d => d.Code == KnowledgeDiagnosticCode.DuplicateDirectory);
+        Assert.Single(result.Passages);
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("//")]
+    [InlineData("kb//")]
+    [InlineData("/kb")]
+    public void A_prefix_that_would_have_to_be_guessed_at_is_refused_not_widened(string prefix)
+    {
+        // "{team}/" with an empty team gives "/": trimming it away would read the whole bucket.
+        var built = new List<S3BundleSource>();
+        using var factory = new S3BundleProviderFactory(One(Local), (connection, source) =>
+        {
+            var provider = new S3BundleProvider(connection.Credentials!, source, new FakeS3Handler());
+            built.Add(source);
+            return provider;
+        });
+
+        Assert.Throws<ArgumentException>(() => factory.Create(Source(("bucket", Bucket), ("prefix", prefix))));
+        Assert.Empty(built);
+    }
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("kb", "kb")]
+    [InlineData("kb/", "kb")]
+    public void One_trailing_slash_is_ignored_and_an_empty_prefix_is_the_whole_bucket(string written, string expected)
+    {
+        var built = new List<S3BundleSource>();
+        using var factory = Faked(new FakeS3Handler(), built);
+
+        factory.Create(Source(("bucket", Bucket), ("prefix", written)));
+
+        Assert.Equal(expected, Assert.Single(built).Prefix);
+    }
+
     public static TheoryData<string, S3CatalogConnection> BrokenConnections => new()
     {
         { "no credentials and not anonymous", Local with { Credentials = null } },

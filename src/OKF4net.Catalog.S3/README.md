@@ -62,7 +62,7 @@ to every source, filesystem ones included.
 | Setting | Required | Meaning |
 |---|---|---|
 | `bucket` | yes | The bucket. |
-| `prefix` | no | The bundle's key prefix; the whole bucket when absent. A trailing `/` is ignored. |
+| `prefix` | no | The bundle's key prefix; the whole bucket when absent or empty. One trailing `/` is ignored; `/` alone is refused rather than read as the whole bucket. |
 | `connection` | when several are declared | The name of a declared connection. |
 | `displayName` | no | The name shown in place of the bucket in locations a model can see. |
 
@@ -101,6 +101,11 @@ the same provider out for the same connection, bucket, prefix and display name;
 sources that share them share its `MaxConcurrentRequests`. Everything is
 released by `Dispose`. A manifest that keeps changing those four values keeps
 adding providers until then.
+
+A provider's id names its connection, so a fused search treats the same bucket
+and prefix read through two connections as two sources: two tenants or two access
+policies need not see the same objects. Through one connection they are one
+source, searched once.
 
 ## When something is wrong
 

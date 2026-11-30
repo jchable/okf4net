@@ -36,7 +36,7 @@ public sealed class S3BundleProviderFactory : IBundleProviderFactory, IDisposabl
 
     private readonly Dictionary<string, S3CatalogConnection> _connections = new(StringComparer.Ordinal);
     private readonly Func<S3CatalogConnection, S3BundleSource, S3BundleProvider> _build;
-    private readonly Dictionary<(string Connection, string Bucket, string Prefix, string? DisplayName), S3BundleProvider> _providers = [];
+    private readonly Dictionary<(string Connection, string Bucket, string Prefix, string? DisplayName), (S3BundleProvider Owned, IBundleProvider Served)> _providers = [];
     private readonly object _gate = new();
     private bool _disposed;
 
@@ -99,7 +99,7 @@ public sealed class S3BundleProviderFactory : IBundleProviderFactory, IDisposabl
             throw new ArgumentException($"An s3 source needs the '{BucketSetting}' setting.", nameof(source));
         }
 
-        var prefix = source.Settings.TryGetValue(PrefixSetting, out var written) ? written.TrimEnd('/') : string.Empty;
+        var prefix = source.Settings.TryGetValue(PrefixSetting, out var written) ? PrefixOf(written) : string.Empty;
         var displayName = source.Settings.TryGetValue(DisplayNameSetting, out var display) ? display : null;
 
         lock (_gate)
@@ -109,12 +109,31 @@ public sealed class S3BundleProviderFactory : IBundleProviderFactory, IDisposabl
             var key = (name, bucket, prefix, displayName);
             if (!_providers.TryGetValue(key, out var provider))
             {
-                provider = _build(connection, connection.ToSource(bucket, prefix, displayName));
+                var owned = _build(connection, connection.ToSource(bucket, prefix, displayName));
+                provider = (owned, new ConnectionScopedProvider(owned, name));
                 _providers.Add(key, provider);
             }
 
-            return provider;
+            return provider.Served;
         }
+    }
+
+    /// <summary>
+    /// A written prefix with one trailing <c>/</c> ignored. Never more: <c>"{team}/"</c> with an
+    /// empty team is <c>"/"</c>, and trimming that away would read the whole bucket. What is left
+    /// with a stray slash is the provider's to refuse.
+    /// </summary>
+    private static string PrefixOf(string written)
+    {
+        if (!written.EndsWith('/'))
+        {
+            return written;
+        }
+
+        return written.Length > 1
+            ? written[..^1]
+            : throw new ArgumentException(
+                $"The '{PrefixSetting}' setting is \"/\", which names nothing: leave it out to read the whole bucket.", nameof(written));
     }
 
     /// <summary>Disposes every provider the factory built. A read through one of them then fails.</summary>
@@ -128,9 +147,9 @@ public sealed class S3BundleProviderFactory : IBundleProviderFactory, IDisposabl
             }
 
             _disposed = true;
-            foreach (var provider in _providers.Values)
+            foreach (var (owned, _) in _providers.Values)
             {
-                provider.Dispose();
+                owned.Dispose();
             }
 
             _providers.Clear();
