@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Collections;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using OKF4net;
 using OKF4net.Providers;
 using OkfProducer.Core.CodeGraph;
 using OkfProducer.Core.Generation;
+using OkfProducer.Tests.TestSupport;
 
 namespace OkfProducer.Tests.Generation;
 
@@ -63,7 +65,7 @@ public class OrphanedTemporaryTests
     }
 
     [Fact]
-    public void A_pruned_directory_holding_an_orphan_loses_its_stale_index_and_keeps_the_orphan()
+    public void A_pruned_directory_holding_an_orphan_replaces_its_stale_index_and_keeps_the_orphan()
     {
         using var tmp = new Layout();
         tmp.Write([A, B]);
@@ -76,9 +78,9 @@ public class OrphanedTemporaryTests
         Assert.Equal([B], result.Pruned.Select(id => id.ToString()));
         Assert.True(File.Exists(orphan));
 
-        // The index listed a concept that no longer exists. It goes; the directory stays only for
-        // the orphan.
-        Assert.False(File.Exists(index));
+        // The index listed a concept that no longer exists. The directory stays only for the orphan,
+        // with an index that lists nothing.
+        Assert.Equal("# Subdirectories\n", File.ReadAllText(index));
         Assert.Contains(result.Notes, n => n.Contains("code/csharp/n/u/" + Orphan, StringComparison.Ordinal));
         Assert.Empty(Bundle.Load(tmp.Bundle).BrokenLinks());
     }
@@ -93,8 +95,99 @@ public class OrphanedTemporaryTests
         tmp.Write([]);
 
         Assert.True(File.Exists(orphan));
-        Assert.Empty(Directory.EnumerateFiles(Path.Combine(tmp.Bundle, "code"), "index.md", SearchOption.AllDirectories));
         Assert.False(Directory.Exists(Path.Combine(tmp.Bundle, "code", "csharp", "n", "t")));
+        AssertNoIndexListsAMissingFile(tmp.Bundle);
+    }
+
+    [Fact]
+    public void A_directory_kept_for_an_orphan_is_never_a_dead_link_in_its_parents_index()
+    {
+        // The parent is re-indexed here, because a sibling concept survives. IndexGenerator lists any
+        // subdirectory holding a file, and writes an index only where there is markdown -- so the
+        // kept directory needs an index of its own.
+        using var tmp = new Layout();
+        tmp.Write([A, B]);
+        tmp.Plant("code/csharp/n/u/" + Orphan);
+
+        tmp.Write([A]);
+
+        var parent = File.ReadAllText(Path.Combine(tmp.Bundle, "code", "csharp", "n", "index.md"));
+        Assert.Contains("(u/index.md)", parent, StringComparison.Ordinal);
+        AssertNoIndexListsAMissingFile(tmp.Bundle);
+        Assert.DoesNotContain(
+            "b.md",
+            File.ReadAllText(Path.Combine(tmp.Bundle, "code", "csharp", "n", "u", "index.md")),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_nested_orphan_in_a_target_accepted_as_empty_is_not_a_dead_link_either()
+    {
+        using var tmp = new Layout();
+        tmp.Plant("code/csharp/stray/deeper/" + Orphan);
+
+        tmp.Write([A], WritePolicy.RequireEmpty);
+
+        AssertNoIndexListsAMissingFile(tmp.Bundle);
+    }
+
+    [DenyAceFact]
+    public void A_directory_that_cannot_be_listed_does_not_abort_the_run_after_the_prune_windows() =>
+        AssertAnUnlistableDirectoryDoesNotLoseTheManifest(path => DenyAce.Deny(path, isDirectory: true));
+
+    [UnixPermissionFact]
+    public void A_directory_that_cannot_be_listed_does_not_abort_the_run_after_the_prune_posix() =>
+        AssertAnUnlistableDirectoryDoesNotLoseTheManifest(UnixPermission.DenyAll);
+
+    [DenyAceFact]
+    public void An_unlistable_directory_in_the_target_is_reported_as_not_empty_windows() =>
+        AssertAnUnlistableDirectoryMeansNotEmpty(path => DenyAce.Deny(path, isDirectory: true));
+
+    [UnixPermissionFact]
+    public void An_unlistable_directory_in_the_target_is_reported_as_not_empty_posix() =>
+        AssertAnUnlistableDirectoryMeansNotEmpty(UnixPermission.DenyAll);
+
+    private static void AssertAnUnlistableDirectoryDoesNotLoseTheManifest(Func<string, IDisposable> deny)
+    {
+        using var tmp = new Layout();
+        tmp.Write([A, B]);
+        var locked = Path.Combine(tmp.Bundle, "code", "csharp", "n", "u", "locked");
+        Directory.CreateDirectory(locked);
+        using var denied = deny(locked);
+
+        // IndexGenerator refuses a directory it cannot list, as it did before this rule; what matters
+        // is that the run reaches it with the prune recorded rather than dying in the cleanup first.
+        var thrown = Record.Exception(() => tmp.Write([A]));
+
+        Assert.False(File.Exists(Path.Combine(tmp.Bundle, "code", "csharp", "n", "u", "b.md")));
+        Assert.Equal([A], GenerationManifest.TryRead(tmp.Bundle)!.ConceptIds);
+        Assert.DoesNotContain(
+            nameof(BundleWriter) + ".RemoveEmptyDirectories", thrown?.StackTrace ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    private static void AssertAnUnlistableDirectoryMeansNotEmpty(Func<string, IDisposable> deny)
+    {
+        using var tmp = new Layout();
+        var locked = Path.Combine(tmp.Bundle, "locked");
+        Directory.CreateDirectory(locked);
+        using var denied = deny(locked);
+
+        var refusal = Assert.Throws<InvalidOperationException>(() => tmp.Write([A], WritePolicy.RequireEmpty));
+
+        Assert.Contains("is not empty", refusal.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>Every <c>(target.md)</c> in every <c>index.md</c> of the bundle names a file that is there.</summary>
+    private static void AssertNoIndexListsAMissingFile(string bundle)
+    {
+        foreach (var index in Directory.EnumerateFiles(bundle, "index.md", SearchOption.AllDirectories))
+        {
+            foreach (Match link in Regex.Matches(File.ReadAllText(index), @"\]\(([^)]+\.md)\)"))
+            {
+                var target = Path.Combine(Path.GetDirectoryName(index)!, link.Groups[1].Value.Replace('/', Path.DirectorySeparatorChar));
+                Assert.True(File.Exists(target), $"{Path.GetRelativePath(bundle, index)} lists '{link.Groups[1].Value}', which is not there.");
+            }
+        }
     }
 
     [Fact]

@@ -1857,6 +1857,38 @@ public class PruningTests
         Assert.Equal([B], WriteRun(tmp, [A], complete: true).Pruned.Select(id => id.ToString()));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Releasing_a_hand_deleted_concept_leaves_no_index_listing_it(bool wholeDirectory)
+    {
+        // The advice the refusal gives is "delete the stale files and run again". Following it must not
+        // leave an index.md, here or above, still listing what was deleted -- and no later run would
+        // clean it up, since the id leaves the manifest on this one.
+        const string Elsewhere = "code/csharp/n/u/b";
+        using var tmp = new TempDir();
+        WriteRun(tmp, [A, Elsewhere], complete: true);
+        RewriteScopeRule(tmp, null);
+        var directory = Path.Combine(tmp.Path, "code", "csharp", "n", "u");
+        if (wholeDirectory)
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+        else
+        {
+            File.Delete(Path.Combine(directory, "b.md"));
+        }
+
+        var result = WriteRun(tmp, [A], complete: true);
+
+        Assert.Empty(result.Pruned);
+        Assert.False(Directory.Exists(directory));
+        Assert.DoesNotContain(
+            "(u/index.md)",
+            File.ReadAllText(Path.Combine(tmp.Path, "code", "csharp", "n", "index.md")),
+            StringComparison.Ordinal);
+    }
+
     private static void RewriteScopeRule(TempDir tmp, int? rule)
     {
         var manifest = GenerationManifest.TryRead(tmp.Path)!;
