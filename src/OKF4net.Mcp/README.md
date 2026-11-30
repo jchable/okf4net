@@ -58,6 +58,33 @@ working and keeps meaning the same thing.
 > `OKF_MCP_READONLY=1` was set. If you relied on that, add
 > `OKF_MCP_WRITABLE=1`.
 
+## "Read first" counts per server process, not per conversation
+
+With the write tools enabled, `okf_write_concept` refuses to rewrite a concept
+that has not been read with `okf_read_concept`, and refuses the write if the
+concept changed since that read. It creates a concept only once that id has been
+shown absent.
+
+The record of what has been read belongs to the **server process**. `okf-mcp`
+builds one tool set, and over stdio a tool call carries nothing standard that
+says which conversation it comes from. A client that serves several
+conversations from one process therefore shares the record between them. This
+is the case for Claude Desktop, which starts the server when the application
+starts: a concept read in one chat can be rewritten from another chat that never
+saw it, until the process restarts. The record keeps the 10,000 most recently
+used ids.
+
+What still holds across conversations: every rewrite is conditional on the
+version that was read, so one based on an older version is refused. What does
+not hold: that the model composing the write is the one that read it, so it can
+replace content it has never seen.
+
+If that matters to you:
+
+- keep the server read-only (the default) wherever you only consult the bundle;
+- in a new conversation, ask for the concept to be read before it is rewritten;
+- restart the client to clear the record.
+
 ## Storage: filesystem only
 
 `okf-mcp` serves a bundle from the local filesystem only: the bundle root is a
