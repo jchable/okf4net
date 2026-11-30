@@ -21,17 +21,18 @@ internal static class OkfMcpAwsCredentials
 
     /// <summary>
     /// <paramref name="defaultChain"/>, except for one case it cannot serve: it refuses an SSO
-    /// profile (measured with AWSSDK.Core 4.1.0). When no access key is set in the environment --
-    /// which outranks any profile -- and the selected profile is an SSO one, it is read from the
-    /// profile store. The token comes from the cache <c>aws sso login</c> fills; no sign-in is
-    /// ever started from here.
+    /// profile (measured with AWSSDK.Core 4.1.0). When the environment holds neither an access key
+    /// nor a web identity token -- both of which that chain puts before any profile -- and the
+    /// selected profile is an SSO one, it is read from the profile store. The token comes from the
+    /// cache <c>aws sso login</c> fills; no sign-in is ever started from here.
     /// </summary>
     internal static AWSCredentials Resolve(
         Func<string, string?> getEnv,
         CredentialProfileStoreChain profiles,
         Func<AWSCredentials> defaultChain)
     {
-        if (string.IsNullOrEmpty(getEnv("AWS_ACCESS_KEY_ID")))
+        var webIdentity = !string.IsNullOrEmpty(getEnv("AWS_WEB_IDENTITY_TOKEN_FILE")) && !string.IsNullOrEmpty(getEnv("AWS_ROLE_ARN"));
+        if (string.IsNullOrEmpty(getEnv("AWS_ACCESS_KEY_ID")) && !webIdentity)
         {
             var name = getEnv("AWS_PROFILE") is { Length: > 0 } selected ? selected : "default";
             if (profiles.TryGetProfile(name, out var profile)

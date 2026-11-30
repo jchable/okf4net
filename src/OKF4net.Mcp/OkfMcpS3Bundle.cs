@@ -64,13 +64,19 @@ internal static class OkfMcpS3Bundle
         var suffix = message.IndexOf(" (Parameter ", StringComparison.Ordinal);
         message = (suffix < 0 ? message : message[..suffix]).ReplaceLineEndings(" ");
 
-        if (message.Contains("AllowInsecureHttp", StringComparison.Ordinal))
-        {
-            return $"{message} Set {OkfMcpS3Config.AllowHttpEnv}=1.";
-        }
-
-        return message.Contains("ForcePathStyle", StringComparison.Ordinal)
-            ? $"{message} Set {OkfMcpS3Config.PathStyleEnv}=1."
-            : message;
+        // The provider names its own properties. The first match wins: the two opt-ins also
+        // mention ServiceUrl.
+        var hint = Hints.FirstOrDefault(h => message.Contains(h.Mentions, StringComparison.OrdinalIgnoreCase)).Hint;
+        return hint is null ? message : $"{message} {hint}";
     }
+
+    private static readonly (string Mentions, string? Hint)[] Hints =
+    [
+        ("AllowInsecureHttp", $"Set {OkfMcpS3Config.AllowHttpEnv}=1."),
+        ("ForcePathStyle", $"Set {OkfMcpS3Config.PathStyleEnv}=1."),
+        ("SigningRegion", $"It is read from {OkfMcpS3Config.RegionEnv}."),
+        ("ServiceUrl", $"It is read from {OkfMcpS3Config.EndpointEnv}."),
+        ("bucket", "It is read from the s3://<bucket>/<prefix> root."),
+        ("prefix", "It is read from the s3://<bucket>/<prefix> root."),
+    ];
 }

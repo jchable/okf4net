@@ -35,7 +35,11 @@ public static class OkfMcpToolset
     /// <param name="okf">The tool set to expose.</param>
     /// <param name="readOnly">When true, omit the write tools.</param>
     /// <returns>The MCP tools to register on the server.</returns>
-    public static IReadOnlyList<McpServerTool> Build(OkfBundleTools okf, bool readOnly)
+    public static IReadOnlyList<McpServerTool> Build(OkfBundleTools okf, bool readOnly) =>
+        Build(okf, readOnly, afterCall: null);
+
+    /// <summary><see cref="Build(OkfBundleTools, bool)"/>, running <paramref name="afterCall"/> after each tool call, whatever its outcome.</summary>
+    internal static IReadOnlyList<McpServerTool> Build(OkfBundleTools okf, bool readOnly, Action? afterCall)
     {
         ArgumentNullException.ThrowIfNull(okf);
 
@@ -47,7 +51,7 @@ public static class OkfMcpToolset
         var result = new List<McpServerTool>();
         foreach (var tool in okf.GetTools(mode))
         {
-            result.Add(McpServerTool.Create(new TextResultFunction((AIFunction)tool)));
+            result.Add(McpServerTool.Create(new TextResultFunction((AIFunction)tool, afterCall)));
         }
 
         return result;
@@ -64,13 +68,20 @@ public static class OkfMcpToolset
     /// observation-checking wrappers <see cref="OkfBundleTools.GetTools(OkfToolMode)"/>
     /// binds still run.
     /// </summary>
-    private sealed class TextResultFunction(AIFunction inner) : DelegatingAIFunction(inner)
+    private sealed class TextResultFunction(AIFunction inner, Action? afterCall) : DelegatingAIFunction(inner)
     {
         protected override async ValueTask<object?> InvokeCoreAsync(
             AIFunctionArguments arguments, CancellationToken cancellationToken)
         {
-            var value = await base.InvokeCoreAsync(arguments, cancellationToken).ConfigureAwait(false);
-            return value is JsonElement { ValueKind: JsonValueKind.String } text ? text.GetString() : value;
+            try
+            {
+                var value = await base.InvokeCoreAsync(arguments, cancellationToken).ConfigureAwait(false);
+                return value is JsonElement { ValueKind: JsonValueKind.String } text ? text.GetString() : value;
+            }
+            finally
+            {
+                afterCall?.Invoke();
+            }
         }
     }
 }

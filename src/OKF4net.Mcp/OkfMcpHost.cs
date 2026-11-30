@@ -19,10 +19,10 @@ internal static class OkfMcpHost
         ConfigureServices(services, new OkfBundleTools(bundleRoot), readOnly, version);
 
     /// <summary><see cref="ConfigureServices(IServiceCollection, string, bool, string)"/> over a tool set the caller built.</summary>
-    internal static IMcpServerBuilder ConfigureServices(IServiceCollection services, OkfBundleTools okf, bool readOnly, string version)
+    internal static IMcpServerBuilder ConfigureServices(IServiceCollection services, OkfBundleTools okf, bool readOnly, string version, Action? afterCall = null)
     {
         var mcp = services.AddMcpServer(options => options.ServerInfo = new Implementation { Name = "okf", Version = version });
-        foreach (var tool in OkfMcpToolset.Build(okf, readOnly))
+        foreach (var tool in OkfMcpToolset.Build(okf, readOnly, afterCall))
         {
             services.AddSingleton(tool);
         }

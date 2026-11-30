@@ -194,8 +194,9 @@ public sealed class OkfMcpS3Tests
 
         Assert.True(OkfMcpS3Bundle.TryOpen(options, () => S3Test.Creds, out var handle, out var error), error);
 
-        using (handle)
+        // The provider is declared first, so it is disposed last: handle, then provider.
         using ((IDisposable)handle!.Provider)
+        using (handle)
         {
             Assert.Equal(BundleRefreshMode.Interval, handle.RefreshPolicy.Mode);
             Assert.Equal(TimeSpan.FromSeconds(120), handle.RefreshPolicy.Interval);
@@ -254,6 +255,111 @@ public sealed class OkfMcpS3Tests
             Assert.IsType<SSOAWSCredentials>(credentials);
         }
     }
+
+    [Fact]
+    public void A_web_identity_token_outranks_an_sso_profile_as_in_the_default_chain()
+    {
+        // Taking the profile here would sign the requests as somebody else.
+        using var tmp = new TempDir();
+        var file = tmp.Write(
+            "credentials",
+            "[default]\nsso_start_url = https://example.awsapps.com/start\nsso_region = eu-west-1\n"
+            + "sso_account_id = 123456789012\nsso_role_name = Reader\n");
+        var fallback = new BasicAWSCredentials("AKIDEXAMPLE", "secret");
+        var env = Env(("AWS_WEB_IDENTITY_TOKEN_FILE", "/var/run/token"), ("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/pod"));
+
+        var credentials = OkfMcpAwsCredentials.Resolve(env, new CredentialProfileStoreChain(file), () => fallback);
+
+        Assert.Same(fallback, credentials);
+    }
+
+    [Theory]
+    [InlineData("https://store.example.com/s3", null, "OKF_MCP_S3_ENDPOINT")]
+    [InlineData("https://store.example.com", "EU_WEST", "OKF_MCP_S3_REGION")]
+    public void A_refusal_names_the_variable_the_operator_set(string endpoint, string? region, string expected)
+    {
+        var env = new List<(string, string)> { ("OKF_MCP_S3_ENDPOINT", endpoint) };
+        if (region is not null)
+        {
+            env.Add(("OKF_MCP_S3_REGION", region));
+        }
+
+        var options = Parse("s3://my-bucket", [.. env]);
+
+        Assert.False(OkfMcpS3Bundle.TryOpen(options, () => S3Test.Creds, out _, out var error));
+        Assert.Contains(expected, error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("s3://My_Bucket")]
+    [InlineData("s3://my-bucket/a//b")]
+    public void A_refused_bucket_or_prefix_points_at_the_root(string root)
+    {
+        var options = Parse(root, ("OKF_MCP_S3_REGION", "eu-west-3"));
+
+        Assert.False(OkfMcpS3Bundle.TryOpen(options, () => S3Test.Creds, out _, out var error));
+        Assert.Contains("s3://", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_copy_served_after_a_failed_reload_is_reported_to_the_operator_once_and_recovery_too()
+    {
+        // Once a bundle has loaded, a later failure is absorbed: the tools go on answering from the
+        // last copy. Without this line in the log, an expired session looks like a healthy server.
+        var fake = S3Test.Serving(S3Test.Objects(("kb/a.md", "---\ntype: Note\ntitle: A\ndescription: x\n---\nOld body.\n")));
+        var serving = fake.Respond;
+        using var provider = new S3BundleProvider(S3Test.Creds, S3Test.Local(), fake);
+        using var handle = new BundleHandle(provider, BundleLoadOptions.Default, BundleRefreshPolicy.OnAccess);
+        var log = new StringWriter();
+        var report = new OkfMcpLoadReport(handle, log);
+        var (server, client) = await ConnectAsync(OkfMcpToolset.Build(new OkfBundleTools(handle), readOnly: true, report.Check));
+        await using var _ = server;
+        await using var __ = client;
+        var read = new Dictionary<string, object?> { ["conceptId"] = "a" };
+
+        await client.CallToolAsync("okf_read_concept", read);
+        Assert.Equal(string.Empty, log.ToString());
+
+        fake.Respond = (_, _) => Task.FromResult(FakeS3Handler.Xml(HttpStatusCode.Forbidden, FakeS3Handler.Error("AccessDenied")));
+        var stale = Text(await client.CallToolAsync("okf_read_concept", read));
+        await client.CallToolAsync("okf_read_concept", read);
+
+        Assert.Contains("Old body.", stale, StringComparison.Ordinal);
+        var failure = Assert.Single(Lines(log));
+        Assert.Contains("still serving the last copy", failure, StringComparison.Ordinal);
+        Assert.Contains("S3RequestException", failure, StringComparison.Ordinal); // the cause, not only the wrapper
+
+        fake.Respond = serving;
+        await client.CallToolAsync("okf_read_concept", read);
+
+        Assert.Equal(2, Lines(log).Length);
+        Assert.Contains("readable again", Lines(log)[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_bundle_that_never_loaded_is_reported_with_its_cause()
+    {
+        var fake = new FakeS3Handler
+        {
+            Respond = (_, _) => Task.FromResult(FakeS3Handler.Xml(HttpStatusCode.NotFound, FakeS3Handler.Error("NoSuchBucket"))),
+        };
+        using var provider = new S3BundleProvider(S3Test.Creds, S3Test.Local(), fake);
+        using var handle = new BundleHandle(provider, BundleLoadOptions.Default, BundleRefreshPolicy.OnAccess);
+        var log = new StringWriter();
+        var report = new OkfMcpLoadReport(handle, log);
+        var (server, client) = await ConnectAsync(OkfMcpToolset.Build(new OkfBundleTools(handle), readOnly: true, report.Check));
+        await using var _ = server;
+        await using var __ = client;
+
+        await client.CallToolAsync("okf_browse", new Dictionary<string, object?>());
+
+        var line = Assert.Single(Lines(log));
+        Assert.Contains("could not be loaded", line, StringComparison.Ordinal);
+        Assert.Contains("S3RequestException", line, StringComparison.Ordinal);
+    }
+
+    private static string[] Lines(StringWriter log) =>
+        log.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     [Fact]
     public void A_profile_that_is_not_sso_goes_to_the_default_chain()

@@ -106,15 +106,23 @@ once at startup:
 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN`, a web identity
 token, the profile named by `AWS_PROFILE` (or `default`) in the shared AWS files
 — access keys, an assumed role, `credential_process` — and the container or
-instance role. An SSO profile is read from those files when no access key is set
-in the environment: run `aws sso login` first, since the server never starts a
-sign-in. The server only needs to list the prefix and read its objects
+instance role. An SSO profile is read from those files when the environment holds
+neither an access key nor a web identity token: run `aws sso login` first, since
+the server never starts a sign-in. The server only needs to list the prefix and read its objects
 (`s3:ListBucket`, `s3:GetObject`).
 
 **When errors show.** A configuration or credential source that cannot work stops
 the server at startup, with one line on stderr. No request is sent then: a wrong
 bucket, a refused access or an expired session shows as an `Error:` result at the
 first tool call. Tool results never name the bucket.
+
+**Once the bundle has loaded, a later failure does not stop the answers.** If the
+session expires, the access is revoked or the store stops answering, the tools go
+on answering from the last copy that loaded, and **nothing in their results says
+so**. The server writes a line to stderr, with the cause, when the bundle can no
+longer be read, and another when it can again; Claude Desktop keeps stderr in the
+server's log file. If answers must never come from an old copy, check that log or
+restart the client.
 
 **Cost and freshness.** A check lists the whole prefix, one request per 1,000
 objects, and happens at a tool call, at most once per interval. When the listing

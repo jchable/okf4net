@@ -44,8 +44,12 @@ else
 // explicit, env-supplied, or discovered — is visible, not only failures.
 Console.Error.WriteLine($"okf-mcp: serving bundle root {bundleRoot}{details}");
 
-using var ownedHandle = s3Handle;
+// Disposed in reverse order of declaration: the handle first, then its provider.
 using var ownedProvider = s3Handle?.Provider as IDisposable;
+using var ownedHandle = s3Handle;
+
+// A handle over a remote store can go on serving its last copy after the store stops answering.
+Action? afterCall = s3Handle is null ? null : new OkfMcpLoadReport(s3Handle, Console.Error).Check;
 
 var builder = Host.CreateApplicationBuilder();
 
@@ -56,7 +60,7 @@ builder.Logging.AddConsole(options => options.LogToStandardErrorThreshold = LogL
 var informational = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
 var version = (informational ?? "0.0.0").Split('+')[0];
 
-OkfMcpHost.ConfigureServices(builder.Services, tools, readOnly, version).WithStdioServerTransport();
+OkfMcpHost.ConfigureServices(builder.Services, tools, readOnly, version, afterCall).WithStdioServerTransport();
 
 await builder.Build().RunAsync();
 return 0;
