@@ -29,6 +29,27 @@ internal static class BundlePaths
     internal static readonly StringComparison PathComparison =
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
+
+    private const string WriterTemporaryPrefix = ".okf-write-";
+    private const string WriterTemporarySuffix = ".tmp";
+
+    /// <summary>
+    /// Whether <paramref name="fileName"/> (one path segment) is the name <c>OKF4net</c>'s
+    /// <c>FileSystemBundleProvider</c> gives the temporary it writes beside a target:
+    /// <c>.okf-write-</c>, 32 lowercase hex digits, <c>.tmp</c>. A crash or a commit with an unknown
+    /// outcome can leave one behind.
+    ///
+    /// <para>A copy of the library's own predicate, which is internal to it.
+    /// <c>OrphanedTemporaryTests.The_producer_recognises_exactly_the_names_the_provider_gives_its_temporaries</c>
+    /// is what fails if the two drift apart. The match is exact on purpose: whatever it accepts, this
+    /// producer treats as not being bundle content.</para>
+    /// </summary>
+    internal static bool IsWriterTemporary(string fileName) =>
+        fileName.Length == WriterTemporaryPrefix.Length + 32 + WriterTemporarySuffix.Length
+        && fileName.StartsWith(WriterTemporaryPrefix, StringComparison.Ordinal)
+        && fileName.EndsWith(WriterTemporarySuffix, StringComparison.Ordinal)
+        && !fileName.AsSpan(WriterTemporaryPrefix.Length, 32).ContainsAnyExcept("0123456789abcdef");
+
     /// <summary>
     /// <paramref name="bundleRoot"/> as an absolute path with its own reparse point followed, or
     /// <see langword="null"/> when it is a link this process cannot follow.

@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Collections;
+using System.Reflection;
+using OKF4net;
+using OKF4net.Providers;
+using OkfProducer.Core.CodeGraph;
+using OkfProducer.Core.Generation;
+
+namespace OkfProducer.Tests.Generation;
+
+/// <summary>
+/// #219: <c>FileSystemBundleProvider</c> can leave a <c>.okf-write-&lt;32 hex&gt;.tmp</c> behind (a
+/// crash, a Windows <c>ReplaceFile</c> that failed half-way, an unknown write outcome). The producer
+/// ignores such an orphan where it used to take it for bundle content -- and never deletes one that
+/// sits in the bundle, because it may be the only copy of the content that write carried.
+/// </summary>
+public class OrphanedTemporaryTests
+{
+    private const string SharedSource = "src/T.cs";
+    private const string A = "code/csharp/n/t/a";
+    private const string B = "code/csharp/n/u/b";
+
+    private static readonly string Orphan = ".okf-write-" + new string('a', 32) + ".tmp";
+
+    [Fact]
+    public void A_target_holding_only_orphans_counts_as_empty_and_keeps_them()
+    {
+        using var tmp = new Layout();
+        var atRoot = tmp.Plant(Orphan);
+        var nested = tmp.Plant("code/csharp/" + Orphan);
+
+        var result = tmp.Write([A], WritePolicy.RequireEmpty);
+
+        Assert.Equal(1, result.Written);
+        Assert.True(File.Exists(atRoot));
+        Assert.True(File.Exists(nested));
+        Assert.Contains(result.Notes, n => n.Contains(Orphan, StringComparison.Ordinal)
+            && n.Contains("code/csharp/" + Orphan, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("notes.md")]
+    [InlineData(".okf-write-short.tmp")]
+    [InlineData("code/draft.tmp")]
+    public void A_target_holding_anything_else_beside_an_orphan_is_still_not_empty(string other)
+    {
+        using var tmp = new Layout();
+        tmp.Plant(Orphan);
+        tmp.Plant(other);
+
+        Assert.Throws<InvalidOperationException>(() => tmp.Write([A], WritePolicy.RequireEmpty));
+    }
+
+    [Fact]
+    public void A_target_holding_an_empty_directory_is_still_not_empty()
+    {
+        // The refusal is lifted for orphans only. An empty directory was "not empty" before this rule
+        // and stays so.
+        using var tmp = new Layout();
+        Directory.CreateDirectory(Path.Combine(tmp.Bundle, "somebody"));
+
+        Assert.Throws<InvalidOperationException>(() => tmp.Write([A], WritePolicy.RequireEmpty));
+    }
+
+    [Fact]
+    public void A_pruned_directory_holding_an_orphan_loses_its_stale_index_and_keeps_the_orphan()
+    {
+        using var tmp = new Layout();
+        tmp.Write([A, B]);
+        var index = Path.Combine(tmp.Bundle, "code", "csharp", "n", "u", "index.md");
+        Assert.True(File.Exists(index));
+        var orphan = tmp.Plant("code/csharp/n/u/" + Orphan);
+
+        var result = tmp.Write([A]);
+
+        Assert.Equal([B], result.Pruned.Select(id => id.ToString()));
+        Assert.True(File.Exists(orphan));
+
+        // The index listed a concept that no longer exists. It goes; the directory stays only for
+        // the orphan.
+        Assert.False(File.Exists(index));
+        Assert.Contains(result.Notes, n => n.Contains("code/csharp/n/u/" + Orphan, StringComparison.Ordinal));
+        Assert.Empty(Bundle.Load(tmp.Bundle).BrokenLinks());
+    }
+
+    [Fact]
+    public void An_orphan_deep_below_does_not_leave_a_stale_index_on_the_directories_above_it()
+    {
+        using var tmp = new Layout();
+        tmp.Write([A, B]);
+        var orphan = tmp.Plant("code/csharp/n/u/" + Orphan);
+
+        tmp.Write([]);
+
+        Assert.True(File.Exists(orphan));
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(tmp.Bundle, "code"), "index.md", SearchOption.AllDirectories));
+        Assert.False(Directory.Exists(Path.Combine(tmp.Bundle, "code", "csharp", "n", "t")));
+    }
+
+    [Fact]
+    public void An_orphan_left_in_staging_never_reaches_the_bundle()
+    {
+        using var tmp = new Layout();
+        var concepts = new PlantingList([Concept(A)], () =>
+        {
+            var staging = Assert.Single(Directory.GetDirectories(tmp.Root, ".okfgen-staging-*"));
+            File.WriteAllText(Path.Combine(staging, Orphan), "half a concept");
+        });
+
+        var result = new BundleWriter().Write(tmp.Bundle, concepts, WritePolicy.Update, tmp.Repo);
+
+        Assert.Empty(Directory.EnumerateFiles(tmp.Bundle, "*.tmp", SearchOption.AllDirectories));
+        Assert.True(File.Exists(Path.Combine(tmp.Bundle, "code", "csharp", "n", "t", "a.md")));
+        Assert.Contains(result.Notes, n => n.Contains(Orphan, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_producer_recognises_exactly_the_names_the_provider_gives_its_temporaries()
+    {
+        // The pattern is internal to OKF4net, so the producer holds its own copy. This is what makes
+        // that copy a checked one: it asks the library's own predicate, through reflection, about
+        // every shape below and about a name built from the library's own prefix and suffix.
+        const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Static;
+        var provider = typeof(FileSystemBundleProvider);
+        var prefix = (string)provider.GetField("TemporaryPrefix", Hidden)!.GetRawConstantValue()!;
+        var suffix = (string)provider.GetField("TemporarySuffix", Hidden)!.GetRawConstantValue()!;
+        var isTemporary = provider.GetMethod("IsTemporaryName", Hidden)!;
+
+        var hex = "0123456789abcdef0123456789abcdef";
+        string[] names =
+        [
+            prefix + hex + suffix,
+            prefix + hex[1..] + suffix,
+            prefix + hex + "0" + suffix,
+            prefix + hex.ToUpperInvariant() + suffix,
+            prefix + new string('g', 32) + suffix,
+            prefix.ToUpperInvariant() + hex + suffix,
+            prefix + hex + ".TMP",
+            "x" + prefix + hex + suffix,
+            prefix + hex + suffix + ".md",
+            "index.md",
+            string.Empty,
+        ];
+
+        Assert.True((bool)isTemporary.Invoke(null, [names[0]])!);
+        foreach (var name in names)
+        {
+            Assert.True(
+                (bool)isTemporary.Invoke(null, [name])! == BundlePaths.IsWriterTemporary(name),
+                $"the producer and OKF4net disagree about '{name}'.");
+        }
+    }
+
+    private static GeneratedConcept Concept(string id) =>
+        new(ConceptId.Parse(id),
+            OkfDocumentBuilder.ForType("C# Member").Title(id).Description("d").Body($"# {id}\n\ngenerated\n").Build())
+        {
+            SourceFiles = [SharedSource],
+        };
+
+    /// <summary>A bundle directory beside a repository, both under one root a test owns.</summary>
+    private sealed class Layout : IDisposable
+    {
+        public Layout()
+        {
+            Root = Path.Combine(Path.GetTempPath(), "okfproducer-orphan-" + Guid.NewGuid());
+            Bundle = Path.Combine(Root, "bundle");
+            Repo = Path.Combine(Root, "repo");
+            Directory.CreateDirectory(Bundle);
+            Directory.CreateDirectory(Path.Combine(Repo, "src"));
+            File.WriteAllText(Path.Combine(Repo, "src", "T.cs"), string.Empty);
+        }
+
+        public string Root { get; }
+
+        public string Bundle { get; }
+
+        public string Repo { get; }
+
+        public string Plant(string relative)
+        {
+            var path = Path.Combine(Bundle, relative.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "planted");
+            return path;
+        }
+
+        public WriteResult Write(IReadOnlyList<string> ids, WritePolicy policy = WritePolicy.Update)
+        {
+            var concepts = ids.Select(Concept).ToList();
+            var status = new RunStatus(true, [(SharedSource, FileStatus.Extracted)]);
+            var manifest = GenerationManifest.ForRun("code", concepts, status, ScopeOptions.Default);
+
+            return new BundleWriter().Write(Bundle, concepts, policy, Repo, manifest, status);
+        }
+
+        public void Dispose()
+        {
+            if (Directory.Exists(Root))
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+        }
+    }
+
+    /// <summary>Runs <paramref name="afterLast"/> once the writer has staged every item, before it commits.</summary>
+    private sealed class PlantingList(IReadOnlyList<GeneratedConcept> items, Action afterLast) : IReadOnlyList<GeneratedConcept>
+    {
+        public int Count => items.Count;
+
+        public GeneratedConcept this[int index] => items[index];
+
+        public IEnumerator<GeneratedConcept> GetEnumerator()
+        {
+            foreach (var item in items)
+            {
+                yield return item;
+            }
+
+            afterLast();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+}
