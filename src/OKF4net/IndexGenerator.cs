@@ -117,7 +117,10 @@ public static class IndexGenerator
     ///
     /// Directories are processed deepest-first so a parent index can reuse
     /// the descriptions computed for its children. Empty directories are
-    /// skipped. Returns the paths of the index files written.
+    /// skipped, and so is every file or directory below the root whose name
+    /// starts with a dot (<c>.git</c>, <c>.github</c>): it is neither listed
+    /// nor indexed, and an <c>index.md</c> already inside one is left as it is.
+    /// Returns the paths of the index files written.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -209,7 +212,8 @@ public static class IndexGenerator
     /// (spec §8, §9): the bundle is listed and validated as a load under
     /// <paramref name="options"/> does, each directory of a <c>.md</c> key gets the
     /// index of its <c>.md</c> children and of its subdirectories — prefixes with at
-    /// least one object under them, so a directory with no file is not referenced —
+    /// least one object under them, so a directory with no file is not referenced; a key
+    /// with a segment starting with a dot takes no part in either —
     /// deepest-first, and each <c>index.md</c> is written through the provider,
     /// conditioned on the version read (<see cref="BundleWriteCondition.IfMatch"/>, or
     /// <see cref="BundleWriteCondition.MustNotExist"/> for a new one), a creation first
@@ -311,6 +315,16 @@ public static class IndexGenerator
             foreach (var key in validator.ValidateTree(treeInput, overLength).Accepted)
             {
                 var segments = key.Segments;
+
+                // A name starting with a dot belongs to a tool, not to the listing (.git,
+                // .github; OKF v0.3 §3.2 puts such names outside the bundle): nothing under
+                // one is listed, read or indexed. An index.md written beside a git ref breaks
+                // the repository. The names are those below the root, whatever the root is.
+                if (segments.Any(static s => s.StartsWith('.')))
+                {
+                    continue;
+                }
+
                 for (var depth = 0; depth < segments.Count; depth++)
                 {
                     var parent = string.Join('/', segments.Take(depth));
