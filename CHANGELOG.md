@@ -17,6 +17,10 @@ and this project adheres to
 - `OKF4net.Providers.S3`: `S3BundleSource.Anonymous` and the `S3BundleProvider(S3BundleSource)` constructor read a public bucket without credentials: no request is signed and no host credential is asked for. The constructor that takes credentials refuses an anonymous source and the reverse, so an unsigned request is never an accident (#291).
 - `OKF4net.Providers.S3`: a store whose single-part ETags are not MD5 digests (opaque text, or a SHA-1 or SHA-256 digest) can now be read: the SDK's MD5 check, which could only fail on them, no longer runs for such an ETag, and the object version stays the SHA-256 of the bytes read. A body that does not match a genuine MD5 ETag is still refused as `Integrity` (#286).
 
+### Fixed
+
+- Index regeneration (`okf index`, every `IndexGenerator` method, `okf_regenerate_indexes`) no longer enters files and directories whose names start with a dot. On a git working tree it wrote `index.md` files inside `.git/`, and one beside a branch whose name ends in `.md` made `git fsck` fail; it also wrote `.github/index.md` and listed `.github` in the root index. Such names below the bundle root are now neither listed, read nor indexed, and a bundle whose own root is a dot directory is indexed as before. Loading and `okf validate` are unchanged and still read the `.md` files there. An `index.md` an earlier version wrote under such a name is left in place: delete it by hand (under `.git/refs`, until you do, `git fsck` keeps failing). A subdirectory's index also stops listing its dot entries at the next regeneration.
+
 ## [0.8.0] - 2026-11-19
 
 The headline is bundle providers: the storage seam under `Bundle`, an

@@ -408,7 +408,11 @@ absence), retries a conflict like the writer, and returns a
 `BundleWriteReport` — the `index.md` keys written, in order, and those it could
 not write, with why. A directory is referenced by its parent's index only when
 a file lies under it: an empty directory is not, a directory holding only
-non-`.md` files is. `IndexGenerator.RegenerateIndexes(path)` and `okf index`
+non-`.md` files is. A file or directory below the bundle root whose name starts
+with a dot (`.git`, `.github`) takes no part: it is neither listed nor indexed,
+and an `index.md` already inside one is left as it is. This is regeneration
+only — loading and `okf validate` still read the `.md` files there.
+`IndexGenerator.RegenerateIndexes(path)` and `okf index`
 go through a `FileSystemBundleProvider` and keep their return values and
 output, except for the directories the rule above no longer references and the
 other cases the CHANGELOG lists. They throw `BundleWriteConflictException`
