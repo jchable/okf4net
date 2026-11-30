@@ -162,8 +162,7 @@ are the concrete entry points.
   issues: a built-in catalog factory for the embedded provider
   (`"provider": "embedded"` in `catalog.json`,
   [#236](https://github.com/jchable/okf4net/issues/236)) and for the S3 one
-  ([#239](https://github.com/jchable/okf4net/issues/239)), `okf-mcp` over S3
-  ([#238](https://github.com/jchable/okf4net/issues/238)), the S3 follow-ups
+  ([#239](https://github.com/jchable/okf4net/issues/239)), the S3 follow-ups
   [#283](https://github.com/jchable/okf4net/issues/283) to
   [#292](https://github.com/jchable/okf4net/issues/292), and a per-user OS lock
   closing the cross-process window of the filesystem provider's conditional
