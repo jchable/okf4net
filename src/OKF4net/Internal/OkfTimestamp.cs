@@ -228,14 +228,16 @@ internal static class OkfTimestamp
     /// from UTC carries a plus sign (ISO 8601:2004 §4.2.5.2, 2019 §4.3.13), so
     /// <c>Z</c> and <c>+00:00</c> are the conformant spellings and <c>-00:00</c>
     /// is not. RFC 3339 §4.3 does permit it, with its own "offset unknown"
-    /// meaning — but <c>docs/spec/SPEC.md</c> cites no RFC (<c>grep -c RFC</c> →
-    /// 0) and delegates to ISO 8601 itself, so the RFC's licence does not reach
-    /// this grammar. Kept out of <see cref="ConformantPattern"/> rather than
+    /// meaning — but the v0.2 text this grammar implements,
+    /// <c>docs/spec/SPEC-v0.2.md</c>, cites no RFC (<c>grep -c RFC</c> → 0) and
+    /// delegates to ISO 8601 itself, so the RFC's licence does not reach this
+    /// grammar. Kept out of <see cref="ConformantPattern"/> rather than
     /// folded into it as a lookahead: the pattern's job is component shape, and
     /// a sign/zero interaction expressed as a negated group is far easier to
     /// misread than to state. Safe to test by suffix because it runs only on a
     /// value that already matched the pattern, whose last characters are
-    /// therefore the offset.
+    /// therefore the offset. The v0.3 text (<c>docs/spec/SPEC.md</c>, §5) does
+    /// cite RFC 3339: this rule is decided again in lot 4 of the v0.3 upgrade.
     /// </summary>
     private static bool IsNegativeZeroOffset(ReadOnlySpan<char> s) =>
         s.EndsWith("-00:00", StringComparison.Ordinal) || s.EndsWith("-00", StringComparison.Ordinal);

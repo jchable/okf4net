@@ -2,6 +2,7 @@ tests/fixtures/** -text
 bundles/acme_retail/** -text
 bundles/ga4/** -text
 docs/spec/SPEC.md -text
+docs/spec/SPEC-v0.2.md -text
 
 # The viewer's vendored fonts: the woff2 files and the OFL texts are recorded
 # (size and sha256) in fonts/README.md, and ViewerFontsTests hashes the bytes
