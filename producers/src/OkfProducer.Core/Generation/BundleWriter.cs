@@ -225,6 +225,10 @@ public sealed class BundleWriter : IBundleWriter
                 // settled (its file was read cleanly), and deletes exactly what the refusal existed to
                 // protect -- taking any hand-written description with it. See MergedScope.
                 Scope = MergedScope(manifest, previous, outcome.Carried),
+
+                // For the same reason: a carried concept was claimed under the previous manifest's
+                // rule, and recording this run's over it would let the next run prune it.
+                ScopeRule = outcome.Carried.Count == 0 ? manifest.ScopeRule : previous?.ScopeRule,
             };
 
             // A NOTE rather than a throw or a failure, and the direction matters. By the time this
@@ -429,6 +433,11 @@ public sealed class BundleWriter : IBundleWriter
         }
 
         // Not null: RefusalToPrune returns non-null for either being null, and we did not return.
+        if (previous.ScopeRule != manifest!.ScopeRule)
+        {
+            return KeepForScopeRule(outPath, candidates, previous, manifest.ScopeRule, notes);
+        }
+
         var run = status!;
 
         var clean = new HashSet<string>(StringComparer.Ordinal);
@@ -550,6 +559,54 @@ public sealed class BundleWriter : IBundleWriter
         RemoveEmptyDirectories(outPath, previous.OwnedPrefix, pruned, notes);
 
         return new ReconcileOutcome(pruned, carried);
+    }
+
+    /// <summary>How many kept concepts <see cref="KeepForScopeRule"/> names one by one before it counts the rest.</summary>
+    private const int MaxNamedKeptConcepts = 20;
+
+    /// <summary>
+    /// #168: the previous manifest was written under another <see cref="FileEligibility.ScopeRule"/>,
+    /// or records none, so a concept missing from this run may only have left the scope. Nothing is
+    /// deleted. A candidate whose file is <b>already gone</b> leaves the manifest -- there is nothing
+    /// to protect, and claiming a missing file would license deleting whatever appears there later --
+    /// which is what lets an operator end the refusal without <c>--reset</c> and its loss of
+    /// hand-written content: remove the stale files, run again. It is applied to this refusal only.
+    /// </summary>
+    private static ReconcileOutcome KeepForScopeRule(
+        string outPath,
+        List<ManifestConcept> candidates,
+        GenerationManifest previous,
+        int? currentRule,
+        List<string> notes)
+    {
+        var kept = candidates
+            .Where(c => TryResolveConceptFile(outPath, c.Id, out var path, out _) is null || File.Exists(path))
+            .ToList();
+        if (kept.Count == 0)
+        {
+            return NothingToReconcile;
+        }
+
+        var recorded = previous.ScopeRule?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none";
+        notes.Add(
+            $"{kept.Count} concept(s) under '{previous.OwnedPrefix}' that this run did not generate were kept: the previous"
+            + $" manifest was written under another scope rule (it records {recorded}, this build applies {currentRule}), so"
+            + " a concept missing from this run may only have left the scope. This does not clear itself: check the concepts"
+            + " named below, delete the files you agree are gone and run again. `--reset` ends it too, but also discards"
+            + " everything hand-written in the bundle.");
+
+        foreach (var concept in kept.Take(MaxNamedKeptConcepts))
+        {
+            notes.Add($"Kept '{concept.Id}'.");
+        }
+
+        if (kept.Count > MaxNamedKeptConcepts)
+        {
+            notes.Add(
+                $"{kept.Count - MaxNamedKeptConcepts} more concept(s) were kept; '{GenerationManifest.FileName}' lists every id the bundle claims.");
+        }
+
+        return new ReconcileOutcome([], kept);
     }
 
     /// <summary>

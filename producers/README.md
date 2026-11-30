@@ -357,6 +357,14 @@ unlabelled bullet means the mapping has not been checked, not that it holds.
   again. The refusal **persists**: the manifest that run writes records the widest scope
   covering the concepts it kept, not its own narrow one, so running the same narrowed
   command a second and a third time refuses again rather than deleting on the next pass;
+- **a manifest written under another scope rule.** The same flags can cover less in a later
+  build — scope moving from the declared modifier to effective visibility did — so the manifest
+  records the rule too (`scope.rule`). When it differs, or is absent as in every manifest written
+  before the field existed, a concept this run did not generate is kept and named, not pruned.
+  A run that generates every id the manifest claims records the current rule and nothing is
+  said. Otherwise the refusal **persists**: check the named concepts, delete the files you agree
+  are gone, and run again — a claimed concept whose file is gone leaves the manifest, and once
+  none is left pruning resumes. `--reset` ends it too, at the cost of everything hand-written;
 - **a manifest this build cannot read**, which is a corrupt one or one written by a
   producer whose schema version this build does not know — including every bundle
   produced before schema 2. That run prunes nothing and cannot say which files under

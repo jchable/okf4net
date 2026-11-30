@@ -109,6 +109,48 @@ public class ScopeTests : IDisposable
     }
 
     [Fact]
+    public void The_scope_rule_number_moves_with_the_decisions_it_names()
+    {
+        // #168. A bundle's manifest records FileEligibility.ScopeRule, and a run refuses to prune
+        // against another number. That protects nothing if the decisions change under an unchanged
+        // number -- so both are pinned together. IF THIS FAILS because you changed what is in scope:
+        // bump ScopeRule, then update the number and the table here.
+        SymbolVisibility[] visibilities = [SymbolVisibility.Public, SymbolVisibility.Internal, SymbolVisibility.Private];
+        ScopeOptions[] scopes = [ScopeOptions.Default, new(IncludeTests: false, IncludeInternal: true)];
+
+        var table = new List<string>();
+        foreach (var member in visibilities)
+        {
+            foreach (var container in visibilities)
+            {
+                var declared = new Dictionary<(string Container, string Name), SymbolFact>
+                {
+                    [("N", "Outer")] = new(SymbolKind.Type, "csharp", "N", "Outer", "class Outer", container, "src/T.cs", 0, 1, 1, 2, null),
+                };
+                var fact = new SymbolFact(SymbolKind.Member, "csharp", "N.Outer", "Run", "void Run()", member, "src/T.cs", 2, 3, 3, 4, null);
+
+                var decisions = string.Concat(scopes.Select(s => FileEligibility.IsInScope(fact, declared, s) ? 'y' : 'n'));
+                table.Add($"{member} in {container}: {decisions}");
+            }
+        }
+
+        Assert.Equal(2, FileEligibility.ScopeRule);
+        Assert.Equal(
+            [
+                "Public in Public: yy",
+                "Public in Internal: ny",
+                "Public in Private: nn",
+                "Internal in Public: ny",
+                "Internal in Internal: ny",
+                "Internal in Private: nn",
+                "Private in Public: nn",
+                "Private in Internal: nn",
+                "Private in Private: nn",
+            ],
+            table);
+    }
+
+    [Fact]
     public void An_unknown_container_caps_nothing_rather_than_hiding_what_it_encloses()
     {
         // The direction this must fail in. A container absent from the declared set is a namespace, or
