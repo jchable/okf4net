@@ -111,6 +111,18 @@ public sealed record GenerationManifest(
     ScopeOptions? Scope)
 {
     /// <summary>
+    /// The <see cref="FileEligibility.ScopeRule"/> the run applied, written as <c>scope.rule</c> and
+    /// read back as a gate beside <see cref="Scope"/> (#168): equal flags under another rule can cover
+    /// less. <see cref="ForRun"/> always sets it. <see langword="null"/> -- a manifest written before
+    /// the field existed, or assembled by hand -- means "unknown", which refuses pruning.
+    ///
+    /// <para>An optional field inside <see cref="SchemaVersion"/> 2 rather than a version bump: a bump
+    /// would make every existing manifest unread, so the ids it claims would drop out of the record
+    /// and never be pruned again.</para>
+    /// </summary>
+    public int? ScopeRule { get; init; }
+
+    /// <summary>
     /// The manifest's file name inside the bundle. A leading dot and a <c>.json</c> extension: the
     /// extension is what keeps it out of concept discovery, the dot is only convention.
     /// </summary>
@@ -177,7 +189,10 @@ public sealed record GenerationManifest(
             .Where(s => s.Status == FileStatus.Extracted)
             .Select(s => s.Path);
 
-        return new GenerationManifest(ownedPrefix.Trim(), entries, NormalizePaths(extracted), scope).Normalized();
+        return new GenerationManifest(ownedPrefix.Trim(), entries, NormalizePaths(extracted), scope)
+        {
+            ScopeRule = FileEligibility.ScopeRule,
+        }.Normalized();
     }
 
     /// <summary>
@@ -186,15 +201,15 @@ public sealed record GenerationManifest(
     /// before serialization -- the last of those is the one that matters, because it is what makes the
     /// bytes on disk independent of the order a caller happened to hand things in.
     /// </summary>
-    public GenerationManifest Normalized() => new(
-        OwnedPrefix,
-        [.. (Concepts ?? [])
+    public GenerationManifest Normalized() => this with
+    {
+        Concepts = [.. (Concepts ?? [])
             .Where(c => c is not null && !string.IsNullOrEmpty(c.Id))
             .GroupBy(c => c.Id, StringComparer.Ordinal)
             .Select(g => new ManifestConcept(g.Key, NormalizePaths(g.SelectMany(c => c.SourceFiles ?? []))))
             .OrderBy(c => c.Id, StringComparer.Ordinal)],
-        NormalizePaths(ExtractedFiles ?? []),
-        Scope);
+        ExtractedFiles = NormalizePaths(ExtractedFiles ?? []),
+    };
 
     /// <summary>
     /// Writes this manifest into <paramref name="bundleRoot"/>, normalized (see
@@ -472,7 +487,10 @@ public sealed record GenerationManifest(
             }
         }
 
-        return new GenerationManifest(ownedPrefix, concepts, ReadStrings(root, "extractedFiles"), ReadScope(root));
+        return new GenerationManifest(ownedPrefix, concepts, ReadStrings(root, "extractedFiles"), ReadScope(root))
+        {
+            ScopeRule = ReadScopeRule(root),
+        };
     }
 
     /// <summary>
@@ -493,6 +511,16 @@ public sealed record GenerationManifest(
             ? new ScopeOptions(tests, internals)
             : null;
     }
+
+    /// <summary><c>scope.rule</c>, or <see langword="null"/> when it is missing or is not an integer -- "unknown", which refuses pruning.</summary>
+    private static int? ReadScopeRule(JsonElement root) =>
+        root.TryGetProperty("scope", out var scope)
+        && scope.ValueKind == JsonValueKind.Object
+        && scope.TryGetProperty("rule", out var rule)
+        && rule.ValueKind == JsonValueKind.Number
+        && rule.TryGetInt32(out var value)
+            ? value
+            : null;
 
     private static bool? TryReadBool(JsonElement parent, string property) =>
         parent.TryGetProperty(property, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False
@@ -539,6 +567,11 @@ public sealed record GenerationManifest(
                 writer.WriteStartObject("scope");
                 writer.WriteBoolean("includeTests", scope.IncludeTests);
                 writer.WriteBoolean("includeInternal", scope.IncludeInternal);
+                if (manifest.ScopeRule is { } rule)
+                {
+                    writer.WriteNumber("rule", rule);
+                }
+
                 writer.WriteEndObject();
             }
 

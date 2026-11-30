@@ -1773,6 +1773,129 @@ public class PruningTests
         Assert.Equal(new ScopeOptions(IncludeTests: true, IncludeInternal: false), GenerationManifest.TryRead(tmp.Path)?.Scope);
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // #168: the same flags can mean a different scope in a different build.
+    // ---------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void The_manifest_records_the_scope_rule_the_run_applied()
+    {
+        using var tmp = new TempDir();
+        WriteRun(tmp, [A], complete: true);
+
+        Assert.Equal(FileEligibility.ScopeRule, GenerationManifest.TryRead(tmp.Path)?.ScopeRule);
+        Assert.Contains(
+            $"\"rule\": {FileEligibility.ScopeRule}",
+            File.ReadAllText(Path.Combine(tmp.Path, GenerationManifest.FileName)),
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public void A_manifest_written_under_another_scope_rule_authorizes_no_deletion_on_any_run(int? otherRule)
+    {
+        // Same flags, different rule: a concept missing from this run may only have left the scope. And
+        // it has to hold on the NEXT run too -- recording this run's rule over a concept it carried
+        // would make the refusal a one-run reprieve, the same defect the scope flags once had. A newer
+        // rule is as unknown as an older one.
+        var rule = otherRule is -1 ? FileEligibility.ScopeRule + 1 : otherRule;
+        using var tmp = new TempDir();
+        WriteRun(tmp, [A, B], complete: true);
+        RewriteScopeRule(tmp, rule);
+
+        for (var run = 1; run <= 3; run++)
+        {
+            var result = WriteRun(tmp, [A], complete: true);
+
+            Assert.True(File.Exists(Path.Combine(tmp.Path, "code/csharp/n/t/b.md")), $"run {run} deleted it.");
+            Assert.Empty(result.Pruned);
+            var note = Assert.Single(result.Notes, n => n.Contains("scope rule", StringComparison.Ordinal));
+            Assert.Contains("--reset", note, StringComparison.Ordinal);
+            Assert.Contains(result.Notes, n => n.Contains($"'{B}'", StringComparison.Ordinal));
+            Assert.Equal(rule, GenerationManifest.TryRead(tmp.Path)?.ScopeRule);
+        }
+    }
+
+    [Fact]
+    public void A_run_that_accounts_for_every_claimed_id_records_the_current_scope_rule()
+    {
+        // The ordinary way an old manifest is brought up to date: nothing went missing, so nothing is
+        // carried and nothing is in question.
+        using var tmp = new TempDir();
+        WriteRun(tmp, [A, B], complete: true);
+        RewriteScopeRule(tmp, null);
+
+        var result = WriteRun(tmp, [A, B], complete: true);
+
+        Assert.DoesNotContain(result.Notes, n => n.Contains("scope rule", StringComparison.Ordinal));
+        Assert.Equal(FileEligibility.ScopeRule, GenerationManifest.TryRead(tmp.Path)?.ScopeRule);
+    }
+
+    [Fact]
+    public void Deleting_the_kept_concepts_by_hand_ends_the_scope_rule_refusal()
+    {
+        // The way out that does not cost the hand-written descriptions `--reset` would: the operator
+        // reads the kept concepts, removes the stale ones, and the manifest stops claiming a file that
+        // is not there. Nothing is deleted by the producer to get there.
+        using var tmp = new TempDir();
+        WriteRun(tmp, [A, B], complete: true);
+        RewriteScopeRule(tmp, null);
+        WriteRun(tmp, [A], complete: true);
+
+        File.Delete(Path.Combine(tmp.Path, "code/csharp/n/t/b.md"));
+        var result = WriteRun(tmp, [A], complete: true);
+
+        Assert.Empty(result.Pruned);
+        var manifest = GenerationManifest.TryRead(tmp.Path)!;
+        Assert.Equal([A], manifest.ConceptIds);
+        Assert.Equal(FileEligibility.ScopeRule, manifest.ScopeRule);
+
+        // And pruning works again from there.
+        WriteRun(tmp, [A, B], complete: true);
+        Assert.Equal([B], WriteRun(tmp, [A], complete: true).Pruned.Select(id => id.ToString()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Releasing_a_hand_deleted_concept_leaves_no_index_listing_it(bool wholeDirectory)
+    {
+        // The advice the refusal gives is "delete the stale files and run again". Following it must not
+        // leave an index.md, here or above, still listing what was deleted -- and no later run would
+        // clean it up, since the id leaves the manifest on this one.
+        const string Elsewhere = "code/csharp/n/u/b";
+        using var tmp = new TempDir();
+        WriteRun(tmp, [A, Elsewhere], complete: true);
+        RewriteScopeRule(tmp, null);
+        var directory = Path.Combine(tmp.Path, "code", "csharp", "n", "u");
+        if (wholeDirectory)
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+        else
+        {
+            File.Delete(Path.Combine(directory, "b.md"));
+        }
+
+        var result = WriteRun(tmp, [A], complete: true);
+
+        Assert.Empty(result.Pruned);
+        Assert.False(Directory.Exists(directory));
+        Assert.DoesNotContain(
+            "(u/index.md)",
+            File.ReadAllText(Path.Combine(tmp.Path, "code", "csharp", "n", "index.md")),
+            StringComparison.Ordinal);
+    }
+
+    private static void RewriteScopeRule(TempDir tmp, int? rule)
+    {
+        var manifest = GenerationManifest.TryRead(tmp.Path)!;
+        Assert.True((manifest with { ScopeRule = rule }).WriteTo(tmp.Path));
+        Assert.Equal(rule, GenerationManifest.TryRead(tmp.Path)!.ScopeRule);
+    }
+
     [Fact]
     public void The_directory_ladder_stops_at_the_owned_prefix_root_and_not_above_it()
     {
@@ -1939,6 +2062,9 @@ public class PruningTests
                 [.. ids.Select(id => new ManifestConcept(id, [SharedSource]))],
                 [SharedSource],
                 scope ?? ScopeOptions.Default)
+        {
+            ScopeRule = FileEligibility.ScopeRule,
+        }
             .WriteTo(tmp.Path);
 
     /// <summary>One concept from a real <see cref="ConceptGenerator"/> run over the fixture graph below.</summary>

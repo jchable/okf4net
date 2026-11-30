@@ -67,10 +67,19 @@ public sealed class BundleWriter : IBundleWriter
             }
         }
 
-        if (policy == WritePolicy.RequireEmpty && Directory.Exists(outPath) && Directory.EnumerateFileSystemEntries(outPath).Any())
+        // "Empty" ignores the temporaries an interrupted write leaves behind (#219): a directory
+        // holding nothing else is one this run may write into. They are left where they are.
+        IReadOnlyList<string> orphansInTarget = [];
+        if (policy == WritePolicy.RequireEmpty && Directory.Exists(outPath))
         {
-            throw new InvalidOperationException(
-                $"Output directory '{outPath}' is not empty. Use --update or --reset.");
+            var found = new List<string>();
+            if (!HoldsOnlyOrphans(outPath, outPath, found))
+            {
+                throw new InvalidOperationException(
+                    $"Output directory '{outPath}' is not empty. Use --update or --reset.");
+            }
+
+            orphansInTarget = found;
         }
 
         Directory.CreateDirectory(outPath);
@@ -89,6 +98,7 @@ public sealed class BundleWriter : IBundleWriter
         var failures = new List<(ConceptId Id, string Error)>();
         var notes = new List<string>();
         var written = 0;
+        AddOrphanNote(orphansInTarget, $"'{outPath}' was treated as empty although it holds", notes);
 
         // §6.3 rule 1. Everything is produced into a directory the bundle cannot see; the bundle is
         // only touched by the commit block below, after the whole set exists. A throw anywhere in the
@@ -139,7 +149,7 @@ public sealed class BundleWriter : IBundleWriter
             // consequences for free -- the id is excluded from the manifest this run writes (so it is
             // never claimed as owned, and never becomes a licence to delete whatever appears at that
             // path), and a non-zero failure count disqualifies the run from pruning.
-            foreach (var (relative, reason) in CommitStaging(staging, outPath))
+            foreach (var (relative, reason) in CommitStaging(staging, outPath, notes))
             {
                 written--;
                 var destination = Path.Combine(outPath, relative.Replace('/', Path.DirectorySeparatorChar));
@@ -174,7 +184,9 @@ public sealed class BundleWriter : IBundleWriter
             TryDeleteDirectory(staging);
         }
 
-        var outcome = Reconcile(outPath, repoPath, manifest, status, previous, failures.Count, notes);
+        // Every writer temporary this run leaves in the bundle, for the indexes below.
+        var orphansKept = new SortedSet<string>(orphansInTarget, StringComparer.Ordinal);
+        var outcome = Reconcile(outPath, repoPath, manifest, status, previous, failures.Count, notes, orphansKept);
 
         if (manifest is not null)
         {
@@ -215,6 +227,10 @@ public sealed class BundleWriter : IBundleWriter
                 // settled (its file was read cleanly), and deletes exactly what the refusal existed to
                 // protect -- taking any hand-written description with it. See MergedScope.
                 Scope = MergedScope(manifest, previous, outcome.Carried),
+
+                // For the same reason: a carried concept was claimed under the previous manifest's
+                // rule, and recording this run's over it would let the next run prune it.
+                ScopeRule = outcome.Carried.Count == 0 ? manifest.ScopeRule : previous?.ScopeRule,
             };
 
             // A NOTE rather than a throw or a failure, and the direction matters. By the time this
@@ -312,6 +328,7 @@ public sealed class BundleWriter : IBundleWriter
         // The gates live in OKF4net rather than in this producer, which is the only sense in which
         // this call differs from the ones above.
         IndexGenerator.RegenerateIndexes(outPath);
+        IndexDirectoriesKeptForOrphans(outPath, orphansKept, notes);
 
         return new WriteResult(written, failures)
         {
@@ -388,7 +405,8 @@ public sealed class BundleWriter : IBundleWriter
         RunStatus? status,
         GenerationManifest? previous,
         int failureCount,
-        List<string> notes)
+        List<string> notes,
+        SortedSet<string> orphansKept)
     {
         if (previous is null)
         {
@@ -419,6 +437,11 @@ public sealed class BundleWriter : IBundleWriter
         }
 
         // Not null: RefusalToPrune returns non-null for either being null, and we did not return.
+        if (previous.ScopeRule != manifest!.ScopeRule)
+        {
+            return KeepForScopeRule(outPath, candidates, previous, manifest.ScopeRule, notes, orphansKept);
+        }
+
         var run = status!;
 
         var clean = new HashSet<string>(StringComparer.Ordinal);
@@ -537,9 +560,73 @@ public sealed class BundleWriter : IBundleWriter
                 + " every source file they were derived from was read in full or is gone from the repository.");
         }
 
-        RemoveEmptyDirectories(outPath, previous.OwnedPrefix, pruned);
+        RemoveEmptyDirectories(outPath, previous.OwnedPrefix, pruned, notes, orphansKept);
 
         return new ReconcileOutcome(pruned, carried);
+    }
+
+    /// <summary>How many kept concepts <see cref="KeepForScopeRule"/> names one by one before it counts the rest.</summary>
+    private const int MaxNamedKeptConcepts = 20;
+
+    /// <summary>
+    /// #168: the previous manifest was written under another <see cref="FileEligibility.ScopeRule"/>,
+    /// or records none, so a concept missing from this run may only have left the scope. Nothing is
+    /// deleted. A candidate whose file is <b>already gone</b> leaves the manifest -- there is nothing
+    /// to protect, and claiming a missing file would license deleting whatever appears there later --
+    /// which is what lets an operator end the refusal without <c>--reset</c> and its loss of
+    /// hand-written content: remove the stale files, run again. It is applied to this refusal only.
+    /// </summary>
+    private static ReconcileOutcome KeepForScopeRule(
+        string outPath,
+        List<ManifestConcept> candidates,
+        GenerationManifest previous,
+        int? currentRule,
+        List<string> notes,
+        SortedSet<string> orphansKept)
+    {
+        var kept = new List<ManifestConcept>();
+        var released = new List<ConceptId>();
+        foreach (var candidate in candidates)
+        {
+            if (TryResolveConceptFile(outPath, candidate.Id, out var path, out _) is { } id && !File.Exists(path))
+            {
+                released.Add(id);
+            }
+            else
+            {
+                kept.Add(candidate);
+            }
+        }
+
+        // The released ids leave the manifest on this run, so no later one would visit their
+        // directories: an index still listing them is cleaned up now. No concept file is deleted.
+        RemoveEmptyDirectories(outPath, previous.OwnedPrefix, released, notes, orphansKept);
+
+        if (kept.Count == 0)
+        {
+            return NothingToReconcile;
+        }
+
+        var recorded = previous.ScopeRule?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none";
+        notes.Add(
+            $"{kept.Count} concept(s) under '{previous.OwnedPrefix}' that this run did not generate were kept: the previous"
+            + $" manifest was written under another scope rule (it records {recorded}, this build applies {currentRule}), so"
+            + " a concept missing from this run may only have left the scope. This does not clear itself: check the concepts"
+            + " named below, delete the files you agree are gone and run again. `--reset` ends it too, but also discards"
+            + " everything hand-written in the bundle.");
+
+        foreach (var concept in kept.Take(MaxNamedKeptConcepts))
+        {
+            notes.Add($"Kept '{concept.Id}'.");
+        }
+
+        if (kept.Count > MaxNamedKeptConcepts)
+        {
+            notes.Add(
+                $"{kept.Count - MaxNamedKeptConcepts} more concept(s) were kept; '{GenerationManifest.FileName}' lists every id the bundle claims.");
+        }
+
+        return new ReconcileOutcome([], kept);
     }
 
     /// <summary>
@@ -810,9 +897,161 @@ public sealed class BundleWriter : IBundleWriter
     }
 
     /// <summary>
+    /// Whether everything under <paramref name="directory"/> is a writer temporary (see
+    /// <see cref="BundlePaths.IsWriterTemporary"/>), or a directory that itself holds some and nothing
+    /// else. True for an empty <paramref name="directory"/>; false as soon as it holds any other file,
+    /// a symbolic link or junction, or an empty subdirectory. Each temporary met is added to
+    /// <paramref name="orphans"/>, relative to <paramref name="root"/> and <c>/</c>-separated.
+    /// </summary>
+    private static bool HoldsOnlyOrphans(string root, string directory, List<string> orphans)
+    {
+        try
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+            {
+                // Asked before Directory.Exists, which answers true for a junction.
+                if (BundlePaths.IsReparsePoint(entry))
+                {
+                    return false;
+                }
+
+                if (Directory.Exists(entry))
+                {
+                    var before = orphans.Count;
+                    if (!HoldsOnlyOrphans(root, entry, orphans) || orphans.Count == before)
+                    {
+                        return false;
+                    }
+                }
+                else if (BundlePaths.IsWriterTemporary(Path.GetFileName(entry)))
+                {
+                    orphans.Add(Path.GetRelativePath(root, entry).Replace(Path.DirectorySeparatorChar, '/'));
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // What cannot be listed cannot be shown to hold nothing else.
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="directory"/> holds nothing but this producer's <c>index.md</c>, writer
+    /// temporaries, and subdirectories holding only temporaries. Adds the temporaries to
+    /// <paramref name="orphans"/> as <see cref="HoldsOnlyOrphans"/> does. False, too, for a directory
+    /// that cannot be listed.
+    /// </summary>
+    private static bool IsSpent(string root, string directory, List<string> orphans)
+    {
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(directory))
+            {
+                var name = Path.GetFileName(file);
+                if (BundlePaths.IsWriterTemporary(name))
+                {
+                    orphans.Add(Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/'));
+                }
+                else if (!string.Equals(name, IndexFile, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            foreach (var child in Directory.EnumerateDirectories(directory))
+            {
+                var before = orphans.Count;
+                if (BundlePaths.IsReparsePoint(child)
+                    || !HoldsOnlyOrphans(root, child, orphans)
+                    || orphans.Count == before)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The body of the index a directory kept for writer temporaries gets: a heading, and nothing listed.</summary>
+    private const string EmptyIndex = "# Subdirectories\n";
+
+    /// <summary>
+    /// Gives an <c>index.md</c> to each directory that holds a kept writer temporary, at any depth, and
+    /// got none from <c>IndexGenerator</c>. That generator lists every subdirectory holding a file --
+    /// a temporary counts -- and writes an index only where there is markdown below, so without this a
+    /// parent's index would link to a file that is not there. Run after it. An existing entry at that
+    /// name is never written over, and a path crossing a link is left alone.
+    /// </summary>
+    private static void IndexDirectoriesKeptForOrphans(string outPath, IReadOnlyCollection<string> orphans, List<string> notes)
+    {
+        if (orphans.Count == 0 || BundlePaths.ResolveRoot(outPath) is not { } root)
+        {
+            return;
+        }
+
+        foreach (var orphan in orphans)
+        {
+            var directory = Path.GetDirectoryName(Path.Combine(root, orphan.Replace('/', Path.DirectorySeparatorChar)));
+            while (directory is not null && BundlePaths.IsInside(root, directory))
+            {
+                try
+                {
+                    var index = Path.Combine(directory, IndexFile);
+                    if (Directory.Exists(directory)
+                        && BundlePaths.ResolveInsideRoot(root, directory) is { } resolved
+                        && string.Equals(resolved, directory, PathComparison)
+                        && !BundlePaths.IsReparsePoint(index)
+                        && !File.Exists(index)
+                        && !Directory.Exists(index))
+                    {
+                        File.WriteAllText(index, EmptyIndex);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    notes.Add($"No index could be written for a directory kept for '{orphan}' ({ex.Message}).");
+                }
+
+                directory = Path.GetDirectoryName(directory);
+            }
+        }
+    }
+
+    /// <summary>One note naming the writer temporaries in <paramref name="orphans"/> that were left in place, or nothing when there is none.</summary>
+    private static void AddOrphanNote(IReadOnlyCollection<string> orphans, string subject, List<string> notes)
+    {
+        if (orphans.Count == 0)
+        {
+            return;
+        }
+
+        var names = string.Join(", ", orphans.Order(StringComparer.Ordinal).Select(o => $"'{o}'"));
+        notes.Add(
+            $"{subject} {orphans.Count} temporary file(s) left by an interrupted write: {names}. They were not"
+            + " deleted, because one may be the only copy of the content that write carried. Check them, then remove them.");
+    }
+
+    /// <summary>
     /// After a prune, removes the directories the deleted concepts left behind -- bottom-up, within the
     /// owned prefix only, and only where nothing remains but the <c>index.md</c> this producer's own
-    /// regeneration put there. A directory holding any other file, or any subdirectory, is left alone.
+    /// regeneration put there. A directory holding any other file or subdirectory is left alone, with
+    /// one exception (#219): writer temporaries. A directory spent except for those loses its
+    /// <c>index.md</c>, which would otherwise go on listing concepts that no longer exist; the
+    /// directory and the temporaries stay, the run says so, and the climb goes on.
+    /// <see cref="IndexDirectoriesKeptForOrphans"/> gives it an empty index once the others are
+    /// regenerated.
     ///
     /// <para><b>Every directory the walk ascends through is resolved before it is deleted.</b> The
     /// walk climbs paths built by string concatenation from ids: without the resolution, a junction
@@ -842,12 +1081,14 @@ public sealed class BundleWriter : IBundleWriter
     ///
     /// <para><b>And this call cannot hit the failure <see cref="ResetBundle"/> guards against</b> --
     /// a recursive delete over a tree containing a junction unlinks it and then throws. It cannot here,
-    /// because the two conditions below run first and both have to pass: the directory must hold no
-    /// subdirectory at all, and no file but <c>index.md</c>. A junction is seen by
-    /// <see cref="Directory.EnumerateDirectories(string)"/> -- measured -- so it fails the first and
-    /// stops the climb before any delete. There is nothing left inside for the recursion to meet.</para>
+    /// because the recursive delete runs only on a directory that holds no subdirectory at all and no
+    /// file but <c>index.md</c>: any subdirectory either stops the climb or holds a writer temporary,
+    /// and a temporary rules the recursive delete out. A junction is seen by
+    /// <see cref="Directory.EnumerateDirectories(string)"/> -- measured -- and
+    /// <see cref="HoldsOnlyOrphans"/> refuses it, so it stops the climb before any delete.</para>
     /// </summary>
-    private static void RemoveEmptyDirectories(string outPath, string ownedPrefix, IReadOnlyList<ConceptId> pruned)
+    private static void RemoveEmptyDirectories(
+        string outPath, string ownedPrefix, IReadOnlyList<ConceptId> pruned, List<string> notes, SortedSet<string> orphansKept)
     {
         if (pruned.Count == 0)
         {
@@ -876,13 +1117,21 @@ public sealed class BundleWriter : IBundleWriter
             return;
         }
 
+        // A set: several pruned ids climb through the same directories.
+        var keptOrphans = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var id in pruned)
         {
             var directory = Path.GetDirectoryName(Path.GetFullPath(id.ToPath(root)));
-            while (directory is not null
-                && IsWithinPrefixRoot(directory, prefixRoot)
-                && Directory.Exists(directory))
+            while (directory is not null && IsWithinPrefixRoot(directory, prefixRoot))
             {
+                // Already gone -- an operator removed the whole directory before this run released
+                // its ids, or an earlier id's climb deleted it: what is above it may be spent.
+                if (!Directory.Exists(directory))
+                {
+                    directory = Path.GetDirectoryName(directory);
+                    continue;
+                }
+
                 // Identity, not mere containment: the directory must be reachable from the root with
                 // no reparse point anywhere on the way. Without it the delete unlinks a link the
                 // operator put in the bundle -- the structure, not the tree behind it, which a
@@ -893,20 +1142,28 @@ public sealed class BundleWriter : IBundleWriter
                     break;
                 }
 
-                if (Directory.EnumerateDirectories(directory).Any())
-                {
-                    break;
-                }
-
-                var files = Directory.EnumerateFiles(directory).ToList();
-                if (files.Any(f => !string.Equals(Path.GetFileName(f), IndexFile, StringComparison.Ordinal)))
+                var orphans = new List<string>();
+                if (!IsSpent(root, directory, orphans))
                 {
                     break;
                 }
 
                 try
                 {
-                    Directory.Delete(directory, recursive: true);
+                    if (orphans.Count == 0)
+                    {
+                        Directory.Delete(directory, recursive: true);
+                    }
+                    else
+                    {
+                        var index = Path.Combine(directory, IndexFile);
+                        if (File.Exists(index) && !BundlePaths.IsReparsePoint(index))
+                        {
+                            File.Delete(index);
+                        }
+
+                        keptOrphans.UnionWith(orphans);
+                    }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -916,6 +1173,9 @@ public sealed class BundleWriter : IBundleWriter
                 directory = Path.GetDirectoryName(directory);
             }
         }
+
+        AddOrphanNote(keptOrphans, "Pruning kept the directories holding", notes);
+        orphansKept.UnionWith(keptOrphans);
     }
 
     /// <summary>
@@ -1397,11 +1657,26 @@ public sealed class BundleWriter : IBundleWriter
     /// One entry per staged file that never reached the bundle, each carrying the reason, sorted
     /// <see cref="StringComparer.Ordinal"/> by path; empty on an ordinary commit.
     /// </returns>
-    private static IReadOnlyList<Uncommitted> CommitStaging(string staging, string outPath)
+    private static IReadOnlyList<Uncommitted> CommitStaging(string staging, string outPath, List<string> notes)
     {
         var staged = Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories)
             .OrderBy(p => p, StringComparer.Ordinal)
             .ToList();
+
+        // A temporary the writer left in staging (#219) is not content: moving it would put a stray
+        // file in the bundle. It goes with the staging directory, which is safe there and only there
+        // -- everything in staging is derived from this run's own concepts, so running again
+        // reproduces it.
+        var temporaries = staged.Where(p => BundlePaths.IsWriterTemporary(Path.GetFileName(p))).ToList();
+        if (temporaries.Count > 0)
+        {
+            staged.RemoveAll(temporaries.Contains);
+            var names = string.Join(
+                ", ", temporaries.Select(p => $"'{Path.GetRelativePath(staging, p).Replace(Path.DirectorySeparatorChar, '/')}'"));
+            notes.Add(
+                $"{temporaries.Count} temporary file(s) left by an interrupted write were found in the staging directory and"
+                + $" not copied into the bundle: {names}. Run the command again if a concept is reported as not written.");
+        }
 
         var root = BundlePaths.ResolveRoot(outPath);
         var refused = new List<Uncommitted>();

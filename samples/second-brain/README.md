@@ -53,7 +53,9 @@ Three more things to know:
   was read lives in the `okf-mcp` process. Claude Desktop starts that
   process when it starts, so a concept read in one conversation also counts
   for a write in another one, until Claude Desktop restarts. The record keeps
-  the latest 10,000 ids.
+  the 10,000 most recently used ids. See
+  [the server's README](../../src/OKF4net.Mcp/README.md#read-first-counts-per-server-process-not-per-conversation)
+  for what this still guarantees.
 - **`okf_append_log` rewrites `log.md`.** It keeps a leading frontmatter
   block if that block parses as a YAML mapping. Anything between entries that
   the §9 model does not hold, such as prose and comments, is dropped. The
