@@ -47,7 +47,7 @@ dotnet run --project producers/src/OkfProducer.Cli -- validate --okf ./bundle
 |---|---|---|
 | `--repo <path>` | required | Repository to scan. |
 | `--out <path>` | required | Bundle to write. |
-| `--update` | off | Write into a non-empty `--out`. Concepts this run does not generate are preserved — except under `code`, where a concept the previous run claimed and this one no longer produces is pruned. |
+| `--update` | off | Write into a non-empty `--out`. Concepts this run does not generate are preserved — except under `code`, where a concept the previous run claimed and this one no longer produces is pruned. Without it or `--reset`, a non-empty `--out` is refused; a directory holding nothing but the `.okf-write-<32 hex>.tmp` files an interrupted write leaves behind counts as empty. Those files are never copied into a bundle, and the run names the ones it leaves in place (here, and in a directory pruning would otherwise have removed). A directory kept only for such files gets an `index.md` that lists nothing, so that its parent's index does not link to a missing file. |
 | `--reset` / `--force` | off | Delete and recreate `--out` first. Refused when `--out` is, or contains, `--repo`, and refused when `--out` holds a symbolic link or junction (see below). The delete happens at the commit boundary, so a run that fails while *generating* leaves the old bundle — but a run interrupted during the commit itself leaves an empty or half-repopulated directory, and unlike every other operation here that costs the hand-written concepts outside `code` too. `--reset` means "throw this bundle away and write it again"; `--update` is the flag with no such window. |
 | `--repo-url <url>` | absent | Permalink base, e.g. `https://github.com/owner/repo`. With a ref, every concept gets a forge-URL `resource`: a code concept links to its declaration with a line span, a `packages/`/`docs/` one to the whole file it describes. Without both, a code concept emits **no `resource` at all** and a `packages/`/`docs/` one falls back to its repository-relative path — see below. |
 | `--rev <ref>` | current branch | The ref permalinks point at. Never a commit sha by default: a sha would rewrite every code concept's `resource` on the next commit. On a detached HEAD there is no branch name, so this becomes required for permalinks. |
@@ -357,6 +357,14 @@ unlabelled bullet means the mapping has not been checked, not that it holds.
   again. The refusal **persists**: the manifest that run writes records the widest scope
   covering the concepts it kept, not its own narrow one, so running the same narrowed
   command a second and a third time refuses again rather than deleting on the next pass;
+- **a manifest written under another scope rule.** The same flags can cover less in a later
+  build — scope moving from the declared modifier to effective visibility did — so the manifest
+  records the rule too (`scope.rule`). When it differs, or is absent as in every manifest written
+  before the field existed, a concept this run did not generate is kept and named, not pruned.
+  A run that generates every id the manifest claims records the current rule and nothing is
+  said. Otherwise the refusal **persists**: check the named concepts, delete the files you agree
+  are gone, and run again — a claimed concept whose file is gone leaves the manifest, and once
+  none is left pruning resumes. `--reset` ends it too, at the cost of everything hand-written;
 - **a manifest this build cannot read**, which is a corrupt one or one written by a
   producer whose schema version this build does not know — including every bundle
   produced before schema 2. That run prunes nothing and cannot say which files under

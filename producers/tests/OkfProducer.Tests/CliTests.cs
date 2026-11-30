@@ -64,6 +64,27 @@ public class CliTests
     }
 
     [Fact]
+    public void A_repo_url_alone_builds_the_permalink_against_the_checked_out_branch()
+    {
+        using var workspace = NewWorkspace(out var repo, out var bundle);
+        Commit(repo);
+
+        // Named here rather than left to `init.defaultBranch`, so the expectation does not depend on
+        // the machine's git configuration -- and with a `/` in it, which a forge's blob URL has to
+        // keep as a separator.
+        ProducerFixture.Git(repo, "checkout", "-q", "-b", "feature/permalinks");
+
+        var result = Run("generate", "--repo", repo, "--out", bundle, "--repo-url", "https://example.com/acme/demo");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.StartsWith(
+            "https://example.com/acme/demo/blob/feature/permalinks/src/Widget.cs#L",
+            Frontmatter(bundle, RunConcept).Get("resource")?.AsDisplayString(),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("no branch name could be read", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void On_a_detached_head_a_repo_url_alone_emits_no_permalink_and_the_run_says_why()
     {
         using var workspace = NewWorkspace(out var repo, out var bundle);
