@@ -127,6 +127,16 @@ jobs:
             test -f "artifacts/$id.$VERSION.nupkg" || { echo "::error::artifacts/ holds no $id.$VERSION.nupkg"; exit 1; }
           done
 
+      # okf-mcp is a dotnet tool: its package redistributes its dependencies, so it must hold their notices (#312).
+      # OkfMcpThirdPartyNoticesTests checks the list; this checks that the files reached the package.
+      - name: okf-mcp carries its third-party notices
+        run: |
+          package="artifacts/OKF4net.Mcp.$VERSION.nupkg"
+          entries="$(unzip -Z1 "$package")"
+          for file in NOTICE THIRD-PARTY-NOTICES.md $(cd src/OKF4net.Mcp && ls third-party-licenses/*); do
+            grep -qxF "$file" <<< "$entries" || { echo "::error::$package holds no $file"; exit 1; }
+          done
+
       # Trusted Publishing: exchanges this job's OIDC token for a short-lived
       # (1 h, single-use) API key — no long-lived secret stored. Requires a
       # trusted publishing policy on nuget.org pointing at this repository and

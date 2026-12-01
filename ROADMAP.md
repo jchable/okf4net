@@ -139,7 +139,10 @@ are the concrete entry points.
     Docker, Docker in WSL) and, for Native AOT, on Windows. MinIO, real AWS S3
     and the Linux/macOS legs of the CI job had not run when this shipped
     ([#292](https://github.com/jchable/okf4net/issues/292),
-    [#293](https://github.com/jchable/okf4net/issues/293)). The limits the final
+    [#293](https://github.com/jchable/okf4net/issues/293)). Since then the whole
+    suite has run against MinIO (40 tests, 0 skipped, 2026-11-30). Amazon S3 is
+    not measured, and no run is planned: none is available to test against. The
+    limits the final
     review found are tickets; the maintainer's decisions of 2026-11-19 are
     implemented and recorded in the spec's Annexe C (an empty truncated listing
     page is followed within a page budget, the guard drops the ambient headers
@@ -147,10 +150,10 @@ are the concrete entry points.
     single-part ETag is an `InvalidResponse`), with residuals in
     [#283](https://github.com/jchable/okf4net/issues/283),
     [#285](https://github.com/jchable/okf4net/issues/285) and
-    [#286](https://github.com/jchable/okf4net/issues/286). Still open: a
-    `ServiceUrl` source always signs for `us-east-1`
-    ([#284](https://github.com/jchable/okf4net/issues/284)), anonymous access is
-    unsupported ([#291](https://github.com/jchable/okf4net/issues/291)).
+    [#286](https://github.com/jchable/okf4net/issues/286). Two limits it shipped
+    with, a `ServiceUrl` source always signing for `us-east-1`
+    ([#284](https://github.com/jchable/okf4net/issues/284)) and no anonymous
+    access ([#291](https://github.com/jchable/okf4net/issues/291)), are closed.
 
 ## Later
 
@@ -158,12 +161,12 @@ are the concrete entry points.
 - Tracking upstream OKF spec evolution beyond v0.2.
 - **Bundle providers beyond the filesystem — follow-ups.** The seam, its
   asynchronous contract and the filesystem, embedded-resource and S3 providers
-  shipped in 0.8.0 (see "Shipped, with notes"); what follows is tracked as
-  issues: the S3 follow-ups
+  shipped in 0.8.0 (see "Shipped, with notes"); the S3 follow-ups
   [#283](https://github.com/jchable/okf4net/issues/283) to
-  [#292](https://github.com/jchable/okf4net/issues/292), and a per-user OS lock
-  closing the cross-process window of the filesystem provider's conditional
-  writes, deferred ([#178](https://github.com/jchable/okf4net/issues/178)).
+  [#292](https://github.com/jchable/okf4net/issues/292) are closed. Still tracked:
+  a per-user OS lock closing the cross-process window of the filesystem
+  provider's conditional writes, deferred
+  ([#178](https://github.com/jchable/okf4net/issues/178)).
 
 ## `producers/OkfProducer`
 

@@ -15,6 +15,11 @@ src/OKF4net.Viewer/Assets/fonts/** -text
 # must reach every copy as published, so no checkout rewrites its line endings.
 src/OKF4net.Viewer/Assets/licenses/** -text
 
+# The licence and notice texts of the packages okf-mcp redistributes, copied
+# byte for byte from the packages or their repositories (see
+# src/OKF4net.Mcp/THIRD-PARTY-NOTICES.md): same reason.
+src/OKF4net.Mcp/third-party-licenses/** -text
+
 # The viewer's scripts and stylesheet are embedded into okf-render and written to
 # every generated site as-is, and the graph page is written with explicit LF
 # (HtmlWriter), so a Windows checkout (autocrlf) must not turn them into CRLF:

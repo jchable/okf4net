@@ -1205,17 +1205,26 @@ later (LGPL-3.0-or-later)** — see [`LICENSE`](LICENSE) for the full LGPLv3
 text and [`LICENSE.GPL-3.0`](LICENSE.GPL-3.0) for the GPLv3 text it
 incorporates by reference.
 
-That applies to everything this project builds: every OKF4net library and
-binary is original work, LGPL-3.0-or-later in its entirety. The `okf` binary
-and the packages published to NuGet — `OKF4net`, `OKF4net.Agents`,
+That is the licence of the code of every OKF4net library and program, all of it
+original work. These packages published to NuGet — `OKF4net`, `OKF4net.Agents`,
 `OKF4net.Catalog`, `OKF4net.Catalog.Hosting`, `OKF4net.Attestation`,
 `OKF4net.Providers.EmbeddedResources`, `OKF4net.Providers.S3`,
-`OKF4net.Catalog.EmbeddedResources`, `OKF4net.Catalog.S3`,
-`OKF4net.Cli`, `OKF4net.Mcp` — carry that one licence and include no third-party source
-code.
+`OKF4net.Catalog.EmbeddedResources`, `OKF4net.Catalog.S3` and `OKF4net.Cli` —
+contain no third-party code: where one depends on a third-party package, it
+only declares it.
 
-The exceptions anywhere in the build are both in `OKF4net.Viewer` (not itself
-published to NuGet): it vendors a copy of
+What this project distributes does include third-party work in three places:
+
+- **`OKF4net.Mcp` (`okf-mcp`)** is a .NET tool, so its package carries the
+  packages it depends on, unmodified and each under its own licence (MIT,
+  Apache-2.0 or BSD-3-Clause). The list, with their licence texts and notices,
+  is in [`THIRD-PARTY-NOTICES.md`](src/OKF4net.Mcp/THIRD-PARTY-NOTICES.md),
+  shipped in the package.
+- **The Native AOT binaries** (`okf`, `okf-render`) have the .NET runtime and
+  base class libraries compiled into them (MIT).
+- **`OKF4net.Viewer`** and `okf-render`, as follows.
+
+`OKF4net.Viewer` (not itself published to NuGet) vendors a copy of
 [marked](https://github.com/markedjs/marked) (MIT) for client-side markdown
 rendering, and the Inter, Inter Tight and Space Mono fonts (SIL Open Font
 License 1.1). Their licence texts are written beside them under

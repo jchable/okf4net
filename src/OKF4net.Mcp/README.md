@@ -209,3 +209,10 @@ constructed with an `OKF4net.Attestation` `AttestationOrchestrator` wired in,
 and this server starts `OkfBundleTools` with no orchestrator (it wires no
 host-specific binder/executor/attester runtime). Embed `OKF4net.Agents`
 directly if you need `okf_run_computation`.
+
+## License
+
+OKF4net, `okf-mcp` included, is LGPL-3.0-or-later (see `NOTICE`). As a .NET
+tool, the package also carries the third-party packages it depends on, each
+under its own license: they are listed in `THIRD-PARTY-NOTICES.md`, with their
+license texts and notices in `third-party-licenses/`, both in the package.
