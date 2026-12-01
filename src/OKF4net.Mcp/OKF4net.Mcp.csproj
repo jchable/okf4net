@@ -30,6 +30,10 @@
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="\" />
     <None Include="..\..\NOTICE" Pack="true" PackagePath="\" />
+    <!-- A tool package carries its dependencies, so it must carry their licences (#312). The list
+         is checked by OkfMcpThirdPartyNoticesTests, the packed files by release.yml. -->
+    <None Include="THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" />
+    <None Include="third-party-licenses\**" Pack="true" PackagePath="third-party-licenses\" />
   </ItemGroup>
 
   <ItemGroup>

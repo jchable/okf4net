@@ -124,7 +124,7 @@ Preconditions on a store other than Amazon S3:
 | Store | Version | Date | Result |
 |---|---|---|---|
 | RustFS | 1.0.3 | 2026-11-19 | the whole `S3Integration` suite, under Podman and Docker |
-| MinIO | `RELEASE.2026-11-16T00-11-40Z` (Chainguard build) | 2026-11-19 | the whole `S3Integration` suite (37 tests), 0 skipped, under Podman 5.4.2; the image also starts under Docker |
+| MinIO | `RELEASE.2026-11-16T00-11-40Z` (Chainguard build) | 2026-11-30 | the whole `S3Integration` suite (40 tests), 0 skipped, under Docker 29.9.3 (and on 2026-11-19, with the 37 tests of that day, under Podman 5.4.2) |
 | Amazon S3 | n/a | never | not measured: see "Running against Amazon S3" in Testing |
 
 Anything else is a precondition, not a claim. Measured on MinIO (#292): it writes a space in a URL-encoded listing as a **raw `+`** (a literal `+` as `%2B`), where RustFS writes `%20`, so the provider's form-decoding of listed keys is exercised by a real store; its answers for a missing bucket (`404 NoSuchBucket`), an unknown access key (`403 InvalidAccessKeyId`), a wrong secret (`403 SignatureDoesNotMatch`) and a missing key land in the same kinds as on RustFS. Not covered by MinIO: empty truncated listing pages (it did not send one), non-MD5 single-part ETags, throttling (`SlowDown`), an expired token, a wrong region, and a signing-region check (the run used the default site region).
@@ -168,7 +168,7 @@ See "Tested with" for what each store was run with; nothing else is claimed. Wha
 
 ### Running against Amazon S3
 
-Nothing in this repository has run against Amazon S3 yet (#292): the T2 suite needs a store it can create the bucket in, and it must never be given real credentials by a file in the repository. To measure the behaviours only real S3 can show (a wrong region, throttling, an expired token, empty truncated pages on a versioned bucket, SSE-KMS ETags), use a throwaway bucket in an account you own, with credentials in your own environment (never committed), and a small program that lists and reads a bundle through `S3BundleProvider` with a `Region` source; record what it answers for each case above in the "Tested with" table.
+Nothing in this repository has run against Amazon S3, and no such run is planned: the maintainer has no Amazon S3 to test against. Nothing is claimed about it. The T2 suite needs a store it can create the bucket in, and it must never be given real credentials by a file in the repository.
 
 ## License
 

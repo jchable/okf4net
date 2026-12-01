@@ -2,23 +2,42 @@ OKF4net — a .NET implementation of the Open Knowledge Format (OKF)
 Copyright 2026 Julien CHABLE
 
 Licensed under the GNU Lesser General Public License, Version 3 or later
-(LGPL-3.0-or-later). A copy of the license is provided in the LICENSE file
-in this distribution (the LGPLv3 text), together with the GNU General
-Public License, Version 3 in LICENSE.GPL-3.0, which the LGPLv3 incorporates
-by reference as its base license. The licenses may also be obtained at
+(LGPL-3.0-or-later). The license text is the LICENSE file at the root of the
+repository (the LGPLv3 text), together with the GNU General Public License,
+Version 3 in LICENSE.GPL-3.0, which the LGPLv3 incorporates by reference as
+its base license. The NuGet packages declare the license by its SPDX
+expression, LGPL-3.0-or-later. The licenses may also be obtained at
 https://www.gnu.org/licenses/lgpl-3.0.html and
 https://www.gnu.org/licenses/gpl-3.0.html.
 
 ------------------------------------------------------------------------------
 
-Every OKF4net library and binary is original work by the copyright holder
-above, licensed LGPL-3.0-or-later in its entirety, with two exceptions, both
-confined to `OKF4net.Viewer` and the `okf-render` binary it backs, and both
-described in full further below: a vendored copy of marked (MIT), and three
-font families (Inter, Inter Tight and Space Mono, SIL Open Font License 1.1).
-The `okf` binary and every other OKF4net library embed neither. Apart from
-those, no third-party code or asset is included in, or linked into, anything
-this project builds. OKF4net
+The code of every OKF4net library and program is original work by the
+copyright holder above, licensed LGPL-3.0-or-later. Third-party code or assets
+reach what this project distributes in these ways:
+
+  - `OKF4net.Viewer` and the `okf-render` binary it backs embed a vendored
+    copy of marked (MIT) and three font families (Inter, Inter Tight and
+    Space Mono, SIL Open Font License 1.1), both described further below. The
+    `okf` binary and every other OKF4net library embed neither.
+
+  - The `okf-mcp` .NET tool package (`OKF4net.Mcp`) carries the NuGet
+    packages it depends on, as a .NET tool package does. They are
+    redistributed unmodified, each under its own license (MIT, Apache-2.0 or
+    BSD-3-Clause). The package lists them in THIRD-PARTY-NOTICES.md and holds
+    their license texts and notices in third-party-licenses/ (in the
+    repository, both are under src/OKF4net.Mcp/).
+
+  - The Native AOT binaries (`okf` and `okf-render`) have the .NET runtime
+    and base class libraries compiled and linked into them (MIT, .NET
+    Foundation and Contributors, https://github.com/dotnet/runtime).
+
+The other packages this project publishes to nuget.org, the `okf` .NET tool
+package (`OKF4net.Cli`) among them, contain no third-party code. Where one
+depends on a third-party package, it only declares the dependency, and NuGet
+restores that package from its own publisher.
+
+OKF4net
 implements the Open Knowledge Format specification (v0.2, see below); a
 specification is a description of a format, and implementing one carries no
 licence obligation from its author.
