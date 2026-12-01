@@ -20,6 +20,7 @@ and this project adheres to
 ### Fixed
 
 - Index regeneration (`okf index`, every `IndexGenerator` method, `okf_regenerate_indexes`) no longer enters files and directories whose names start with a dot. On a git working tree it wrote `index.md` files inside `.git/`, and one beside a branch whose name ends in `.md` made `git fsck` fail; it also wrote `.github/index.md` and listed `.github` in the root index. Such names below the bundle root are now neither listed, read nor indexed, and a bundle whose own root is a dot directory is indexed as before. Loading and `okf validate` are unchanged and still read the `.md` files there. An `index.md` an earlier version wrote under such a name is left in place: delete it by hand (under `.git/refs`, until you do, `git fsck` keeps failing). A subdirectory's index also stops listing its dot entries at the next regeneration.
+- `provider.AsReadOnly()` over a provider that signals changes (`IBundleChangeNotifier`) keeps signalling them: in 0.8.0 the read-only view lost that, so a `BundleHandle` refused the `Notify` policy over it. `ReadOnlyBundleProvider` stays `sealed`, as published (#313).
 
 ## [0.8.0] - 2026-11-19
 
