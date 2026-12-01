@@ -39,9 +39,9 @@
          SSO profile fails with "Assembly AWSSDK.SecurityToken could not be found". Kept at the
          versions that ask for the AWSSDK.Core the S3 provider is gated on (4.1.0); raising any of
          them moves AWSSDK.Core, which needs the S3Integration run (see the S3 package README). -->
-    <PackageReference Include="AWSSDK.SecurityToken" Version="4.1.0" />
-    <PackageReference Include="AWSSDK.SSO" Version="4.1.0" />
-    <PackageReference Include="AWSSDK.SSOOIDC" Version="4.1.0" />
+    <PackageReference Include="AWSSDK.SecurityToken" Version="4.1.1.2" />
+    <PackageReference Include="AWSSDK.SSO" Version="4.1.0.4" />
+    <PackageReference Include="AWSSDK.SSOOIDC" Version="4.1.0.4" />
   </ItemGroup>
 
   <ItemGroup>
