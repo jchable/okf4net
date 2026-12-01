@@ -7,7 +7,7 @@ namespace OKF4net.Providers;
 /// (<see cref="IBundleChangeNotifier"/>, so <see cref="BundleRefreshPolicy.Notify"/> still works over the downgrade). The constructor
 /// alone returns a decorator that does not forward change signals.
 /// </summary>
-public class ReadOnlyBundleProvider : IBundleProvider, IProviderScope
+public sealed class ReadOnlyBundleProvider : IBundleProvider, IProviderScope
 {
     private readonly IBundleProvider _inner;
 
@@ -62,24 +62,44 @@ public static class BundleProviderExtensions
         ArgumentNullException.ThrowIfNull(provider);
         return provider switch
         {
-            ReadOnlyBundleProvider => provider,
-            IBundleChangeNotifier notifier => new NotifyingReadOnlyBundleProvider(provider, notifier),
+            // The two views this method builds, and nothing a host can write: both classes are sealed.
+            ReadOnlyBundleProvider or NotifyingReadOnlyBundleProvider => provider,
+            IBundleChangeNotifier notifier => new NotifyingReadOnlyBundleProvider(new ReadOnlyBundleProvider(provider), notifier),
             _ => new ReadOnlyBundleProvider(provider),
         };
     }
 }
 
-/// <summary>The read-only view of a provider that signals changes: the downgrade changes what can be written, never how a change is learnt (spec §5.3).</summary>
-internal sealed class NotifyingReadOnlyBundleProvider : ReadOnlyBundleProvider, IBundleChangeNotifier
+/// <summary>
+/// The read-only view of a provider that signals changes: the downgrade changes what can be written, never how a change is learnt (spec §5.3).
+/// It composes a <see cref="ReadOnlyBundleProvider"/> rather than deriving from it, so that class stays sealed: <c>AsReadOnly</c> returns a
+/// view as it is, and a host class derived from one could have re-implemented a member and come back unwrapped (#313).
+/// </summary>
+internal sealed class NotifyingReadOnlyBundleProvider(ReadOnlyBundleProvider view, IBundleChangeNotifier notifier)
+    : IBundleProvider, IProviderScope, IBundleChangeNotifier
 {
-    private readonly IBundleChangeNotifier _notifier;
+    public string Id => view.Id;
 
-    internal NotifyingReadOnlyBundleProvider(IBundleProvider inner, IBundleChangeNotifier notifier)
-        : base(inner)
-    {
-        _notifier = notifier;
-    }
+    public string Location => view.Location;
 
-    /// <inheritdoc/>
-    public IDisposable Subscribe(Action onChange) => _notifier.Subscribe(onChange);
+    public BundleProviderCapabilities Capabilities => view.Capabilities;
+
+    public BundleKeyConstraints NativeConstraints => view.NativeConstraints;
+
+    public ValueTask<BundleVersion> GetVersionAsync(BundleLimits limits, CancellationToken ct) => view.GetVersionAsync(limits, ct);
+
+    public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) => view.EnumerateAsync(prefix, limits, ct);
+
+    public ValueTask<BundleObject> ReadAsync(BundleKey key, BundleObjectVersion? expected, CancellationToken ct) => view.ReadAsync(key, expected, ct);
+
+    public ValueTask<bool> ExistsAsync(BundleKey key, CancellationToken ct) => view.ExistsAsync(key, ct);
+
+    IDisposable IProviderScope.BeginScope() => ((IProviderScope)view).BeginScope();
+
+    public ValueTask<BundleObjectVersion> WriteAsync(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition, CancellationToken ct) =>
+        view.WriteAsync(key, content, condition, ct);
+
+    public ValueTask DeleteAsync(BundleKey key, BundleWriteCondition condition, CancellationToken ct) => view.DeleteAsync(key, condition, ct);
+
+    public IDisposable Subscribe(Action onChange) => notifier.Subscribe(onChange);
 }
