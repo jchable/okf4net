@@ -127,11 +127,17 @@ public class YamlReaderTests
         // The copied nodes are the sequence, 1, the mapping, its key k and its value v: a key
         // is a node of YAML's representation graph (YAML 1.2.2 §3.2.1), so it counts.
         Assert.Equal(5, collections.AliasCopiedNodes);
+        Assert.Equal(2, collections.AliasCopiedCollections); // the sequence and the mapping: new objects, the scalars shared
 
         var scalars = Read("a: &x text\nb: *x\n");
         var map = (YamlMapping)scalars.Value;
         Assert.Same(map.Get("a"), map.Get("b"));
         Assert.Equal(1, scalars.AliasCopiedNodes);
+        Assert.Equal(0, scalars.AliasCopiedCollections);
+
+        // Collections copied as keys count, and so does what an alias copies through an earlier alias.
+        var nested = Read("a: &x {[]: v}\nb: &y [*x]\nc: *y\n");
+        Assert.Equal(2 + 3, nested.AliasCopiedCollections);
     }
 
     [Fact]

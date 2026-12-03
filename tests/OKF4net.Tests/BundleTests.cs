@@ -328,6 +328,20 @@ public class BundleTests
     public void A_bundle_of_expanded_tags_is_refused_at_the_memory_ceiling() =>
         AssertRefusedAtTheCeilingUnlikeItsPlainTwin(SnapshotMemoryCalibrationTests.BuildResolvedTags(count: 5, prefixChars: 1_000, tags: 40));
 
+    [Fact]
+    public void A_bundle_of_aliased_small_collections_is_refused_beyond_what_its_nodes_count()
+    {
+        // Five concepts, each copying a hundred one-entry mappings forty times: 12,040 nodes, 4,040 of them new objects.
+        var provider = SnapshotMemoryCalibrationTests.BuildAliasedItems(count: 5, "{a: b}", items: 100, aliases: 40);
+        var bytes = provider.Enumerate(null, BundleLimits.Default).Sum(l => SnapshotMemory.OfObject(l.Length!.Value));
+        var options = new BundleLoadOptions { MemoryCeilingBytes = 2 * (bytes + (5 * SnapshotMemory.OfAliasCopies(12_040))) };
+        Assert.Empty(Bundle.Load(provider).ParseProblems);
+
+        var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(provider, options));
+
+        Assert.IsType<BundleMemoryCeilingExceededException>(failure.InnerException);
+    }
+
     /// <summary>
     /// A ceiling of twice what the byte term gives the declared sizes: <paramref name="provider"/> loads without a
     /// ceiling and is refused under it, while plain concepts of the same keys and sizes load under it.

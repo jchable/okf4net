@@ -202,7 +202,9 @@ public class FrontmatterEnvelopeTests
         var doc = OkfDocument.Parse("---\ntype: T\na: &x [1]\nb: *x\n---\nbody\n");
         Assert.Equal(YamlValue.Parse("[1]"), doc.Frontmatter.Get("b"));
         Assert.Equal(2, doc.AliasCopiedNodes);
+        Assert.Equal(1, doc.AliasCopiedCollections);
         Assert.Equal(0, OkfDocument.Parse("---\ntype: T\n---\n").AliasCopiedNodes);
+        Assert.Equal(0, OkfDocument.Parse("---\ntype: T\n---\n").AliasCopiedCollections);
     }
 
     [Fact]

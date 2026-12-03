@@ -11,9 +11,11 @@ namespace OKF4net.Tests.Providers;
 /// #151: <see cref="Bundle.EstimatedMemoryBytes"/> against the bytes an image really retains: what dropping it frees, measured with
 /// <see cref="GC.GetTotalMemory(bool)"/> with the image alive and then dropped (the provider stays alive throughout, so its storage is in
 /// the baseline). Four shapes — many tiny concepts, medium ones, a few large ones, link-heavy ones — so the two
-/// constants of the linear model are pinned on more than one point; two more shapes are what the bytes do not
-/// hold, the nodes aliases copy and the tags a <c>%TAG</c> handle expands. The tolerance is stated, not tuned per shape:
-/// the estimate must stay within a factor of <see cref="Tolerance"/> of the measurement, either way.
+/// constants of the linear model are pinned on more than one point; further shapes hold what the bytes do not,
+/// the nodes aliases copy and the tags a <c>%TAG</c> handle expands. The tolerance is stated, not tuned per shape:
+/// the estimate must stay within a factor of <see cref="Tolerance"/> of the measurement, either way, except over
+/// the many shapes aliases may copy, which one pair of constants may not under-count and may over-count up to
+/// <see cref="AliasOverEstimate"/>.
 /// Not parallel with other tests: the measure reads the whole heap.
 /// </summary>
 [Collection(nameof(SnapshotMemoryCalibrationCollection))]
@@ -50,6 +52,57 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
         AssertWithinTolerance("aliases", provider, ("copied node", Total(provider, d => d.AliasCopiedNodes), n => SnapshotMemory.OfAliasCopies((int)n)));
     }
 
+    /// <summary>
+    /// What aliases copy, shape by shape: a copied collection is a new object, a copied scalar is shared. None may be
+    /// counted below the tolerance, since a hostile document picks its shape; the constant of a copied collection is set
+    /// from the worst of them, the one-entry mapping (a list with room for four entries holding one), so the cheaper
+    /// containers are over-counted, up to <see cref="AliasOverEstimate"/>.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("one-entry mappings", "{a: b}")]
+    [InlineData("two-entry mappings", "{a: b, c: d}")]
+    [InlineData("five-entry mappings", "{a: 1, b: 2, c: 3, d: 4, e: 5}")]
+    [InlineData("empty mappings", "{}")]
+    [InlineData("empty sequences", "[]")]
+    [InlineData("one-item sequences", "[a]")]
+    [InlineData("empty-sequence keys", "{[]: v}")]
+    [InlineData("empty-mapping keys", "{{}: v}")]
+    [InlineData("one-entry-mapping keys", "{{a: b}: v}")]
+    [InlineData("scalars", "v")]
+    public void No_shape_aliases_copy_is_under_estimated(string shape, string item)
+    {
+        SkipOnMacOS();
+        var provider = BuildAliasedItems(count: 100, item, items: 100, aliases: 40);
+
+        var collections = Total(provider, d => d.AliasCopiedCollections);
+        var term = ("copied collection", collections, (Func<long, long>)(n => SnapshotMemory.OfAliasCopiedCollections((int)n)));
+        var ratio = Ratio(shape, provider, term);
+
+        Assert.InRange(ratio, 1 / Tolerance, AliasOverEstimate);
+    }
+
+    /// <summary>
+    /// A mapping's entry list doubles its room, so a mapping one entry past a power of two holds the most unused
+    /// room, and a copied node of it retains more than one of a fuller mapping (the 50 entries of
+    /// <see cref="The_estimate_counts_the_nodes_aliases_copy"/>). The node constant sits between the two figures the
+    /// tests report, so that both ends stay within the tolerance.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(17)]
+    [InlineData(65)]
+    [InlineData(129)]
+    public void A_mapping_just_past_a_doubling_is_not_under_estimated(int entries)
+    {
+        SkipOnMacOS();
+
+        var provider = BuildAliases(count: 100, entries, aliases: 40);
+
+        AssertWithinTolerance($"{entries}-entry aliased mapping", provider, ("copied node", Total(provider, d => d.AliasCopiedNodes), n => SnapshotMemory.OfAliasCopies((int)n)));
+    }
+
+    /// <summary>How far above the retained bytes the estimate of an alias shape may be.</summary>
+    private const double AliasOverEstimate = 3;
+
     /// <summary>Concepts whose tags are expanded from a long <c>%TAG</c> prefix: a small text, long strings.</summary>
     [SkippableFact]
     public void The_estimate_counts_the_tags_a_handle_expands()
@@ -73,18 +126,22 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     /// term a shape is built to calibrate, with the units it counts over the bundle: the output then gives what one
     /// unit retains once the other terms are taken out, the figure its constant is set from.
     /// </summary>
-    private void AssertWithinTolerance(string shape, InMemoryBundleProvider provider, (string Unit, long Units, Func<long, long> Of)? term = null)
+    private void AssertWithinTolerance(string shape, InMemoryBundleProvider provider, (string Unit, long Units, Func<long, long> Of)? term = null) =>
+        Assert.InRange(Ratio(shape, provider, term), 1 / Tolerance, Tolerance);
+
+    /// <summary>The estimate over the retained bytes, written to the output with what <see cref="AssertWithinTolerance"/> says of <paramref name="term"/>.</summary>
+    private double Ratio(string shape, InMemoryBundleProvider provider, (string Unit, long Units, Func<long, long> Of)? term)
     {
         var (estimate, measured) = Measure(provider);
         var ratio = (double)estimate / measured;
         output.WriteLine($"{shape}: estimate {estimate:N0} B, measured {measured:N0} B, ratio {ratio:F2}");
-        if (term is var (unit, units, of))
+        if (term is var (unit, units, of) && units > 0)
         {
             var perUnit = (double)(measured - (estimate - of(units))) / units;
             output.WriteLine($"{shape}: {units:N0} units, {perUnit:F2} B measured per {unit}");
         }
 
-        Assert.InRange(ratio, 1 / Tolerance, Tolerance);
+        return ratio;
     }
 
     /// <summary>The sum of <paramref name="count"/> over the concepts of a load that is unreachable once this returns.</summary>
@@ -172,6 +229,28 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
                 text.Append($"  k{e:D2}: v{e:D2}\n");
             }
 
+            for (var a = 0; a < aliases; a++)
+            {
+                text.Append($"c{a:D2}: *base\n");
+            }
+
+            provider.Add($"area{i % 20:D2}/c{i:D5}.md", text.Append("---\n\nBody.\n").ToString());
+        }
+
+        return provider;
+    }
+
+    /// <summary>
+    /// Concepts whose frontmatter anchors a sequence of <paramref name="items"/> copies of <paramref name="item"/>
+    /// and aliases it <paramref name="aliases"/> times.
+    /// </summary>
+    internal static InMemoryBundleProvider BuildAliasedItems(int count, string item, int items, int aliases)
+    {
+        var provider = new InMemoryBundleProvider();
+        var sequence = string.Join(", ", Enumerable.Repeat(item, items));
+        for (var i = 0; i < count; i++)
+        {
+            var text = new StringBuilder($"---\ntype: Metric\ntitle: Concept {i}\nbase: &base [{sequence}]\n");
             for (var a = 0; a < aliases; a++)
             {
                 text.Append($"c{a:D2}: *base\n");

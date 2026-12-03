@@ -8,13 +8,17 @@ namespace OKF4net.Yaml;
 /// The nodes the document's aliases copied, descendants included (a mapping's keys are nodes too),
 /// at most <see cref="YamlLimits.MaxAliasCopiedNodes"/>.
 /// </param>
+/// <param name="AliasCopiedCollections">
+/// How many of those copied nodes are sequences or mappings: each is a new object, where a copied
+/// scalar is the anchored value shared.
+/// </param>
 /// <param name="RetainedTagChars">
 /// The characters of the tags the values keep (<see cref="YamlValue.Tag"/>), each tag written in the
 /// source once: an alias copy shares the string of the value it copies, and a core tag or <c>!</c> is
 /// applied and dropped. A tag expanded from a handle may be far longer than the text that wrote it.
 /// </param>
 /// <param name="VersionDirective">The version the document's <c>%YAML</c> directive declares, or null.</param>
-internal sealed record YamlDocumentRead(YamlNode? Root, YamlValue Value, int AliasCopiedNodes, long RetainedTagChars, string? VersionDirective);
+internal sealed record YamlDocumentRead(YamlNode? Root, YamlValue Value, int AliasCopiedNodes, int AliasCopiedCollections, long RetainedTagChars, string? VersionDirective);
 
 /// <summary>Counted work of one read, for the tests that prove it linear (counted, never timed).</summary>
 internal sealed class YamlReadCounters
@@ -84,7 +88,7 @@ internal static class YamlReader
         {
             if (composer.Next() is not { } document)
             {
-                return new YamlDocumentRead(null, YamlNull.Instance, 0, 0, null);
+                return new YamlDocumentRead(null, YamlNull.Instance, 0, 0, 0, null);
             }
 
             if (composer.HasNextDocument(out var line))
@@ -111,11 +115,12 @@ internal static class YamlReader
     {
         var interner = new YamlKeyInterner(int.MaxValue);
         long retainedTagChars = 0;
+        var copiedCollections = 0;
         try
         {
             foreach (var node in document.PostOrder)
             {
-                node.Value = Build(node, interner, counters);
+                node.Value = Build(node, interner, counters, ref copiedCollections);
 
                 // An alias shares the tag strings of what it copies; every other node's tag is its own.
                 if (node.Kind != YamlNodeKind.Alias)
@@ -129,17 +134,17 @@ internal static class YamlReader
             counters?.KeyWork += interner.Work;
         }
 
-        return new YamlDocumentRead(document.Root, document.Root.Value!, (int)document.AliasCopiedNodes, retainedTagChars, document.VersionDirective);
+        return new YamlDocumentRead(document.Root, document.Root.Value!, (int)document.AliasCopiedNodes, copiedCollections, retainedTagChars, document.VersionDirective);
     }
 
-    private static YamlValue Build(YamlNode node, YamlKeyInterner interner, YamlReadCounters? counters)
+    private static YamlValue Build(YamlNode node, YamlKeyInterner interner, YamlReadCounters? counters, ref int copiedCollections)
     {
         switch (node.Kind)
         {
             case YamlNodeKind.Alias:
                 // A scalar is immutable: the alias shares it. A collection is mutable: a new copy.
                 var target = node.AliasTarget!.Value!;
-                return YamlKeyComparer.IsCollection(target) ? Copy(target, counters) : Counted(target, counters);
+                return YamlKeyComparer.IsCollection(target) ? Copy(target, counters, ref copiedCollections) : Counted(target, counters);
             case YamlNodeKind.Scalar:
                 return Counted(Scalar(node), counters);
             default:
@@ -222,8 +227,10 @@ internal static class YamlReader
     /// A new copy of the collection <paramref name="source"/>, its collections new, its scalars
     /// shared, every tag kept (design §6.2). Builds children before their parent on an explicit
     /// stack. Its size was checked against the alias bounds before construction began.
+    /// Adds each collection it makes to <paramref name="copiedCollections"/>, which the
+    /// node bound of the aliases keeps far below <see cref="int.MaxValue"/>.
     /// </summary>
-    private static YamlValue Copy(YamlValue source, YamlReadCounters? counters)
+    private static YamlValue Copy(YamlValue source, YamlReadCounters? counters, ref int copiedCollections)
     {
         var frames = new Stack<(YamlValue Source, List<YamlValue> Children, int Next)>();
         frames.Push((source, [], 0));
@@ -266,6 +273,7 @@ internal static class YamlReader
             }
 
             Counted(copy, counters);
+            copiedCollections++;
             if (frames.Count == 0)
             {
                 return copy;

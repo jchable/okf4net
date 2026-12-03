@@ -466,6 +466,7 @@ public sealed class Bundle
                             // What only the parse knows: the links, the nodes aliases copied, the tags expanded.
                             estimate += SnapshotMemory.OfLinks(links.Count)
                                 + SnapshotMemory.OfAliasCopies(document.AliasCopiedNodes)
+                                + SnapshotMemory.OfAliasCopiedCollections(document.AliasCopiedCollections)
                                 + SnapshotMemory.OfRetainedTags(document.RetainedTagChars);
                             if (ceiling is { } parsed && estimate > parsed)
                             {
@@ -921,12 +922,13 @@ public sealed class Bundle
 
     /// <summary>
     /// The memory this image takes, estimated (#151): a linear model over the size of every concept object the
-    /// load read, its links, the nodes its frontmatter's aliases copied and the characters of the tags its
-    /// frontmatter keeps (a <c>%TAG</c> prefix expands into every tag that uses it) — approximate, not a
-    /// measurement of the managed heap (a calibration test pins it within its tolerance against retained bytes
-    /// on reference bundles; aliases of many small collections retain more than it counts). The figure
-    /// <see cref="BundleLoadOptions.MemoryCeilingBytes"/> is enforced against.Index files, <c>log.md</c> and the executable resources surveyed at the load are not
-    /// held by the image and are not counted.
+    /// load read, its links, the nodes its frontmatter's aliases copied (a copied sequence or mapping counting
+    /// for more than a shared scalar) and the characters of the tags its frontmatter keeps (a <c>%TAG</c> prefix
+    /// expands into every tag that uses it) — approximate, not a measurement of the managed heap (a calibration
+    /// test pins it against retained bytes on reference bundles, and holds that no aliased shape it measures is
+    /// counted below its tolerance, some being counted well above). The figure
+    /// <see cref="BundleLoadOptions.MemoryCeilingBytes"/> is enforced against. Index files, <c>log.md</c> and the
+    /// executable resources surveyed at the load are not held by the image and are not counted.
     /// </summary>
     public long EstimatedMemoryBytes { get; private init; }
 

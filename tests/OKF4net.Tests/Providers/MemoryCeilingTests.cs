@@ -120,7 +120,7 @@ public class MemoryCeilingTests
     [Fact]
     public void Alias_copies_and_expanded_tags_count_toward_the_ceiling_after_the_parse()
     {
-        // a.md's frontmatter aliases a two-item sequence (3 copied nodes) and expands one tag through a handle.
+        // a.md's frontmatter aliases a two-item sequence (3 copied nodes, one of them a collection) and expands one tag through a handle.
         var store = new InMemoryBundleProvider()
             .Add("a.md", "---\n%TAG !e! tag:x,2000:\n--- !!map\ntype: Note\na: &x [1, 2]\nb: *x\nc: !e!t v\n---\n\nbody\n")
             .Add("b.md", string.Format(null, Doc, "b"));
@@ -128,7 +128,8 @@ public class MemoryCeilingTests
         var bundle = Bundle.Load(store);
 
         var bytesOnly = new[] { "a.md", "b.md" }.Sum(k => SnapshotMemory.OfText(ReadText(store, k)));
-        Assert.Equal(bytesOnly + SnapshotMemory.OfAliasCopies(3) + SnapshotMemory.OfRetainedTags("tag:x,2000:t".Length), bundle.EstimatedMemoryBytes);
+        var parsed = SnapshotMemory.OfAliasCopies(3) + SnapshotMemory.OfAliasCopiedCollections(1) + SnapshotMemory.OfRetainedTags("tag:x,2000:t".Length);
+        Assert.Equal(bytesOnly + parsed, bundle.EstimatedMemoryBytes);
 
         // a.md's bytes fit the ceiling and its parsed terms cross it: the load ends there, before b.md is read.
         var first = SnapshotMemory.OfText(ReadText(store, "a.md"));

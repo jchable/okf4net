@@ -72,6 +72,13 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     internal int AliasCopiedNodes { get; private init; }
 
     /// <summary>
+    /// How many of <see cref="AliasCopiedNodes"/> are sequences or mappings, each a
+    /// new object where a copied scalar is shared: the memory estimate counts the
+    /// object besides the node. Not part of <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal int AliasCopiedCollections { get; private init; }
+
+    /// <summary>
     /// The characters of the tags the frontmatter's values keep (0 without such
     /// tags, and for a document built by the constructor), alias copies sharing
     /// them: the term the memory estimate counts for them, since a tag expanded
@@ -219,6 +226,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             HasFrontmatterBlock = true,
             YamlVersionDirective = read.VersionDirective,
             AliasCopiedNodes = read.AliasCopiedNodes,
+            AliasCopiedCollections = read.AliasCopiedCollections,
             RetainedTagChars = read.RetainedTagChars,
         };
     }
