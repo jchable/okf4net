@@ -36,6 +36,12 @@ using OKF4net.Yaml;
 // catches a hang; an OutOfMemoryException or ArgumentOutOfRangeException is
 // "unexpected"). A value that holds itself is refused by the 1000 rule.
 //
+// The other text cases aim at the bounds of design §6.1: alias expansion
+// (nodes, characters, nesting), a %TAG prefix copied into many tags, integer
+// range, implicit key length and flow nesting; and at large inputs that must be
+// accepted within the harness's deadline (many keys that differ late, many
+// anchors, aliases at their bound, also on the small stack).
+//
 // The "small-stack-*" cases run on a new thread with a 256 KB stack: smaller
 // than a 1000-deep document (block or flow) needed when the parser recursed. The
 // YAML 1.2 reader never recurses, so the parse cases are accepted whatever the
@@ -53,6 +59,8 @@ List<string>? lines = name switch
     "small-stack-block-sequences" => OnSmallStack(() => ParseBoth(BlockSequences(1000))),
     "small-stack-flow" => OnSmallStack(() => ParseBoth("k: " + new string('[', 999) + "v" + new string(']', 999))),
     "small-stack-emit" => OnSmallStack(() => [Emit(Built(1000))]),
+    // The "alias-nodes" shape with 99 aliases, the last count the bound accepts.
+    "small-stack-aliases" => OnSmallStack(() => ParseBoth(ListAliased(items: 1_000, aliases: 99))),
     "value-deep-built" => DeepBuiltEquality(),
     "value-cycles" => CyclicEquality(),
     "value-diamonds" => DiamondEquality(),
@@ -337,8 +345,105 @@ static string? Build(string name) => name switch
     // everything it accepts.
     "limit-block-mappings" => BlockThenFlow(1000, 0),
 
+    // A 1 000-item anchored list (1 001 nodes) aliased 101 times: the 100th
+    // alias, on line 102, would pass 100 000 copied nodes.
+    "alias-nodes" => ListAliased(items: 1_000, aliases: 101),
+
+    // A 1 MiB anchored string aliased 17 times: 16 copies are exactly the
+    // character bound, the 17th (line 19) passes it.
+    "alias-text" => "a: &a " + new string('x', 1024 * 1024) + "\nb:\n" + string.Concat(Enumerable.Repeat("- *a\n", 17)),
+
+    // Ten levels, each a list of ten aliases of the previous one: 10^10 leaves
+    // if expanded. The copies pass the node bound on line 5.
+    "alias-chain" => AliasChain(levels: 10, width: 10),
+
+    // A collection holding an alias of itself.
+    "alias-recursive" => "a: &a [*a]",
+
+    // Three anchored flow lists of 400 levels, each wrapping an alias of the
+    // one before: the text nests 401 deep at most, the expanded value 1201.
+    "alias-nesting" => "a: &a " + Wrapped("v", 400) + "\nb: &b " + Wrapped("*a", 400) + "\nc: " + Wrapped("*b", 400),
+
+    // A %TAG prefix of 100 000 characters used by 30 000 distinct tags: three
+    // billion characters if resolved. The 168th use (line 170) passes 16 MiB.
+    // The document starts with "--- #", not a bare "---", so that the same text
+    // stays one block inside a concept's frontmatter fences.
+    "tag-expansion" => TagExpansion(prefixLength: 100_000, tags: 30_000),
+
+    // An integer of 10 000 digits.
+    "int-huge" => "k: " + new string('7', 10_000),
+
+    // A plain key of 100 000 characters before ": v".
+    "long-implicit-key" => new string('k', 100_000) + ": v",
+
+    // 100 000 unclosed flow sequences, one per line.
+    "flow-deep-multiline" => string.Concat(Enumerable.Repeat("[\n", 100_000)),
+
+    // 2 000 explicit sequence keys of 500 common items and one that differs.
+    "complex-keys-shared-prefix" => ComplexKeys(keys: 2_000, commonItems: 500),
+
+    // 50 000 anchored scalars, each aliased once.
+    "many-anchors" => ManyAnchors(50_000),
+
     _ => null,
 };
+
+static string ListAliased(int items, int aliases) =>
+    "a: &a [" + string.Join(", ", Enumerable.Repeat("x", items)) + "]\nb:\n"
+    + string.Concat(Enumerable.Repeat("- *a\n", aliases));
+
+static string AliasChain(int levels, int width)
+{
+    var sb = new StringBuilder("a0: &a0 [").AppendJoin(", ", Enumerable.Repeat("x", width)).Append("]\n");
+    for (var i = 1; i < levels; i++)
+    {
+        sb.Append($"a{i}: &a{i} [").AppendJoin(", ", Enumerable.Repeat($"*a{i - 1}", width)).Append("]\n");
+    }
+
+    return sb.ToString();
+}
+
+static string Wrapped(string inner, int levels) => new string('[', levels) + inner + new string(']', levels);
+
+static string TagExpansion(int prefixLength, int tags)
+{
+    var sb = new StringBuilder("%TAG !e! !").Append('p', prefixLength - 1).Append("\n--- # tags\n");
+    for (var i = 0; i < tags; i++)
+    {
+        sb.Append($"- !e!t{i} v\n");
+    }
+
+    return sb.ToString();
+}
+
+static string ComplexKeys(int keys, int commonItems)
+{
+    var common = string.Concat(Enumerable.Repeat("x, ", commonItems));
+    var sb = new StringBuilder();
+    for (var i = 0; i < keys; i++)
+    {
+        sb.Append("? [").Append(common).Append(i).Append("]\n: v\n");
+    }
+
+    return sb.ToString();
+}
+
+static string ManyAnchors(int count)
+{
+    var sb = new StringBuilder("a:\n");
+    for (var i = 0; i < count; i++)
+    {
+        sb.Append($"- &a{i} x\n");
+    }
+
+    sb.Append("b:\n");
+    for (var i = 0; i < count; i++)
+    {
+        sb.Append($"- *a{i}\n");
+    }
+
+    return sb.ToString();
+}
 
 static string BlockThenFlow(int blockLevels, int flowLevels)
 {

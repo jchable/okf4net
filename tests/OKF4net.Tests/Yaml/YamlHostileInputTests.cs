@@ -12,8 +12,8 @@ namespace OKF4net.Tests.Yaml;
 /// which parses the input through the library's public entry points
 /// (<c>YamlValue.Parse</c>, then <c>OkfDocument.Parse</c> with the input as
 /// frontmatter) and prints what each one did. The assertion is a clean exit
-/// reporting the nesting refusal — never a crash, never a timeout.
-/// The inputs themselves are described in the probe's <c>Program.cs</c>.
+/// reporting the expected refusal, answer or acceptance — never a crash, never
+/// a timeout. The inputs themselves are described in the probe's <c>Program.cs</c>.
 /// </summary>
 public class YamlHostileInputTests
 {
@@ -46,6 +46,62 @@ public class YamlHostileInputTests
                 $"DocumentParseException: Invalid YAML in frontmatter: YAML error at line {line}: nesting depth limit exceeded",
             ],
             lines);
+    }
+
+    /// <summary>
+    /// The other bounds of design §6.1 on hostile inputs: aliases copying too many
+    /// nodes or characters (a flat list reused, one long string reused, ten levels
+    /// of ten aliases), an alias of the node that holds it, aliases nesting a value
+    /// past 1000 collections while the text itself stays within it, a
+    /// <c>%TAG</c> prefix copied into 30 000 tags, an integer of 10 000 digits, an
+    /// implicit key of 100 000 characters, and 100 000 flow sequences opened one
+    /// per line. Each is refused with the reader's own message, on the line that
+    /// passes the bound, by <c>YamlValue.Parse</c> and as frontmatter alike.
+    /// </summary>
+    [Theory]
+    [InlineData("alias-nodes", 102, AliasNodesMessage)]
+    [InlineData("alias-text", 19, "alias expansion limit exceeded: more than 16777216 characters copied by aliases")]
+    [InlineData("alias-chain", 5, AliasNodesMessage)]
+    [InlineData("alias-recursive", 1, "alias *a refers to the node that contains it")]
+    [InlineData("alias-nesting", 3, "nesting depth limit exceeded: this alias would nest the value more than 1000 collections deep")]
+    [InlineData("tag-expansion", 170, "tag expansion limit exceeded: more than 16777216 characters of resolved tags")]
+    [InlineData("int-huge", 1, "integer out of the signed 64-bit range; quote the value if it is an identifier")]
+    [InlineData("long-implicit-key", 1, "an implicit mapping key is longer than 1024 characters; write it as an explicit key after '? '")]
+    [InlineData("flow-deep-multiline", 1001, "nesting depth limit exceeded")]
+    public void A_hostile_input_passing_a_bound_is_refused_with_its_message(string name, int line, string message)
+    {
+        var (code, stdout, stderr) = RunProbe(name);
+
+        Assert.True(code == 0, $"probe exited with {code} (a crash, e.g. a stack overflow?)\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(
+            [
+                $"YamlParseException line={line}: YAML error at line {line}: {message}",
+                $"DocumentParseException: Invalid YAML in frontmatter: YAML error at line {line}: {message}",
+            ],
+            lines);
+    }
+
+    private const string AliasNodesMessage = "alias expansion limit exceeded: more than 100000 nodes copied by aliases";
+
+    /// <summary>
+    /// Large inputs the reader accepts, read within the deadline: 2 000 sequence
+    /// keys that share 500 items and differ only in the last (the duplicate check
+    /// must not be quadratic in them), 50 000 anchors each aliased once, and, on a
+    /// 256 KB thread, a 1 000-item list aliased 99 times (99 099 copied nodes, the
+    /// most that shape can copy within the bound).
+    /// </summary>
+    [Theory]
+    [InlineData("complex-keys-shared-prefix")]
+    [InlineData("many-anchors")]
+    [InlineData("small-stack-aliases")]
+    public void A_large_input_within_the_bounds_is_accepted(string name)
+    {
+        var (code, stdout, stderr) = RunProbe(name);
+
+        Assert.True(code == 0, $"probe exited with {code} (a crash, e.g. a stack overflow?)\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(["accepted", "accepted"], lines);
     }
 
     /// <summary>
