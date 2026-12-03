@@ -121,7 +121,7 @@ public sealed class ChangeLog
     /// frontmatter only when <see cref="OkfDocument.Parse"/> reads it as a non-empty
     /// YAML mapping — what the loader reads as a concept's frontmatter. Anything else is
     /// log content and gives 0: an opening fence never closed, and a region that is not
-    /// valid YAML in the supported subset, is not a mapping, or holds no key (empty, or
+    /// valid YAML 1.2, is not a mapping, or holds no key (empty, or
     /// comments only). That is what keeps a log opening with a <c>---</c> thematic break
     /// (§9's own spec uses them) from having the days inside it hidden from the
     /// validator, <c>okf_changes_since</c> and the writer. A region that does parse as a

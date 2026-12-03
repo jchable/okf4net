@@ -6,12 +6,12 @@ namespace OKF4net.Yaml;
 /// <summary>
 /// An ordered YAML mapping (`{...}` or block `key: value`). Preserves
 /// insertion / source order: entries are a flat list of <em>typed</em>
-/// <c>(Key, Value)</c> pairs — not a string-keyed dictionary. The OKF subset
-/// always uses scalar string keys in
-/// practice, but the parser accepts (and the emitter faithfully re-emits) any
-/// scalar key, and duplicate keys are preserved rather than deduplicated
-/// (only <see cref="Insert"/>, the typed-consumer convenience method, dedups
-/// by replacing in place).
+/// <c>(Key, Value)</c> pairs — not a string-keyed dictionary. Frontmatter
+/// uses string keys in practice, but the reader accepts, and the emitter
+/// re-emits, any key: a scalar, a tagged scalar, a collection. The reader
+/// refuses two keys YAML holds equal, and so does the emitter, for a mapping
+/// built in code with <c>PushRaw</c> (<see cref="Insert"/>, the
+/// typed-consumer convenience method, dedups by replacing in place).
 /// </summary>
 public sealed class YamlMapping : YamlValue
 {

@@ -13,7 +13,8 @@ public abstract class YamlValue
     /// carrying one is a <see cref="YamlString"/> holding its text, unresolved;
     /// a collection stays a sequence or a mapping. The tag takes part in
     /// <see cref="Equals(object?)"/> and <see cref="GetHashCode"/>, compared
-    /// ordinally. <see cref="ToYamlString"/> does not write it yet.
+    /// ordinally, and <see cref="ToYamlString"/> writes it in front of the value
+    /// (design §6.4, point 2).
     /// </summary>
     public string? Tag { get; internal init; }
 

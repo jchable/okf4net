@@ -6,14 +6,23 @@ using System.Text;
 namespace OKF4net.Yaml;
 
 /// <summary>
-/// Block-style YAML emitter for the OKF subset, defining this
-/// implementation's quoting rules, escape sequences, indentation, and float
-/// formatting.
+/// Block-style YAML 1.2 emitter, defining this implementation's quoting
+/// rules, escape sequences, indentation, and float formatting (design §6.4).
 ///
 /// The emitter targets one property: re-parsing its output reproduces the
-/// input value (<c>parse(emit(v)) == v</c>), with mapping key order
-/// preserved. It is not intended to be byte-identical to any other YAML
-/// writer.
+/// input value (<c>parse(emit(v)) == v</c>), with mapping key order and tags
+/// preserved. It can write every value the reader builds: a tag in a form that
+/// needs no directive (<see cref="FormatTag"/>), a collection key or an
+/// over-long key as an explicit <c>? </c> key. A value built in code that no
+/// reader would give back is refused with a <see cref="YamlEmitException"/>: two
+/// keys of one mapping that YAML holds equal, or a tag the reader would not keep.
+/// It writes no anchors or aliases. It is not intended to be byte-identical to
+/// any other YAML writer.
+///
+/// <para>Known gap: a string holding a lone surrogate (half of a UTF-16 pair) is
+/// written raw. YAML text is made of Unicode scalar values, which a lone
+/// surrogate is not, so no escape can write it; the reader refuses the text,
+/// and the library's UTF-8 encoder writes U+FFFD in its place on disk.</para>
 /// </summary>
 public static class YamlEmitter
 {
@@ -69,9 +78,8 @@ public static class YamlEmitter
     /// (<see cref="YamlMapping"/> is mutable; an immutable
     /// <see cref="YamlSequence"/> is meant to be shared), or a string — the
     /// same <see cref="YamlString"/>, or several sharing one .NET string, as
-    /// values or as mapping keys. The OKF YAML subset has no anchors or
-    /// aliases, so the only encoding of such a reuse is to write it again in
-    /// full, and that is what this emitter does — re-parsing the text gives an
+    /// values or as mapping keys. This emitter writes no anchors or aliases,
+    /// so it writes such a reuse again in full — re-parsing the text gives an
     /// equal value, since equality is structural. But reuse can multiply the
     /// output without bound: a chain of mappings each holding the next one
     /// under two keys doubles it per level (60 levels, 60 objects, 2^60
@@ -147,8 +155,34 @@ public static class YamlEmitter
 
     /// <summary>The message of the sharing refusal, stating its constants.</summary>
     internal const string SharedOutputExceededMessage =
-        "shared value limit exceeded: the OKF YAML subset has no anchors or aliases, so every reuse of a collection "
+        "shared value limit exceeded: the emitter writes no anchors or aliases, so every reuse of a collection "
         + "or of a string of 1024 characters or more is written in full, and the reuses would write more than 16777216 characters";
+
+    /// <summary>
+    /// The refusal of a mapping built in code with two keys YAML holds equal (design §6.4,
+    /// point 3); the second key follows, shown by <see cref="YamlKeyComparer.Display"/>.
+    /// </summary>
+    internal const string DuplicateKeysMessage = "mapping has duplicate keys: ";
+
+    /// <summary>
+    /// The refusal of a key whose equality with the other keys of its mapping cannot be
+    /// decided: one that contains itself, or nests collections past the nesting rule.
+    /// </summary>
+    internal const string KeyTooLargeMessage = "mapping key too large to compare";
+
+    /// <summary>
+    /// The end of the refusal of a tag the reader would not give back (after
+    /// <c>tag &lt;tag&gt; </c>): see <see cref="FormatTag"/>.
+    /// </summary>
+    internal const string UnwritableTagMessage =
+        "cannot be written: only a local tag ('!' and a name) or a URI with a scheme, outside the core schema, reads back as a tag";
+
+    /// <summary>
+    /// The end of the refusal of a tag on a null, a boolean, an integer or a float (after
+    /// <c>tag &lt;tag&gt; on a scalar that is not a string: </c>): the reader builds a
+    /// tagged scalar as text, so the value would not read back.
+    /// </summary>
+    internal const string TaggedNonStringMessage = "a tagged scalar reads back as a string";
 
     /// <summary>The message of the output refusal, stating its constant.</summary>
     internal const string OutputSizeExceededMessage =
@@ -185,6 +219,22 @@ public static class YamlEmitter
 
         /// <summary>The output limit this emit enforces (<see cref="YamlEmitter.MaxOutputChars"/> in production).</summary>
         public int OutputLimit => maxOutputChars;
+
+        /// <summary>
+        /// Characters of tags written so far through a handle (<c>!name</c>, <c>!!name</c>),
+        /// counted as the reader counts them against <see cref="YamlLimits.MaxResolvedTagChars"/>:
+        /// the tag's resolved length.
+        /// </summary>
+        public long ShorthandTagChars { get; set; }
+
+        private YamlKeyInterner? _keys;
+
+        /// <summary>
+        /// The integers of the keys that are not untagged strings, for the duplicate-key
+        /// rule: one interner per emit, so a key met in several mappings, or a shared
+        /// subtree of one, is read once. Created on first use.
+        /// </summary>
+        public YamlKeyInterner Keys => _keys ??= new YamlKeyInterner(int.MaxValue);
 
         /// <summary>Records <paramref name="collection"/> as entered; returns whether it was written before.</summary>
         public bool Enter(YamlValue collection)
@@ -295,11 +345,14 @@ public static class YamlEmitter
     /// double-quoted, never plain, with each such character written as a
     /// <c>\uXXXX</c> escape, so nothing invisible, reordering or line-breaking
     /// is left raw in the text. The parser decodes those escapes, so the
-    /// round trip stays exact (<c>parse(emit(v)) == v</c>). Characters outside
-    /// the BMP (the tag characters of the U+E0000 block, say) cannot be
-    /// escaped in the subset — it has no <c>\U</c> escape and its <c>\u</c>
-    /// refuses a surrogate — and are left raw. <see cref="Emit(YamlValue)"/>,
-    /// what every writer to disk uses, is unchanged.
+    /// round trip stays exact (<c>parse(emit(v)) == v</c>). The predicate reads
+    /// one UTF-16 unit, so characters outside the BMP (the tag characters of
+    /// the U+E0000 block, say) are left raw: the reader now reads the
+    /// <c>\UXXXXXXXX</c> escape that could write them, but escaping them would
+    /// change the text <c>okf_read_concept</c> shows, which this option has not
+    /// been asked to do. A written tag is ASCII (<see cref="FormatTag"/>), so it
+    /// holds no such character. <see cref="Emit(YamlValue)"/>, what every writer
+    /// to disk uses, does not take this option.
     /// </summary>
     /// <exception cref="YamlEmitException">As for <see cref="Emit(YamlValue)"/>.</exception>
     internal static string EmitEscapingInvisible(YamlValue value) =>
@@ -330,15 +383,28 @@ public static class YamlEmitter
         var state = new EmitState(maxRepeatedChars, maxOutputChars, escapeInvisible);
         switch (value)
         {
-            case YamlMapping m when !m.IsEmpty:
-                EmitMapping(m, 0, 1, state);
-                break;
-            case YamlSequence s when s.Items.Count > 0:
-                EmitSequence(s, 0, 1, state);
+            case YamlMapping or YamlSequence when !IsInline(value):
+                // A tagged root collection: `--- <tag>` on the first line (plan decision 4), the
+                // block below it at column 0. In a frontmatter this line sits inside the fences:
+                // only a line of exactly `---` is a fence (design §6.3).
+                if (WrittenTag(value, state) is { } rootTag)
+                {
+                    state.WriteLine("", "--", '-', rootTag, false);
+                }
+
+                if (value is YamlMapping m)
+                {
+                    EmitMapping(m, 0, 1, state);
+                }
+                else
+                {
+                    EmitSequence((YamlSequence)value, 0, 1, state);
+                }
+
                 break;
             default:
                 CheckInlineCollection(value, 1);
-                var text = EmitScalar(value, maxOutputChars, escapeInvisible);
+                var text = Inline(value, state);
                 if ((long)text.Length + 1 > maxOutputChars)
                 {
                     throw new YamlEmitException(OutputSizeExceededMessage);
@@ -351,16 +417,26 @@ public static class YamlEmitter
         return state.Output.ToString();
     }
 
+    /// <summary>Whether <paramref name="value"/> is written on one line: anything but a non-empty collection.</summary>
+    private static bool IsInline(YamlValue value) => value is not (YamlMapping { IsEmpty: false } or YamlSequence { Items.Count: > 0 });
+
     /// <summary>Emits a non-empty mapping, at depth <paramref name="depth"/>, in block style.</summary>
     private static void EmitMapping(YamlMapping map, int indent, int depth, EmitState state)
     {
         CheckDepth(depth);
         var repeated = state.Enter(map);
 
+        // A mapping written again was checked the first time (and a shared one may be
+        // written many times: the check must not multiply with it).
+        if (!repeated)
+        {
+            RefuseDuplicateKeys(map, state);
+        }
+
         var pad = new string(' ', indent);
         foreach (var (key, value) in map.Entries)
         {
-            var keyText = EmitKey(key, state.OutputLimit, state.EscapeInvisible, out var explicitKey);
+            var keyText = EmitKey(key, state, out var explicitKey);
             var repeatedKey = state.IsRepeatedLongString(key);
             if (explicitKey)
             {
@@ -370,25 +446,36 @@ public static class YamlEmitter
                 repeatedKey = false;
             }
 
-            switch (value)
-            {
-                case YamlMapping m when !m.IsEmpty:
-                    state.WriteLine(pad, keyText, ':', null, repeatedKey);
-                    EmitMapping(m, indent + IndentStep, depth + 1, state);
-                    break;
-                case YamlSequence s when s.Items.Count > 0:
-                    state.WriteLine(pad, keyText, ':', null, repeatedKey);
-                    EmitSequence(s, indent + IndentStep, depth + 1, state);
-                    break;
-                default:
-                    CheckInlineCollection(value, depth + 1);
-                    var repeatedValue = state.IsRepeatedLongString(value);
-                    state.WriteLine(pad, keyText, ':', EmitScalar(value, state.OutputLimit, state.EscapeInvisible), repeatedKey || repeatedValue);
-                    break;
-            }
+            EmitNode(pad, keyText, ':', value, indent, depth, repeatedKey, state);
         }
 
         state.Leave(repeated);
+    }
+
+    /// <summary>
+    /// Writes <c>pad key marker</c> and <paramref name="value"/> after it: a non-empty
+    /// collection as a header line (holding its tag, if any) then a block at
+    /// <paramref name="indent"/> plus two, anything else on the line itself.
+    /// <paramref name="depth"/> is that of the collection holding the value.
+    /// </summary>
+    private static void EmitNode(string pad, string? key, char marker, YamlValue value, int indent, int depth, bool repeatedKey, EmitState state)
+    {
+        switch (value)
+        {
+            case YamlMapping m when !m.IsEmpty:
+                state.WriteLine(pad, key, marker, WrittenTag(m, state), repeatedKey);
+                EmitMapping(m, indent + IndentStep, depth + 1, state);
+                break;
+            case YamlSequence s when s.Items.Count > 0:
+                state.WriteLine(pad, key, marker, WrittenTag(s, state), repeatedKey);
+                EmitSequence(s, indent + IndentStep, depth + 1, state);
+                break;
+            default:
+                CheckInlineCollection(value, depth + 1);
+                var repeatedValue = state.IsRepeatedLongString(value);
+                state.WriteLine(pad, key, marker, Inline(value, state), repeatedKey || repeatedValue);
+                break;
+        }
     }
 
     /// <summary>Emits a non-empty sequence, at depth <paramref name="depth"/>, in block style.</summary>
@@ -400,21 +487,7 @@ public static class YamlEmitter
         var pad = new string(' ', indent);
         foreach (var item in seq.Items)
         {
-            switch (item)
-            {
-                case YamlMapping m when !m.IsEmpty:
-                    state.WriteLine(pad, null, '-', null, false);
-                    EmitMapping(m, indent + IndentStep, depth + 1, state);
-                    break;
-                case YamlSequence s when s.Items.Count > 0:
-                    state.WriteLine(pad, null, '-', null, false);
-                    EmitSequence(s, indent + IndentStep, depth + 1, state);
-                    break;
-                default:
-                    CheckInlineCollection(item, depth + 1);
-                    state.WriteLine(pad, null, '-', EmitScalar(item, state.OutputLimit, state.EscapeInvisible), state.IsRepeatedLongString(item));
-                    break;
-            }
+            EmitNode(pad, null, '-', item, indent, depth, false, state);
         }
 
         state.Leave(repeated);
@@ -439,6 +512,191 @@ public static class YamlEmitter
         YamlSequence or YamlMapping => "[]",
         _ => throw new InvalidOperationException($"unreachable YamlValue kind: {value.GetType()}"),
     };
+
+    /// <summary>A value written on one line (<see cref="IsInline"/>), its tag first when it has one.</summary>
+    private static string Inline(YamlValue value, EmitState state)
+    {
+        var tag = WrittenTag(value, state);
+        var text = EmitScalar(value, state.OutputLimit, state.EscapeInvisible);
+        return tag is null ? text : tag + " " + text;
+    }
+
+    /// <summary>
+    /// The written form of <paramref name="value"/>'s tag (<see cref="FormatTag"/>), or
+    /// <see langword="null"/> when it has none. A tag on a null, a boolean, an integer or a
+    /// float is refused: the reader builds a tagged scalar as a <see cref="YamlString"/>
+    /// (design §6.2), so such a value would not read back.
+    /// </summary>
+    private static string? WrittenTag(YamlValue value, EmitState state)
+    {
+        if (value.Tag is not { } tag)
+        {
+            return null;
+        }
+
+        if (value is not (YamlString or YamlSequence or YamlMapping))
+        {
+            throw new YamlEmitException($"tag {ShownTag(tag)} on a scalar that is not a string: {TaggedNonStringMessage}");
+        }
+
+        return FormatTag(tag, state);
+    }
+
+    /// <summary>A tag as a refusal message shows it: as <see cref="YamlKeyComparer.Display"/> shows a key's tag.</summary>
+    private static string ShownTag(string tag) => YamlKeyComparer.Escape(tag, YamlKeyComparer.ShownKeyLength);
+
+    /// <summary>
+    /// Writes a resolved tag in a form that needs no directive (design §6.4, point 2), which
+    /// the reader resolves back to the same tag: <c>!name</c> for a local tag, <c>!!name</c>
+    /// for <c>tag:yaml.org,2002:name</c>, <c>!&lt;uri&gt;</c> for any other tag that is a URI
+    /// with a scheme. A character a shorthand (<c>ns-tag-char</c>) or a verbatim tag
+    /// (<c>ns-uri-char</c>) cannot hold raw is written as the <c>%XX</c> escapes of its UTF-8
+    /// bytes, <c>%</c> itself included; the reader decodes them. So a written tag is ASCII.
+    /// <para>The reader bounds the characters of tags it resolves through a handle
+    /// (<see cref="YamlLimits.MaxResolvedTagChars"/>); a verbatim tag does not count. Once
+    /// the shorthands of one emit would pass that bound, the rest are written verbatim
+    /// (<c>!&lt;!name&gt;</c>, <c>!&lt;tag:yaml.org,2002:name&gt;</c>), so the text still
+    /// reads back.</para>
+    /// </summary>
+    /// <exception cref="YamlEmitException">
+    /// The tag is one the reader would not give back: empty, the non-specific <c>!</c>, one
+    /// of the core schema's seven tags (the reader applies it and keeps no tag), or neither
+    /// a local tag nor a URI with a scheme (only a <c>%TAG</c> directive could write it, as
+    /// <c>!e!x</c> under <c>%TAG !e! x</c>), or a tag holding a lone surrogate.
+    /// </exception>
+    private static string FormatTag(string tag, EmitState state)
+    {
+        var core = YamlCoreSchema.IsCoreTag(tag);
+        var local = tag.Length > 1 && tag[0] == '!';
+        var yamlOrg = !core && tag.Length > YamlCoreSchema.TagPrefix.Length && tag.StartsWith(YamlCoreSchema.TagPrefix, StringComparison.Ordinal);
+        if (local || yamlOrg)
+        {
+            if (state.ShorthandTagChars + tag.Length <= YamlLimits.MaxResolvedTagChars)
+            {
+                var suffix = local ? tag.AsSpan(1) : tag.AsSpan(YamlCoreSchema.TagPrefix.Length);
+                if (PercentEncode(suffix, tagChars: true) is { } shorthand)
+                {
+                    state.ShorthandTagChars += tag.Length;
+                    return (local ? "!" : "!!") + shorthand;
+                }
+            }
+        }
+        else if (core || !HasScheme(tag))
+        {
+            throw new YamlEmitException($"tag {ShownTag(tag)} {UnwritableTagMessage}");
+        }
+
+        return PercentEncode(tag, tagChars: false) is { } uri
+            ? "!<" + uri + ">"
+            : throw new YamlEmitException($"tag {ShownTag(tag)} {UnwritableTagMessage}");
+    }
+
+    /// <summary>
+    /// Whether <paramref name="tag"/> starts with a URI scheme (RFC 3986: a letter, then
+    /// letters, digits, <c>+</c>, <c>-</c> or <c>.</c>, then <c>:</c>), the form the reader
+    /// requires of a verbatim tag that is not local.
+    /// </summary>
+    private static bool HasScheme(string tag)
+    {
+        if (tag.Length < 2 || !char.IsAsciiLetter(tag[0]))
+        {
+            return false;
+        }
+
+        for (var i = 1; i < tag.Length; i++)
+        {
+            var c = tag[i];
+            if (c == ':')
+            {
+                return true;
+            }
+
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('+' or '-' or '.'))
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// <paramref name="text"/> with every character that is not a tag character
+    /// (<paramref name="tagChars"/>) or a URI character, and every <c>%</c>, written as the
+    /// <c>%XX</c> escapes of its UTF-8 bytes. <see langword="null"/> when the text holds a
+    /// lone surrogate, which has no UTF-8 form.
+    /// </summary>
+    private static string? PercentEncode(ReadOnlySpan<char> text, bool tagChars)
+    {
+        var written = new StringBuilder(text.Length);
+        Span<byte> bytes = stackalloc byte[4];
+        var i = 0;
+        while (i < text.Length)
+        {
+            if (Rune.DecodeFromUtf16(text[i..], out var rune, out var consumed) != System.Buffers.OperationStatus.Done)
+            {
+                return null;
+            }
+
+            i += consumed;
+            var c = rune.Value;
+            if (c != '%' && (tagChars ? YamlScanner.IsTagChar(c) : YamlScanner.IsUriChar(c)))
+            {
+                written.Append((char)c);
+                continue;
+            }
+
+            var length = rune.EncodeToUtf8(bytes);
+            for (var b = 0; b < length; b++)
+            {
+                written.Append('%').Append(bytes[b].ToString("X2", CultureInfo.InvariantCulture));
+            }
+        }
+
+        return written.ToString();
+    }
+
+    /// <summary>
+    /// Refuses <paramref name="map"/> when two of its keys are equal as YAML holds keys equal
+    /// (design §6.4, point 3; the comparator of <see cref="YamlKeyComparer"/>, as the reader
+    /// refuses them). Untagged string keys, the usual case, are compared as text, without
+    /// building any canonical form; every other key by its integer from the emit's
+    /// <see cref="YamlKeyInterner"/>, so the work stays linear however keys nest or share.
+    /// An untagged string never equals another kind of key, so the two sets never meet.
+    /// </summary>
+    private static void RefuseDuplicateKeys(YamlMapping map, EmitState state)
+    {
+        var entries = map.Entries;
+        if (entries.Count < 2)
+        {
+            return;
+        }
+
+        HashSet<string>? strings = null;
+        HashSet<int>? others = null;
+        foreach (var (key, _) in entries)
+        {
+            bool added;
+            if (key is YamlString { Tag: null } s)
+            {
+                added = (strings ??= new HashSet<string>(entries.Count, StringComparer.Ordinal)).Add(s.Value);
+            }
+            else
+            {
+                if (!state.Keys.TryGetId(key, out var id))
+                {
+                    throw new YamlEmitException(KeyTooLargeMessage);
+                }
+
+                added = (others ??= []).Add(id);
+            }
+
+            if (!added)
+            {
+                throw new YamlEmitException(DuplicateKeysMessage + YamlKeyComparer.Display(key));
+            }
+        }
+    }
 
     /// <summary>
     /// Emits a float scalar: special tokens for non-finite values, otherwise
@@ -647,10 +905,12 @@ public static class YamlEmitter
     /// an empty one), or a string whose text would be longer than the 1 024
     /// characters YAML allows an implicit key
     /// (<see cref="YamlLimits.MaxImplicitKeyLength"/>, counted in code points
-    /// as the reader counts them); such a string is written plain when
-    /// <see cref="IsSafePlain"/> accepts it, double-quoted otherwise.</para>
+    /// as the reader counts them, the key's tag and the space after it
+    /// included); such a string is written plain when <see cref="IsSafePlain"/>
+    /// accepts it, double-quoted otherwise. A tag comes first, written by
+    /// <see cref="FormatTag"/> (<c>!t k: v</c>).</para>
     /// </summary>
-    private static string? EmitKey(YamlValue key, int maxOutputChars, bool escapeInvisible, out bool explicitKey)
+    private static string? EmitKey(YamlValue key, EmitState state, out bool explicitKey)
     {
         explicitKey = false;
         switch (key)
@@ -660,52 +920,66 @@ public static class YamlEmitter
                 return null;
             case YamlMapping or YamlSequence:
                 explicitKey = true;
-                return EmitScalar(key, maxOutputChars, escapeInvisible);
+                return Inline(key, state);
             case YamlString { Value: var s }:
                 // One IsSafePlain call: a key it rejects is quoted like a value, one it
                 // accepts stays plain unless it does not read back as a key.
-                CheckStringLength(s, maxOutputChars);
-                var plain = IsSafePlain(s, escapeInvisible);
-                var fitsImplicit = CodePoints(s) <= YamlLimits.MaxImplicitKeyLength;
+                CheckStringLength(s, state.OutputLimit);
+                var tag = WrittenTag(key, state);
+                var tagLength = tag is null ? 0 : tag.Length + 1;
+                var plain = IsSafePlain(s, state.EscapeInvisible);
+                var fitsImplicit = tagLength + CodePoints(s) <= YamlLimits.MaxImplicitKeyLength;
                 if (plain && fitsImplicit && IsSafePlainKey(s))
                 {
-                    return s;
+                    return tag is null ? s : tag + " " + s;
                 }
 
-                var text = plain && !fitsImplicit ? s : DoubleQuote(s, maxOutputChars, escapeInvisible);
-                explicitKey = CodePoints(text) > YamlLimits.MaxImplicitKeyLength;
-                return text;
+                var text = plain && !fitsImplicit ? s : DoubleQuote(s, state.OutputLimit, state.EscapeInvisible);
+                explicitKey = tagLength + CodePoints(text) > YamlLimits.MaxImplicitKeyLength;
+                return tag is null ? text : tag + " " + text;
             default:
-                return EmitScalar(key, maxOutputChars, escapeInvisible);
+                return Inline(key, state);
         }
     }
 
     /// <summary>
     /// Writes the <c>? </c> part of an explicit key at <paramref name="pad"/>: a scalar (or an
     /// empty collection) after <c>? </c>, a non-empty collection as a block at the entry's
-    /// indentation plus two whose first line follows <c>? </c> (<c>? - a</c>, then <c>  - b</c>).
+    /// indentation plus two whose first line follows <c>? </c> (<c>? - a</c>, then <c>  - b</c>),
+    /// or, when the collection has a tag, follows a line <c>? &lt;tag&gt;</c>.
     /// The value follows after a bare <c>:</c>, written by the caller.
     /// </summary>
     private static void EmitExplicitKey(YamlValue key, string? keyText, string pad, int indent, int depth, bool repeatedKey, EmitState state)
     {
-        var start = state.Output.Length;
-        switch (key)
+        if (IsInline(key))
         {
-            case YamlMapping m when !m.IsEmpty:
-                EmitMapping(m, indent + IndentStep, depth + 1, state);
-                break;
-            case YamlSequence s when s.Items.Count > 0:
-                EmitSequence(s, indent + IndentStep, depth + 1, state);
-                break;
-            default:
-                CheckInlineCollection(key, depth + 1);
-                state.WriteLine(pad, null, '?', keyText, repeatedKey);
-                return;
+            CheckInlineCollection(key, depth + 1);
+            state.WriteLine(pad, null, '?', keyText, repeatedKey);
+            return;
+        }
+
+        var tag = WrittenTag(key, state);
+        if (tag is not null)
+        {
+            state.WriteLine(pad, null, '?', tag, false);
+        }
+
+        var start = state.Output.Length;
+        if (key is YamlMapping m)
+        {
+            EmitMapping(m, indent + IndentStep, depth + 1, state);
+        }
+        else
+        {
+            EmitSequence((YamlSequence)key, indent + IndentStep, depth + 1, state);
         }
 
         // The block's first line starts with indent + 2 spaces: its last two become `? `,
         // so the line keeps its length and every limit counted on it holds.
-        state.Output[start + indent] = '?';
+        if (tag is null)
+        {
+            state.Output[start + indent] = '?';
+        }
     }
 
     /// <summary>The Unicode code points of <paramref name="s"/>: a surrogate pair counts once.</summary>
@@ -797,7 +1071,13 @@ public static class YamlEmitter
             }
         }
 
-        // Must not be reinterpreted as null/bool/number.
+        // Must not be read as a boolean or a number by a YAML 1.1 reader (design §6.4, point 1),
+        if (IsYaml11LookAlike(s))
+        {
+            return false;
+        }
+
+        // nor reinterpreted as null/bool/number by this one.
         try
         {
             return YamlValue.Parse(s).Equals(new YamlString(s));
@@ -813,9 +1093,10 @@ public static class YamlEmitter
     /// Renders a string as a double-quoted scalar with C-style escapes. An
     /// escape is up to six characters, so the quoted text is refused as soon
     /// as it passes <paramref name="maxOutputChars"/> rather than grown past it.
-    /// Under <paramref name="escapeInvisible"/>, every
-    /// <see cref="IsInvisibleOrBreaking"/> character without a named escape is
-    /// written <c>\uXXXX</c> too.
+    /// A C0 control without a named escape, and every character
+    /// <see cref="IsNotPrintable"/> accepts, is written <c>\uXXXX</c>; under
+    /// <paramref name="escapeInvisible"/>, every <see cref="IsInvisibleOrBreaking"/>
+    /// character without a named escape is too.
     /// </summary>
     private static string DoubleQuote(string s, int maxOutputChars, bool escapeInvisible)
     {
@@ -855,7 +1136,7 @@ public static class YamlEmitter
                     outSb.Append("\\0");
                     break;
                 default:
-                    if (c < 0x20 || (escapeInvisible && IsInvisibleOrBreaking(c)))
+                    if (c < 0x20 || IsNotPrintable(c) || (escapeInvisible && IsInvisibleOrBreaking(c)))
                     {
                         outSb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
                     }
@@ -870,5 +1151,165 @@ public static class YamlEmitter
 
         outSb.Append('"');
         return outSb.ToString();
+    }
+
+    /// <summary>
+    /// Whether <paramref name="c"/>, above the C0 controls, is a character YAML 1.2 does not
+    /// allow raw anywhere in a stream (YAML 1.2.2 rule 1, <c>c-printable</c>), so that libyaml
+    /// and PyYAML refuse a file holding it even inside quotes: DEL, a C1 control, U+FFFE or
+    /// U+FFFF. NEL (U+0085) is printable, but is escaped all the same: a YAML 1.1 reader
+    /// reads it inside quotes as a line break and folds it into a space. Surrogates are not
+    /// here: a pair is written raw, and a lone one has no escape (see the class remarks).
+    /// </summary>
+    private static bool IsNotPrintable(char c) => (int)c is (>= 0x7F and <= 0x9F) or 0xFFFE or 0xFFFF;
+
+    /// <summary>
+    /// Whether a YAML 1.1 reader would read the plain scalar <paramref name="s"/> as a
+    /// boolean, an integer or a float (design §6.4, point 1; plan decision 3): PyYAML's
+    /// implicit resolvers for those three types, the de facto YAML 1.1 readers, plus the single
+    /// letters <c>y</c>, <c>Y</c>, <c>n</c>, <c>N</c> of the YAML 1.1 boolean type. Dates are
+    /// not concerned, and <c>1.2.3</c> is no float. Recognised by hand in one pass, never by a
+    /// regular expression, so the cost is linear in <paramref name="s"/>. The expressions,
+    /// from PyYAML's <c>resolver.py</c> (each anchored at both ends, <c>re.X</c>):
+    /// <code>
+    /// bool:  yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF
+    ///        (and, from the YAML 1.1 bool type, y|Y|n|N)
+    /// int:   [-+]?0b[0-1_]+
+    ///      | [-+]?0[0-7_]+
+    ///      | [-+]?(?:0|[1-9][0-9_]*)
+    ///      | [-+]?0x[0-9a-fA-F_]+
+    ///      | [-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+
+    /// float: [-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)?
+    ///      | \.[0-9][0-9_]*(?:[eE][-+][0-9]+)?
+    ///      | [-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*
+    ///      | [-+]?\.(?:inf|Inf|INF)
+    ///      | \.(?:nan|NaN|NAN)
+    /// </code>
+    /// (PyYAML's <c>$</c> also matches before a final line break; a string holding one is
+    /// never plain, so that case does not arise.)
+    /// </summary>
+    internal static bool IsYaml11LookAlike(string s)
+    {
+        switch (s)
+        {
+            case "y" or "Y" or "n" or "N"
+                or "yes" or "Yes" or "YES" or "no" or "No" or "NO"
+                or "true" or "True" or "TRUE" or "false" or "False" or "FALSE"
+                or "on" or "On" or "ON" or "off" or "Off" or "OFF":
+                return true;
+        }
+
+        var signed = s.Length > 0 && s[0] is '-' or '+';
+        var rest = s.AsSpan(signed ? 1 : 0);
+        if (rest.Length == 0)
+        {
+            return false;
+        }
+
+        if (rest[0] == '.')
+        {
+            var afterDot = rest[1..];
+            if (afterDot is "inf" or "Inf" or "INF")
+            {
+                return true;
+            }
+
+            // The two forms below take no sign.
+            if (signed)
+            {
+                return false;
+            }
+
+            if (afterDot is "nan" or "NaN" or "NAN")
+            {
+                return true;
+            }
+
+            // \.[0-9][0-9_]*(?:[eE][-+][0-9]+)?
+            return afterDot.Length > 0 && char.IsAsciiDigit(afterDot[0]) && IsExponentOrEnd(afterDot[DigitsOrUnderscores(afterDot, 1)..]);
+        }
+
+        if (!char.IsAsciiDigit(rest[0]))
+        {
+            return false;
+        }
+
+        if (rest.Length > 2 && rest[0] == '0' && rest[1] is 'b' or 'x')
+        {
+            // 0b[0-1_]+ and 0x[0-9a-fA-F_]+
+            var hex = rest[1] == 'x';
+            foreach (var c in rest[2..])
+            {
+                if (!(c == '_' || (hex ? char.IsAsciiHexDigit(c) : c is '0' or '1')))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // The leading run [0-9][0-9_]* that every other form starts with.
+        var run = DigitsOrUnderscores(rest, 1);
+        var head = rest[..run];
+        var tail = rest[run..];
+        if (tail.Length == 0)
+        {
+            // 0[0-7_]+, 0, or [1-9][0-9_]*
+            return head[0] != '0' || !head[1..].ContainsAnyExcept("01234567_");
+        }
+
+        if (tail[0] == '.')
+        {
+            // \.[0-9_]*(?:[eE][-+][0-9]+)? after the run
+            return IsExponentOrEnd(tail[DigitsOrUnderscores(tail, 1)..]);
+        }
+
+        if (tail[0] != ':')
+        {
+            return false;
+        }
+
+        // (?::[0-5]?[0-9])+ : each group is ':' then one digit, or two digits the first of
+        // which is 0 to 5 (the run after ':' is all digits, so it is read whole).
+        var i = 0;
+        while (i < tail.Length && tail[i] == ':')
+        {
+            var from = ++i;
+            while (i < tail.Length && char.IsAsciiDigit(tail[i]))
+            {
+                i++;
+            }
+
+            var digits = i - from;
+            if (digits != 1 && !(digits == 2 && tail[from] <= '5'))
+            {
+                return false;
+            }
+        }
+
+        if (i == tail.Length)
+        {
+            // The integer form starts with [1-9].
+            return head[0] != '0';
+        }
+
+        // The float form: \.[0-9_]* to the end.
+        return tail[i] == '.' && DigitsOrUnderscores(tail, i + 1) == tail.Length;
+
+        static int DigitsOrUnderscores(ReadOnlySpan<char> text, int from)
+        {
+            while (from < text.Length && (char.IsAsciiDigit(text[from]) || text[from] == '_'))
+            {
+                from++;
+            }
+
+            return from;
+        }
+
+        // (?:[eE][-+][0-9]+)? then the end.
+        static bool IsExponentOrEnd(ReadOnlySpan<char> text) =>
+            text.Length == 0
+            || (text.Length > 2 && text[0] is 'e' or 'E' && text[1] is '-' or '+' && !text[2..].ContainsAnyExceptInRange('0', '9'));
     }
 }

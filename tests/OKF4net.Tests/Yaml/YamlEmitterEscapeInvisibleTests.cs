@@ -105,12 +105,16 @@ public class YamlEmitterEscapeInvisibleTests
         // It stays a plain scalar unless YAML 1.2 forbids it there: a C1 control
         // other than NEL, and the BOM, are not printable outside quotes (YAML
         // 1.2.2 rules 1 and 27), so the reader would refuse the plain form and
-        // the emitter double-quotes it, raw (design §6.4, point 1; porting rule (v)).
+        // the emitter double-quotes it (design §6.4, point 1; porting rule (v)):
+        // the BOM raw, a C1 control as a \u00XX escape, since YAML 1.2 does not
+        // allow it raw even inside quotes (rule 1) and libyaml and PyYAML refuse it
+        // there (task 7, porting rule (v)).
         var disk = YamlEmitter.Emit(map);
         if (c >= ' ')
         {
+            var inQuotes = c is >= (char)0x80 and <= (char)0x9F ? "\\u" + ((int)c).ToString("x4", CultureInfo.InvariantCulture) : c.ToString();
             var plain = c is not ((>= '\u0080' and <= '\u009F' and not '\u0085') or '\uFEFF');
-            Assert.Equal(plain ? "v: a" + c + "b\n" : "v: \"a" + c + "b\"\n", disk);
+            Assert.Equal(plain ? "v: a" + c + "b\n" : "v: \"a" + inQuotes + "b\"\n", disk);
         }
 
         Assert.True(map.Equals(YamlValue.Parse(disk)), category);

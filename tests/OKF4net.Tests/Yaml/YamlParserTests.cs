@@ -53,7 +53,8 @@ public class YamlParserTests
         // float key is invisible to them, but Entries still yields it (raw,
         // typed). The emitter runs every key through scalar emission, so a
         // float key "1.50" re-emits as "1.5" (trailing zero dropped), same
-        // as any float scalar value.
+        // as any float scalar value. The value "y" is quoted: a YAML 1.1 reader
+        // would read it as true (design §6.4, point 1; porting rule (v)).
         var v = YamlValue.Parse("true: x\n1.50: y\n");
         var m = v.AsMapping()!;
         Assert.Null(m.Get("true"));
@@ -62,7 +63,7 @@ public class YamlParserTests
         Assert.Equal(2, entries.Count);
         Assert.IsType<YamlBool>(entries[0].Key);
         Assert.IsType<YamlFloat>(entries[1].Key);
-        Assert.Equal("true: x\n1.5: y\n", v.ToYamlString());
+        Assert.Equal("true: x\n1.5: \"y\"\n", v.ToYamlString());
     }
 
     [Fact]

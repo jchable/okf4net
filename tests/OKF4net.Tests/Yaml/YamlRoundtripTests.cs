@@ -295,7 +295,8 @@ public class YamlRoundtripTests
         }
 
         Assert.Equal("? - a\n  - b\n: v\n", Emit(sequenceKey));
-        Assert.Equal("? x: 1\n  y:\n    - z\n: v\n", Emit(mappingKey));
+        // The key "y" is quoted: a YAML 1.1 reader would read it as true (design §6.4, point 1; porting rule (v)).
+        Assert.Equal("? x: 1\n  \"y\":\n    - z\n: v\n", Emit(mappingKey));
         Assert.Equal("? []\n: v\n", Emit(new YamlSequence([])));
 
         var implicitKey = new string('k', 1024);
@@ -376,5 +377,215 @@ public class YamlRoundtripTests
 
         var ex = Assert.Throws<DocumentParseException>(() => OkfDocument.Parse(DeepYamlDocument.Text(blockLevels: 450, flowLevels: 600)));
         Assert.Contains("nesting depth limit exceeded", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Design §6.4: the emitter can write every value the reader accepts, and reads
+    /// back what it wrote. 5 000 values from a fixed seed, collections nested at most
+    /// 4 deep, keys of every kind (strings, integers, floats with NaN, null,
+    /// sequences, mappings, strings over the implicit-key limit), a tag on one value
+    /// in ten where a tag reads back (a string or a collection), and strings over an
+    /// alphabet holding every YAML indicator, line breaks, NEL, U+2028, a BOM, astral
+    /// characters, blanks at either end and the YAML 1.1 look-alikes. A mapping that
+    /// draws two keys YAML holds equal is drawn again.
+    /// </summary>
+    [Fact]
+    public void Every_generated_value_reads_back_equal()
+    {
+        var generator = new ValueGenerator(new Random(20261201));
+        var failures = new List<string>();
+        for (var n = 0; n < 5_000; n++)
+        {
+            var value = generator.Value(depth: 0);
+            string? text = null;
+            try
+            {
+                text = YamlEmitter.Emit(value);
+                if (!YamlValue.EqualsTreatingNaNAsEqual(value, YamlValue.Parse(text)))
+                {
+                    failures.Add($"#{n}: reads back different: {Show(text)}");
+                }
+            }
+            catch (OkfException e)
+            {
+                failures.Add($"#{n}: {e.GetType().Name} {e.Message}: {Show(text ?? "(not emitted)")}");
+            }
+        }
+
+        Assert.True(failures.Count == 0, $"{failures.Count} of 5000 failed; first: {string.Join(" | ", failures.Take(3))}");
+
+        static string Show(string text)
+        {
+            var shown = new System.Text.StringBuilder();
+            foreach (var c in text.Length > 600 ? text[..600] : text)
+            {
+                _ = c is >= ' ' and < (char)0x7F ? shown.Append(c) : shown.Append("\\u").Append(((int)c).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            return shown.ToString();
+        }
+    }
+
+    /// <summary>The random values of <see cref="Every_generated_value_reads_back_equal"/>.</summary>
+    private sealed class ValueGenerator(Random rng)
+    {
+        private const int MaxDepth = 4;
+
+        /// <summary>Alphabet units: every YAML indicator, blanks and breaks, NEL, U+2028, a BOM, astral characters.</summary>
+        private static readonly string[] Units =
+        [
+            "-", "?", ":", ",", "[", "]", "{", "}", "#", "&", "*", "!", "|", ">", "'", "\"", "%", "@", "`",
+            "\\", ".", "~", "=", "+", "_", "/", "<",
+            " ", " ", "\t", "\n", "\r", "\r\n",
+            ((char)0x85).ToString(), ((char)0x2028).ToString(), ((char)0xFEFF).ToString(), ((char)0xA0).ToString(), ((char)0xE9).ToString(),
+            char.ConvertFromUtf32(0x1F600), char.ConvertFromUtf32(0xE0041),
+            "0", "1", "7", "9", "e", "x", "a", "b", "y", "n", "N", "Y", "o",
+        ];
+
+        /// <summary>YAML 1.1 and core-schema look-alikes and other words worth drawing whole.</summary>
+        private static readonly string[] Words =
+        [
+            "y", "Y", "n", "N", "yes", "No", "ON", "off", "0b101", "1_000", "1:30", "190:20:30", "1_0.5",
+            "007", "0x1F", "1e3", ".5", "TRUE", "~", "null", "", "-", "---", "...", "- a", "a: b", "a #b",
+            ".inf", "-.Inf", ".NaN", "2026-07-02", "1.2.3", "n/a", "process:nightly",
+        ];
+
+        /// <summary>Tags the reader gives back, some needing %XX escapes when written.</summary>
+        private static readonly string[] Tags =
+        [
+            "!x", "!local/a", "!a b", "!a!b", "!" + ((char)0xE9).ToString(), "tag:yaml.org,2002:binary",
+            "tag:yaml.org,2002:set", "tag:example.com,2000:app/int", "tag:example.com,2000:a,[b]",
+        ];
+
+        public YamlValue Value(int depth)
+        {
+            var roll = rng.Next(10);
+            YamlValue value = depth >= MaxDepth || roll < 5 ? Scalar() : roll < 7 ? Sequence(depth + 1) : Mapping(depth + 1);
+            return MaybeTag(value);
+        }
+
+        private YamlValue MaybeTag(YamlValue value)
+        {
+            if (rng.Next(10) != 0 || value is not (YamlString or YamlSequence or YamlMapping))
+            {
+                return value;
+            }
+
+            var tag = Tags[rng.Next(Tags.Length)];
+            return value switch
+            {
+                YamlString s => new YamlString(s.Value) { Tag = tag },
+                YamlSequence s => new YamlSequence(s.Items) { Tag = tag },
+                _ => Retagged((YamlMapping)value, tag),
+            };
+        }
+
+        private static YamlMapping Retagged(YamlMapping map, string tag)
+        {
+            var tagged = new YamlMapping { Tag = tag };
+            foreach (var (key, value) in map.Entries)
+            {
+                tagged.PushRaw(key, value);
+            }
+
+            return tagged;
+        }
+
+        private YamlValue Scalar() => rng.Next(10) switch
+        {
+            0 => YamlNull.Instance,
+            1 => new YamlBool(rng.Next(2) == 0),
+            2 => new YamlInt(Integer()),
+            3 => new YamlFloat(Float()),
+            _ => new YamlString(Text()),
+        };
+
+        private long Integer() => rng.Next(6) switch
+        {
+            0 => long.MinValue,
+            1 => long.MaxValue,
+            2 => 0,
+            _ => rng.NextInt64(-1_000_000, 1_000_000),
+        };
+
+        private double Float() => rng.Next(8) switch
+        {
+            0 => double.NaN,
+            1 => double.PositiveInfinity,
+            2 => double.NegativeInfinity,
+            3 => -0.0,
+            4 => BitConverter.Int64BitsToDouble(rng.NextInt64()) is var d && double.IsFinite(d) ? d : 1.5,
+            _ => (rng.NextDouble() - 0.5) * Math.Pow(10, rng.Next(-20, 20)),
+        };
+
+        private string Text()
+        {
+            if (rng.Next(4) == 0)
+            {
+                return Words[rng.Next(Words.Length)];
+            }
+
+            var text = new System.Text.StringBuilder();
+            for (var i = rng.Next(0, 10); i > 0; i--)
+            {
+                text.Append(Units[rng.Next(Units.Length)]);
+            }
+
+            if (rng.Next(6) == 0)
+            {
+                text.Insert(0, rng.Next(2) == 0 ? " " : "\t");
+            }
+
+            if (rng.Next(6) == 0)
+            {
+                text.Append(rng.Next(2) == 0 ? " " : "\t");
+            }
+
+            return text.ToString();
+        }
+
+        private YamlSequence Sequence(int depth)
+        {
+            var items = new YamlValue[rng.Next(0, 4)];
+            for (var i = 0; i < items.Length; i++)
+            {
+                items[i] = Value(depth);
+            }
+
+            return new YamlSequence(items);
+        }
+
+        private YamlMapping Mapping(int depth)
+        {
+            while (true)
+            {
+                var map = new YamlMapping();
+                var forms = new HashSet<string>(StringComparer.Ordinal);
+                var distinct = true;
+                for (var i = rng.Next(0, 4); i > 0; i--)
+                {
+                    var key = Key(depth);
+                    Assert.True(YamlKeyComparer.TryCanonicalForm(key, 100_000, out var form));
+                    distinct &= forms.Add(form);
+                    map.PushRaw(key, Value(depth));
+                }
+
+                if (distinct)
+                {
+                    return map;
+                }
+            }
+        }
+
+        private YamlValue Key(int depth) => rng.Next(12) switch
+        {
+            0 => new YamlInt(Integer()),
+            1 => new YamlFloat(Float()),
+            2 => YamlNull.Instance,
+            3 when depth < MaxDepth => MaybeTag(Sequence(depth + 1)),
+            4 when depth < MaxDepth => MaybeTag(Mapping(depth + 1)),
+            5 => new YamlString(new string('k', 1_024) + Units[rng.Next(Units.Length)]),
+            _ => MaybeTag(new YamlString(Text())),
+        };
     }
 }

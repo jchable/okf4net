@@ -2,12 +2,15 @@
 namespace OKF4net.Yaml;
 
 /// <summary>
-/// An error produced while EMITTING YAML — today, a <see cref="YamlValue"/>
-/// built in code that the emitter refuses to write: one nested deeper than
-/// the parser's nesting limit, one that reuses collections or long strings so
-/// much that writing every reuse in full, the only encoding the OKF subset
-/// allows (it has no anchors or aliases), would pass the emitter's sharing
-/// limit, or one whose text would pass the emitter's total output limit.
+/// An error produced while EMITTING YAML — a <see cref="YamlValue"/> the
+/// emitter refuses to write: one nested deeper than the parser's nesting
+/// limit, one that reuses collections or long strings so much that writing
+/// every reuse in full (the emitter writes no anchors or aliases) would pass
+/// the emitter's sharing limit, one whose text would pass the emitter's total
+/// output limit, a mapping with two keys YAML holds equal, or a value with a
+/// tag the reader would not give back. All but the last can only be built in
+/// code; the last can also be read, from a tag only a <c>%TAG</c> directive
+/// writes.
 ///
 /// It derives from <see cref="OkfException"/> for one reason: the parser
 /// signals the same condition as a <see cref="YamlParseException"/>, which is

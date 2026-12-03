@@ -230,7 +230,7 @@ public class DocumentTests
     /// Nothing may follow the three dashes. Other whitespace that
     /// <c>string.Trim</c> used to strip (NO-BREAK SPACE, vertical tab, form feed)
     /// leaves the line ordinary text. A lone carriage return was a row here too; it
-    /// is a line break now (OKF v0.3 \u00A74 via YAML 1.2.2 \u00A75.4, design \u00A76.3), so
+    /// is a line break now (OKF v0.3 §4 via YAML 1.2.2 §5.4, design §6.3), so
     /// <c>---\r</c> closes the block: see
     /// <see cref="FrontmatterEnvelopeTests.Every_line_break_delimits_a_fence"/>.
     /// </summary>
@@ -434,5 +434,31 @@ public class DocumentTests
 
         Assert.Equal(canonical, once);
         Assert.Equal(once, twice);
+    }
+
+    /// <summary>
+    /// Design §6.2 and §6.4, point 2: a tag the reader kept is written back by
+    /// <see cref="OkfDocument.Serialize"/>, on a value, on a sequence (here
+    /// <c>verified</c>) and on the root mapping (plan decision 4: <c>--- !tag</c> on
+    /// the block's first line, inside the fences).
+    /// </summary>
+    [Fact]
+    public void Serialize_keeps_the_tags_it_read()
+    {
+        const string Text =
+            "---\ntype: T\ntitle: !x v\nverified: !stamps\n  - by: alice\n    at: 2026-12-01\n---\n\nbody\n";
+        var serialized = OkfDocument.Parse(Text).Serialize();
+        Assert.Equal(
+            "---\ntype: T\ntitle: !x v\nverified: !stamps\n  -\n    by: alice\n    at: 2026-12-01\n---\n\nbody\n",
+            serialized);
+        var reparsed = OkfDocument.Parse(serialized).Frontmatter;
+        Assert.Equal("!x", reparsed.Get("title")!.Tag);
+        Assert.Equal("!stamps", reparsed.Get("verified")!.Tag);
+
+        const string Rooted = "---\n--- !root\ntype: T\n---\n\nbody\n";
+        var root = OkfDocument.Parse(Rooted);
+        Assert.Equal("!root", root.Frontmatter.AsMapping().Tag);
+        Assert.Equal(Rooted, root.Serialize());
+        Assert.Equal("!root", OkfDocument.Parse(root.Serialize()).Frontmatter.AsMapping().Tag);
     }
 }

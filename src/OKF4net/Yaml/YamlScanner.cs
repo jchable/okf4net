@@ -1922,10 +1922,12 @@ internal sealed class YamlScanner
 
     private static bool IsWordChar(int c) => c is >= '0' and <= '9' or >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '-';
 
-    private static bool IsUriChar(int c) =>
+    /// <summary>A URI character other than <c>%</c> (<c>ns-uri-char</c>, YAML 1.2.2 rule 39); also the emitter's rule for a verbatim tag.</summary>
+    internal static bool IsUriChar(int c) =>
         IsWordChar(c) || c is '#' or ';' or '/' or '?' or ':' or '@' or '&' or '=' or '+' or '$' or ',' or '_' or '.' or '!' or '~' or '*' or '\'' or '(' or ')' or '[' or ']';
 
-    private static bool IsTagChar(int c) => IsUriChar(c) && c != '!' && !IsFlowIndicator(c);
+    /// <summary>A tag character other than <c>%</c> (<c>ns-tag-char</c>, rule 40); also the emitter's rule for a tag shorthand.</summary>
+    internal static bool IsTagChar(int c) => IsUriChar(c) && c != '!' && !IsFlowIndicator(c);
 
     /// <summary>Whether a UTF-16 unit that is not a surrogate is an <c>nb-char</c> (YAML 1.2.2 rule 27).</summary>
     private static bool IsNbChar(char c) =>

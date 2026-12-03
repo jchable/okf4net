@@ -144,7 +144,7 @@ public class YamlHostileInputTests
 
     /// <summary>
     /// Emitting a value built in code whose text would be out of proportion to
-    /// the value (#189). The OKF YAML subset has no anchors or aliases, so a
+    /// the value (#189). The emitter writes no anchors or aliases, so a
     /// reuse can only be written in full: a chain of 60 mappings each holding
     /// the next one under two keys unfolds into 2^60 leaves, one 10 000-entry
     /// mapping held 100 000 times by a sequence into a billion lines, and one
@@ -177,7 +177,7 @@ public class YamlHostileInputTests
     }
 
     private const string SharedOutputMessage =
-        "shared value limit exceeded: the OKF YAML subset has no anchors or aliases, so every reuse of a collection "
+        "shared value limit exceeded: the emitter writes no anchors or aliases, so every reuse of a collection "
         + "or of a string of 1024 characters or more is written in full, and the reuses would write more than 16777216 characters";
 
     private const string TotalOutputMessage = "output size limit exceeded: the text would be longer than 268435456 characters";
