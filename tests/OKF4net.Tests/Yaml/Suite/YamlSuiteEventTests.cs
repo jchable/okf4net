@@ -166,7 +166,7 @@ public class YamlSuiteEventTests
     {
         var text = Cases.Value[id].InYaml;
         var events = ReadAll(text, 0, text.Length);
-        AssertNestedInOrder(events);
+        AssertNestedInOrder(text, events);
         foreach (var e in events)
         {
             Assert.InRange(e.Start, 0, text.Length);
@@ -233,10 +233,11 @@ public class YamlSuiteEventTests
 
     /// <summary>
     /// Every node lies inside its parent (a document or a collection) and after its previous
-    /// sibling, and a mapping value that is empty, with no indicator and no property, sits at the
-    /// end of its key.
+    /// sibling; a mapping value that is empty, with no indicator and no property, sits at the end
+    /// of its key; and every node, alias included, reports as its introducer exactly the
+    /// <c>:</c>, <c>-</c> or <c>?</c> that stands between what precedes it and its first character.
     /// </summary>
-    private static void AssertNestedInOrder(List<YamlEvent> events)
+    internal static void AssertNestedInOrder(string text, List<YamlEvent> events)
     {
         // For each open document or collection: its start event, the end of its last child (its
         // own end until a child comes), how many children it has, whether it is a mapping.
@@ -257,6 +258,10 @@ public class YamlSuiteEventTests
                     {
                         Assert.True(e.IntroducerEnd >= parent.ChildEnd, $"{e.Kind} introduced at {e.IntroducerEnd} before {parent.ChildEnd}");
                     }
+
+                    Assert.True(
+                        IntroducerBetween(text, parent.ChildEnd, e.PropertiesStart) == e.IntroducerEnd,
+                        $"{e.Kind} at {e.Start} (line {e.Line}) reports introducer {e.IntroducerEnd}; the text gives {IntroducerBetween(text, parent.ChildEnd, e.PropertiesStart)}");
 
                     if (parent.Mapping && parent.Children % 2 == 1 && e is { Kind: YamlEventKind.Scalar, Value: "", Style: YamlScalarStyle.Plain, IntroducerEnd: -1, Anchor: null, Tag: null })
                     {
@@ -287,6 +292,34 @@ public class YamlSuiteEventTests
         }
 
         Assert.Empty(open);
+
+        // The end of the first ':', '-' or '?' between from and the node's first character, skipping
+        // white space, line breaks, comments, flow separators and a flow collection's opening
+        // bracket; -1 when there is none.
+        static int IntroducerBetween(string text, int from, int nodeStart)
+        {
+            for (var i = from; i < nodeStart; i++)
+            {
+                switch (text[i])
+                {
+                    case ' ' or '\t' or '\n' or '\r' or ',' or '[' or '{':
+                        continue;
+                    case '#':
+                        while (i + 1 < nodeStart && text[i + 1] is not ('\n' or '\r'))
+                        {
+                            i++;
+                        }
+
+                        continue;
+                    case ':' or '-' or '?':
+                        return i + 1;
+                    default:
+                        return -1;
+                }
+            }
+
+            return -1;
+        }
 
         static (YamlEvent, int, int, bool) Child((YamlEvent Start, int ChildEnd, int Children, bool Mapping) parent, int end) =>
             (parent.Start, end, parent.Children + 1, parent.Mapping);

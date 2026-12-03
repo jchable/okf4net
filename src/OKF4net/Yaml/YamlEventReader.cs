@@ -148,6 +148,9 @@ internal sealed class YamlEventReader
         }
 
         var mayStart = documents == 0 || lastEndExplicit;
+        // Every node event consumes the introducer before it; clearing it here as well keeps one
+        // document's indicator from ever reaching the next.
+        introducer = null;
         resolvedTagChars = 0;
         tagHandles.Clear();
         tagHandles["!"] = "!";
@@ -251,7 +254,8 @@ internal sealed class YamlEventReader
         {
             state = states.Pop();
             Skip();
-            return Event(YamlEventKind.Alias, token.Start, token.End) with { Value = token.Value };
+            // Through Node, like every node event, so the alias takes the pending introducer.
+            return Node(YamlEventKind.Alias, token.Start, token.End, null) with { Value = token.Value };
         }
 
         string? anchor = null;

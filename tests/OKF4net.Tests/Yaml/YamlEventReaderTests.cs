@@ -531,6 +531,49 @@ public class YamlEventReaderTests
     }
 
     [Theory]
+    [InlineData("{? *a }\n")]
+    [InlineData("{? *a\n# c\n}\n")]
+    [InlineData("[? *a ]\n")]
+    [InlineData("[? *a\n# c\n]\n")]
+    public void The_empty_value_of_an_alias_key_sits_after_the_alias(string text)
+    {
+        var events = Read(text);
+        YamlSuiteEventTests.AssertNestedInOrder(text, events);
+        var alias = events.FindIndex(e => e.Kind == YamlEventKind.Alias);
+        Assert.Equal(3, events[alias].Start);
+        Assert.Equal(5, events[alias].End);
+        Assert.Equal(2, events[alias].IntroducerEnd);
+        var value = events[alias + 1];
+        Assert.Equal((YamlEventKind.Scalar, "", 5, 5, -1), (value.Kind, value.Value, value.Start, value.End, value.IntroducerEnd));
+    }
+
+    [Theory]
+    [InlineData("k: *a\n", 2)]
+    [InlineData("- *a\n", 1)]
+    [InlineData("? *a\n: *b\n", 1)]
+    public void An_alias_reports_its_introducer(string text, int introducerEnd)
+    {
+        var events = Read(text);
+        YamlSuiteEventTests.AssertNestedInOrder(text, events);
+        Assert.Equal(introducerEnd, events.First(e => e.Kind == YamlEventKind.Alias).IntroducerEnd);
+    }
+
+    [Fact]
+    public void An_alias_leaves_no_introducer_to_the_next_document()
+    {
+        const string empty = "k: &a v\nj: *a\n---\n";
+        var events = Read(empty);
+        YamlSuiteEventTests.AssertNestedInOrder(empty, events);
+        var root = events.Last(e => e.Kind == YamlEventKind.Scalar);
+        Assert.Equal((17, 17, -1, 3), (root.Start, root.End, root.IntroducerEnd, root.Line));
+
+        const string foo = "k: *a\n--- foo\n";
+        events = Read(foo);
+        YamlSuiteEventTests.AssertNestedInOrder(foo, events);
+        Assert.Equal(-1, events.Single(e => e.Value == "foo").IntroducerEnd);
+    }
+
+    [Theory]
     [InlineData("- !<!> foo\n")]
     [InlineData("- !<$:?> bar\n")]
     [InlineData("- !<:x> bar\n")]
