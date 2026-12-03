@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // pins the obsolete path-based projections (lot D): the strings they always were, until their removal
+using OKF4net.Internal;
+using OKF4net.Providers;
+using OKF4net.Tests.Providers;
+
 namespace OKF4net.Tests;
 
 /// <summary>
@@ -314,5 +318,39 @@ public class BundleTests
         Assert.Equal(1, bundle.Count);
         Assert.Equal("real/a", bundle.Concepts[0].Id.ToString());
         Assert.DoesNotContain(bundle.Concepts, c => c.Id.ToString().StartsWith("linked", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_bundle_of_aliases_is_refused_at_the_memory_ceiling() =>
+        AssertRefusedAtTheCeilingUnlikeItsPlainTwin(SnapshotMemoryCalibrationTests.BuildAliases(count: 5, entries: 50, aliases: 40));
+
+    [Fact]
+    public void A_bundle_of_expanded_tags_is_refused_at_the_memory_ceiling() =>
+        AssertRefusedAtTheCeilingUnlikeItsPlainTwin(SnapshotMemoryCalibrationTests.BuildResolvedTags(count: 5, prefixChars: 1_000, tags: 40));
+
+    /// <summary>
+    /// A ceiling of twice what the byte term gives the declared sizes: <paramref name="provider"/> loads without a
+    /// ceiling and is refused under it, while plain concepts of the same keys and sizes load under it.
+    /// </summary>
+    private static void AssertRefusedAtTheCeilingUnlikeItsPlainTwin(InMemoryBundleProvider provider)
+    {
+        var listings = provider.Enumerate(null, BundleLimits.Default).ToList();
+        var options = new BundleLoadOptions { MemoryCeilingBytes = 2 * listings.Sum(l => SnapshotMemory.OfObject(l.Length!.Value)) };
+        var unbounded = Bundle.Load(provider);
+        Assert.Empty(unbounded.ParseProblems);
+
+        var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(provider, options));
+
+        Assert.IsType<BundleMemoryCeilingExceededException>(failure.InnerException);
+        const string Head = "---\ntype: Note\n---\n\n";
+        var twin = new InMemoryBundleProvider();
+        foreach (var listing in listings)
+        {
+            twin.Add(listing.RawName, Head + new string('x', (int)listing.Length!.Value - Head.Length));
+        }
+
+        var plain = Bundle.Load(twin, options);
+        Assert.Equal(listings.Count, plain.Count);
+        Assert.Empty(plain.ParseProblems);
     }
 }

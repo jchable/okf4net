@@ -87,6 +87,30 @@ public class YamlReaderTests
         Assert.Equal("tag:example.com,2000:m", Assert.IsType<YamlMapping>(mapping).Tag);
     }
 
+    [Fact]
+    public void The_tag_characters_counted_are_those_the_values_keep()
+    {
+        const string Prefix = "tag:example.com,2000:app/";
+        const string Directive = $"%TAG !e! {Prefix}\n---\n";
+
+        // A tag expanded from a handle, on a scalar, a sequence, a mapping and a key: each one written is a string of its own.
+        Assert.Equal(Prefix.Length + 1, Read(Directive + "a: !e!s v").RetainedTagChars);
+        Assert.Equal(4 * (Prefix.Length + 1), Read(Directive + "- !e!s v\n- !e!s [a]\n- !e!m {a: 1}\n- {!e!k k: v}").RetainedTagChars);
+
+        // Local, secondary-handle and verbatim tags are kept too, in their resolved form.
+        Assert.Equal("!x".Length, Read("!x v").RetainedTagChars);
+        Assert.Equal("tag:yaml.org,2002:binary".Length, Read("!!binary aGk=").RetainedTagChars);
+        Assert.Equal("tag:e,2000:m".Length, Read("!<tag:e,2000:m> {a: 1}").RetainedTagChars);
+
+        // A core tag is applied and dropped, and so is the non-specific one: nothing is kept.
+        Assert.Equal(0, Read("- !!str 1\n- !!int '2'\n- !!seq [a]\n- !!map {a: b}\n- ! c").RetainedTagChars);
+        Assert.Equal(0, Read("%TAG !y! tag:yaml.org,2002:\n---\n!y!str 1").RetainedTagChars);
+
+        // An alias copy shares the string of the tag it copies.
+        Assert.Equal(2 * (Prefix.Length + 1), Read(Directive + "a: &x !e!m {k: !e!s v}\nb: *x\nc: *x").RetainedTagChars);
+        Assert.Equal(0, Read("").RetainedTagChars);
+    }
+
     // ---- aliases ----
 
     [Fact]

@@ -365,9 +365,10 @@ public sealed class Bundle
         var chunk = new byte[ReadChunkBytes]; // one copy buffer for every object of this load
 
         // Without a ceiling every concept is read ahead, up to the degree. With one, the reads go a window of `readDegree`
-        // keys at a time, each window started when the loop reaches its first key: a concept's links, which count toward
-        // the ceiling, are known only once it is parsed, so reading everything first would download a bundle the first
-        // concepts' links already refuse. A window is still read in parallel, and the loop still meets the keys in order.
+        // keys at a time, each window started when the loop reaches its first key: a concept's links, alias copies and
+        // expanded tags, which count toward the ceiling, are known only once it is parsed, so reading everything first
+        // would download a bundle the first concepts already refuse. A window is still read in parallel, and the loop still
+        // meets the keys in order.
         var prefetched = ceiling is null
             ? await PrefetchConceptsAsync(provider, conceptKeys, limits, readDegree, null, ct).ConfigureAwait(false)
             : new Dictionary<BundleKey, PrefetchedRead>();
@@ -461,10 +462,14 @@ public sealed class Bundle
                             // The links are scanned once, here, for the estimate and for the graph built below.
                             var links = document.Links();
                             scannedLinks.Add(links);
-                            estimate += SnapshotMemory.OfLinks(links.Count);
-                            if (ceiling is { } linked && estimate > linked)
+
+                            // What only the parse knows: the links, the nodes aliases copied, the tags expanded.
+                            estimate += SnapshotMemory.OfLinks(links.Count)
+                                + SnapshotMemory.OfAliasCopies(document.AliasCopiedNodes)
+                                + SnapshotMemory.OfRetainedTags(document.RetainedTagChars);
+                            if (ceiling is { } parsed && estimate > parsed)
                             {
-                                throw Translate(new BundleMemoryCeilingExceededException(linked, estimate), null);
+                                throw Translate(new BundleMemoryCeilingExceededException(parsed, estimate), null);
                             }
                         }
                         catch (ConceptIdException e)
@@ -916,9 +921,11 @@ public sealed class Bundle
 
     /// <summary>
     /// The memory this image takes, estimated (#151): a linear model over the size of every concept object the
-    /// load read — approximate, not a measurement of the managed heap (a calibration test pins it within its
-    /// tolerance against retained bytes on reference bundles). The figure <see cref="BundleLoadOptions.MemoryCeilingBytes"/>
-    /// is enforced against. Index files, <c>log.md</c> and the executable resources surveyed at the load are not
+    /// load read, its links, the nodes its frontmatter's aliases copied and the characters of the tags its
+    /// frontmatter keeps (a <c>%TAG</c> prefix expands into every tag that uses it) — approximate, not a
+    /// measurement of the managed heap (a calibration test pins it within its tolerance against retained bytes
+    /// on reference bundles; aliases of many small collections retain more than it counts). The figure
+    /// <see cref="BundleLoadOptions.MemoryCeilingBytes"/> is enforced against.Index files, <c>log.md</c> and the executable resources surveyed at the load are not
     /// held by the image and are not counted.
     /// </summary>
     public long EstimatedMemoryBytes { get; private init; }

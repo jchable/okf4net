@@ -72,6 +72,15 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     internal int AliasCopiedNodes { get; private init; }
 
     /// <summary>
+    /// The characters of the tags the frontmatter's values keep (0 without such
+    /// tags, and for a document built by the constructor), alias copies sharing
+    /// them: the term the memory estimate counts for them, since a tag expanded
+    /// from a <c>%TAG</c> handle holds text the file does not. Not part of
+    /// <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal long RetainedTagChars { get; private init; }
+
+    /// <summary>
     /// For a document <see cref="Parse"/> read as having no frontmatter block, why
     /// its first line looks like a fence but is not one: it would be a fence (see
     /// <see cref="IsFenceLine"/>) once a leading U+FEFF and leading and trailing
@@ -210,6 +219,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             HasFrontmatterBlock = true,
             YamlVersionDirective = read.VersionDirective,
             AliasCopiedNodes = read.AliasCopiedNodes,
+            RetainedTagChars = read.RetainedTagChars,
         };
     }
 

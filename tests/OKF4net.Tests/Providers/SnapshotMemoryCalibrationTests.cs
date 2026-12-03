@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Runtime.CompilerServices;
 using System.Text;
+using OKF4net.Internal;
 using OKF4net.Providers;
 using Xunit.Abstractions;
 
@@ -10,7 +11,8 @@ namespace OKF4net.Tests.Providers;
 /// #151: <see cref="Bundle.EstimatedMemoryBytes"/> against the bytes an image really retains: what dropping it frees, measured with
 /// <see cref="GC.GetTotalMemory(bool)"/> with the image alive and then dropped (the provider stays alive throughout, so its storage is in
 /// the baseline). Four shapes — many tiny concepts, medium ones, a few large ones, link-heavy ones — so the two
-/// constants of the linear model are pinned on more than one point. The tolerance is stated, not tuned per shape:
+/// constants of the linear model are pinned on more than one point; two more shapes are what the bytes do not
+/// hold, the nodes aliases copy and the tags a <c>%TAG</c> handle expands. The tolerance is stated, not tuned per shape:
 /// the estimate must stay within a factor of <see cref="Tolerance"/> of the measurement, either way.
 /// Not parallel with other tests: the measure reads the whole heap.
 /// </summary>
@@ -32,19 +34,63 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     [MemberData(nameof(Shapes))]
     public void The_estimate_stays_within_its_tolerance_of_the_retained_bytes(string shape, int count, int bodyBytes, int linksPerConcept)
     {
-        // Skipped on macOS by decision (2026-11-16): on the macOS CI runner GC.GetTotalMemory read one shape or
-        // another two to four times too high on each run, even keeping the smallest of three measures, while
-        // Windows and Linux read 0.98-1.04. The heap reading is what is unreliable there, not the model, which
-        // these two platforms pin; the ceiling's behaviour tests (MemoryCeilingTests) run everywhere.
-        Skip.If(OperatingSystem.IsMacOS(), "the heap measure is unreliable on macOS; the model is pinned on Windows and Linux");
-        var provider = Build(count, bodyBytes, linksPerConcept);
+        SkipOnMacOS();
 
+        AssertWithinTolerance(shape, Build(count, bodyBytes, linksPerConcept));
+    }
+
+    /// <summary>Concepts whose frontmatter anchors a mapping and aliases it: a small text, a large tree.</summary>
+    [SkippableFact]
+    public void The_estimate_counts_the_nodes_aliases_copy()
+    {
+        SkipOnMacOS();
+
+        var provider = BuildAliases(count: 200, entries: 50, aliases: 40);
+
+        AssertWithinTolerance("aliases", provider, ("copied node", Total(provider, d => d.AliasCopiedNodes), n => SnapshotMemory.OfAliasCopies((int)n)));
+    }
+
+    /// <summary>Concepts whose tags are expanded from a long <c>%TAG</c> prefix: a small text, long strings.</summary>
+    [SkippableFact]
+    public void The_estimate_counts_the_tags_a_handle_expands()
+    {
+        SkipOnMacOS();
+
+        var provider = BuildResolvedTags(count: 200, prefixChars: 1_000, tags: 40);
+
+        AssertWithinTolerance("resolved tags", provider, ("tag character", Total(provider, d => d.RetainedTagChars), SnapshotMemory.OfRetainedTags));
+    }
+
+    // Skipped on macOS by decision (2026-11-16): on the macOS CI runner GC.GetTotalMemory read one shape or
+    // another two to four times too high on each run, even keeping the smallest of three measures, while
+    // Windows and Linux read 0.98-1.04. The heap reading is what is unreliable there, not the model, which
+    // these two platforms pin; the ceiling's behaviour tests (MemoryCeilingTests) run everywhere.
+    private static void SkipOnMacOS() =>
+        Skip.If(OperatingSystem.IsMacOS(), "the heap measure is unreliable on macOS; the model is pinned on Windows and Linux");
+
+    /// <summary>
+    /// Measures <paramref name="provider"/>'s image and checks the estimate. <paramref name="term"/> names the one
+    /// term a shape is built to calibrate, with the units it counts over the bundle: the output then gives what one
+    /// unit retains once the other terms are taken out, the figure its constant is set from.
+    /// </summary>
+    private void AssertWithinTolerance(string shape, InMemoryBundleProvider provider, (string Unit, long Units, Func<long, long> Of)? term = null)
+    {
         var (estimate, measured) = Measure(provider);
         var ratio = (double)estimate / measured;
         output.WriteLine($"{shape}: estimate {estimate:N0} B, measured {measured:N0} B, ratio {ratio:F2}");
+        if (term is var (unit, units, of))
+        {
+            var perUnit = (double)(measured - (estimate - of(units))) / units;
+            output.WriteLine($"{shape}: {units:N0} units, {perUnit:F2} B measured per {unit}");
+        }
 
         Assert.InRange(ratio, 1 / Tolerance, Tolerance);
     }
+
+    /// <summary>The sum of <paramref name="count"/> over the concepts of a load that is unreachable once this returns.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long Total(InMemoryBundleProvider provider, Func<OkfDocument, long> count) =>
+        Bundle.Load(provider).Concepts.Sum(c => count(c.Document));
 
     /// <summary>
     /// The bytes the image retains: the heap with the image alive minus the heap once it is dropped. Measuring
@@ -106,6 +152,55 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
             provider.Add(
                 $"area{i % 20:D2}/c{i:D5}.md",
                 $"---\ntype: Metric\ntitle: Concept {i}\ndescription: The concept number {i} of the calibration bundle.\ntags: [calibration, shape]\n---\n\n{body}\n\n{links}");
+        }
+
+        return provider;
+    }
+
+    /// <summary>
+    /// Concepts whose frontmatter anchors a mapping of <paramref name="entries"/> entries and aliases it
+    /// <paramref name="aliases"/> times: each alias copies <c>1 + 2 * entries</c> nodes.
+    /// </summary>
+    internal static InMemoryBundleProvider BuildAliases(int count, int entries, int aliases)
+    {
+        var provider = new InMemoryBundleProvider();
+        for (var i = 0; i < count; i++)
+        {
+            var text = new StringBuilder($"---\ntype: Metric\ntitle: Concept {i}\nbase: &base\n");
+            for (var e = 0; e < entries; e++)
+            {
+                text.Append($"  k{e:D2}: v{e:D2}\n");
+            }
+
+            for (var a = 0; a < aliases; a++)
+            {
+                text.Append($"c{a:D2}: *base\n");
+            }
+
+            provider.Add($"area{i % 20:D2}/c{i:D5}.md", text.Append("---\n\nBody.\n").ToString());
+        }
+
+        return provider;
+    }
+
+    /// <summary>
+    /// Concepts whose frontmatter declares a <c>%TAG</c> prefix of about <paramref name="prefixChars"/> characters
+    /// and tags <paramref name="tags"/> scalars through it. The document marker carries the root's tag, since a
+    /// line of exactly <c>---</c> would close the frontmatter.
+    /// </summary>
+    internal static InMemoryBundleProvider BuildResolvedTags(int count, int prefixChars, int tags)
+    {
+        var provider = new InMemoryBundleProvider();
+        var prefix = "tag:example.com,2000:" + new string('p', prefixChars) + "/";
+        for (var i = 0; i < count; i++)
+        {
+            var text = new StringBuilder($"---\n%TAG !e! {prefix}\n--- !!map\ntype: Metric\ntitle: Concept {i}\n");
+            for (var t = 0; t < tags; t++)
+            {
+                text.Append($"c{t:D2}: !e!t v\n");
+            }
+
+            provider.Add($"area{i % 20:D2}/c{i:D5}.md", text.Append("---\n\nBody.\n").ToString());
         }
 
         return provider;

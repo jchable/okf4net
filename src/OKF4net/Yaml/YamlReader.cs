@@ -8,8 +8,13 @@ namespace OKF4net.Yaml;
 /// The nodes the document's aliases copied, descendants included (a mapping's keys are nodes too),
 /// at most <see cref="YamlLimits.MaxAliasCopiedNodes"/>.
 /// </param>
+/// <param name="RetainedTagChars">
+/// The characters of the tags the values keep (<see cref="YamlValue.Tag"/>), each tag written in the
+/// source once: an alias copy shares the string of the value it copies, and a core tag or <c>!</c> is
+/// applied and dropped. A tag expanded from a handle may be far longer than the text that wrote it.
+/// </param>
 /// <param name="VersionDirective">The version the document's <c>%YAML</c> directive declares, or null.</param>
-internal sealed record YamlDocumentRead(YamlNode? Root, YamlValue Value, int AliasCopiedNodes, string? VersionDirective);
+internal sealed record YamlDocumentRead(YamlNode? Root, YamlValue Value, int AliasCopiedNodes, long RetainedTagChars, string? VersionDirective);
 
 /// <summary>Counted work of one read, for the tests that prove it linear (counted, never timed).</summary>
 internal sealed class YamlReadCounters
@@ -79,7 +84,7 @@ internal static class YamlReader
         {
             if (composer.Next() is not { } document)
             {
-                return new YamlDocumentRead(null, YamlNull.Instance, 0, null);
+                return new YamlDocumentRead(null, YamlNull.Instance, 0, 0, null);
             }
 
             if (composer.HasNextDocument(out var line))
@@ -105,11 +110,18 @@ internal static class YamlReader
     private static YamlDocumentRead Construct(YamlComposedDocument document, YamlReadCounters? counters)
     {
         var interner = new YamlKeyInterner(int.MaxValue);
+        long retainedTagChars = 0;
         try
         {
             foreach (var node in document.PostOrder)
             {
                 node.Value = Build(node, interner, counters);
+
+                // An alias shares the tag strings of what it copies; every other node's tag is its own.
+                if (node.Kind != YamlNodeKind.Alias)
+                {
+                    retainedTagChars += node.Value.Tag?.Length ?? 0;
+                }
             }
         }
         finally
@@ -117,7 +129,7 @@ internal static class YamlReader
             counters?.KeyWork += interner.Work;
         }
 
-        return new YamlDocumentRead(document.Root, document.Root.Value!, (int)document.AliasCopiedNodes, document.VersionDirective);
+        return new YamlDocumentRead(document.Root, document.Root.Value!, (int)document.AliasCopiedNodes, retainedTagChars, document.VersionDirective);
     }
 
     private static YamlValue Build(YamlNode node, YamlKeyInterner interner, YamlReadCounters? counters)

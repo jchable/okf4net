@@ -206,6 +206,14 @@ public class FrontmatterEnvelopeTests
     }
 
     [Fact]
+    public void The_characters_of_the_tags_the_frontmatter_keeps_are_counted()
+    {
+        var doc = OkfDocument.Parse("---\n%TAG !e! tag:x,2000:\n--- !!map\ntype: T\na: !e!t v\n---\nbody\n");
+        Assert.Equal("tag:x,2000:t".Length, doc.RetainedTagChars);
+        Assert.Equal(0, OkfDocument.Parse("---\ntype: T\n---\n").RetainedTagChars);
+    }
+
+    [Fact]
     public void A_cr_only_file_is_read_with_an_lf_body()
     {
         var doc = OkfDocument.Parse("---\rtype: T\r---\r\rline one\rline two\r");
