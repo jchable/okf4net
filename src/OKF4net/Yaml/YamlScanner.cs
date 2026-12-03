@@ -913,10 +913,11 @@ internal sealed class YamlScanner
             Advance1();
             Advance1();
             handle = null;
+            var rawStart = pos;
             suffix = ScanUri(tagChars: false, "a verbatim tag");
-            if (suffix.Length == 0 || Ch(0) != '>')
+            if (Ch(0) != '>' || !IsVerbatimTag(rawStart, pos))
             {
-                throw Error("a verbatim tag must be written '!<\u2026>' with a URI inside");
+                throw Error("a verbatim tag must hold a local tag ('!' and a name) or a URI with a scheme, as in '!<tag:example.com,2000:x>'");
             }
 
             Advance1();
@@ -1069,7 +1070,7 @@ internal sealed class YamlScanner
 
             SkipBlanks();
             var first = Ch(0);
-            if (first != '!' && !IsTagChar(first))
+            if (first != '!' && first != '%' && !IsTagChar(first))
             {
                 throw Error("a %TAG prefix must start with '!' or a tag character");
             }
@@ -1124,6 +1125,47 @@ internal sealed class YamlScanner
         {
             throw Error("unexpected text after a directive");
         }
+    }
+
+    /// <summary>
+    /// Whether <c>text[from..to)</c>, the inside of a verbatim tag, is a local tag (<c>!</c> then
+    /// at least one character) or a global tag, a URI that starts with a scheme (RFC 3986: a
+    /// letter, then letters, digits, <c>+</c>, <c>-</c> or <c>.</c>, then <c>:</c>); YAML 1.2.2
+    /// §6.9.1, example 6.25.
+    /// </summary>
+    private bool IsVerbatimTag(int from, int to)
+    {
+        if (to - from < 2)
+        {
+            return false;
+        }
+
+        if (text[from] == '!')
+        {
+            return true;
+        }
+
+        if (!char.IsAsciiLetter(text[from]))
+        {
+            return false;
+        }
+
+        for (var i = from + 1; i < to; i++)
+        {
+            work++;
+            var c = text[i];
+            if (c == ':')
+            {
+                return true;
+            }
+
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('+' or '-' or '.'))
+            {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     private int ScanDigits()
@@ -1277,7 +1319,7 @@ internal sealed class YamlScanner
             var maxEmpty = 0;
             while (true)
             {
-                if (Ch(0) < 0 || (column == 0 && IsDocumentIndicatorAny()))
+                if (Ch(0) < 0 || (column == 0 && IsDocumentIndicatorAny()) || AtLineStartBom())
                 {
                     break;
                 }
@@ -1328,7 +1370,7 @@ internal sealed class YamlScanner
             {
                 if (!atContent)
                 {
-                    if (Ch(0) < 0 || (contentIndent == 0 && column == 0 && IsDocumentIndicatorAny()))
+                    if (Ch(0) < 0 || (contentIndent == 0 && column == 0 && IsDocumentIndicatorAny()) || AtLineStartBom())
                     {
                         break;
                     }
@@ -1718,7 +1760,9 @@ internal sealed class YamlScanner
                 }
             }
 
-            if (leadingBlanks && (Ch(0) < 0 || LeadingSpaces() < minIndent))
+            // A continuation line cannot start with a byte order mark (it is no nb-char): such a
+            // line can only start the prefix of a next document (YAML 1.2.2 rule 211).
+            if (leadingBlanks && (Ch(0) < 0 || LeadingSpaces() < minIndent || AtLineStartBom()))
             {
                 break;
             }
@@ -1763,6 +1807,8 @@ internal sealed class YamlScanner
         Ch(0) == c && Ch(1) == c && Ch(2) == c && IsBlankZ(Ch(3));
 
     private bool IsDocumentIndicatorAny() => IsDocumentIndicator('-') || IsDocumentIndicator('.');
+
+    private bool AtLineStartBom() => pos == lineStart && Ch(0) == 0xFEFF;
 
     /// <summary>Consumes one character known not to be a line break or a surrogate.</summary>
     private void Advance1()

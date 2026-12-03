@@ -19,6 +19,12 @@ internal static class YamlLimits
     /// <summary>The message of the refusal of a document nested past <see cref="MaxNestingDepth"/>.</summary>
     internal const string NestingDepthExceededMessage = "nesting depth limit exceeded";
 
+    /// <summary>
+    /// The most characters of tags resolved through a tag handle (prefix plus suffix) in one
+    /// document: a long <c>%TAG</c> prefix would otherwise be copied into every tag that uses it.
+    /// </summary>
+    internal const int MaxResolvedTagChars = 16 * 1024 * 1024;
+
     /// <summary>The longest implicit key YAML allows, in characters (YAML 1.2.2 §7.4.2, rule 154).</summary>
     internal const int MaxImplicitKeyLength = 1024;
 }

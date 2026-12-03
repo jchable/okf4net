@@ -165,7 +165,9 @@ public class YamlSuiteEventTests
     public void Every_mark_points_at_its_construct(string id)
     {
         var text = Cases.Value[id].InYaml;
-        foreach (var e in ReadAll(text, 0, text.Length))
+        var events = ReadAll(text, 0, text.Length);
+        AssertNestedInOrder(events);
+        foreach (var e in events)
         {
             Assert.InRange(e.Start, 0, text.Length);
             Assert.InRange(e.End, e.Start, text.Length);
@@ -227,6 +229,67 @@ public class YamlSuiteEventTests
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// Every node lies inside its parent (a document or a collection) and after its previous
+    /// sibling, and a mapping value that is empty, with no indicator and no property, sits at the
+    /// end of its key.
+    /// </summary>
+    private static void AssertNestedInOrder(List<YamlEvent> events)
+    {
+        // For each open document or collection: its start event, the end of its last child (its
+        // own end until a child comes), how many children it has, whether it is a mapping.
+        var open = new Stack<(YamlEvent Start, int ChildEnd, int Children, bool Mapping)>();
+        foreach (var e in events)
+        {
+            switch (e.Kind)
+            {
+                case YamlEventKind.DocumentStart:
+                    open.Push((e, e.End, 0, false));
+                    break;
+                case YamlEventKind.Scalar or YamlEventKind.Alias or YamlEventKind.MappingStart or YamlEventKind.SequenceStart:
+                    var parent = open.Peek();
+                    Assert.True(
+                        e.PropertiesStart >= parent.ChildEnd,
+                        $"{e.Kind} at {e.PropertiesStart} (line {e.Line}) starts before the end of what precedes it, {parent.ChildEnd}");
+                    if (e.IntroducerEnd >= 0)
+                    {
+                        Assert.True(e.IntroducerEnd >= parent.ChildEnd, $"{e.Kind} introduced at {e.IntroducerEnd} before {parent.ChildEnd}");
+                    }
+
+                    if (parent.Mapping && parent.Children % 2 == 1 && e is { Kind: YamlEventKind.Scalar, Value: "", Style: YamlScalarStyle.Plain, IntroducerEnd: -1, Anchor: null, Tag: null })
+                    {
+                        Assert.Equal(parent.ChildEnd, e.Start);
+                    }
+
+                    if (e.Kind is YamlEventKind.MappingStart or YamlEventKind.SequenceStart)
+                    {
+                        open.Push((e, e.Start, 0, e.Kind == YamlEventKind.MappingStart));
+                    }
+                    else
+                    {
+                        open.Push(Child(open.Pop(), e.End));
+                    }
+
+                    break;
+                case YamlEventKind.MappingEnd or YamlEventKind.SequenceEnd or YamlEventKind.DocumentEnd:
+                    var closed = open.Pop();
+                    Assert.True(closed.ChildEnd <= e.End, $"{e.Kind} at {e.End} (line {e.Line}) ends before its last child, {closed.ChildEnd}");
+                    Assert.True(e.Start >= closed.Start.Start, $"{e.Kind} starts before its start event");
+                    if (e.Kind != YamlEventKind.DocumentEnd)
+                    {
+                        open.Push(Child(open.Pop(), e.End));
+                    }
+
+                    break;
+            }
+        }
+
+        Assert.Empty(open);
+
+        static (YamlEvent, int, int, bool) Child((YamlEvent Start, int ChildEnd, int Children, bool Mapping) parent, int end) =>
+            (parent.Start, end, parent.Children + 1, parent.Mapping);
     }
 
     /// <summary>

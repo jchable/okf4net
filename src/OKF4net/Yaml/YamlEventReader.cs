@@ -52,6 +52,8 @@ internal sealed class YamlEventReader
     private bool lastEndExplicit;
     private YamlMark? introducer;
     private YamlMark lastEnd;
+    private long resolvedTagChars;
+    private long tagWork;
 
     /// <summary>Creates a reader of <c>text[start..end)</c>; <paramref name="start"/> begins a line.</summary>
     public YamlEventReader(string text, int start, int end)
@@ -59,8 +61,8 @@ internal sealed class YamlEventReader
         scanner = new YamlScanner(text, start, end);
     }
 
-    /// <summary>Characters examined plus tokens produced so far.</summary>
-    public long WorkCount => scanner.WorkCount;
+    /// <summary>Characters examined, tokens produced and characters of tags resolved so far.</summary>
+    public long WorkCount => scanner.WorkCount + tagWork;
 
     /// <summary>
     /// The next event. <see cref="YamlEventKind.StreamEnd"/> comes last; asking again throws
@@ -146,6 +148,7 @@ internal sealed class YamlEventReader
         }
 
         var mayStart = documents == 0 || lastEndExplicit;
+        resolvedTagChars = 0;
         tagHandles.Clear();
         tagHandles["!"] = "!";
         tagHandles["!!"] = DefaultTagPrefix;
@@ -212,8 +215,9 @@ internal sealed class YamlEventReader
         if (token.Kind is YamlTokenKind.VersionDirective or YamlTokenKind.TagDirective or YamlTokenKind.ReservedDirective
             or YamlTokenKind.DocumentStart or YamlTokenKind.DocumentEnd or YamlTokenKind.StreamEnd)
         {
+            // An explicit document with no content: its empty root sits just after '---'.
             state = states.Pop();
-            return EmptyScalar(token.Start, null, null, null);
+            return EmptyScalar(lastEnd, null, null, null);
         }
 
         return ParseNode(block: true, indentlessSequence: false);
@@ -390,6 +394,16 @@ internal sealed class YamlEventReader
             throw Error(token, "a tag uses a handle no %TAG directive of this document declares");
         }
 
+        // A prefix is written once and copied into every tag that uses its handle: bound the
+        // copies before building one, and count what is built as work.
+        long length = prefix.Length + token.Suffix!.Length;
+        if (resolvedTagChars + length > YamlLimits.MaxResolvedTagChars)
+        {
+            throw Error(token, $"tag expansion limit exceeded: more than {YamlLimits.MaxResolvedTagChars} characters of resolved tags");
+        }
+
+        resolvedTagChars += length;
+        tagWork += length;
         return prefix + token.Suffix;
     }
 
@@ -507,9 +521,10 @@ internal sealed class YamlEventReader
             return EmptyScalar(token.Start, null, null, null);
         }
 
+        // An explicit key without ':': its empty value sits at the end of the key.
         introducer = null;
         state = State.BlockMappingKey;
-        return EmptyScalar(token.Start, null, null, null);
+        return EmptyScalar(lastEnd, null, null, null);
     }
 
     // ---- flow collections ----
@@ -600,8 +615,9 @@ internal sealed class YamlEventReader
             }
         }
 
+        // After ':', the empty value sits just after it; without ':', at the end of the key.
         state = State.FlowSequenceEntryMappingEnd;
-        return EmptyScalar(token.Start, null, null, null);
+        return EmptyScalar(lastEnd, null, null, null);
     }
 
     private YamlEvent ParseFlowSequenceEntryMappingEnd()
@@ -670,8 +686,9 @@ internal sealed class YamlEventReader
         var token = Peek();
         if (empty)
         {
+            // A key without ':': its empty value sits at the end of the key.
             state = State.FlowMappingKey;
-            return EmptyScalar(token.Start, null, null, null);
+            return EmptyScalar(lastEnd, null, null, null);
         }
 
         if (Is(token, YamlTokenKind.Value))
@@ -685,7 +702,8 @@ internal sealed class YamlEventReader
             }
         }
 
+        // After ':', the empty value sits just after it; without ':', at the end of the key.
         state = State.FlowMappingKey;
-        return EmptyScalar(token.Start, null, null, null);
+        return EmptyScalar(lastEnd, null, null, null);
     }
 }

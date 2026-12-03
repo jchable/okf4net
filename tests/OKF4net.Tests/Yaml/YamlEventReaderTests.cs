@@ -294,6 +294,11 @@ public class YamlEventReaderTests
     [InlineData("a: b\n\uFEFF---\nc: d\n")]
     [InlineData("a: b\n\uFEFF# comment\n---\nc: d\n")]
     [InlineData("a: b\n\uFEFF\n...\n")]
+    [InlineData("--- x\n\uFEFF--- y\n")]
+    [InlineData("x\n\uFEFF---\ny\n")]
+    [InlineData("x\n\uFEFF...\n")]
+    [InlineData("--- x\n\uFEFF# c\n--- y\n")]
+    [InlineData("--- |\nx\n\uFEFF--- y\n")]
     [InlineData("a: \"\uFEFF\"\n")]
     [InlineData("a: '\uFEFF'\n")]
     public void A_byte_order_mark_is_accepted_before_a_document(string text)
@@ -318,6 +323,9 @@ public class YamlEventReaderTests
     [InlineData("[a, \uFEFF]\n")]
     [InlineData("a: |\n  \uFEFFb\n")]
     [InlineData("- a\n \uFEFF- b\n")]
+    [InlineData("x\n\uFEFFy\n")]
+    [InlineData("--- |\nx\n\uFEFFy\n")]
+    [InlineData("--- x\n\uFEFF# c\ny\n")]
     [InlineData("&\uFEFFa b\n")]
     public void A_byte_order_mark_elsewhere_outside_quotes_is_refused(string text) =>
         Assert.Throws<YamlParseException>(() => Read(text));
@@ -433,6 +441,112 @@ public class YamlEventReaderTests
     [InlineData("{ \"a\"\n  : c }\n", "a")]
     public void A_flow_mapping_key_may_span_lines(string text, string key) =>
         Assert.Equal(key, Read(text).First(e => e.Kind == YamlEventKind.Scalar).Value);
+
+    private const string TagLimitMessage = "tag expansion limit exceeded: more than 16777216 characters of resolved tags";
+
+    /// <summary>Reads until the reader refuses the text; returns the refusal and the work counted up to it.</summary>
+    private static (YamlParseException Error, long Work) ReadUntilRefused(string text)
+    {
+        var reader = new YamlEventReader(text, 0, text.Length);
+        try
+        {
+            while (reader.Next().Kind != YamlEventKind.StreamEnd)
+            {
+            }
+        }
+        catch (YamlParseException ex)
+        {
+            return (ex, reader.WorkCount);
+        }
+
+        throw new Xunit.Sdk.XunitException("the reader accepted the text");
+    }
+
+    // A %TAG prefix of 2^20 - 1 characters: each use of '!e!x' resolves to exactly 2^20 characters,
+    // so 16 uses reach the bound of 16 MiB and 17 cross it.
+    private static readonly string LongPrefix = "tag:" + new string('a', (1 << 20) - 5);
+
+    private static string TaggedDocument(string handle, int uses) =>
+        $"%TAG {handle} {LongPrefix}\n--- [" + string.Concat(Enumerable.Repeat(handle + "x a,", uses)) + "]\n";
+
+    [Fact]
+    public void Tag_expansion_is_bounded_per_document()
+    {
+        Assert.Equal(1 << 20, LongPrefix.Length + 1);
+
+        var atBound = TaggedDocument("!e!", 16);
+        var events = Read(atBound);
+        Assert.Equal(16, events.Count(e => e.Tag?.Length == 1 << 20));
+        var reader = new YamlEventReader(atBound, 0, atBound.Length);
+        while (reader.Next().Kind != YamlEventKind.StreamEnd)
+        {
+        }
+
+        // The resolved characters are counted as work.
+        Assert.True(reader.WorkCount >= YamlLimits.MaxResolvedTagChars, $"work {reader.WorkCount}");
+
+        foreach (var handle in new[] { "!e!", "!", "!!" })
+        {
+            var (error, _) = ReadUntilRefused(TaggedDocument(handle, 17));
+            Assert.Contains(TagLimitMessage, error.Message, StringComparison.Ordinal);
+        }
+
+        // The count starts again with each document.
+        Read(TaggedDocument("!e!", 16) + "...\n" + TaggedDocument("!e!", 16));
+    }
+
+    [Fact]
+    public void A_refused_tag_expansion_does_not_build_the_product()
+    {
+        // The reviewer's input: 358 912 characters that resolved to 3 000 288 890 characters of tags.
+        var text = new StringBuilder("%TAG !e! tag:").Append('a', 100_000).Append(":\n--- [");
+        for (var i = 0; i < 30_000; i++)
+        {
+            text.Append("!e!").Append(i).Append(',');
+        }
+
+        text.Append("]\n");
+        var (error, work) = ReadUntilRefused(text.ToString());
+        Assert.Contains(TagLimitMessage, error.Message, StringComparison.Ordinal);
+        Assert.True(work <= (4L * text.Length) + YamlLimits.MaxResolvedTagChars, $"work {work} for {text.Length} characters");
+    }
+
+    [Theory]
+    [InlineData("? a\n# comment\n\nb: c\n", 3, 1)]
+    [InlineData("? a # comment\n\n? b\n", 3, 1)]
+    [InlineData("{a\n# c\n}\n", 2, 1)]
+    [InlineData("{? a\n# c\n}\n", 4, 1)]
+    [InlineData("[? a\n# c\n]\n", 4, 1)]
+    [InlineData("--- # nothing\n\n...\n", 3, 1)]
+    public void An_empty_value_without_an_indicator_sits_at_the_end_of_what_precedes_it(string text, int offset, int line)
+    {
+        var events = Read(text);
+        var key = events.FindIndex(e => e.Value == "a");
+        var value = key >= 0 ? events[key + 1] : events.First(e => e.Kind == YamlEventKind.Scalar);
+        Assert.Equal(YamlEventKind.Scalar, value.Kind);
+        Assert.Equal("", value.Value);
+        Assert.Equal(offset, value.Start);
+        Assert.Equal(offset, value.End);
+        Assert.Equal(line, value.Line);
+    }
+
+    [Theory]
+    [InlineData("- !<!> foo\n")]
+    [InlineData("- !<$:?> bar\n")]
+    [InlineData("- !<:x> bar\n")]
+    [InlineData("- !<1a:x> bar\n")]
+    [InlineData("- !<tag> bar\n")]
+    public void An_invalid_verbatim_tag_is_refused(string text) =>
+        Assert.Throws<YamlParseException>(() => Read(text));
+
+    [Theory]
+    [InlineData("!<!bar> x\n", "!bar")]
+    [InlineData("!<tag:yaml.org,2002:str> x\n", "tag:yaml.org,2002:str")]
+    [InlineData("!<a+b-c.9:x> y\n", "a+b-c.9:x")]
+    [InlineData("%TAG !e! %41bc\n--- !e!x y\n", "Abcx")]
+    [InlineData("%TAG !e! !%41\n--- !e!x y\n", "!Ax")]
+    public void A_tag_resolves_to(string text, string tag) =>
+        Assert.Equal(tag, Read(text).Single(e => e.Kind == YamlEventKind.Scalar).Tag);
 
     [Fact]
     public void Messages_never_quote_the_input()
