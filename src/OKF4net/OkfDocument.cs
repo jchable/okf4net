@@ -270,12 +270,18 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     ///
     /// <see cref="Parse"/> followed by <see cref="Serialize"/> preserves
     /// frontmatter key order and the body (modulo trailing-newline
-    /// normalization).
+    /// normalization). A body ending in a lone CR is terminated by a CRLF, so that
+    /// the CR stays part of it.
     /// </summary>
     public string Serialize()
     {
-        var fmText = Frontmatter.AsMapping().ToYamlString().TrimEnd();
-        var body = Body.EndsWith('\n') ? Body : Body + "\n";
+        // Only the emitter's final line feed is removed: any other character .NET calls
+        // white space (NEL, NBSP, U+3000...) is content of the last value.
+        var fmText = Frontmatter.AsMapping().ToYamlString().TrimEnd('\n');
+
+        // A lone LF after a final CR would make a CRLF, which Parse reads as one line
+        // break and drops, CR included.
+        var body = Body.EndsWith('\n') ? Body : Body + (Body.EndsWith('\r') ? "\r\n" : "\n");
         return $"{FrontmatterDelim}\n{fmText}\n{FrontmatterDelim}\n\n{body}";
     }
 

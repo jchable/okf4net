@@ -461,4 +461,67 @@ public class DocumentTests
         Assert.Equal(Rooted, root.Serialize());
         Assert.Equal("!root", OkfDocument.Parse(root.Serialize()).Frontmatter.AsMapping().Tag);
     }
+
+    /// <summary>
+    /// YAML's white space is the space and the tab only, so any other character .NET calls
+    /// white space is content, at the end of the last frontmatter value too: trimming the
+    /// emitted block with <c>string.TrimEnd()</c> dropped it.
+    /// </summary>
+    [Theory]
+    [InlineData(0x85)]
+    [InlineData(0xA0)]
+    [InlineData(0x1680)]
+    [InlineData(0x2000)]
+    [InlineData(0x2003)]
+    [InlineData(0x200A)]
+    [InlineData(0x2028)]
+    [InlineData(0x2029)]
+    [InlineData(0x202F)]
+    [InlineData(0x205F)]
+    [InlineData(0x3000)]
+    public void Serialize_keeps_a_trailing_unicode_space_of_the_last_frontmatter_value(int codePoint)
+    {
+        var space = ((char)codePoint).ToString();
+
+        // The last line of the block ends with the value: quoted or plain, alone, or in a list.
+        foreach (var (block, expected) in new[]
+        {
+            ($"type: T\ntitle: \"x{space}\"", (YamlValue)new YamlString("x" + space)),
+            ($"type: T\ntitle: x{space}", new YamlString("x" + space)),
+            ($"type: T\ntitle: {space}", new YamlString(space)),
+            ($"type: T\ntitle:\n  - x{space}", new YamlSequence([new YamlString("x" + space)])),
+        })
+        {
+            var doc = OkfDocument.Parse($"---\n{block}\n---\n\nbody\n");
+            Assert.Equal(expected, doc.Frontmatter.Get("title"));
+
+            var reread = OkfDocument.Parse(doc.Serialize());
+
+            Assert.Equal(expected, reread.Frontmatter.Get("title"));
+            Assert.Equal(doc, reread);
+        }
+    }
+
+    /// <summary>
+    /// A lone CR ending the body is part of it. Writing one LF after it made a CRLF, which
+    /// the next parse read as the body's final line break and dropped.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntype: T\n---\n\nbody\r", "body\r")]
+    [InlineData("---\ntype: T\n---\r\rfirst\rsecond\r", "\rfirst\rsecond\r")]
+    [InlineData("---\r\ntype: T\r\n---\r\n\r\nbody\r", "body\r")]
+    [InlineData("---\ntype: T\n---\n\nbody\r\r\n", "body\r")]
+    [InlineData("a\rb\r", "a\rb\r")]
+    public void A_body_ending_in_a_lone_cr_survives_serialize_and_parse(string text, string body)
+    {
+        var doc = OkfDocument.Parse(text);
+        Assert.Equal(body, doc.Body);
+
+        var written = doc.Serialize();
+        var reread = OkfDocument.Parse(written);
+
+        Assert.Equal(body, reread.Body);
+        Assert.Equal(doc, reread);
+        Assert.Equal(written, reread.Serialize());
+    }
 }
