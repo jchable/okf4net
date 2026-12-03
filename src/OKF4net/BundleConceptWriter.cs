@@ -1637,8 +1637,10 @@ public sealed class BundleConceptWriter
                     {
                         // The block verbatim, then one blank line before the log, in
                         // the closing fence's line end (a fence that ended the file
-                        // gets its line end first, the opening fence's).
-                        rendered = frontmatter + (frontmatter.EndsWith('\n') ? blockLineEnd : blockLineEnd + blockLineEnd) + rendered;
+                        // gets its line end first, the opening fence's). A lone CR is
+                        // a line end too (FrontmatterEnvelope).
+                        var endsWithLineEnd = frontmatter.EndsWith('\n') || frontmatter.EndsWith('\r');
+                        rendered = frontmatter + (endsWithLineEnd ? blockLineEnd : blockLineEnd + blockLineEnd) + rendered;
                     }
 
                     await _provider.WriteAsync(key, OkfEncodings.NoBom.GetBytes(rendered), ConditionFor(current), run.Ct).ConfigureAwait(false);

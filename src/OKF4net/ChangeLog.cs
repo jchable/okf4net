@@ -116,8 +116,11 @@ public sealed class ChangeLog
     /// opening fence through its closing fence and that fence's own line end, if it has
     /// one — or 0 when it opens with none.
     ///
-    /// <para>The fences are found by the predicate <see cref="OkfDocument.Parse"/> uses
-    /// (<see cref="OkfDocument.IsFenceLine"/>), and the region between them counts as a
+    /// <para>The block is found by the recogniser <see cref="OkfDocument.Parse"/> uses
+    /// (<see cref="FrontmatterEnvelope.Find"/>: fences that are exactly <c>---</c>, on lines
+    /// ended by LF, CRLF or a lone CR), so the two always agree on where it ends; a log
+    /// split on LF alone would pass over a fence after a lone CR and close the block at a
+    /// later thematic break, hiding the days between. The region between the fences counts as a
     /// frontmatter only when <see cref="OkfDocument.Parse"/> reads it as a non-empty
     /// YAML mapping — what the loader reads as a concept's frontmatter. Anything else is
     /// log content and gives 0: an opening fence never closed, and a region that is not
@@ -132,58 +135,23 @@ public sealed class ChangeLog
     /// only to decide whether it is one, never re-emitted.</para>
     /// </summary>
     /// <param name="text">The whole <c>log.md</c> text.</param>
-    /// <param name="lineEnd">The closing fence's line end (<c>"\n"</c> or <c>"\r\n"</c>), or the opening fence's when the closing one ends the text; <c>"\n"</c> when there is no block.</param>
+    /// <param name="lineEnd">The closing fence's line end (<c>"\n"</c>, <c>"\r\n"</c> or <c>"\r"</c>), or the opening fence's when the closing one ends the text; <c>"\n"</c> when there is no block.</param>
     internal static int FrontmatterBlockLength(string text, out string lineEnd)
     {
         lineEnd = "\n";
-
-        // The first line alone decides most logs: no fence, no block, nothing split.
-        var next = NextLine(text, 0, out var content, out var openingEnd);
-        if (!OkfDocument.IsFenceLine(content))
+        if (FrontmatterEnvelope.Find(text, out var envelope, out _) != FrontmatterEnvelopeKind.Found)
         {
             return 0;
         }
 
-        while (next < text.Length)
+        var end = envelope.BodyStart;
+        if (!OkfDocument.TryParse(text[..end], out var doc, out _) || !doc.HasFrontmatterBlock || doc.Frontmatter.IsEmpty)
         {
-            var start = next;
-            next = NextLine(text, start, out content, out var end);
-            if (!OkfDocument.IsFenceLine(content))
-            {
-                continue;
-            }
-
-            if (!OkfDocument.TryParse(text[..next], out var doc, out _) || !doc.HasFrontmatterBlock || doc.Frontmatter.IsEmpty)
-            {
-                return 0;
-            }
-
-            lineEnd = end.Length > 0 ? end : openingEnd;
-            return next;
+            return 0;
         }
 
-        return 0;
-    }
-
-    /// <summary>
-    /// The line of <paramref name="text"/> starting at <paramref name="start"/>, split the
-    /// way <see cref="LfLines"/> splits (on <c>\n</c>, a preceding <c>\r</c> stripped):
-    /// its content, its line end, and the offset just past that line end.
-    /// </summary>
-    private static int NextLine(string text, int start, out string content, out string lineEnd)
-    {
-        var lf = text.IndexOf('\n', start);
-        if (lf < 0)
-        {
-            content = text[start..];
-            lineEnd = string.Empty;
-            return text.Length;
-        }
-
-        var contentEnd = lf > start && text[lf - 1] == '\r' ? lf - 1 : lf;
-        content = text[start..contentEnd];
-        lineEnd = text[contentEnd..(lf + 1)];
-        return lf + 1;
+        lineEnd = envelope.CloseTerminator.Length > 0 ? envelope.CloseTerminator : envelope.OpenTerminator;
+        return end;
     }
 
     /// <summary>Renders the log back to markdown (the §9 log only: a frontmatter block <see cref="Parse"/> skipped is not part of it).</summary>

@@ -94,6 +94,27 @@ public class BundleConceptWriterLogTests
     }
 
     /// <summary>
+    /// A block whose fences end with a lone CR is found where <see cref="OkfDocument.Parse"/>
+    /// finds it, kept byte for byte, and followed by one blank line in the closing fence's own
+    /// line end, a lone CR: not two blank lines.
+    /// </summary>
+    [Fact]
+    public void A_log_frontmatter_with_lone_cr_fences_is_kept_and_followed_by_one_blank_line()
+    {
+        const string Block = "---\rtype: Log\r---\r";
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", Block + "\r## 2026-07-21\n* First.\n");
+        WriterOver(storage).Writer.AppendLog("Update", "Second.");
+        Assert.Equal(Block + "\r## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n", Text(storage, "log.md"));
+
+        // The adversarial review's input: the day after the lone CR is appended to, not hidden.
+        var review = new InMemoryBundleProvider(canWrite: true).Add("log.md", "---\ntitle: x\r---\r\n# Log\n\n## 2026-07-22\n- hidden entry\n\n---\n\n## 2026-01-01\n- visible\n");
+        WriterOver(review).Writer.AppendLog("Update", "Second.");
+        Assert.Equal(
+            "---\ntitle: x\r---\r\n\r\n# Log\n\n## 2026-07-22\n* hidden entry\n* **Update**: Second.\n\n## 2026-01-01\n* visible\n",
+            Text(review, "log.md"));
+    }
+
+    /// <summary>
     /// #258, review: a log opening with a <c>---</c> thematic break is not taken for one with a
     /// frontmatter — the region is no YAML mapping — so today's day inside it is found and
     /// extended, never added a second time.

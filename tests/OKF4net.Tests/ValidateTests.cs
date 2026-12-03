@@ -466,6 +466,22 @@ public class ValidateTests
         Assert.DoesNotContain(report.Diagnostics, d => d.Code == DiagnosticCode.LogDateInvalid);
     }
 
+    /// <summary>
+    /// The adversarial review's log: a lone CR ends the block's last line, so the block closes
+    /// at the next <c>---</c> line, as <see cref="OkfDocument.Parse"/> closes it. The later
+    /// thematic break is log content, and the invalid day before it is reported.
+    /// </summary>
+    [Fact]
+    public void A_lone_cr_before_the_closing_fence_hides_no_log_date_heading()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("log.md", "---\ntitle: x\r---\r\n# Log\n\n## not-a-date\n- hidden entry\n\n---\n\n## 2026-01-01\n- visible\n");
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var diag = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.LogDateInvalid);
+        Assert.Equal("log date heading is not ISO-8601 `YYYY-MM-DD`: \"not-a-date\"", diag.Message);
+    }
+
     [Fact]
     public void Invalid_log_date_heading_is_an_error()
     {
