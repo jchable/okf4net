@@ -424,12 +424,20 @@ internal static class YamlKeyComparer
 /// A mapping's entries are sorted by their integers, which is enough for equality and the only
 /// term in n log n. Values are remembered by reference: a node met again costs nothing. Never
 /// recurses.
+/// <para>
+/// A tag is written as an integer too (ruling R21 a): alias copies are new objects that share
+/// the string of the tag they copy, so writing the tag's text into each copy's identifying text
+/// would cost its length once per copy. A tag string is found by reference, else by text, which
+/// is then hashed once per distinct string, however many keys hold it.
+/// </para>
 /// </summary>
 internal sealed class YamlKeyInterner
 {
     private readonly int maxNodes;
     private readonly Dictionary<string, int> ids = new(StringComparer.Ordinal);
     private readonly Dictionary<YamlValue, int> known = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<string, int> tagsByReference = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<string, int> tagsByText = new(StringComparer.Ordinal);
     private readonly StringBuilder form = new();
 
     /// <summary>
@@ -515,14 +523,14 @@ internal sealed class YamlKeyInterner
         switch (value)
         {
             case YamlNull:
-                YamlKeyComparer.WriteTag(form.Append('N'), value);
+                WriteTag(form.Append('N'), value);
                 break;
             case YamlBool b:
-                YamlKeyComparer.WriteTag(form.Append('B'), value).Append(b.Value ? '1' : '0');
+                WriteTag(form.Append('B'), value).Append(b.Value ? '1' : '0');
                 break;
             case YamlInt or YamlFloat or YamlString:
                 var (letter, payload) = YamlKeyComparer.ScalarPayload(value);
-                YamlKeyComparer.WriteCounted(YamlKeyComparer.WriteTag(form.Append(letter), value), payload);
+                YamlKeyComparer.WriteCounted(WriteTag(form.Append(letter), value), payload);
                 break;
             default:
                 return false;
@@ -536,7 +544,7 @@ internal sealed class YamlKeyInterner
         form.Clear();
         if (value is YamlSequence s)
         {
-            YamlKeyComparer.WriteTag(form.Append('Q'), value).Append(s.Items.Count).Append(':');
+            WriteTag(form.Append('Q'), value).Append(s.Items.Count).Append(':');
             foreach (var item in s.Items)
             {
                 form.Append(known[item]).Append(',');
@@ -553,7 +561,7 @@ internal sealed class YamlKeyInterner
             }
 
             Array.Sort(pairs);
-            YamlKeyComparer.WriteTag(form.Append('M'), value).Append(pairs.Length).Append(':');
+            WriteTag(form.Append('M'), value).Append(pairs.Length).Append(':');
             foreach (var pair in pairs)
             {
                 form.Append(pair >> 32).Append('=').Append((int)pair).Append(',');
@@ -588,5 +596,36 @@ internal sealed class YamlKeyInterner
 
         known[value] = id;
         return true;
+    }
+
+    /// <summary>
+    /// Writes the tag of <paramref name="value"/>: <c>-</c> for none, else <c>!</c>, the tag's
+    /// integer and <c>;</c>, so the token says where it ends.
+    /// </summary>
+    private StringBuilder WriteTag(StringBuilder text, YamlValue value)
+    {
+        if (value.Tag is not { } tag)
+        {
+            return text.Append('-');
+        }
+
+        if (!tagsByReference.TryGetValue(tag, out var id))
+        {
+            // Hashing reads the tag once; a hit compares it once more.
+            Work += tag.Length;
+            if (tagsByText.TryGetValue(tag, out id))
+            {
+                Work += tag.Length;
+            }
+            else
+            {
+                id = tagsByText.Count;
+                tagsByText.Add(tag, id);
+            }
+
+            tagsByReference.Add(tag, id);
+        }
+
+        return text.Append('!').Append(id).Append(';');
     }
 }

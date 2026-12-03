@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Text;
 using OKF4net.Yaml;
 
 namespace OKF4net.Tests.Yaml;
@@ -248,6 +249,56 @@ public class YamlValueTests
         Assert.False(YamlValue.EqualsTreatingNaNAsEqual(Holding(1.0), nan));
         Assert.False(YamlValue.EqualsTreatingNaNAsEqual(nan, Holding(double.NaN, "!x")));
         Assert.True(YamlValue.EqualsTreatingNaNAsEqual(Holding(0.0), Holding(-0.0)));
+    }
+
+    /// <summary>
+    /// Alias copies share their tag's string, so a value read twice holds one tag string per
+    /// read, shared by every copy. Comparing the two reads must read each tag text a bounded
+    /// number of times, not once per copy: the work is independent of (tag length x copies).
+    /// Counted, never timed.
+    /// </summary>
+    [Fact]
+    public void Comparing_tags_reads_each_tag_text_a_bounded_number_of_times()
+    {
+        static (YamlValue A, YamlValue B) TwoReads(int tagLength, int copies)
+        {
+            var text = "k: &a !<tag:x,2000:" + new string('a', tagLength) + "> []\nl: ["
+                + string.Join(", ", Enumerable.Repeat("*a", copies)) + "]\n";
+            return (YamlValue.Parse(text), YamlValue.Parse(text));
+        }
+
+        const int tagLength = 10_000;
+        var (a, b) = TwoReads(tagLength, 1_000);
+        Assert.NotSame(((YamlMapping)a).Get("k")!.Tag, ((YamlMapping)b).Get("k")!.Tag);
+        Assert.True(YamlValue.EqualsCountingTagWork(a, b, nanEqualsNaN: false, out var work));
+        Assert.True(work <= 4L * (tagLength + 11), $"tag work {work} for 1 001 tags of {tagLength + 11} characters");
+        Assert.True(YamlValue.EqualsCountingTagWork(a, b, nanEqualsNaN: true, out _));
+
+        // The answer is unchanged: another tag of the same length, or a tag on one side only, differs.
+        var (c, _) = TwoReads(tagLength, 1_000);
+        var other = YamlValue.Parse("k: &a !<tag:x,2000:" + new string('a', tagLength - 1) + "b> []\nl: ["
+            + string.Join(", ", Enumerable.Repeat("*a", 1_000)) + "]\n");
+        Assert.True(a.Equals(c));
+        Assert.False(a.Equals(other));
+        Assert.False(other.Equals(a));
+
+        // Two tags alternating on both sides: still each text read a bounded number of times.
+        static YamlValue Alternating(string first, string second, int copies)
+        {
+            var text = new StringBuilder("p: &p !<" + first + "> []\nq: &q !<" + second + "> []\nl: [");
+            for (var i = 0; i < copies; i++)
+            {
+                text.Append(i % 2 == 0 ? "*p, " : "*q, ");
+            }
+
+            return YamlValue.Parse(text.Append("x]\n").ToString());
+        }
+
+        var p = "tag:p," + new string('p', tagLength);
+        var q = "tag:q," + new string('q', tagLength);
+        Assert.True(YamlValue.EqualsCountingTagWork(Alternating(p, q, 1_000), Alternating(p, q, 1_000), nanEqualsNaN: false, out var alternating));
+        Assert.True(alternating <= 4L * (p.Length + q.Length), $"tag work {alternating} for two alternating tags");
+        Assert.False(Alternating(p, q, 1_000).Equals(Alternating(q, p, 1_000)));
     }
 
     [Fact]

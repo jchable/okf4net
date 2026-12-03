@@ -359,6 +359,26 @@ public class YamlReaderTests
         Assert.True(deep <= 2 * shallow, $"key work {deep} at depth 900 against {shallow} at depth 90");
     }
 
+    [Fact]
+    public void Duplicate_detection_reads_a_shared_tag_once_not_once_per_copy()
+    {
+        // A tagged collection aliased as the key of many mappings: every copy is a new object that
+        // shares the tag's string. Interning the tag by reference makes the key work independent
+        // of (tag length x copies).
+        static long KeyWork(int tagLength)
+        {
+            var yaml = "k: &a !<tag:x,2000:" + new string('a', tagLength) + "> []\nl: ["
+                + string.Join(", ", Enumerable.Repeat("{*a : 1}", 1_000)) + "]\n";
+            var counters = new YamlReadCounters();
+            YamlReader.ReadDocuments(yaml, 0, yaml.Length, counters);
+            return counters.KeyWork;
+        }
+
+        var shortTags = KeyWork(10);
+        var longTags = KeyWork(10_000);
+        Assert.True(longTags <= shortTags + 4L * 10_000, $"key work {longTags} with tags of 10 000 characters against {shortTags} with tags of 10");
+    }
+
     // ---- integers, documents ----
 
     [Fact]
