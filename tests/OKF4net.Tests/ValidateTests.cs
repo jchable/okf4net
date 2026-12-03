@@ -654,10 +654,10 @@ public class ValidateTests
     }
 
     [Fact]
-    public void GeneratedMalformed_is_appended_after_every_existing_code()
+    public void GeneratedMalformed_is_appended_after_every_earlier_code()
     {
         // New members are appended, never inserted: a consumer compares codes by value.
-        Assert.Equal(DiagnosticCode.GeneratedMalformed, Enum.GetValues<DiagnosticCode>().Max());
+        // (The codes appended after this one are pinned by FrontmatterSyntaxDiagnosticsTests.)
         Assert.Equal((int)DiagnosticCode.KeyNotPortable + 1, (int)DiagnosticCode.GeneratedMalformed);
     }
 

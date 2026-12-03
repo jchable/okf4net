@@ -108,6 +108,27 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         };
     }
 
+    /// <summary>
+    /// For a document <see cref="Parse"/> read as having no frontmatter block,
+    /// whether its first line is <c>---</c> followed by one or more spaces or
+    /// tabs: at column 0, but not exactly <c>---</c>, so no fence (v0.3 §4). The
+    /// line ends at LF, CRLF or a lone CR (<see cref="TextLines"/>). A line that
+    /// also starts with a byte-order mark or blanks is not this case: it is
+    /// <see cref="DisplacedFirstLineFenceCause"/>'s, so no document is both.
+    /// Backs <see cref="DiagnosticCode.FrontmatterFenceTrailingBlanks"/>.
+    /// </summary>
+    internal bool FirstLineIsFenceWithTrailingBlanks()
+    {
+        if (HasFrontmatterBlock || Body.Length == 0)
+        {
+            return false;
+        }
+
+        var line = Body[..TextLines.Next(Body, 0).ContentEnd];
+        var trimmed = line.TrimEnd(' ', '\t');
+        return trimmed.Length < line.Length && IsFenceLine(trimmed);
+    }
+
     /// <summary>Creates a document from frontmatter and a body.</summary>
     public OkfDocument(Frontmatter frontmatter, string body)
     {
