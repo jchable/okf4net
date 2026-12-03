@@ -156,10 +156,12 @@ public sealed class YamlMapping : YamlValue
         _entriesView ??= new ReadOnlyCollection<(YamlValue Key, YamlValue Value)>(_entries);
 
     /// <summary>
-    /// Iterates over string keys only, in insertion order, skipping any
-    /// non-string keys (duplicates are NOT filtered — a repeated string key
-    /// appears once per occurrence). The text of a tagged string key is listed
-    /// too, although <see cref="Get"/> does not find it.
+    /// Iterates over untagged string keys only, in insertion order, skipping
+    /// non-string keys and keys carrying a <see cref="YamlValue.Tag"/>, so
+    /// <see cref="Get"/> finds every key listed (duplicates are NOT filtered —
+    /// a repeated string key appears once per occurrence). The skipped keys are
+    /// reached through <see cref="Entries"/>.
     /// </summary>
-    public IEnumerable<string> Keys => _entries.Select(e => e.Key).OfType<YamlString>().Select(s => s.Value);
+    public IEnumerable<string> Keys =>
+        _entries.Select(e => e.Key).OfType<YamlString>().Where(s => s.Tag is null).Select(s => s.Value);
 }

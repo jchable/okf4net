@@ -1038,8 +1038,7 @@ public static class BundleValidator
         }
         else
         {
-            var onlyVersion = doc.Frontmatter.AsMapping().Keys.All(k => k == "okf_version");
-            if (!onlyVersion)
+            if (!DeclaresOnlyOkfVersion(doc.Frontmatter.AsMapping()))
             {
                 diagnostics.Add(new Diagnostic(
                     Severity.Error,
@@ -1063,6 +1062,17 @@ public static class BundleValidator
             }
         }
     }
+
+    /// <summary>
+    /// Whether a root <c>index.md</c> frontmatter declares nothing but
+    /// <c>okf_version</c> (§12), as far as its string keys go: a non-string key
+    /// is not looked at. A tagged string key is another key than
+    /// <c>okf_version</c> whatever its text, and <see cref="YamlMapping.Keys"/>
+    /// does not list it, so it is looked for in the entries.
+    /// </summary>
+    internal static bool DeclaresOnlyOkfVersion(YamlMapping frontmatter) =>
+        frontmatter.Keys.All(k => k == "okf_version")
+        && !frontmatter.Entries.Any(e => e.Key is YamlString { Tag: not null });
 
     /// <summary>Checks one <c>log.md</c> (§9).</summary>
     private static async ValueTask ValidateLogAsync(Bundle bundle, BundleKey key, List<Diagnostic> diagnostics, CancellationToken ct)

@@ -67,6 +67,22 @@ public class YamlMappingLookupTests
     }
 
     [Fact]
+    public void Keys_lists_untagged_string_keys_only()
+    {
+        var m = Parsed(
+            (new YamlString("type") { Tag = "!x" }, new YamlInt(1)),
+            (S("title"), new YamlInt(2)),
+            (new YamlString("extra") { Tag = "!x" }, new YamlInt(3)),
+            (new YamlInt(4), new YamlInt(4)),
+            (S("mine"), new YamlInt(5)));
+
+        Assert.Equal(["title", "mine"], m.Keys.ToArray());
+        Assert.All(m.Keys, k => Assert.NotNull(m.Get(k)));
+        Assert.Equal(["mine"], Frontmatter.FromMapping(m).ExtensionKeys);
+        Assert.Equal(5, m.Entries.Count);
+    }
+
+    [Fact]
     public void A_tagged_key_pushed_after_a_lookup_does_not_enter_the_index()
     {
         var m = Parsed((S("a"), new YamlInt(1)));

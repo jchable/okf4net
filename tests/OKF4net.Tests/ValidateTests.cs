@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // pins the obsolete path-based projections (lot D): the strings they always were, until their removal
+using OKF4net.Yaml;
+
 namespace OKF4net.Tests;
 
 /// <summary>
@@ -367,6 +369,43 @@ public class ValidateTests
 
         Assert.Contains(report.Of(Severity.Error), d => d.Message == "root index.md frontmatter must declare only `okf_version` (§12)" && d.Code == DiagnosticCode.RootIndexExtraFrontmatter && d.Field == "okf_version");
         Assert.False(report.IsConformant);
+    }
+
+    // A key carrying a tag is not `okf_version`, whatever its text (§12). The
+    // reader in use refuses tags, so no index.md on disk can reach this yet:
+    // the mapping is built in code and the predicate asked directly. The test
+    // above covers its wiring into the diagnostic.
+    [Theory]
+    [InlineData("other", true)]
+    [InlineData("other", false)]
+    [InlineData("okf_version", true)]
+    [InlineData("okf_version", false)]
+    public void Root_index_frontmatter_with_a_tagged_key_declares_more_than_okf_version(string taggedKey, bool besideOkfVersion)
+    {
+        var frontmatter = new YamlMapping();
+        if (besideOkfVersion)
+        {
+            frontmatter.Insert("okf_version", new YamlString("0.2"));
+        }
+
+        frontmatter.PushRaw(new YamlString(taggedKey) { Tag = "!x" }, new YamlString("0.2"));
+
+        Assert.False(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
+    }
+
+    [Fact]
+    public void Root_index_frontmatter_check_is_unchanged_for_untagged_and_non_string_keys()
+    {
+        var frontmatter = new YamlMapping();
+        frontmatter.Insert("okf_version", new YamlString("0.2"));
+        Assert.True(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
+
+        // A non-string key was never looked at, and still is not.
+        frontmatter.PushRaw(new YamlInt(1), new YamlInt(2));
+        Assert.True(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
+
+        frontmatter.Insert("other", new YamlInt(1));
+        Assert.False(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
     }
 
     [Fact]
