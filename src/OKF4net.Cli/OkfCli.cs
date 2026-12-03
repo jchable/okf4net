@@ -192,9 +192,11 @@ public static class OkfCli
             "okf fmt <file> [-w]",
             "Normalize a document by parse + re-serialize.\n\n"
                 + "The whole document is rewritten. Lost: comments, aliases (each one is written\n"
-                + "out in full), line endings (CRLF becomes LF) and number spellings (0.30 becomes\n"
-                + "0.3). No value or tag changes: the output is read back first, and if its\n"
-                + "frontmatter or body differs, nothing is written and the command fails.",
+                + "out in full), number spellings (0.30 becomes 0.3), line endings (CRLF becomes\n"
+                + "LF where there is a frontmatter) and trailing blank lines. No value or tag\n"
+                + "changes: the output is read back first, and if it differs in anything else,\n"
+                + "nothing is written and the command fails. So does a file whose first line only\n"
+                + "looks like a `---` fence.",
             [], ["-w", "--write"],
             ["    -w, --write      Rewrite the file in place instead of printing to stdout"],
             CmdFmt),
@@ -1070,6 +1072,17 @@ public static class OkfCli
             throw new CliOperationException(e.Message);
         }
 
+        // A first line that only looks like a fence: formatting would put an empty frontmatter
+        // in front of the file and turn the author's own into body text, which the re-read
+        // below cannot see, the library reading that file as all body already.
+        var displaced = doc.DisplacedFirstLineFenceCause()
+            ?? (doc.FirstLineIsFenceWithTrailingBlanks() ? "has spaces or tabs after `---`" : null);
+        if (displaced is not null)
+        {
+            throw new CliOperationException(
+                $"line 1 {displaced}, so it opens no frontmatter; fix line 1 first (nothing was written)");
+        }
+
         // Checked before either mode: nothing is written, to the file or to stdout, on a refusal.
         var outText = FormatChecked(doc, d => d.Serialize());
 
@@ -1090,8 +1103,12 @@ public static class OkfCli
     /// The text <paramref name="serialize"/> writes for <paramref name="document"/>, once
     /// read back: <c>fmt</c> may change how a document is spelled, never what it holds
     /// (design §6.6). The frontmatter must read back equal, tags included, a <c>NaN</c>
-    /// counting as equal to a <c>NaN</c>; the body must read back as the same text, one
-    /// final line feed on either side aside.
+    /// counting as equal to a <c>NaN</c>; the body must read back as the same text, line
+    /// endings and the line breaks ending it aside. "Same line endings aside" means in the
+    /// form <see cref="OkfDocument.Parse"/> gives the body of a document with frontmatter:
+    /// that body is compared as it is (a CRLF still in it is a lone CR before a line
+    /// break, a character of the body), while the raw body of a document without
+    /// frontmatter has its CRLFs folded to LF once.
     /// </summary>
     /// <exception cref="CliOperationException">
     /// The text does not parse, or reads back as a different document.
@@ -1101,14 +1118,17 @@ public static class OkfCli
         var text = serialize(document);
         if (!OkfDocument.TryParse(text, out var reread, out _)
             || !YamlValue.EqualsTreatingNaNAsEqual(document.Frontmatter.AsMapping(), reread.Frontmatter.AsMapping())
-            || !WithoutFinalLineFeed(document.Body).SequenceEqual(WithoutFinalLineFeed(reread.Body)))
+            || !ComparableBody(document).SequenceEqual(ComparableBody(reread)))
         {
             throw new CliOperationException("fmt would change a value; nothing was written");
         }
 
         return text;
 
-        static ReadOnlySpan<char> WithoutFinalLineFeed(string body) =>
-            body.EndsWith('\n') ? body.AsSpan(0, body.Length - 1) : body;
+        static ReadOnlySpan<char> ComparableBody(OkfDocument d)
+        {
+            var body = d.HasFrontmatterBlock ? d.Body : d.Body.Replace("\r\n", "\n", StringComparison.Ordinal);
+            return body.AsSpan().TrimEnd('\n');
+        }
     }
 }
