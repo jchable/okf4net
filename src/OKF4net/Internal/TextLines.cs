@@ -7,9 +7,10 @@ namespace OKF4net.Internal;
 /// <see cref="LfLines"/> with one more terminator, used wherever a line must be what the
 /// YAML reader takes for one: the fences around a frontmatter block
 /// (<see cref="FrontmatterEnvelope"/>), the first line of a document without one
-/// (<see cref="OkfDocument.DisplacedFirstLineFenceCause"/>) and the lines
-/// <see cref="FrontmatterBlockEdit"/> edits. <see cref="LfLines"/> keeps its own rule for
-/// its other uses (the body of an <see cref="OkfDocument"/>, <c>log.md</c>).
+/// (<see cref="OkfDocument.DisplacedFirstLineFenceCause"/>), the lines
+/// <see cref="FrontmatterBlockEdit"/> edits and the body of a document whose opening fence
+/// ends with a lone CR. <see cref="LfLines"/> keeps its own rule for its other uses (every
+/// other body of an <see cref="OkfDocument"/>, <c>log.md</c>).
 /// </summary>
 internal static class TextLines
 {

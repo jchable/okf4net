@@ -44,6 +44,42 @@ public class FrontmatterEnvelopeTests
         Assert.True(doc.HasFrontmatterBlock);
         Assert.Equal("T", doc.Frontmatter.Type);
         Assert.Equal("body", doc.Body);
+
+        // The body has the same form whatever the file's line breaks (design §6.5, point 6).
+        var lines = OkfDocument.Parse($"---{eol}type: T{eol}---{eol}{eol}first{eol}second{eol}");
+        Assert.Equal("first\nsecond", lines.Body);
+        AssertRoundTripIsStable(lines);
+    }
+
+    /// <summary>
+    /// A lone CR is a line break of the body only in a document whose opening fence ends with
+    /// one: in an LF or CRLF file it stays what the author wrote.
+    /// </summary>
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void A_lone_cr_inside_an_lf_or_crlf_body_is_kept(string eol)
+    {
+        var doc = OkfDocument.Parse($"---{eol}type: T{eol}---{eol}{eol}first\rsecond{eol}third{eol}");
+        Assert.Equal("first\rsecond\nthird", doc.Body);
+        AssertRoundTripIsStable(doc);
+    }
+
+    /// <summary>After an opening fence ending with a lone CR, every line break of the body is one.</summary>
+    [Fact]
+    public void A_cr_only_envelope_normalises_every_line_break_of_its_body()
+    {
+        var doc = OkfDocument.Parse("---\rtype: T\r---\r\ra\r\nb\nc\r\rd\r");
+        Assert.Equal("a\nb\nc\n\nd", doc.Body);
+        AssertRoundTripIsStable(doc);
+    }
+
+    private static void AssertRoundTripIsStable(OkfDocument doc)
+    {
+        var written = doc.Serialize();
+        var reread = OkfDocument.Parse(written);
+        Assert.Equal(doc, reread);
+        Assert.Equal(written, reread.Serialize());
     }
 
     [Fact]
@@ -170,13 +206,13 @@ public class FrontmatterEnvelopeTests
     }
 
     [Fact]
-    public void A_cr_only_file_is_read_with_its_body_as_today()
+    public void A_cr_only_file_is_read_with_an_lf_body()
     {
         var doc = OkfDocument.Parse("---\rtype: T\r---\r\rline one\rline two\r");
 
-        // The body keeps LfLines' form: a lone CR stays inside a line.
+        // The form every other file's body has: a body that kept its CRs did not round-trip.
         Assert.Equal("T", doc.Frontmatter.Type);
-        Assert.Equal("\rline one\rline two\r", doc.Body);
+        Assert.Equal("line one\nline two", doc.Body);
     }
 
     [Fact]

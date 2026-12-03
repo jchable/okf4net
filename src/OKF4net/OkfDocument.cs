@@ -39,7 +39,11 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// <summary>The YAML frontmatter block (empty if the file had none).</summary>
     public Frontmatter Frontmatter { get; }
 
-    /// <summary>Everything after the frontmatter.</summary>
+    /// <summary>
+    /// Everything after the frontmatter. When <see cref="Parse"/> read a frontmatter block,
+    /// its line breaks are LF (CRLF always; a lone CR when the opening fence ends with one),
+    /// the blank separator line is removed and there is no final line break.
+    /// </summary>
     public string Body { get; }
 
     /// <summary>
@@ -195,7 +199,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             _ => throw new DocumentParseException("Frontmatter must be a YAML mapping"),
         };
 
-        var body = string.Join("\n", LfLines.Split(text[envelope.BodyStart..]));
+        var body = JoinBodyLines(text[envelope.BodyStart..], envelope.OpenTerminator);
         if (body.StartsWith('\n'))
         {
             body = body[1..];
@@ -207,6 +211,22 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             YamlVersionDirective = read.VersionDirective,
             AliasCopiedNodes = read.AliasCopiedNodes,
         };
+    }
+
+    /// <summary>
+    /// <paramref name="raw"/>, the text after the closing fence, with its line breaks as LF and
+    /// no final one: the form of <see cref="Body"/> (design §6.5, point 6). After an opening
+    /// fence ending with a lone CR, a lone CR is a line break too (<see cref="TextLines"/>);
+    /// in an LF or CRLF file it is kept as the character it is (<see cref="LfLines"/>).
+    /// </summary>
+    private static string JoinBodyLines(string raw, string openTerminator)
+    {
+        if (openTerminator != "\r")
+        {
+            return string.Join("\n", LfLines.Split(raw));
+        }
+
+        return string.Join("\n", TextLines.SplitSpans(raw).Select(line => raw[line.Start..line.ContentEnd]));
     }
 
     /// <summary>Like <see cref="Parse"/>, but returns <c>false</c> instead of throwing.</summary>
