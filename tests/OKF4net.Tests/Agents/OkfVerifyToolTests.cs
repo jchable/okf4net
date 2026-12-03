@@ -135,7 +135,10 @@ public class OkfVerifyToolTests
     public void Verify_names_the_parse_error_of_an_existing_but_unparseable_concept()
     {
         using var tmp = new TempDir();
-        tmp.Write("metrics/dau.md", "---\ntype: Metric\ntitle: &t Daily\n---\n\nbody\n");
+        // Porting rule (i): an anchor (`title: &t Daily`, the old input) is valid
+        // YAML 1.2 and verifies. An alias to an anchor the document does not
+        // define is still refused, so the test keeps its question with it.
+        tmp.Write("metrics/dau.md", "---\ntype: Metric\ntitle: *t\n---\n\nbody\n");
         var before = File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md"));
 
         var text = ToolsOver(tmp).Verify("metrics/dau", "human:ada");
@@ -143,7 +146,7 @@ public class OkfVerifyToolTests
         Assert.StartsWith(
             "Error: concept \"metrics/dau\" could not be parsed as a valid OKF document: ",
             text);
-        Assert.Contains("anchors", text);
+        Assert.Contains("alias *t has no anchor", text);
         Assert.DoesNotContain("does not exist", text);
         // This detail ends in no period of its own, so DetailAsSentence adds
         // one. Asserted on the END of the message rather than as
@@ -152,7 +155,7 @@ public class OkfVerifyToolTests
         // of the rule cannot be tested here — this arm never takes the
         // already-ends-in-a-period branch — and lives in
         // Verify_reports_a_locked_concept_file_as_unreadable, which does.
-        Assert.EndsWith("subset.", text);
+        Assert.EndsWith("anchor.", text);
         Assert.Equal(before, File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md")));
     }
 

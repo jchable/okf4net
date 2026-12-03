@@ -139,8 +139,8 @@ internal readonly record struct VerificationTargetProblem(VerificationTargetProb
     /// exists rather than a literal <c>.</c> at each call site: an
     /// <see cref="IOException"/>'s message always ends in a period already, so
     /// appending one produced a doubled <c>..</c> on every unreadable-concept
-    /// refusal, while a library-authored parser message (<c>"… are not
-    /// supported by the OKF YAML subset"</c>) never ends in one and needs it.
+    /// refusal, while a library-authored reader message (<c>"… more than one
+    /// YAML document"</c>) never ends in one and needs it.
     /// </summary>
     internal string DetailAsSentence() =>
         Detail is null or "" ? string.Empty

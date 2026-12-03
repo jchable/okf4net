@@ -73,15 +73,17 @@ public class BundleConceptWriterLogTests
     }
 
     /// <summary>
-    /// The block is kept as the bytes it was, not re-emitted: CRLF line ends, trailing blanks on
-    /// a fence, a YAML comment that looks like a <c>#</c> title and a block-scalar line that looks
-    /// like a <c>##</c> day all stay where they were, and none of them is read as the log's title
-    /// or one of its days.
+    /// The block is kept as the bytes it was, not re-emitted: CRLF line ends, a YAML comment that
+    /// looks like a <c>#</c> title and a block-scalar line that looks like a <c>##</c> day all
+    /// stay where they were, and none of them is read as the log's title or one of its days.
+    /// Porting rule (iii): the fences also carried trailing blanks (<c>--- </c>, <c>---\t</c>),
+    /// which no longer makes them fences (OKF v0.3 §4, design §6.3); they are exact now, so the
+    /// test keeps its question.
     /// </summary>
     [Fact]
     public void A_log_frontmatter_is_kept_verbatim_and_its_lines_are_not_read_as_the_log()
     {
-        const string Block = "--- \r\n# a YAML comment\r\ntype: Log\r\nnotes: |\r\n  ## not-a-day\r\n---\t\r\n";
+        const string Block = "---\r\n# a YAML comment\r\ntype: Log\r\nnotes: |\r\n  ## not-a-day\r\n---\r\n";
         var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", Block + "## 2026-07-21\n* First.\n");
         var (writer, _) = WriterOver(storage);
 

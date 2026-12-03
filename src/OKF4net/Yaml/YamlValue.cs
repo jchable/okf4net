@@ -18,14 +18,18 @@ public abstract class YamlValue
     public string? Tag { get; internal init; }
 
     /// <summary>
-    /// Parses a single YAML value from text (the OKF frontmatter subset).
+    /// Parses a YAML 1.2 stream holding at most one document, with the core
+    /// schema (design §6.1): no document (empty text, blanks and comments only)
+    /// gives <see cref="YamlNull.Instance"/>, one document gives its root value,
+    /// whatever it is. Aliases are expanded into copies; a tag outside the core
+    /// schema is kept on the value (<see cref="Tag"/>).
     /// </summary>
     /// <exception cref="YamlParseException">
-    /// The text is not valid within the subset, including when it uses an
-    /// anchor, alias, tag, directive, document marker, an indented <c>---</c> line
-    /// outside block-scalar content, or text after a closing quote.
+    /// The text is not valid YAML 1.2, holds more than one document, has two
+    /// equal keys in one mapping, or passes a bound of the reader (nesting
+    /// depth, alias expansion, an integer outside the signed 64-bit range).
     /// </exception>
-    public static YamlValue Parse(string text) => YamlParser.Parse(text);
+    public static YamlValue Parse(string text) => YamlReader.ReadSingle(text, 0, text.Length).Value;
 
     /// <summary>
     /// Emits this value as YAML text using block style, preserving key order.

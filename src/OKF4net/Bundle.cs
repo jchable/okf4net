@@ -1214,7 +1214,7 @@ public sealed class Bundle
         catch (Exception e) when (e is ArgumentException or PathTooLongException or NotSupportedException)
         {
             // A malformed raw path -- e.g. one containing an embedded NUL,
-            // reachable through the YAML subset's own `\0` escape inside a
+            // reachable through YAML's own `\0` escape inside a
             // quoted scalar -- makes Path.Combine/Path.GetFullPath throw.
             // Resolution must never throw (§11, permissive): treat it the same
             // as any other candidate that can't be trusted, never exposing a

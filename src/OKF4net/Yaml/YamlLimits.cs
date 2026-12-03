@@ -20,6 +20,15 @@ internal static class YamlLimits
     internal const string NestingDepthExceededMessage = "nesting depth limit exceeded";
 
     /// <summary>
+    /// The message of the emitter's second guard beside <see cref="MaxNestingDepth"/>: every
+    /// level it writes also asks <see cref="System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack"/>
+    /// whether the current thread has stack left, and refuses with a catchable exception when it
+    /// does not. The reader never recurses and needs no such guard. It keeps the limit's
+    /// wording, so a caller matching "nesting depth limit exceeded" sees both.
+    /// </summary>
+    internal const string InsufficientStackMessage = "nesting depth limit exceeded: not enough stack left on this thread";
+
+    /// <summary>
     /// The most characters of tags resolved through a tag handle (prefix plus suffix) in one
     /// document: a long <c>%TAG</c> prefix would otherwise be copied into every tag that uses it.
     /// </summary>

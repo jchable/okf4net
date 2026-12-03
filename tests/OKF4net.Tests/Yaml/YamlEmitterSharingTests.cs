@@ -157,8 +157,12 @@ public class YamlEmitterSharingTests
 
     /// <summary>
     /// A long string used again as a mapping key counts too: two distinct
-    /// one-entry mappings whose keys share one .NET string. The second
-    /// mapping's line, <c>"  " + key + ": v\n"</c>, is n + 6 characters.
+    /// one-entry mappings whose keys share one .NET string. A key of n = 1 500
+    /// characters is longer than YAML allows an implicit key (1 024), so it is
+    /// written as an explicit key (design §6.4, point 4; porting rule (v)): each
+    /// mapping is <c>"  ? " + key + "\n"</c> (n + 5 characters, the line that
+    /// holds the key) then <c>"  : v\n"</c> (6), after the item's <c>"-\n"</c>.
+    /// The second mapping's key line, n + 5 characters, is what counts.
     /// </summary>
     [Fact]
     public void A_long_key_written_again_counts()
@@ -167,8 +171,8 @@ public class YamlEmitterSharingTests
         var key = new string('k', n);
         var value = new YamlSequence([OneEntry(key), OneEntry(key)]);
 
-        Assert.Equal(2 * (2 + n + 6), YamlEmitter.EmitWithLimits(value, n + 6, Large).Length);
-        var e = Assert.Throws<YamlEmitException>(() => YamlEmitter.EmitWithLimits(value, n + 5, Large));
+        Assert.Equal(2 * (2 + (n + 5) + 6), YamlEmitter.EmitWithLimits(value, n + 5, Large).Length);
+        var e = Assert.Throws<YamlEmitException>(() => YamlEmitter.EmitWithLimits(value, n + 4, Large));
         Assert.Equal(SharedRefusal, e.Message);
 
         static YamlMapping OneEntry(string key)

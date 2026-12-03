@@ -176,7 +176,10 @@ public class OkfWriteToolsTests
 
         var result = tools.WriteConcept("tables/refunds", badYaml, "Body.\n");
 
-        Assert.Contains("line 2", result);
+        // Porting rule (ii): the YAML 1.2 reader finds the open flow sequence
+        // unterminated at the end of the text, line 3 (the old parser said line 2).
+        Assert.Contains("line 3", result);
+        Assert.Contains("a flow collection is not closed", result);
         Assert.False(File.Exists(Path.Combine(tmp.Path, "tables", "refunds.md")));
     }
 

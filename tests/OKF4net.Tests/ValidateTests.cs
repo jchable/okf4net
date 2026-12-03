@@ -372,9 +372,8 @@ public class ValidateTests
     }
 
     // A key carrying a tag is not `okf_version`, whatever its text (§12). The
-    // reader in use refuses tags, so no index.md on disk can reach this yet:
-    // the mapping is built in code and the predicate asked directly. The test
-    // above covers its wiring into the diagnostic.
+    // mapping is built in code and the predicate asked directly; the test below
+    // reads the same keys from an index.md on disk, now that the reader keeps tags.
     [Theory]
     [InlineData("other", true)]
     [InlineData("other", false)]
@@ -391,6 +390,26 @@ public class ValidateTests
         frontmatter.PushRaw(new YamlString(taggedKey) { Tag = "!x" }, new YamlString("0.2"));
 
         Assert.False(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
+    }
+
+    /// <summary>
+    /// End to end: the YAML 1.2 reader keeps a tag outside the core schema on the
+    /// key (design §6.1), so a tagged key on disk is another key than
+    /// <c>okf_version</c>, beside it or alone: still extra frontmatter (§12).
+    /// </summary>
+    [Theory]
+    [InlineData("---\nokf_version: \"0.2\"\n!x other: 1\n---\n\n# Listing\n")]
+    [InlineData("---\n!x okf_version: \"0.2\"\n---\n\n# Listing\n")]
+    [InlineData("---\nokf_version: \"0.2\"\n!x okf_version: \"0.2\"\n---\n\n# Listing\n")]
+    public void Root_index_frontmatter_with_a_tagged_key_on_disk_is_an_error(string index)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", "---\ntype: Note\n---\nbody\n");
+        tmp.Write("index.md", index);
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.Contains(report.Of(Severity.Error), d => d.Code == DiagnosticCode.RootIndexExtraFrontmatter && d.Field == "okf_version");
+        Assert.False(report.IsConformant);
     }
 
     [Fact]

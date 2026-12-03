@@ -421,7 +421,7 @@ public class ModelFacingBoundaryTests
         Assert.True(end > start, "the yaml block is never closed:\n" + output);
         var shown = string.Join("\n", lines[(start + 1)..end]) + "\n";
 
-        var parsed = Assert.IsType<YamlMapping>(YamlParser.Parse(shown));
+        var parsed = Assert.IsType<YamlMapping>(YamlValue.Parse(shown));
         Assert.Equal(stored.Count, parsed.Count);
         Assert.True(stored.Equals(parsed), "the shown frontmatter does not parse back to the stored one:\n" + shown);
 

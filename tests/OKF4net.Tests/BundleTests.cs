@@ -245,28 +245,31 @@ public class BundleTests
 
     /// <summary>
     /// H3 review I1 (§4): the reviewer's two shapes of a closing fence typed with a
-    /// leading space and a later column-0 <c>---</c> in the body. Each concept lands
-    /// in <see cref="Bundle.ParseErrors"/> with the indented-fence message (line 3 of
-    /// the frontmatter, file line 4). Neither loads with a rewritten title or a lost
-    /// heading.
+    /// leading space and a later column-0 <c>---</c> in the body. They used to land in
+    /// <see cref="Bundle.ParseErrors"/> with an indented-fence message of their own.
+    /// OKF v0.3 §4 and design §6.3 make an indented <c>---</c> YAML content, valid or
+    /// not by the grammar. Porting rule (i) for the first shape, valid YAML 1.2: it
+    /// loads, its title continued by <c>---</c> and its <c># Heading</c> line read as
+    /// a YAML comment, as any YAML reader reads it. Porting rule (ii) for the second:
+    /// still refused, by the grammar, on the line of <c>Some text.</c> (block line 7).
     /// </summary>
-    [Theory]
-    [InlineData("---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\n---\n\n## Section\ntext\n")]
-    [InlineData("---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\nSome text.\n\n---\n\nMore.\n")]
-    public void An_indented_closing_fence_lands_in_parse_errors_naming_it(string content)
+    [Fact]
+    public void An_indented_closing_fence_is_yaml_content()
     {
         using var tmp = new TempDir();
         tmp.Write("good.md", "---\ntype: Note\n---\nbody\n");
-        tmp.Write("bad.md", content);
+        tmp.Write("first.md", "---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\n---\n\n## Section\ntext\n");
+        tmp.Write("second.md", "---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\nSome text.\n\n---\n\nMore.\n");
 
         var bundle = Bundle.Load(tmp.Path);
 
-        Assert.Equal("good", Assert.Single(bundle.Concepts).Id.ToString());
+        Assert.Equal(["first", "good"], bundle.Concepts.Select(c => c.Id.ToString()).Order(StringComparer.Ordinal));
+        var first = bundle.Concepts.Single(c => c.Id.ToString() == "first");
+        Assert.Equal("T ---", first.Document.Frontmatter.Title);
+        Assert.Equal("## Section\ntext", first.Document.Body);
         var (path, error) = Assert.Single(bundle.ParseErrors);
-        Assert.EndsWith("bad.md", path, StringComparison.Ordinal);
-        Assert.Equal(
-            "Invalid YAML in frontmatter: YAML error at line 3: indented frontmatter fence: a `---` line must start at column 0 (§4) (file line 4)",
-            error);
+        Assert.EndsWith("second.md", path, StringComparison.Ordinal);
+        Assert.Equal("Invalid YAML in frontmatter: YAML error at line 7: expected ':' after a mapping key on the same line", error);
     }
 
     // ----------------------------------------------------------------

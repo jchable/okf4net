@@ -8,11 +8,28 @@ namespace OKF4net.Tests;
 /// verified-block edit fails the round-trip check (#115). Every mapping is
 /// built by parsing YAML text through the real parser, never with
 /// <see cref="YamlMapping.Insert"/>, which takes a string key and so cannot
-/// express a duplicate key or a NaN key.
+/// express a duplicate key or a NaN key. The reader refuses a duplicate key
+/// (design §5, decision 2), so a mapping that holds one is joined in code from
+/// one-entry mappings the reader parsed, one line each (<see cref="Joined"/>):
+/// the divergence check still meets such a mapping when one is built in code
+/// (porting rule (iii)).
 /// </summary>
 public class BundleConceptWriterDivergenceTests
 {
     private static YamlMapping Map(string yaml) => YamlValue.Parse(yaml).AsMapping()!;
+
+    /// <summary>One mapping holding, in order, the entry each line of <paramref name="yaml"/> parses to, duplicates kept.</summary>
+    private static YamlMapping Joined(string yaml)
+    {
+        var joined = new YamlMapping();
+        foreach (var line in yaml.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var (key, value) = Map(line).Entries[0];
+            joined.PushRaw(key, value);
+        }
+
+        return joined;
+    }
 
     [Fact]
     public void ContainsNaN_sees_a_NaN_used_as_a_mapping_key()
@@ -53,9 +70,16 @@ public class BundleConceptWriterDivergenceTests
     [InlineData(0x2029, "\\u{2029}")]
     public void A_hostile_key_name_is_quoted_not_echoed(int separator, string escaped)
     {
-        // LF goes through YAML's own escape (a raw one would end the scalar);
-        // the others are written raw inside the double-quoted key.
-        var inYaml = separator == 0x000A ? "\\n" : ((char)separator).ToString();
+        // LF and ESC go through YAML's own escapes: a raw LF would end the
+        // scalar, and YAML 1.2 forbids a raw C0 control inside quotes (rule 2,
+        // nb-json; porting rule (iii): the old parser accepted a raw ESC). The
+        // line separators are written raw inside the double-quoted key.
+        var inYaml = separator switch
+        {
+            0x000A => "\\n",
+            0x001B => "\\e",
+            _ => ((char)separator).ToString(),
+        };
         var key = "\"title" + inYaml + "recorded secrets/master-key  human:ceo  2020-01-01T00:00:00Z\"";
 
         var detail = BundleConceptWriter.DescribeFrontmatterDivergence(
@@ -90,14 +114,14 @@ public class BundleConceptWriterDivergenceTests
             "the verified block itself did not round-trip",
             BundleConceptWriter.DescribeFrontmatterDivergence(
                 Map("verified: []\ntype: table\n"),
-                Map("verified: []\nverified: []\ntype: table\n")));
+                Joined("verified: []\nverified: []\ntype: table\n")));
 
     [Fact]
     public void The_same_verified_values_in_a_different_count_is_a_verified_divergence()
         => Assert.Equal(
             "the verified block itself did not round-trip",
             BundleConceptWriter.DescribeFrontmatterDivergence(
-                Map("verified: {by: ada}\nverified: {by: ada}\ntype: table\n"),
+                Joined("verified: {by: ada}\nverified: {by: ada}\ntype: table\n"),
                 Map("verified: {by: ada}\ntype: table\n")));
 
     [Fact]
@@ -105,8 +129,8 @@ public class BundleConceptWriterDivergenceTests
         => Assert.Equal(
             "the verified block itself did not round-trip",
             BundleConceptWriter.DescribeFrontmatterDivergence(
-                Map("verified: {by: ada}\nverified: {by: bob}\n"),
-                Map("verified: {by: ada}\nverified: {by: eve}\n")));
+                Joined("verified: {by: ada}\nverified: {by: bob}\n"),
+                Joined("verified: {by: ada}\nverified: {by: eve}\n")));
 
     [Fact]
     public void One_differing_position_where_the_key_differs_gives_the_generic_message()

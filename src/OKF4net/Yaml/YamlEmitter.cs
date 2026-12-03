@@ -21,7 +21,7 @@ public static class YamlEmitter
 
     /// <summary>
     /// The nesting rule is the parser's, read from one place
-    /// (<see cref="YamlParser.MaxNestingDepth"/>): a node's depth is the number
+    /// (<see cref="YamlLimits.MaxNestingDepth"/>): a node's depth is the number
     /// of collections, empty ones included, from the root down to and
     /// including it; the root collection has depth 1; a value nested deeper
     /// than the limit is refused with a catchable <see cref="YamlEmitException"/>
@@ -32,20 +32,20 @@ public static class YamlEmitter
     /// before it can overflow the stack. On a thread too small for a value
     /// within the rule, the same exception is raised when
     /// <see cref="RuntimeHelpers.TryEnsureSufficientExecutionStack"/> reports no
-    /// stack left (<see cref="YamlParser.InsufficientStackMessage"/>).
+    /// stack left (<see cref="YamlLimits.InsufficientStackMessage"/>).
     /// Reaching the refusal is errors-as-data on every caller's path — see
     /// <see cref="YamlEmitException"/>.
     /// </summary>
     private static void CheckDepth(int depth)
     {
-        if (depth > YamlParser.MaxNestingDepth)
+        if (depth > YamlLimits.MaxNestingDepth)
         {
-            throw new YamlEmitException(YamlParser.NestingDepthExceededMessage);
+            throw new YamlEmitException(YamlLimits.NestingDepthExceededMessage);
         }
 
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
         {
-            throw new YamlEmitException(YamlParser.InsufficientStackMessage);
+            throw new YamlEmitException(YamlLimits.InsufficientStackMessage);
         }
     }
 
@@ -360,8 +360,16 @@ public static class YamlEmitter
         var pad = new string(' ', indent);
         foreach (var (key, value) in map.Entries)
         {
-            var keyText = EmitKey(key, state.OutputLimit, state.EscapeInvisible);
+            var keyText = EmitKey(key, state.OutputLimit, state.EscapeInvisible, out var explicitKey);
             var repeatedKey = state.IsRepeatedLongString(key);
+            if (explicitKey)
+            {
+                // `? ` and the key, then the value after a bare `:` (design §6.4, point 4).
+                EmitExplicitKey(key, keyText, pad, indent, depth, repeatedKey, state);
+                keyText = null;
+                repeatedKey = false;
+            }
+
             switch (value)
             {
                 case YamlMapping m when !m.IsEmpty:
@@ -624,43 +632,115 @@ public static class YamlEmitter
     }
 
     /// <summary>
-    /// Emits a mapping key. A non-string key, and a string key that
+    /// Emits a mapping key. A non-string scalar key, and a string key that
     /// <see cref="IsSafePlain"/> rejects, come out exactly as the same value would.
     /// A string key that <see cref="IsSafePlain"/> accepts is still written
-    /// double-quoted, with the same escapes as a quoted value, when the parser
-    /// would not split the line <c>key: value</c> at that key's own colon
-    /// (<see cref="YamlParser.SplitsAtKeyEnd"/>). The parser's own split decides,
-    /// so the rule cannot drift from it. For a string <see cref="IsSafePlain"/>
-    /// accepts, that happens in exactly two cases, each one a state of the
-    /// split's left-to-right scan in which a <c>:</c> does not end the key:
-    /// <list type="bullet">
-    /// <item>a quote left open: a <c>'</c> or <c>"</c> with no closing quote later
-    /// in the key. The scan reads text after a quote as a quoted scalar, anywhere
-    /// in the line; inside <c>'</c> a doubled <c>''</c> does not close it, and
-    /// inside <c>"</c> a <c>\</c> skips the next character.</item>
-    /// <item>a flow level left open: outside quotes, a <c>[</c> or <c>{</c> not
-    /// balanced by a later <c>]</c> or <c>}</c>. The scan counts <c>[</c>/<c>{</c>
-    /// up and <c>]</c>/<c>}</c> down (either closer closes either opener; one with
-    /// no level open is ignored), and splits only at level zero.</item>
-    /// </list>
-    /// The split's other outcomes cannot happen to such a key: <see cref="IsSafePlain"/>
-    /// already rejects a <c>:</c> followed by a space or ending the string (an
-    /// earlier split), a <c>#</c> after a space and any tab (a comment, which
-    /// ends the scan), and leading or trailing whitespace (which the split trims
-    /// off the key). Keys whose quotes and brackets all close stay plain
-    /// (<c>a[b]</c>, <c>a"b"c</c>), as do ordinary keys.
+    /// double-quoted, with the same escapes as a quoted value, when the reader
+    /// would not read the line <c>key: v</c> as that key and that value
+    /// (<see cref="IsSafePlainKey"/>): the reader decides, so the rule cannot
+    /// drift from it. Keys that read back stay plain (<c>a[b]</c>, <c>a"b"c</c>),
+    /// as do ordinary keys.
+    ///
+    /// <para><paramref name="explicitKey"/> is set when the key must be written
+    /// after <c>? </c> (design §6.4, point 4): a collection (the text returned is
+    /// then <see langword="null"/> for a non-empty one, <c>[]</c> or <c>{}</c> for
+    /// an empty one), or a string whose text would be longer than the 1 024
+    /// characters YAML allows an implicit key
+    /// (<see cref="YamlLimits.MaxImplicitKeyLength"/>, counted in code points
+    /// as the reader counts them); such a string is written plain when
+    /// <see cref="IsSafePlain"/> accepts it, double-quoted otherwise.</para>
     /// </summary>
-    private static string EmitKey(YamlValue key, int maxOutputChars, bool escapeInvisible)
+    private static string? EmitKey(YamlValue key, int maxOutputChars, bool escapeInvisible, out bool explicitKey)
     {
-        if (key is not YamlString { Value: var s })
+        explicitKey = false;
+        switch (key)
         {
-            return EmitScalar(key, maxOutputChars, escapeInvisible);
+            case YamlMapping { IsEmpty: false } or YamlSequence { Items.Count: > 0 }:
+                explicitKey = true;
+                return null;
+            case YamlMapping or YamlSequence:
+                explicitKey = true;
+                return EmitScalar(key, maxOutputChars, escapeInvisible);
+            case YamlString { Value: var s }:
+                // One IsSafePlain call: a key it rejects is quoted like a value, one it
+                // accepts stays plain unless it does not read back as a key.
+                CheckStringLength(s, maxOutputChars);
+                var plain = IsSafePlain(s, escapeInvisible);
+                var fitsImplicit = CodePoints(s) <= YamlLimits.MaxImplicitKeyLength;
+                if (plain && fitsImplicit && IsSafePlainKey(s))
+                {
+                    return s;
+                }
+
+                var text = plain && !fitsImplicit ? s : DoubleQuote(s, maxOutputChars, escapeInvisible);
+                explicitKey = CodePoints(text) > YamlLimits.MaxImplicitKeyLength;
+                return text;
+            default:
+                return EmitScalar(key, maxOutputChars, escapeInvisible);
+        }
+    }
+
+    /// <summary>
+    /// Writes the <c>? </c> part of an explicit key at <paramref name="pad"/>: a scalar (or an
+    /// empty collection) after <c>? </c>, a non-empty collection as a block at the entry's
+    /// indentation plus two whose first line follows <c>? </c> (<c>? - a</c>, then <c>  - b</c>).
+    /// The value follows after a bare <c>:</c>, written by the caller.
+    /// </summary>
+    private static void EmitExplicitKey(YamlValue key, string? keyText, string pad, int indent, int depth, bool repeatedKey, EmitState state)
+    {
+        var start = state.Output.Length;
+        switch (key)
+        {
+            case YamlMapping m when !m.IsEmpty:
+                EmitMapping(m, indent + IndentStep, depth + 1, state);
+                break;
+            case YamlSequence s when s.Items.Count > 0:
+                EmitSequence(s, indent + IndentStep, depth + 1, state);
+                break;
+            default:
+                CheckInlineCollection(key, depth + 1);
+                state.WriteLine(pad, null, '?', keyText, repeatedKey);
+                return;
         }
 
-        // One IsSafePlain call: a key it rejects is quoted like a value, one it
-        // accepts stays plain unless the split would not end at its colon.
-        CheckStringLength(s, maxOutputChars);
-        return IsSafePlain(s, escapeInvisible) && YamlParser.SplitsAtKeyEnd(s) ? s : DoubleQuote(s, maxOutputChars, escapeInvisible);
+        // The block's first line starts with indent + 2 spaces: its last two become `? `,
+        // so the line keeps its length and every limit counted on it holds.
+        state.Output[start + indent] = '?';
+    }
+
+    /// <summary>The Unicode code points of <paramref name="s"/>: a surrogate pair counts once.</summary>
+    private static int CodePoints(string s)
+    {
+        var count = s.Length;
+        for (var i = 1; i < s.Length; i++)
+        {
+            if (char.IsLowSurrogate(s[i]) && char.IsHighSurrogate(s[i - 1]))
+            {
+                count--;
+            }
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="s"/>, which <see cref="IsSafePlain"/> accepts, may be written as
+    /// a plain mapping key: the reader reads <c>s: v</c> as a mapping of one entry whose key is
+    /// the string <paramref name="s"/> and whose value is the string <c>v</c>. A text the reader
+    /// refuses (an implicit key longer than YAML allows, say) is not such a key.
+    /// </summary>
+    private static bool IsSafePlainKey(string s)
+    {
+        try
+        {
+            return YamlValue.Parse(s + ": v") is YamlMapping { Count: 1 } map
+                && map.Entries[0].Key.Equals(new YamlString(s))
+                && map.Entries[0].Value.Equals(new YamlString("v"));
+        }
+        catch (YamlParseException)
+        {
+            return false;
+        }
     }
 
     private static readonly char[] Indicators =

@@ -207,25 +207,16 @@ public class YamlRoundtripTests
     }
 
     /// <summary>
-    /// A key the parser would misread comes out double-quoted in every key
-    /// position and reads back as the same key.
+    /// A key the reader would misread comes out double-quoted in every key
+    /// position and reads back as the same key. With the YAML 1.2 reader these
+    /// are the keys that start with an indicator; a bracket or quote further in a
+    /// plain key is text (porting rule (i): those rows moved to the test below).
     /// </summary>
     [Theory]
-    [InlineData("a[b", "\"a[b\"")]
-    [InlineData("a{b", "\"a{b\"")]
-    [InlineData("a\"b", "\"a\\\"b\"")]
-    [InlineData("a'b", "\"a'b\"")]
     [InlineData("[ab", "\"[ab\"")]
     [InlineData("{ab", "\"{ab\"")]
     [InlineData("\"ab", "\"\\\"ab\"")]
     [InlineData("'ab", "\"'ab\"")]
-    [InlineData("a[b]]c[", "\"a[b]]c[\"")]
-    [InlineData("a[b\"]\"", "\"a[b\\\"]\\\"\"")]
-    // Inside an open `"` a backslash skips the next character: a trailing `\`
-    // would swallow the key's colon, and an escaped `\"` does not close the quote.
-    [InlineData("a\"b\\", "\"a\\\"b\\\\\"")]
-    [InlineData("a\"b\\\"", "\"a\\\"b\\\\\\\"\"")]
-    [InlineData("a\"b\\\"c", "\"a\\\"b\\\\\\\"c\"")]
     public void Keys_the_parser_would_misread_are_quoted_and_roundtrip(string key, string quoted)
     {
         foreach (var position in new[] { "top-level key", "nested key", "sequence-item key" })
@@ -238,9 +229,11 @@ public class YamlRoundtripTests
     }
 
     /// <summary>
-    /// Keys the parser already reads back intact keep their plain form, so no
-    /// golden capture moves: ordinary keys, and keys whose quotes and brackets
-    /// all close before the key ends.
+    /// Keys the reader reads back intact keep their plain form, so no golden
+    /// capture moves: ordinary keys, and keys with brackets or quotes after their
+    /// first character, closed or not: YAML 1.2 reads them as text in a plain
+    /// block key. The last nine rows were quoted by the old parser, which read an
+    /// unclosed bracket or quote as opening a structure (porting rule (i)).
     /// </summary>
     [Theory]
     [InlineData("abc")]
@@ -251,7 +244,16 @@ public class YamlRoundtripTests
     [InlineData("a[b]")]
     [InlineData("a\"b\"c")]
     [InlineData("a'b''c'")]
-    [InlineData("a\"b\\\"c\"")] // the escaped `\"` is skipped, the last `"` closes the quote
+    [InlineData("a\"b\\\"c\"")]
+    [InlineData("a[b")]
+    [InlineData("a{b")]
+    [InlineData("a\"b")]
+    [InlineData("a'b")]
+    [InlineData("a[b]]c[")]
+    [InlineData("a[b\"]\"")]
+    [InlineData("a\"b\\")]
+    [InlineData("a\"b\\\"")]
+    [InlineData("a\"b\\\"c")]
     public void Keys_the_parser_reads_back_intact_stay_plain(string key)
     {
         foreach (var position in new[] { "top-level key", "nested key", "sequence-item key" })
@@ -260,6 +262,54 @@ public class YamlRoundtripTests
             var emitted = value.ToYamlString();
             Assert.EndsWith(" " + key + ": v\n", "\n " + emitted, StringComparison.Ordinal);
             Assert.Equal(value, YamlValue.Parse(emitted));
+        }
+    }
+
+    /// <summary>
+    /// Design §6.4, point 4, pulled forward from the emitter task (ruling R6): the
+    /// reader refuses an implicit key longer than 1 024 characters, so the emitter
+    /// writes such a key, and any collection key, after <c>? </c>; the value follows
+    /// a bare <c>:</c>. A key of exactly 1 024 characters stays implicit.
+    /// </summary>
+    [Fact]
+    public void An_explicit_key_is_written_for_a_collection_or_an_over_long_key()
+    {
+        var sequenceKey = new YamlSequence([new YamlString("a"), new YamlString("b")]);
+        var mappingKey = new YamlMapping();
+        mappingKey.Insert("x", new YamlInt(1));
+        mappingKey.Insert("y", new YamlSequence([new YamlString("z")]));
+        var keys = new YamlValue[] { sequenceKey, mappingKey, new YamlSequence([]), new YamlMapping(), new YamlString(new string('k', 1025)), new YamlString(new string('"', 1025)) };
+        foreach (var key in keys)
+        {
+            var map = new YamlMapping();
+            map.PushRaw(key, new YamlString("v"));
+            var text = YamlEmitter.Emit(map);
+            Assert.StartsWith("? ", text, StringComparison.Ordinal);
+            Assert.EndsWith("\n: v\n", text, StringComparison.Ordinal);
+            Assert.Equal(map, YamlValue.Parse(text));
+
+            // Nested in a sequence item, with a collection value.
+            var outer = new YamlSequence([map]);
+            map.Insert("w", new YamlSequence([new YamlInt(1)]));
+            Assert.Equal(outer, YamlValue.Parse(YamlEmitter.Emit(outer)));
+        }
+
+        Assert.Equal("? - a\n  - b\n: v\n", Emit(sequenceKey));
+        Assert.Equal("? x: 1\n  y:\n    - z\n: v\n", Emit(mappingKey));
+        Assert.Equal("? []\n: v\n", Emit(new YamlSequence([])));
+
+        var implicitKey = new string('k', 1024);
+        Assert.Equal(implicitKey + ": v\n", Emit(new YamlString(implicitKey)));
+
+        // Code points, as the reader counts them: 1 024 astral characters stay implicit.
+        var astral = string.Concat(Enumerable.Repeat(char.ConvertFromUtf32(0x1F600), 1024));
+        Assert.Equal(astral + ": v\n", Emit(new YamlString(astral)));
+
+        static string Emit(YamlValue key)
+        {
+            var map = new YamlMapping();
+            map.PushRaw(key, new YamlString("v"));
+            return YamlEmitter.Emit(map);
         }
     }
 

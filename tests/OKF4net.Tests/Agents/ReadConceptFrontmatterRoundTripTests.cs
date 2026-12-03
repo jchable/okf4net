@@ -50,7 +50,7 @@ public class ReadConceptFrontmatterRoundTripTests
         var shown = ShownFrontmatter(await tools.ReadConceptTool("metrics/revenue"));
 
         // What is shown parses, by itself, to the stored mapping.
-        Assert.True(original.Equals(YamlParser.Parse(shown)), "shown frontmatter does not parse back to the original:\n" + shown);
+        Assert.True(original.Equals(YamlValue.Parse(shown)), "shown frontmatter does not parse back to the original:\n" + shown);
 
         var written = await tools.WriteConceptTool("metrics/revenue", shown, "Body of the concept.\n");
         Assert.StartsWith("Written", written, StringComparison.Ordinal);

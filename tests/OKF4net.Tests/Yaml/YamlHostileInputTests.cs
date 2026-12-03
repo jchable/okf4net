@@ -19,15 +19,21 @@ public class YamlHostileInputTests
 {
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
 
+    /// <remarks>
+    /// <c>dash-lines</c> and <c>relaxed-sequence-under-key</c> were refused on line
+    /// 1001 when their input was a run of <c>-</c> lines at one column, which YAML
+    /// 1.2 reads as one flat sequence: the probe now nests them by compact dashes on
+    /// one line, refused on that line (the probe's comments say why).
+    /// </remarks>
     [Theory]
     [InlineData("flow-sequences", 1)]
     [InlineData("flow-mappings", 1)]
-    [InlineData("dash-lines", 1001)]
+    [InlineData("dash-lines", 1)]
     [InlineData("block-then-flow", 999)]
     [InlineData("flow-root", 1)]
     [InlineData("flow-in-sequence-item", 1)]
     [InlineData("flow-under-compact-mapping", 1)]
-    [InlineData("relaxed-sequence-under-key", 1001)]
+    [InlineData("relaxed-sequence-under-key", 2)]
     public void A_hostile_input_is_refused_in_a_clean_exit(string name, int line)
     {
         var (code, stdout, stderr) = RunProbe(name);
@@ -60,12 +66,16 @@ public class YamlHostileInputTests
 
     /// <summary>
     /// On a host thread with a 256 KB stack, smaller than a 1000-deep block
-    /// document needs, a document or value WITHIN the 1000 rule must still not
-    /// crash the process: the parser and the emitter also check
+    /// document needed when the parser recursed, a document or value WITHIN the
+    /// 1000 rule must still not crash the process. The YAML 1.2 reader never
+    /// recurses, so it reads such a document on any stack; the emitter checks
     /// <c>RuntimeHelpers.TryEnsureSufficientExecutionStack</c> at every
-    /// counted point and refuse with their usual exception type. The test
+    /// counted point and refuses with its usual exception type. The test
     /// accepts either a refusal naming the limit or success (should the stack
-    /// suffice on some runtime); what it rules out is a crash.
+    /// suffice on some runtime); what it rules out is a crash. A document whose
+    /// root is a sequence (<c>small-stack-block-sequences</c>) is then refused as
+    /// a frontmatter because its root is not a mapping: the old parser refused it
+    /// earlier, for the stack, so the test never met that line (porting rule (i)).
     /// </summary>
     [Theory]
     [InlineData("small-stack-block-mappings", 2)]
@@ -81,6 +91,7 @@ public class YamlHostileInputTests
         Assert.Equal(steps, lines.Length);
         Assert.All(lines, l => Assert.True(
             l is "accepted" or "emitted"
+            || (name == "small-stack-block-sequences" && l == "DocumentParseException: Frontmatter must be a YAML mapping")
             || (l.StartsWith("YamlParseException line=", StringComparison.Ordinal)
                 || l.StartsWith("DocumentParseException: Invalid YAML in frontmatter: YAML error at line ", StringComparison.Ordinal)
                 || l.StartsWith("YamlEmitException: YAML emit error: ", StringComparison.Ordinal))

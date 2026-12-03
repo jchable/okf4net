@@ -111,35 +111,37 @@ public class FrontmatterBlockEditTests
 
     /// <summary>
     /// Finding #C7-1's "worse" case: a quoted AND a later plain
-    /// <c>verified:</c> line are two GENUINELY separate entries (the real
-    /// parser keeps duplicate keys via <c>PushRaw</c>, and
-    /// <c>YamlMapping.Get</c>/<c>Insert</c> are first-wins) — only the FIRST
-    /// (quoted) one may be touched; the second must survive completely
-    /// untouched, not silently destroyed.
+    /// <c>verified:</c> line. The old parser kept both entries (first-wins
+    /// lookups), and only the first was touched. Porting rule (iii): YAML holds
+    /// <c>"verified"</c> and <c>verified</c> equal, so the reader refuses the
+    /// duplicate (design §5, decision 2), and the edit, which reads the block to
+    /// find the key, refuses too, before writing anything. Its callers parse
+    /// the document first, so they refuse it earlier.
     /// </summary>
     [Fact]
-    public void A_quoted_key_followed_by_a_separate_plain_duplicate_touches_only_the_first()
+    public void A_quoted_key_followed_by_a_separate_plain_duplicate_is_refused()
     {
         var doc = "---\ntype: Metric\n\"verified\": [{by: human:ada, at: 2025-01-01T00:00:00Z}]\nverified: [{by: human:bob, at: 2025-02-02T00:00:00Z}]\ntitle: T\n---\n";
-        var edited = FrontmatterBlockEdit.ReplaceTopLevelKey(doc, "verified", Block);
-        Assert.Equal(
-            "---\ntype: Metric\n" + Block + "verified: [{by: human:bob, at: 2025-02-02T00:00:00Z}]\ntitle: T\n---\n",
-            edited);
+        var ex = Assert.Throws<OKF4net.Yaml.YamlParseException>(() => FrontmatterBlockEdit.ReplaceTopLevelKey(doc, "verified", Block));
+        Assert.Equal("YAML error at line 3: duplicate mapping key \"verified\" (first at line 2)", ex.Message);
     }
 
     /// <summary>
-    /// Finding #C7-2 (closing fence): <see cref="OkfDocument.Parse"/> accepts
-    /// a column-0 closing fence followed by spaces or tabs, so this type must
-    /// too, via the shared <see cref="OkfDocument.IsFenceLine"/>.
+    /// Finding #C7-2 (closing fence): this type finds the fences with the
+    /// predicate <see cref="OkfDocument.Parse"/> uses,
+    /// <see cref="OkfDocument.IsFenceLine"/>. Porting rule (iii): a <c>---</c>
+    /// followed by spaces or tabs closed the block until OKF v0.3 §4 made a fence
+    /// a line of exactly <c>---</c>; now neither closes it, for either.
     /// </summary>
     [Theory]
     [InlineData("---  ")]
     [InlineData("---\t")]
-    public void A_closing_fence_with_trailing_whitespace_is_recognized(string fence)
+    public void A_closing_fence_with_trailing_whitespace_is_not_a_fence(string fence)
     {
         var doc = "---\ntype: Metric\ntitle: T\n" + fence + "\nbody\n";
-        var edited = FrontmatterBlockEdit.ReplaceTopLevelKey(doc, "verified", Block);
-        Assert.Equal("---\ntype: Metric\ntitle: T\n" + Block + fence + "\nbody\n", edited);
+        var ex = Assert.Throws<DocumentValidationException>(() => FrontmatterBlockEdit.ReplaceTopLevelKey(doc, "verified", Block));
+        Assert.Equal("document has no closing frontmatter fence", ex.Message);
+        Assert.Throws<DocumentParseException>(() => OkfDocument.Parse(doc));
     }
 
     /// <summary>
@@ -207,13 +209,38 @@ public class FrontmatterBlockEditTests
         Assert.Equal("---\r\ntype: Metric\r\nverified:\r\n  - by: human:ada\r\n    at: 2026-07-01T00:00:00Z\r\n---", edited);
     }
 
-    /// <summary>Finding #C7-2, the opening fence.</summary>
+    /// <summary>
+    /// Finding #C7-2, the opening fence. Porting rule (iii): <c>--- </c> no longer
+    /// opens a frontmatter (OKF v0.3 §4), for this type as for
+    /// <see cref="OkfDocument.Parse"/>, which reads the whole text as the body.
+    /// </summary>
     [Fact]
-    public void An_opening_fence_with_trailing_whitespace_is_recognized()
+    public void An_opening_fence_with_trailing_whitespace_is_not_a_fence()
     {
         var doc = "--- \ntype: Metric\ntitle: T\n---\nbody\n";
-        var edited = FrontmatterBlockEdit.ReplaceTopLevelKey(doc, "verified", Block);
-        Assert.Equal("--- \ntype: Metric\ntitle: T\n" + Block + "---\nbody\n", edited);
+        var ex = Assert.Throws<DocumentValidationException>(() => FrontmatterBlockEdit.ReplaceTopLevelKey(doc, "verified", Block));
+        Assert.Equal("document has no frontmatter fence to edit", ex.Message);
+        Assert.True(OkfDocument.Parse(doc).Frontmatter.IsEmpty);
+    }
+
+    /// <summary>
+    /// Ruling R4: a file whose lines end with a lone CR has a frontmatter now
+    /// (design §6.3), so the edit splits lines as the envelope does
+    /// (<see cref="TextLines"/>); splitting on LF only, it found no fence and
+    /// <c>okf verify</c> would have thrown on a file it can read. Every untouched
+    /// line keeps its CR; the inserted or replaced block takes the CR of the line
+    /// it replaces or of the closing fence.
+    /// </summary>
+    [Fact]
+    public void A_cr_only_document_is_edited_with_its_own_line_breaks()
+    {
+        var inserted = FrontmatterBlockEdit.ReplaceTopLevelKey("---\rtype: Metric\rtitle: T\r---\rbody\r", "verified", Block);
+        Assert.Equal("---\rtype: Metric\rtitle: T\rverified:\r  - by: human:ada\r    at: 2026-07-01T00:00:00Z\r---\rbody\r", inserted);
+
+        var replaced = FrontmatterBlockEdit.ReplaceTopLevelKey(
+            "---\rtype: Metric\rverified: [{by: human:bob, at: 2025-01-01T00:00:00Z}]\rtitle: T\r---\rbody\r", "verified", Block);
+        Assert.Equal("---\rtype: Metric\rverified:\r  - by: human:ada\r    at: 2026-07-01T00:00:00Z\rtitle: T\r---\rbody\r", replaced);
+        Assert.Equal("T", OkfDocument.Parse(replaced).Frontmatter.Title);
     }
 
     /// <summary>

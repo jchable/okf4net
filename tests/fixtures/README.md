@@ -494,3 +494,9 @@ Arbitration: `docs/superpowers/specs/2026-09-22-golden-fixtures-authority-design
 Arbitration: the maintainer, 2026-11-16 — #156 compares the latest review with `generated.at` (§5.2, falling back to the legacy `timestamp`, §13.1) inside the library, and exposes the result additively: new `--json` fields and a new filter, the text lines unchanged. Semantic (criteria 1 and 2: new facts, new elements), hence recorded here.
 
 - **`golden/audit-v02.json`**: `query` gains `reviewOutdated` (`false` here, no `--review-outdated`), and each finding gains `lastVerifiedAt`, `lastChangedAt` (the compared instants, emitted UTC form, `null` when unknown) and `reviewOutdated`. No existing value moves. `audit-v02.out` is unchanged.
+
+## YAML 1.2 reader: `validate-reserved.out` line 1 (2026-12-01, lot 2 of OKF v0.3)
+
+Arbitration: `docs/superpowers/specs/2026-11-30-okf-v0.3-lot2-yaml-design.md`, §8, row 1, approved by the maintainer — a presentation diff, recorded here by caution because the line number may move with the new reader.
+
+- **`golden/validate-reserved.out`, line 1**: the frontmatter of `okf_v02_reserved/broken/index.md` (`title: [unterminated`) is now read by the YAML 1.2 reader, which reports the open flow sequence where it finds it unterminated, at the end of the block: `YAML error at line 1: expected ',' or ']' in flow sequence` becomes `YAML error at line 2: a flow collection is not closed: its ']' or '}' is missing`. The line stays an error on `broken/index.md`, with the same code (`UnparseableIndex`) and the same `unparseable index.md: Invalid YAML in frontmatter:` prefix; lines 2 and after, the counts and the verdict (exit code 1) are unchanged. No input bundle changed.

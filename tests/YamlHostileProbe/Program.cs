@@ -37,10 +37,13 @@ using OKF4net.Yaml;
 // "unexpected"). A value that holds itself is refused by the 1000 rule.
 //
 // The "small-stack-*" cases run on a new thread with a 256 KB stack: smaller
-// than a 1000-deep document (block or flow) needs, so they reach the parser's and the
-// emitter's stack guard (RuntimeHelpers.TryEnsureSufficientExecutionStack)
-// rather than the 1000 rule. They report a refusal, or success if the stack
-// happens to suffice — never a crash.
+// than a 1000-deep document (block or flow) needed when the parser recursed. The
+// YAML 1.2 reader never recurses, so the parse cases are accepted whatever the
+// stack (the sequence case's frontmatter step is then refused because its root is
+// a sequence, not a mapping); the emitter still recurses, and reaches its stack
+// guard (RuntimeHelpers.TryEnsureSufficientExecutionStack) rather than the 1000
+// rule. They report a refusal, or success if the stack happens to suffice —
+// never a crash.
 const int SmallStack = 256 * 1024;
 
 var name = args.Length == 1 ? args[0] : string.Empty;
@@ -307,16 +310,20 @@ static string? Build(string name) => name switch
     // A flow value under a compact "- key:" mapping: "- k: [[[…".
     "flow-under-compact-mapping" => "- k: " + new string('[', 100_000),
 
-    // 50 000 empty items "-", each at column 0: an empty item followed by an
-    // item at its own column opens a nested sequence, so this recurses
-    // ParseSequence -> ParseNested -> ParseSequence once per line. ("- "
-    // repeated on ONE line is a plain scalar, not a recursion test.)
-    "dash-lines" => string.Concat(Enumerable.Repeat("-\n", 50_000)),
+    // 50 000 dashes, each opening a sequence nested in the previous one. The old
+    // subset read 50 000 "-" lines at column 0 that way (refused on line 1001);
+    // in YAML 1.2 those lines are ONE flat sequence of null items, which the
+    // reader accepts (YamlParserTests.A_long_run_of_bare_dashes_is_one_flat_sequence).
+    // YAML nests by dashes on one line instead ("- - - v", compact sequences), so
+    // that is the input now, and the refusal is on line 1, where the whole
+    // nesting is.
+    "dash-lines" => string.Concat(Enumerable.Repeat("- ", 50_000)) + "v",
 
-    // The same recursion entered as an indentation-relaxed sequence under a
-    // key (ParseNested -> ParseSequence at the key's own column): "k:" then
-    // 100 000 "-" lines at column 0.
-    "relaxed-sequence-under-key" => "k:\n" + string.Concat(Enumerable.Repeat("-\n", 100_000)),
+    // The same nesting entered as an indentation-relaxed (indentless) sequence
+    // under a key: "k:" then 100 000 compact "- " on the next line. The old
+    // input, 100 000 "-" lines at column 0, is a flat sequence in YAML 1.2 (see
+    // "dash-lines"); the refusal is on line 2, the line of the dashes.
+    "relaxed-sequence-under-key" => "k:\n" + string.Concat(Enumerable.Repeat("- ", 100_000)) + "v",
 
     // 50 000 levels mixing block and flow: 999 block mappings, then 49 001
     // flow mappings on the last key's line. Flow cannot contain block, so
