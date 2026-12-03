@@ -1418,7 +1418,23 @@ public sealed class BundleConceptWriter
         // file (finding #C7-1). ValidateConformance (§11) runs
         // first since equality alone would not refuse a document
         // that was already missing `type` before this edit ran.
-        var reparsed = OkfDocument.Parse(content);
+        //
+        // The edited text may not read back at all, though the file did: the
+        // interim textual edit inserts before the closing fence, after a YAML
+        // `...` end marker (a second document), and replaces an anchored value an
+        // alias elsewhere uses (an alias left without its anchor). Refused with
+        // the same located message as a divergence below, naming the concept and
+        // no line, since the line would be one of a text that is not in the file;
+        // the targeted-edit engine (design §6.5) stamps these shapes.
+        OkfDocument reparsed;
+        try
+        {
+            reparsed = OkfDocument.Parse(content);
+        }
+        catch (DocumentParseException)
+        {
+            return $"Error: concept {DebugQuote.Quote(conceptId)}: the verified block could not be edited in place (the edited text would not read back as a valid OKF document).";
+        }
 
         // Attributed here, at the SAME point this check has
         // always run (deliberately not moved earlier -- see the

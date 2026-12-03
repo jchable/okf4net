@@ -995,6 +995,40 @@ public class RecordVerificationTests
     }
 
     /// <summary>
+    /// Task 6 review, fix round 1: two valid YAML 1.2 shapes the interim textual
+    /// edit (<c>FrontmatterBlockEdit</c>) cannot stamp, because the edited text no
+    /// longer reads back: a <c>...</c> end marker before the closing fence (the
+    /// stamp, inserted before the fence, lands after it as a second document),
+    /// and an anchored <c>verified</c> value that an alias elsewhere uses (the
+    /// replaced block drops the anchor). The edit is refused with the same
+    /// located message as an equality refusal, naming the concept and no line of
+    /// a text that is not in the file; nothing is written, and the batch is
+    /// refused whole, the good concepts around it included. The targeted-edit
+    /// engine of the next pull request stamps them.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntype: M\ntitle: T\n...\n---\nbody\n")]
+    [InlineData("---\ntype: M\nverified: &v [{by: human:bob, at: 2025-01-01T00:00:00Z}]\nother: *v\n---\nbody\n")]
+    public void An_edit_that_would_not_read_back_is_refused_naming_the_concept(string content)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/a.md", Fm + "---\n\nbody\n");
+        tmp.Write("metrics/x.md", content);
+        tmp.Write("metrics/c.md", Fm + "---\n\nbody\n");
+        var before = new[] { "a", "x", "c" }.Select(id => Read(tmp, $"metrics/{id}.md")).ToArray();
+        Assert.NotNull(OkfDocument.Parse(content));
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/a", "metrics/x", "metrics/c"], "human:ada");
+
+        Assert.False(outcome.Recorded);
+        Assert.Empty(outcome.Records);
+        Assert.Equal(
+            "Error: concept \"metrics/x\": the verified block could not be edited in place (the edited text would not read back as a valid OKF document).",
+            outcome.Message);
+        Assert.Equal(before, new[] { "a", "x", "c" }.Select(id => Read(tmp, $"metrics/{id}.md")).ToArray());
+    }
+
+    /// <summary>
     /// Ruling R4: a concept whose lines end with a lone CR has a frontmatter now
     /// (design §6.3). <c>okf verify</c> stamps it in place, every other line and
     /// its CR kept, instead of failing on a file it can read.
