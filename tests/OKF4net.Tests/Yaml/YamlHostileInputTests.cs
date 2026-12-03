@@ -50,8 +50,10 @@ public class YamlHostileInputTests
 
     /// <summary>
     /// The other bounds of design §6.1 on hostile inputs: aliases copying too many
-    /// nodes or characters (a flat list reused, one long string reused, ten levels
-    /// of ten aliases), an alias of the node that holds it, aliases nesting a value
+    /// nodes or characters (a flat list reused, one long string reused, a long tag
+    /// reused, ten levels of ten aliases), a deep anchor whose copies would be
+    /// written with megabytes of indentation (ruling R21 c), an alias of the node
+    /// that holds it, aliases nesting a value
     /// past 1000 collections while the text itself stays within it, a
     /// <c>%TAG</c> prefix copied into 30 000 tags, an integer of 10 000 digits, an
     /// implicit key of 100 000 characters, and 100 000 flow sequences opened one
@@ -61,6 +63,8 @@ public class YamlHostileInputTests
     [Theory]
     [InlineData("alias-nodes", 102, AliasNodesMessage)]
     [InlineData("alias-text", 19, "alias expansion limit exceeded: more than 16777216 characters copied by aliases")]
+    [InlineData("alias-tagged-text", 19, "alias expansion limit exceeded: more than 16777216 characters copied by aliases")]
+    [InlineData("alias-indentation", 2, "alias expansion limit exceeded: more than 16777216 characters of indentation copied by aliases")]
     [InlineData("alias-chain", 5, AliasNodesMessage)]
     [InlineData("alias-recursive", 1, "alias *a refers to the node that contains it")]
     [InlineData("alias-nesting", 3, "nesting depth limit exceeded: this alias would nest the value more than 1000 collections deep")]

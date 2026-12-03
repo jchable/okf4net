@@ -109,8 +109,19 @@ internal sealed class YamlNode
     /// <summary>The nodes of this node's expansion, aliases expanded, descendants and itself included.</summary>
     internal long ExpandedNodes { get; set; }
 
-    /// <summary>The scalar characters of this node's expansion, aliases expanded.</summary>
+    /// <summary>
+    /// The characters of this node's expansion, aliases expanded: the scalars' text and the
+    /// tags the values keep (neither a core tag nor <c>!</c>).
+    /// </summary>
     internal long ExpandedChars { get; set; }
+
+    /// <summary>
+    /// The sum, over the nodes of this node's expansion (aliases expanded), of each node's depth
+    /// below this one: 0 for a scalar, the number of items for a sequence of scalars. Copied to
+    /// depth d, the expansion's nodes stand at d plus their own depth, which makes the
+    /// indentation bound of an alias a constant-time check.
+    /// </summary>
+    internal long ExpandedDepthSum { get; set; }
 
     /// <summary>
     /// The collections nested in this node's expansion, aliases expanded, itself included: 0 for a

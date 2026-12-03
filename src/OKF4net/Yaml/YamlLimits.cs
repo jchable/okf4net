@@ -13,8 +13,20 @@ internal static class YamlLimits
     /// <summary>The most nodes aliases may copy in one document, descendants included.</summary>
     internal const int MaxAliasCopiedNodes = 100_000;
 
-    /// <summary>The most scalar characters aliases may copy in one document.</summary>
+    /// <summary>
+    /// The most characters aliases may copy in one document: the scalars' text, and the tags
+    /// the copies keep (ruling R21 b), which are written with every copy.
+    /// </summary>
     internal const int MaxAliasCopiedChars = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// The most block indentation the nodes aliases copy in one document would take when
+    /// written: the sum, over the copied nodes, of 2 x the node's depth where the copy stands,
+    /// the root's children at depth 1 (ruling R21 c). A deep anchored value copied a few dozen
+    /// times stays within the node bound and would still be written as tens of megabytes of
+    /// indentation by every consumer that writes it (the viewer, the agent tools, the writer).
+    /// </summary>
+    internal const int MaxAliasCopiedIndentation = 16 * 1024 * 1024;
 
     /// <summary>The message of the refusal of a document nested past <see cref="MaxNestingDepth"/>.</summary>
     internal const string NestingDepthExceededMessage = "nesting depth limit exceeded";

@@ -210,6 +210,92 @@ public class YamlReaderTests
         Assert.Equal(0, counters.ConstructedValues);
     }
 
+    /// <summary>
+    /// Ruling R21 b: the tags the copies keep are written with each copy, so their characters
+    /// count toward the alias-copied-character bound, a tag of 1 MiB copied 16 times being
+    /// exactly the bound. A core tag, applied and dropped, keeps nothing and counts nothing.
+    /// </summary>
+    [Fact]
+    public void The_tags_of_alias_copies_count_toward_the_alias_text_bound()
+    {
+        var tag = "tag:x," + new string('t', 1_048_576 - 6);
+        string Collections(int aliases) =>
+            "s: &s !<" + tag + "> []\nc: [" + string.Join(", ", Enumerable.Repeat("*s", aliases)) + "]\n";
+        string Scalars(int aliases) =>
+            "s: &s !<" + tag[..^1] + "> v\nc: [" + string.Join(", ", Enumerable.Repeat("*s", aliases)) + "]\n";
+
+        foreach (var text in new Func<int, string>[] { Collections, Scalars })
+        {
+            Assert.Equal(16, Read(text(16)).AliasCopiedNodes);
+
+            var refused = text(17);
+            var counters = new YamlReadCounters();
+            var ex = Assert.Throws<YamlParseException>(() => YamlReader.ReadDocuments(refused, 0, refused.Length, counters));
+            Assert.EndsWith("alias expansion limit exceeded: more than 16777216 characters copied by aliases", ex.Message, StringComparison.Ordinal);
+            Assert.Equal(2, ex.Line);
+            Assert.Equal(0, counters.ConstructedValues);
+        }
+
+        // A core tag is not kept: 16 copies of 1 MiB of text under !!str are the bound, as untagged.
+        var core = "s: &s !!str " + new string('t', 1_048_576) + "\nc: [" + string.Join(", ", Enumerable.Repeat("*s", 16)) + "]\n";
+        Assert.Equal(16, Read(core).AliasCopiedNodes);
+    }
+
+    /// <summary>
+    /// Ruling R21 c: the block indentation alias-copied nodes would take when written (2 x each
+    /// copied node's depth, the root mapping's entries at depth 1) is at most 16 MiB per
+    /// document, inclusive, checked before anything is copied. Here 16 copies of a list nested
+    /// 998 deep (999 000 each), one of a list nested 889 deep (792 990) and 113 copies of a
+    /// scalar (2 each) at depth 1 make exactly 16 777 216; one more scalar copy passes it.
+    /// </summary>
+    [Fact]
+    public void The_alias_indentation_bound_is_inclusive()
+    {
+        static string Nested(int depth) => new string('[', depth) + "x" + new string(']', depth);
+        static string Text(int scalarCopies)
+        {
+            var text = new StringBuilder("a: &a ").Append(Nested(998)).Append("\nc: &c ").Append(Nested(889)).Append("\ns: &s x\n");
+            for (var i = 0; i < 16; i++)
+            {
+                text.Append("b").Append(i).Append(": *a\n");
+            }
+
+            text.Append("d: *c\n");
+            for (var i = 0; i < scalarCopies; i++)
+            {
+                text.Append("e").Append(i).Append(": *s\n");
+            }
+
+            return text.ToString();
+        }
+
+        Assert.Equal(16 * 999 + 890 + 113, Read(Text(113)).AliasCopiedNodes);
+
+        var refused = Text(114);
+        var counters = new YamlReadCounters();
+        var ex = Assert.Throws<YamlParseException>(() => YamlReader.ReadDocuments(refused, 0, refused.Length, counters));
+        Assert.EndsWith("alias expansion limit exceeded: more than 16777216 characters of indentation copied by aliases", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(3 + 16 + 1 + 114, ex.Line);
+        Assert.Equal(0, counters.ConstructedValues);
+    }
+
+    /// <summary>
+    /// The adversarial review's shape: a mapping spine 990 deep around 40 items, anchored, then
+    /// 49 aliases of it, about 5 KB of text that wrote a page of 53 MB. Refused on the alias
+    /// line, before anything is copied.
+    /// </summary>
+    [Fact]
+    public void A_deep_anchor_aliased_into_megabytes_of_indentation_is_refused()
+    {
+        var spine = string.Concat(Enumerable.Repeat("{a: ", 990)) + "[" + string.Join(",", Enumerable.Repeat("a", 40)) + "]" + new string('}', 990);
+        var text = "x: &s " + spine + "\ny: [" + string.Join(", ", Enumerable.Repeat("*s", 49)) + "]\n";
+        var counters = new YamlReadCounters();
+        var ex = Assert.Throws<YamlParseException>(() => YamlReader.ReadDocuments(text, 0, text.Length, counters));
+        Assert.EndsWith("alias expansion limit exceeded: more than 16777216 characters of indentation copied by aliases", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(2, ex.Line);
+        Assert.Equal(0, counters.ConstructedValues);
+    }
+
     [Fact]
     public void A_billion_laughs_is_refused()
     {

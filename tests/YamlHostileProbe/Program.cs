@@ -353,6 +353,18 @@ static string? Build(string name) => name switch
     // character bound, the 17th (line 19) passes it.
     "alias-text" => "a: &a " + new string('x', 1024 * 1024) + "\nb:\n" + string.Concat(Enumerable.Repeat("- *a\n", 17)),
 
+    // A mapping spine 990 deep around 40 items, anchored, aliased 49 times on
+    // line 2: within the node bound (2 021 nodes per copy), but each copy
+    // would be written with about 2 million characters of block indentation.
+    // About 5 KB that wrote a 53 MB page; the 9th alias passes the bound.
+    "alias-indentation" => "x: &s " + string.Concat(Enumerable.Repeat("{a: ", 990)) + "[" + string.Join(",", Enumerable.Repeat("a", 40)) + "]"
+        + new string('}', 990) + "\ny: [" + string.Join(", ", Enumerable.Repeat("*s", 49)) + "]",
+
+    // An empty list tagged with a 1 MiB verbatim tag, aliased 17 times: the
+    // copies keep the tag and are written with it, so 16 copies are exactly the
+    // character bound and the 17th (line 19) passes it.
+    "alias-tagged-text" => "a: &a !<tag:x," + new string('t', 1024 * 1024 - 6) + "> []\nb:\n" + string.Concat(Enumerable.Repeat("- *a\n", 17)),
+
     // Ten levels, each a list of ten aliases of the previous one: 10^10 leaves
     // if expanded. The copies pass the node bound on line 5.
     "alias-chain" => AliasChain(levels: 10, width: 10),

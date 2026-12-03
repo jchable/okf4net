@@ -78,6 +78,7 @@ internal sealed class YamlComposer
         YamlNode? root = null;
         long copiedNodes = 0;
         long copiedChars = 0;
+        long copiedIndentation = 0;
         while (true)
         {
             var e = Read();
@@ -98,7 +99,7 @@ internal sealed class YamlComposer
                         Line = e.Line,
                         ScalarText = e.Value,
                         ExpandedNodes = 1,
-                        ExpandedChars = e.Value!.Length,
+                        ExpandedChars = e.Value!.Length + RetainedTagLength(e.Tag),
                     };
                     Register(node);
                     break;
@@ -122,8 +123,17 @@ internal sealed class YamlComposer
                         throw new YamlParseException(e.Line, $"alias expansion limit exceeded: more than {YamlLimits.MaxAliasCopiedChars} characters copied by aliases");
                     }
 
+                    // Each copied node stands at the alias's depth plus its own depth below
+                    // the target, and a block writer indents it by 2 per level.
+                    var indentation = 2 * ((open.Count * target.ExpandedNodes) + target.ExpandedDepthSum);
+                    if (copiedIndentation + indentation > YamlLimits.MaxAliasCopiedIndentation)
+                    {
+                        throw new YamlParseException(e.Line, $"alias expansion limit exceeded: more than {YamlLimits.MaxAliasCopiedIndentation} characters of indentation copied by aliases");
+                    }
+
                     copiedNodes += target.ExpandedNodes;
                     copiedChars += target.ExpandedChars;
+                    copiedIndentation += indentation;
                     target.AnchorIsUsed = true;
                     node = new YamlNode
                     {
@@ -137,6 +147,7 @@ internal sealed class YamlComposer
                         ExpandedNodes = target.ExpandedNodes,
                         ExpandedChars = target.ExpandedChars,
                         ExpandedDepth = target.ExpandedDepth,
+                        ExpandedDepthSum = target.ExpandedDepthSum,
                     };
                     break;
                 case YamlEventKind.SequenceStart or YamlEventKind.MappingStart:
@@ -152,6 +163,7 @@ internal sealed class YamlComposer
                         IntroducerEnd = e.IntroducerEnd,
                         Line = e.Line,
                         ExpandedNodes = 1,
+                        ExpandedChars = RetainedTagLength(e.Tag),
                         ExpandedDepth = 1,
                     };
 
@@ -186,6 +198,7 @@ internal sealed class YamlComposer
             var parent = open.Peek();
             parent.Node.ExpandedNodes += node.ExpandedNodes;
             parent.Node.ExpandedChars += node.ExpandedChars;
+            parent.Node.ExpandedDepthSum += node.ExpandedDepthSum + node.ExpandedNodes;
             parent.Node.ExpandedDepth = Math.Max(parent.Node.ExpandedDepth, node.ExpandedDepth + 1);
             if (parent.Node.Kind == YamlNodeKind.Sequence)
             {
@@ -202,6 +215,13 @@ internal sealed class YamlComposer
             }
         }
     }
+
+    /// <summary>
+    /// The length of a node's tag when its value keeps it (neither a core tag, applied and
+    /// dropped, nor <c>!</c>), else 0: what a copy carries and every writer writes with it.
+    /// </summary>
+    private static int RetainedTagLength(string? tag) =>
+        tag is null or "!" || YamlCoreSchema.IsCoreTag(tag) ? 0 : tag.Length;
 
     /// <summary>A key is explicit when the indicator that introduces it is <c>?</c>.</summary>
     private bool IsExplicitKey(YamlNode key) => key.IntroducerEnd > 0 && text[key.IntroducerEnd - 1] == '?';
