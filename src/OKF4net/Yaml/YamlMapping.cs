@@ -39,7 +39,9 @@ public sealed class YamlMapping : YamlValue
 
     /// <summary>
     /// Looks up a value by string key: the first entry whose key is a
-    /// <see cref="YamlString"/> equal to <paramref name="key"/>.
+    /// <see cref="YamlString"/> equal to <paramref name="key"/> and carrying no
+    /// <see cref="YamlValue.Tag"/>. A tagged key is a different key to YAML:
+    /// it is reached through <see cref="Entries"/> only.
     /// </summary>
     public YamlValue? Get(string key)
         => IndexOf(key) is var i and >= 0 ? _entries[i].Value : null;
@@ -49,7 +51,8 @@ public sealed class YamlMapping : YamlValue
 
     /// <summary>
     /// Inserts (or, if a matching string key already exists, replaces in
-    /// place) a value, preserving the position of an existing key. Returns
+    /// place) a value, preserving the position of an existing key. A key
+    /// carrying a <see cref="YamlValue.Tag"/> never matches. Returns
     /// the previous value, if any. Used by typed consumers like
     /// <see cref="OKF4net.Frontmatter.Set"/>; the parser uses
     /// <see cref="PushRaw"/> instead, which never dedups.
@@ -70,7 +73,7 @@ public sealed class YamlMapping : YamlValue
     }
 
     /// <summary>
-    /// Removes the first entry whose key is a string equal to
+    /// Removes the first entry whose key is an untagged string equal to
     /// <paramref name="key"/>, preserving order of the rest.
     /// </summary>
     public YamlValue? Remove(string key)
@@ -91,7 +94,7 @@ public sealed class YamlMapping : YamlValue
     }
 
     /// <summary>
-    /// Position of the first entry whose key is a <see cref="YamlString"/>
+    /// Position of the first entry whose key is an untagged <see cref="YamlString"/>
     /// equal (ordinal) to <paramref name="key"/>, or -1. Served from a
     /// key → first-position dictionary built on the first lookup, so a mapping
     /// that is only parsed and emitted never pays for it. Not thread-safe
@@ -110,7 +113,7 @@ public sealed class YamlMapping : YamlValue
             for (var i = 0; i < _entries.Count; i++)
             {
                 KeyProbes++;
-                if (_entries[i].Key is YamlString s)
+                if (_entries[i].Key is YamlString { Tag: null } s)
                 {
                     index.TryAdd(s.Value, i);
                 }
@@ -134,7 +137,7 @@ public sealed class YamlMapping : YamlValue
 
         // Append-only: never builds the index, only keeps an existing one
         // current (a duplicate leaves the first position in place).
-        if (_index is not null && key is YamlString s)
+        if (_index is not null && key is YamlString { Tag: null } s)
         {
             _index.TryAdd(s.Value, _entries.Count - 1);
         }
@@ -155,7 +158,8 @@ public sealed class YamlMapping : YamlValue
     /// <summary>
     /// Iterates over string keys only, in insertion order, skipping any
     /// non-string keys (duplicates are NOT filtered — a repeated string key
-    /// appears once per occurrence).
+    /// appears once per occurrence). The text of a tagged string key is listed
+    /// too, although <see cref="Get"/> does not find it.
     /// </summary>
     public IEnumerable<string> Keys => _entries.Select(e => e.Key).OfType<YamlString>().Select(s => s.Value);
 }

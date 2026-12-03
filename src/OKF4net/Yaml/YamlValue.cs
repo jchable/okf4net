@@ -7,6 +7,17 @@ namespace OKF4net.Yaml;
 public abstract class YamlValue
 {
     /// <summary>
+    /// The tag this value carries when it is outside the YAML 1.2 core schema,
+    /// in its resolved form (<c>!local</c>,
+    /// <c>tag:example.com,2000:app/int</c>); otherwise <c>null</c>. A scalar
+    /// carrying one is a <see cref="YamlString"/> holding its text, unresolved;
+    /// a collection stays a sequence or a mapping. The tag takes part in
+    /// <see cref="Equals(object?)"/> and <see cref="GetHashCode"/>, compared
+    /// ordinally. <see cref="ToYamlString"/> does not write it yet.
+    /// </summary>
+    public string? Tag { get; internal init; }
+
+    /// <summary>
     /// Parses a single YAML value from text (the OKF frontmatter subset).
     /// </summary>
     /// <exception cref="YamlParseException">
@@ -123,8 +134,9 @@ public abstract class YamlValue
     public override string ToString() => ToYamlString();
 
     /// <summary>
-    /// Structural (deep) equality: same type, equal contents all the way
-    /// down, mapping entries compared in order (not just by key set). Floats
+    /// Structural (deep) equality: same type, same <see cref="Tag"/> and equal
+    /// contents all the way down, mapping entries compared in order (not just
+    /// by key set). Floats
     /// compare with IEEE-754 semantics (via <c>==</c>) — so <c>NaN</c> never
     /// equals <c>NaN</c>, not even within one value compared with itself, and
     /// <c>-0.0</c> equals <c>0.0</c>.
@@ -139,16 +151,28 @@ public abstract class YamlValue
     /// the answer comes even when the unfolding is infinite or exponentially
     /// large. The comparison stops at the first difference.
     /// </remarks>
-    public override bool Equals(object? obj) => obj is YamlValue other && ValueEquals(this, other);
+    public override bool Equals(object? obj) => obj is YamlValue other && ValueEquals(this, other, nanEqualsNaN: false);
 
-    /// <inheritdoc cref="Equals(object?)"/>
-    private static bool ValueEquals(YamlValue a, YamlValue b)
+    /// <summary>
+    /// <see cref="Equals(object?)"/> with one difference: a <c>NaN</c> equals a
+    /// <c>NaN</c>. For checking that a document reads back as the one that was
+    /// written, which IEEE-754 equality would deny to any document holding
+    /// <c>.nan</c>. The same walk, with the same bounds.
+    /// </summary>
+    internal static bool EqualsTreatingNaNAsEqual(YamlValue a, YamlValue b) => ValueEquals(a, b, nanEqualsNaN: true);
+
+    /// <summary>
+    /// The one comparison behind <see cref="Equals(object?)"/> and
+    /// <see cref="EqualsTreatingNaNAsEqual"/>, which differ only in
+    /// <paramref name="nanEqualsNaN"/>.
+    /// </summary>
+    private static bool ValueEquals(YamlValue a, YamlValue b, bool nanEqualsNaN)
     {
         // Most comparisons are of two scalars (the emitter asks one for every
         // string it writes): those allocate nothing.
         if (!IsCollection(a) || !IsCollection(b))
         {
-            return ScalarEquals(a, b);
+            return ScalarEquals(a, b, nanEqualsNaN);
         }
 
         if (!SameShape(a, b))
@@ -186,7 +210,7 @@ public abstract class YamlValue
             var (childX, childY) = Child(x, y, next);
             if (!IsCollection(childX) || !IsCollection(childY))
             {
-                if (!ScalarEquals(childX, childY))
+                if (!ScalarEquals(childX, childY, nanEqualsNaN))
                 {
                     return false;
                 }
@@ -218,8 +242,11 @@ public abstract class YamlValue
     /// </summary>
     private const int UnrememberedPairs = 64;
 
-    /// <summary>Both sequences, or both mappings, with as many items or entries.</summary>
-    private static bool SameShape(YamlValue x, YamlValue y) => (x, y) switch
+    /// <summary>Same <see cref="Tag"/>, compared ordinally.</summary>
+    private static bool SameTag(YamlValue x, YamlValue y) => string.Equals(x.Tag, y.Tag, StringComparison.Ordinal);
+
+    /// <summary>Both sequences, or both mappings, with the same tag and as many items or entries.</summary>
+    private static bool SameShape(YamlValue x, YamlValue y) => SameTag(x, y) && (x, y) switch
     {
         (YamlSequence xs, YamlSequence ys) => xs.Items.Count == ys.Items.Count,
         (YamlMapping xm, YamlMapping ym) => xm.Count == ym.Count,
@@ -246,12 +273,12 @@ public abstract class YamlValue
     private static bool IsCollection(YamlValue value) => value is YamlSequence or YamlMapping;
 
     /// <summary>Equality of two values that are not both sequences or both mappings.</summary>
-    private static bool ScalarEquals(YamlValue a, YamlValue b) => (a, b) switch
+    private static bool ScalarEquals(YamlValue a, YamlValue b, bool nanEqualsNaN) => SameTag(a, b) && (a, b) switch
     {
         (YamlNull, YamlNull) => true,
         (YamlBool x, YamlBool y) => x.Value == y.Value,
         (YamlInt x, YamlInt y) => x.Value == y.Value,
-        (YamlFloat x, YamlFloat y) => x.Value == y.Value,
+        (YamlFloat x, YamlFloat y) => x.Value == y.Value || (nanEqualsNaN && double.IsNaN(x.Value) && double.IsNaN(y.Value)),
         (YamlString x, YamlString y) => string.Equals(x.Value, y.Value, StringComparison.Ordinal),
         _ => false,
     };
@@ -295,6 +322,7 @@ public abstract class YamlValue
             {
                 case YamlSequence seq:
                     hash.Add(typeof(YamlSequence));
+                    hash.Add(seq.Tag, StringComparer.Ordinal);
                     hash.Add(seq.Items.Count);
                     for (var i = 0; i < seq.Items.Count && queue.Count < room; i++)
                     {
@@ -304,6 +332,7 @@ public abstract class YamlValue
                     break;
                 case YamlMapping map:
                     hash.Add(typeof(YamlMapping));
+                    hash.Add(map.Tag, StringComparer.Ordinal);
                     hash.Add(map.Count);
                     var entries = map.Entries;
                     for (var i = 0; i < entries.Count && queue.Count + 2 <= room; i++)
@@ -325,6 +354,7 @@ public abstract class YamlValue
     /// <summary>Adds one value that is not a collection to <paramref name="hash"/>.</summary>
     private static void AddScalar(ref HashCode hash, YamlValue value)
     {
+        hash.Add(value.Tag, StringComparer.Ordinal);
         switch (value)
         {
             case YamlNull:

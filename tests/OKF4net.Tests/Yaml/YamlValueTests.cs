@@ -168,6 +168,88 @@ public class YamlValueTests
         Assert.NotEqual(a, YamlValue.Parse("x: '1'\ny: [a, b]\n"));
     }
 
+    // Tags outside the core schema (design lot 2, §6.2). The hashes of two
+    // values that differ only by a tag are asserted to differ: a collision is
+    // legal, at odds of one in 2^32, and the assertion is what shows the tag
+    // reaches the hash at all.
+
+    [Fact]
+    public void A_tag_takes_part_in_equality_and_hash()
+    {
+        var plain = new YamlString("a");
+        var tagged = new YamlString("a") { Tag = "!x" };
+        Assert.Null(plain.Tag);
+        Assert.Equal("!x", tagged.Tag);
+        Assert.NotEqual(plain, tagged);
+        Assert.NotEqual(tagged, plain);
+        Assert.NotEqual(tagged, new YamlString("a") { Tag = "!y" });
+        Assert.NotEqual(tagged, new YamlString("a") { Tag = "!X" }); // ordinal
+        Assert.Equal(tagged, new YamlString("a") { Tag = "!x" });
+        Assert.Equal(tagged.GetHashCode(), new YamlString("a") { Tag = "!x" }.GetHashCode());
+        Assert.NotEqual(plain.GetHashCode(), tagged.GetHashCode());
+
+        Assert.NotEqual<YamlValue>(new YamlMapping(), new YamlMapping { Tag = "!x" });
+        Assert.NotEqual<YamlValue>(new YamlMapping { Tag = "!x" }, new YamlMapping());
+        Assert.Equal<YamlValue>(new YamlMapping { Tag = "!x" }, new YamlMapping { Tag = "!x" });
+        Assert.Equal(new YamlMapping { Tag = "!x" }.GetHashCode(), new YamlMapping { Tag = "!x" }.GetHashCode());
+        Assert.NotEqual(new YamlMapping().GetHashCode(), new YamlMapping { Tag = "!x" }.GetHashCode());
+
+        Assert.NotEqual<YamlValue>(new YamlSequence([]), new YamlSequence([]) { Tag = "!x" });
+        Assert.Equal<YamlValue>(new YamlSequence([]) { Tag = "!x" }, new YamlSequence([]) { Tag = "!x" });
+        Assert.NotEqual(new YamlSequence([]).GetHashCode(), new YamlSequence([]) { Tag = "!x" }.GetHashCode());
+    }
+
+    [Fact]
+    public void A_tag_below_the_root_takes_part_in_equality()
+    {
+        static YamlMapping Map(YamlValue key, YamlValue value)
+        {
+            var map = new YamlMapping();
+            map.PushRaw(key, value);
+            return map;
+        }
+
+        var plain = Map(new YamlString("k"), new YamlSequence([new YamlInt(1)]));
+        YamlMapping[] tagged =
+        [
+            Map(new YamlString("k") { Tag = "!x" }, new YamlSequence([new YamlInt(1)])),
+            Map(new YamlString("k"), new YamlSequence([new YamlInt(1)]) { Tag = "!x" }),
+            Map(new YamlString("k"), new YamlSequence([new YamlInt(1) { Tag = "!x" }])),
+        ];
+
+        Assert.All(tagged, t =>
+        {
+            Assert.NotEqual(plain, t);
+            Assert.NotEqual(t, plain);
+            Assert.NotEqual(plain.GetHashCode(), t.GetHashCode());
+        });
+    }
+
+    [Fact]
+    public void NaN_equals_NaN_only_in_the_internal_comparison()
+    {
+        static YamlMapping Holding(double number, string? tag = null)
+        {
+            var map = new YamlMapping();
+            map.Insert("k", new YamlSequence([new YamlFloat(number) { Tag = tag }]));
+            return map;
+        }
+
+        var nan = Holding(double.NaN);
+        Assert.False(nan.Equals(Holding(double.NaN)));
+        Assert.False(nan.Equals(nan));
+        Assert.True(YamlValue.EqualsTreatingNaNAsEqual(nan, Holding(double.NaN)));
+        Assert.True(YamlValue.EqualsTreatingNaNAsEqual(nan, nan));
+        Assert.True(YamlValue.EqualsTreatingNaNAsEqual(new YamlFloat(double.NaN), new YamlFloat(double.NaN)));
+        Assert.True(BundleConceptWriter.ContainsNaN(nan));
+
+        // Everything else is told apart as Equals tells it apart.
+        Assert.False(YamlValue.EqualsTreatingNaNAsEqual(nan, Holding(1.0)));
+        Assert.False(YamlValue.EqualsTreatingNaNAsEqual(Holding(1.0), nan));
+        Assert.False(YamlValue.EqualsTreatingNaNAsEqual(nan, Holding(double.NaN, "!x")));
+        Assert.True(YamlValue.EqualsTreatingNaNAsEqual(Holding(0.0), Holding(-0.0)));
+    }
+
     [Fact]
     public void Negative_zero_equals_zero_and_hashes_alike()
     {
