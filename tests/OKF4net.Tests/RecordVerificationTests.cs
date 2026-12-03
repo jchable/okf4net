@@ -1082,4 +1082,117 @@ public class RecordVerificationTests
             outcome.Message);
         Assert.Equal(before, Read(tmp, "metrics/x.md"));
     }
+
+    // ---- tags (design §6.2): a stamp never drops one ----------------------------
+
+    /// <summary>The <c>verified</c> sequence is rebuilt, and keeps the tag the file's one carried.</summary>
+    [Theory]
+    [InlineData("verified: !x\n  - { by: human:bob, at: 2025-01-01T00:00:00Z }\n")]
+    [InlineData("verified: !x\n- { by: human:bob, at: 2025-01-01T00:00:00Z }\n")]
+    [InlineData("verified: !x [{ by: human:bob, at: 2025-01-01T00:00:00Z }]\n")]
+    [InlineData("verified: !x\n  - { by: human:ada, at: 2025-01-01T00:00:00Z }\n")]
+    public void A_tagged_verified_sequence_keeps_its_tag(string verified)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", Fm + verified + "other: kept\n---\n\nbody\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        var after = Read(tmp, "metrics/x.md");
+        Assert.StartsWith(Fm + "verified: !x\n", after, StringComparison.Ordinal);
+        Assert.EndsWith("other: kept\n---\n\nbody\n", after, StringComparison.Ordinal);
+        var document = OkfDocument.Parse(after);
+        Assert.Equal("!x", document.Frontmatter.Get("verified")!.Tag);
+        Assert.Contains(document.Frontmatter.Verified, s => s.By!.Value.Raw == "human:ada" && s.At == "2026-08-28T09:14:00Z");
+    }
+
+    /// <summary>
+    /// A tagged bare mapping normalised into a list stays the same mapping, now the list's
+    /// first item: its tag stays on it.
+    /// </summary>
+    [Fact]
+    public void A_tagged_bare_stamp_keeps_its_tag_when_another_actor_is_added()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", Fm + "verified: !x { by: process:nightly, at: 2025-01-01T00:00:00Z }\n---\n\nbody\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        var verified = Assert.IsType<OKF4net.Yaml.YamlSequence>(OkfDocument.Parse(Read(tmp, "metrics/x.md")).Frontmatter.Get("verified"));
+        Assert.Null(verified.Tag);
+        Assert.Equal(2, verified.Items.Count);
+        Assert.Equal("!x", verified.Items[0].Tag);
+        Assert.Equal("process:nightly", verified.Items[0].AsMapping()!.Get("by")!.AsDisplayString());
+        Assert.Null(verified.Items[1].Tag);
+    }
+
+    /// <summary>
+    /// What the stamp would replace or discard carries a tag the new <c>{ by, at }</c> cannot
+    /// keep (a tag on a new declaration would claim what nothing established): the whole batch
+    /// is refused and nothing is written.
+    /// </summary>
+    [Theory]
+    [InlineData("verified:\n  - !x { by: human:ada, at: 2025-01-01T00:00:00Z }\n")]
+    [InlineData("verified: !x { by: human:ada, at: 2025-01-01T00:00:00Z }\n")]
+    [InlineData("verified:\n  - { by: !x human:ada, at: 2025-01-01T00:00:00Z }\n")]
+    [InlineData("verified:\n  - { by: human:ada, at: !x 2025-01-01T00:00:00Z }\n")]
+    [InlineData("verified:\n  - { by: human:ada, at: 2025-01-01T00:00:00Z, !x note: n }\n")]
+    [InlineData("verified:\n  - { by: human:ada, at: 2025-01-01T00:00:00Z, note: [!x n] }\n")]
+    [InlineData("verified: !x 2025-01-01\n")]
+    [InlineData("verified: !x\n")]
+    public void A_stamp_that_would_drop_a_tag_is_refused_and_nothing_is_written(string verified)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/a.md", Fm + "---\n\nbody\n");
+        tmp.Write("metrics/x.md", Fm + verified + "---\n\nbody\n");
+        var before = new[] { "a", "x" }.Select(id => Read(tmp, $"metrics/{id}.md")).ToArray();
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/a", "metrics/x"], "human:ada");
+
+        Assert.False(outcome.Recorded);
+        Assert.Empty(outcome.Records);
+        Assert.Equal(
+            "Error: concept \"metrics/x\": the verified block could not be edited in place (the value the stamp would replace carries a YAML tag, which the new stamp would drop).",
+            outcome.Message);
+        Assert.Equal(before, new[] { "a", "x" }.Select(id => Read(tmp, $"metrics/{id}.md")).ToArray());
+    }
+
+    /// <summary>
+    /// A tag only a <c>%TAG</c> directive can write is one the emitter refuses: keeping it
+    /// is impossible, so the refusal names the concept like the others.
+    /// </summary>
+    [Fact]
+    public void A_tag_the_emitter_cannot_write_is_refused_naming_the_concept()
+    {
+        using var tmp = new TempDir();
+        var before = "---\n%TAG !e! foo\n--- # start\ntype: M\ntitle: T\nverified: !e!bar\n  - { by: human:bob, at: 2025-01-01T00:00:00Z }\n---\n\nbody\n";
+        tmp.Write("metrics/x.md", before);
+        Assert.Equal("foobar", OkfDocument.Parse(before).Frontmatter.Get("verified")!.Tag);
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.False(outcome.Recorded);
+        Assert.StartsWith(
+            "Error: concept \"metrics/x\": the verified block could not be edited in place (YAML emit error: tag foobar cannot be written",
+            outcome.Message,
+            StringComparison.Ordinal);
+        Assert.Equal(before, Read(tmp, "metrics/x.md"));
+    }
+
+    /// <summary>A tagged <c>verified</c> key is another key (design §6.2): it is left as it is, beside the new one.</summary>
+    [Fact]
+    public void A_tagged_verified_key_is_left_alone()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", Fm + "!x verified: kept\n---\n\nbody\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        var after = Read(tmp, "metrics/x.md");
+        Assert.StartsWith(Fm + "!x verified: kept\nverified:\n", after, StringComparison.Ordinal);
+        Assert.Single(OkfDocument.Parse(after).Frontmatter.Verified);
+    }
 }

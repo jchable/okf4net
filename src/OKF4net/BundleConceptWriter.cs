@@ -745,14 +745,14 @@ public sealed class BundleConceptWriter
 
     /// <summary>
     /// Copies <paramref name="map"/>'s entries into a fresh <see cref="YamlMapping"/>, preserving
-    /// order and every entry verbatim (including a duplicate or non-string key, via
-    /// <see cref="YamlMapping.PushRaw"/>) — a shallow copy, sufficient because
+    /// its <see cref="YamlValue.Tag"/> (design §6.2), order and every entry verbatim (including a
+    /// duplicate or non-string key, via <see cref="YamlMapping.PushRaw"/>) — a shallow copy, sufficient because
     /// <see cref="WriteConcept(string, Frontmatter, string)"/> only ever inserts a new top-level key
     /// into the copy, never mutates a nested value.
     /// </summary>
     private static YamlMapping ShallowCopy(YamlMapping map)
     {
-        var copy = new YamlMapping();
+        var copy = new YamlMapping { Tag = map.Tag };
         foreach (var (key, value) in map.Entries)
         {
             copy.PushRaw(key, value);
@@ -966,8 +966,10 @@ public sealed class BundleConceptWriter
     /// property this method's own re-parse-and-compare check enforces (full
     /// structural <see cref="OkfDocument.Equals(OkfDocument?)"/> against the
     /// intended result, not merely a stamp count), refusing the write rather
-    /// than risk a silently wrong file if the edit ever disagrees. The ONE
-    /// exception: a column-0 comment sitting INSIDE the <c>verified:</c>
+    /// than risk a silently wrong file if the edit ever disagrees. A YAML tag
+    /// is never dropped: the <c>verified</c> list keeps its own, and a stamp
+    /// that would replace or discard a tagged value is refused. The ONE
+    /// exception to the byte preservation:a column-0 comment sitting INSIDE the <c>verified:</c>
     /// block (between the <c>verified:</c> line and the next top-level key),
     /// and any blank line immediately before it there, is replaced along with
     /// the block — there is no way to know which of the stamp's lines such a
@@ -1371,6 +1373,10 @@ public sealed class BundleConceptWriter
         var map = document.Frontmatter.AsMapping();
 
         var upserted = UpsertStamp(map.Get("verified"), by, stampedAt, out var replacedAt);
+        if (upserted is null)
+        {
+            return NotEditableInPlace(conceptId, "the value the stamp would replace carries a YAML tag, which the new stamp would drop");
+        }
 
         // LOAD-BEARING, not just "kept for replacedAt" (replacedAt
         // is UpsertStamp's own out-parameter, unaffected by this
@@ -1400,7 +1406,20 @@ public sealed class BundleConceptWriter
         // stamps `verified` only, never `generated`.
         var one = new YamlMapping();
         one.Insert("verified", upserted);
-        var stampBlock = YamlEmitter.Emit(one);
+        string stampBlock;
+        try
+        {
+            stampBlock = YamlEmitter.Emit(one);
+        }
+        catch (YamlEmitException e)
+        {
+            // The list and its items keep their tags, and a tag only a %TAG
+            // directive can write has no form the emitter could give it back in
+            // (design §6.4, point 2). Its other refusals are the output bounds.
+            // Its messages show stored text escaped, on one line.
+            return NotEditableInPlace(conceptId, e.Message);
+        }
+
         var content = FrontmatterBlockEdit.ReplaceTopLevelKey(text, "verified", stampBlock);
 
         // The edit is textual (FrontmatterBlockEdit does not
@@ -1433,7 +1452,7 @@ public sealed class BundleConceptWriter
         }
         catch (DocumentParseException)
         {
-            return $"Error: concept {DebugQuote.Quote(conceptId)}: the verified block could not be edited in place (the edited text would not read back as a valid OKF document).";
+            return NotEditableInPlace(conceptId, "the edited text would not read back as a valid OKF document");
         }
 
         // Attributed here, at the SAME point this check has
@@ -1477,12 +1496,16 @@ public sealed class BundleConceptWriter
                         + "itself, so this check cannot confirm the edit either way -- inspect "
                         + "the file by hand"
                     : DescribeFrontmatterDivergence(document.Frontmatter.AsMapping(), reparsed.Frontmatter.AsMapping());
-            return $"Error: concept {DebugQuote.Quote(conceptId)}: the verified block could not be edited in place ({detail}).";
+            return NotEditableInPlace(conceptId, detail);
         }
 
         prepared = new PreparedStamp(target, conceptId, content, current.Version, replacedAt);
         return null;
     }
+
+    /// <summary>The refusal of a stamp <see cref="PrepareStampFrom"/> cannot write into the file as it is.</summary>
+    private static string NotEditableInPlace(string conceptId, string detail) =>
+        $"Error: concept {DebugQuote.Quote(conceptId)}: the verified block could not be edited in place ({detail}).";
 
     /// <summary>The key of the bundle root's change log (spec §9).</summary>
     internal const string LogKey = "log.md";
@@ -1819,19 +1842,40 @@ public sealed class BundleConceptWriter
     /// preserved at all: it is discarded whole and replaced by a new
     /// single-entry sequence, the same input shape
     /// <see cref="DiagnosticCode.VerifiedMalformed"/> already reports.
+    ///
+    /// <para><b>No tag is dropped</b> (design §6.2). The rebuilt sequence
+    /// carries the existing sequence's <see cref="YamlValue.Tag"/>. A bare
+    /// mapping normalised into a list is the same node as its first item, so
+    /// its tag stays on it. What would be replaced (the actor's stamp) or
+    /// discarded (a malformed scalar) cannot keep a tag: the new
+    /// <c>{ by, at }</c> is another value, and a tag moved onto it would claim
+    /// something about a declaration nothing established. The result is then
+    /// <see langword="null"/>.</para>
     /// </summary>
-    private static YamlSequence UpsertStamp(YamlValue? existing, string by, string at, out string? replacedAt)
+    /// <returns>The new <c>verified</c> sequence, or <see langword="null"/> when building it would drop a tag.</returns>
+    private static YamlSequence? UpsertStamp(YamlValue? existing, string by, string at, out string? replacedAt)
     {
         replacedAt = null;
 
-        var items = existing switch
+        List<YamlValue> items;
+        string? sequenceTag = null;
+        switch (existing)
         {
-            YamlSequence sequence => new List<YamlValue>(sequence.Items),
+            case YamlSequence sequence:
+                items = [.. sequence.Items];
+                sequenceTag = sequence.Tag;
+                break;
             // `verified: { by, at }` — a bare mapping — is a shape ParseVerified
             // accepts, so normalize it into the list rather than discarding it.
-            YamlMapping single => [single],
-            _ => [],
-        };
+            case YamlMapping single:
+                items = [single];
+                break;
+            case { Tag: not null }:
+                return null;
+            default:
+                items = [];
+                break;
+        }
 
         var stamp = new YamlMapping();
         stamp.Insert("by", new YamlString(by));
@@ -1842,14 +1886,55 @@ public sealed class BundleConceptWriter
             if (items[i] is YamlMapping mapping
                 && string.Equals(mapping.Get("by")?.AsDisplayString(), by, StringComparison.Ordinal))
             {
+                if (HoldsTag(mapping))
+                {
+                    return null;
+                }
+
                 replacedAt = mapping.Get("at")?.AsDisplayString();
                 items[i] = stamp;
-                return new YamlSequence(items);
+                return new YamlSequence(items) { Tag = sequenceTag };
             }
         }
 
         items.Add(stamp);
-        return new YamlSequence(items);
+        return new YamlSequence(items) { Tag = sequenceTag };
+    }
+
+    /// <summary>
+    /// Whether <paramref name="value"/>, or anything in it, mapping keys
+    /// included, carries a <see cref="YamlValue.Tag"/>. For a value the reader
+    /// built, which is a finite tree; walked without recursion.
+    /// </summary>
+    private static bool HoldsTag(YamlValue value)
+    {
+        var pending = new Stack<YamlValue>();
+        pending.Push(value);
+        while (pending.TryPop(out var node))
+        {
+            if (node.Tag is not null)
+            {
+                return true;
+            }
+
+            if (node is YamlSequence sequence)
+            {
+                foreach (var item in sequence.Items)
+                {
+                    pending.Push(item);
+                }
+            }
+            else if (node is YamlMapping mapping)
+            {
+                foreach (var (key, child) in mapping.Entries)
+                {
+                    pending.Push(key);
+                    pending.Push(child);
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -1930,8 +2015,12 @@ public sealed class BundleConceptWriter
             {
                 var key = expectedOthers[differing[0]].Key;
                 var name = key.AsDisplayString() ?? key.AsString() ?? "<non-string key>";
+                if (key.Tag is { } tag)
+                {
+                    name = $"{tag} {name}";
+                }
 
-                // The key is stored text (a quoted YAML key can hold any
+                //The key is stored text (a quoted YAML key can hold any
                 // character), and this detail lands inside the one-line
                 // refusal `okf verify` prints and `okf_verify` returns. A
                 // name the shared predicate flags is quoted by the shared
@@ -1945,8 +2034,9 @@ public sealed class BundleConceptWriter
 
         return "the frontmatter changed outside the verified block";
 
+        // As YamlMapping.Get matches: a tagged key is another key (design §6.2).
         static bool IsVerified((YamlValue Key, YamlValue Value) entry) =>
-            string.Equals(entry.Key.AsString(), "verified", StringComparison.Ordinal);
+            entry.Key is YamlString { Tag: null } name && string.Equals(name.Value, "verified", StringComparison.Ordinal);
     }
 
     /// <summary>A validated concept id and the bundle key of its document, produced by <see cref="ValidateConceptTarget"/>.</summary>

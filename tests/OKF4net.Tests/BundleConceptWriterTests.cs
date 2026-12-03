@@ -223,6 +223,32 @@ public class BundleConceptWriterTests
     }
 
     /// <summary>
+    /// Design §6.2: a copy of a value keeps its tag. This overload writes a copy of the
+    /// caller's root mapping, whose tag must reach the file.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteConcept_Frontmatter_overload_keeps_the_root_tag(bool autoStamp)
+    {
+        using var tmp = new TempDir();
+        var writer = new BundleConceptWriter(tmp.Path)
+        {
+            AutoStampGenerated = autoStamp,
+            UtcNow = () => new DateTime(2026, 7, 31, 0, 0, 0, DateTimeKind.Utc),
+        };
+        var frontmatter = Frontmatter.FromMapping(
+            YamlValue.Parse("--- !root\ntype: BigQuery Table\ntitle: Refunds\ndescription: One row per refund.\n").AsMapping()!);
+
+        var result = writer.WriteConcept("tables/refunds", frontmatter, "# Refunds\n");
+
+        Assert.StartsWith("Written", result);
+        var written = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "tables", "refunds.md")));
+        Assert.Equal("!root", written.Frontmatter.AsMapping().Tag);
+        Assert.Equal(autoStamp, written.Frontmatter.AsMapping().ContainsKey("generated"));
+    }
+
+    /// <summary>
     /// §7: a tool's actor is <c>&lt;producer&gt;/&lt;version&gt;</c>, the
     /// producer's own version — not the version of the spec it implements
     /// (#257: the default used to be <c>okf4net/0.2</c>). The expected value

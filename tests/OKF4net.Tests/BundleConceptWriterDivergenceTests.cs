@@ -155,4 +155,16 @@ public class BundleConceptWriterDivergenceTests
             BundleConceptWriter.DescribeFrontmatterDivergence(
                 Map("type: table\ntitle: Users\n"),
                 Map("type: table\n")));
+
+    /// <summary>
+    /// Design §6.2: a tagged key is a different key. A change under <c>!x verified</c> is
+    /// not a change of the verified block, and the message names the key with its tag.
+    /// </summary>
+    [Fact]
+    public void A_tagged_verified_key_is_not_the_verified_block()
+        => Assert.Equal(
+            "the frontmatter key '!x verified' changed",
+            BundleConceptWriter.DescribeFrontmatterDivergence(
+                Map("type: table\n!x verified: a\n"),
+                Map("type: table\n!x verified: b\n")));
 }
