@@ -39,8 +39,9 @@ It is the SHA-256 of, for each file under `data/` in ordinal order of its
 checks the counts above, and prints both lines when the checksum differs.
 
 `.gitattributes` marks this directory `-text` and `.editorconfig` unsets its
-normalisation rules: the cases hold CR, tabs, BOMs, trailing blanks and files
-without a final newline, and those bytes are what they test.
+normalisation rules: the files hold tabs, trailing blanks and, for some, no
+final newline, and those bytes are part of what the cases test. `-text` also
+keeps a Windows checkout from adding CRs.
 
 ## Updating
 

@@ -38,7 +38,8 @@ src/OKF4net.Viewer/Assets/*.css text eol=lf
 # tests/fixtures/ is regenerable too, under its own README's regimes; the -text protection is shared.
 producers/tests/OkfProducer.Tests/fixtures/** -text
 
-# The vendored yaml-test-suite (provenance in tests/yaml-test-suite/README.md): its cases hold CR,
-# tabs, BOMs, trailing blanks and files without a final newline, and those bytes are what each case
-# tests. No checkout or commit may rewrite them; YamlTestSuiteProvenanceTests hashes them.
+# The vendored yaml-test-suite (provenance in tests/yaml-test-suite/README.md): its files hold tabs,
+# trailing blanks and, for some, no final newline, and those bytes are part of what the cases test.
+# No checkout or commit may rewrite them (a Windows checkout would otherwise add CRs);
+# YamlTestSuiteProvenanceTests hashes them.
 tests/yaml-test-suite/** -text

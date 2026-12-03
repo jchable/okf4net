@@ -17,8 +17,8 @@ internal sealed record SuiteCase(string Id, string InYaml, string? Events, strin
 /// </summary>
 internal static class YamlTestSuite
 {
-    // GetString keeps a leading BOM as U+FEFF, which several cases are about; File.ReadAllText
-    // would swallow it. Strict, so bytes that are not UTF-8 fail instead of becoming U+FFFD.
+    // Decoding from the bytes keeps whatever is there. Strict, so bytes that are not UTF-8 fail
+    // instead of becoming U+FFFD.
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>The directory holding the suite's README, licence and <c>data/</c>.</summary>
