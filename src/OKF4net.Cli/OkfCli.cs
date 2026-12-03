@@ -2,6 +2,7 @@
 using System.Globalization;
 using System.Text;
 using OKF4net.Internal;
+using OKF4net.Yaml;
 
 namespace OKF4net.Cli;
 
@@ -189,7 +190,11 @@ public static class OkfCli
             CmdParse),
         ["fmt"] = new(
             "okf fmt <file> [-w]",
-            "Normalize a document by parse + re-serialize.",
+            "Normalize a document by parse + re-serialize.\n\n"
+                + "The whole document is rewritten. Lost: comments, aliases (each one is written\n"
+                + "out in full), line endings (CRLF becomes LF) and number spellings (0.30 becomes\n"
+                + "0.3). No value or tag changes: the output is read back first, and if its\n"
+                + "frontmatter or body differs, nothing is written and the command fails.",
             [], ["-w", "--write"],
             ["    -w, --write      Rewrite the file in place instead of printing to stdout"],
             CmdFmt),
@@ -213,9 +218,10 @@ public static class OkfCli
     /// <summary>
     /// Internal control-flow signal for a command failure: caught once at the
     /// top of <see cref="Run"/> and rendered as <c>error: {msg}</c> on stderr
-    /// with exit code 1. Never escapes this file.
+    /// with exit code 1. <see cref="Run"/> never lets it out; it is internal only
+    /// so a test can call <see cref="FormatChecked"/>.
     /// </summary>
-    private sealed class CliOperationException(string message) : Exception(message);
+    internal sealed class CliOperationException(string message) : Exception(message);
 
     /// <summary>
     /// Runs the CLI against <paramref name="args"/> (excluding the program
@@ -1064,7 +1070,8 @@ public static class OkfCli
             throw new CliOperationException(e.Message);
         }
 
-        var outText = doc.Serialize();
+        // Checked before either mode: nothing is written, to the file or to stdout, on a refusal.
+        var outText = FormatChecked(doc, d => d.Serialize());
 
         if (write)
         {
@@ -1077,5 +1084,31 @@ public static class OkfCli
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// The text <paramref name="serialize"/> writes for <paramref name="document"/>, once
+    /// read back: <c>fmt</c> may change how a document is spelled, never what it holds
+    /// (design §6.6). The frontmatter must read back equal, tags included, a <c>NaN</c>
+    /// counting as equal to a <c>NaN</c>; the body must read back as the same text, one
+    /// final line feed on either side aside.
+    /// </summary>
+    /// <exception cref="CliOperationException">
+    /// The text does not parse, or reads back as a different document.
+    /// </exception>
+    internal static string FormatChecked(OkfDocument document, Func<OkfDocument, string> serialize)
+    {
+        var text = serialize(document);
+        if (!OkfDocument.TryParse(text, out var reread, out _)
+            || !YamlValue.EqualsTreatingNaNAsEqual(document.Frontmatter.AsMapping(), reread.Frontmatter.AsMapping())
+            || !WithoutFinalLineFeed(document.Body).SequenceEqual(WithoutFinalLineFeed(reread.Body)))
+        {
+            throw new CliOperationException("fmt would change a value; nothing was written");
+        }
+
+        return text;
+
+        static ReadOnlySpan<char> WithoutFinalLineFeed(string body) =>
+            body.EndsWith('\n') ? body.AsSpan(0, body.Length - 1) : body;
     }
 }

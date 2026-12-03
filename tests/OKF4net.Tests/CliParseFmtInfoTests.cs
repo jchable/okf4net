@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using OKF4net.Cli;
+using OKF4net.Yaml;
+
 namespace OKF4net.Tests;
 
 /// <summary>
@@ -127,6 +130,98 @@ public class CliParseFmtInfoTests
         Assert.Equal(0, result.Code);
         Assert.Equal("no index files written (empty bundle?)\n", result.Out);
         Assert.Empty(Directory.EnumerateFileSystemEntries(tmp.Path));
+    }
+
+    [Fact]
+    public void Fmt_normalises_spelling_and_keeps_values()
+    {
+        using var tmp = new TempDir();
+        const string Original =
+            "---\r\n# a comment\r\ntype: Note\r\nratio: 0.30\r\nnothing: .NaN\r\nflag: TRUE\r\ncode: \"007\"\r\n" +
+            "a: &x [1]\r\nb: *x\r\nt: !x v\r\n---\r\n\r\nfirst\r\nsecond\r\n";
+        const string Formatted =
+            "---\ntype: Note\nratio: 0.3\nnothing: .nan\nflag: true\ncode: \"007\"\n" +
+            "a:\n  - 1\nb:\n  - 1\nt: !x v\n---\n\nfirst\nsecond\n";
+        var file = tmp.Write("doc.md", Original);
+
+        var result = Run("fmt", "-w", file);
+
+        Assert.Equal(0, result.Code);
+        Assert.Equal(string.Empty, result.Err);
+        Assert.Equal(Formatted, File.ReadAllText(file));
+        var before = OkfDocument.Parse(Original);
+        var after = OkfDocument.Parse(File.ReadAllText(file));
+        Assert.True(YamlValue.EqualsTreatingNaNAsEqual(before.Frontmatter.AsMapping(), after.Frontmatter.AsMapping()));
+        Assert.Equal(before.Body, after.Body);
+    }
+
+    [Theory]
+    [InlineData("a dropped key")]
+    [InlineData("a changed value")]
+    [InlineData("a changed tag")]
+    [InlineData("a changed body")]
+    [InlineData("a second final line feed gone")]
+    [InlineData("a text that does not parse")]
+    public void Fmt_refuses_to_write_a_changed_value(string damage)
+    {
+        var body = damage == "a second final line feed gone" ? "body\n\n" : "body";
+        var document = new OkfDocument(OkfDocument.Parse("---\ntype: Note\nt: !x v\n---\n").Frontmatter, body);
+        string Serialize(OkfDocument d) => damage switch
+        {
+            "a dropped key" => "---\ntype: Note\n---\n\nbody\n",
+            "a changed value" => "---\ntype: Other\nt: !x v\n---\n\nbody\n",
+            "a changed tag" => "---\ntype: Note\nt: v\n---\n\nbody\n",
+            "a changed body" => "---\ntype: Note\nt: !x v\n---\n\nbody \n",
+            "a second final line feed gone" => "---\ntype: Note\nt: !x v\n---\n\nbody\n",
+            _ => "---\ntype: Note\n",
+        };
+
+        var refusal = Assert.Throws<OkfCli.CliOperationException>(() => OkfCli.FormatChecked(document, Serialize));
+
+        Assert.Equal("fmt would change a value; nothing was written", refusal.Message);
+    }
+
+    [Fact]
+    public void Fmt_accepts_the_text_Serialize_writes_and_returns_it()
+    {
+        var document = new OkfDocument(OkfDocument.Parse("---\ntype: Note\nn: .nan\n---\n").Frontmatter, "body\n");
+
+        var text = OkfCli.FormatChecked(document, d => d.Serialize());
+
+        Assert.Equal(document.Serialize(), text);
+    }
+
+    /// <summary>
+    /// A document <c>Serialize</c> cannot give back: a lone CR before a CRLF inside an LF body
+    /// is a character of the body, and writing it before the body's LF makes a CRLF.
+    /// </summary>
+    [Theory]
+    [InlineData]
+    [InlineData("-w")]
+    public void Fmt_leaves_a_file_it_would_change_untouched(params string[] flags)
+    {
+        using var tmp = new TempDir();
+        const string Original = "---\ntype:    Note\n---\n\nfirst\r\r\nsecond\n";
+        var file = tmp.Write("doc.md", Original);
+
+        var result = Run(["fmt", .. flags, file]);
+
+        Assert.Equal(1, result.Code);
+        Assert.Equal("error: fmt would change a value; nothing was written\n", result.Err);
+        Assert.Equal(string.Empty, result.Out);
+        Assert.Equal(Original, File.ReadAllText(file));
+    }
+
+    [Fact]
+    public void Fmt_help_says_what_is_lost()
+    {
+        var result = Run("fmt", "--help");
+
+        Assert.Equal(0, result.Code);
+        foreach (var lost in new[] { "comments", "aliases", "line endings", "number spellings" })
+        {
+            Assert.Contains(lost, result.Out, StringComparison.Ordinal);
+        }
     }
 
     private static bool CanOpenForWriting(string path)
