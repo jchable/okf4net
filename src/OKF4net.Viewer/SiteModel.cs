@@ -157,6 +157,13 @@ public static class SiteModel
     }
 
     /// <summary>
+    /// What a page shows in place of a frontmatter key or value the emitter refuses to write
+    /// (a <see cref="YamlEmitException"/>: past its output limits, too deep), so one such
+    /// value never stops the site from being built (ruling R21 d).
+    /// </summary>
+    internal const string UnwritableValueNote = "(not shown: this value cannot be written as YAML)";
+
+    /// <summary>
     /// A frontmatter value as one display string, and whether it is a
     /// structure (spec §11.3, C6). A scalar is shown as written; a non-empty
     /// sequence of scalars is joined by <c>", "</c> (the mockup's
@@ -166,13 +173,6 @@ public static class SiteModel
     /// producer key -- and is never truncated. A value the emitter refuses to
     /// write is shown as <see cref="UnwritableValueNote"/>.
     /// </summary>
-    /// <summary>
-    /// What a page shows in place of a frontmatter key or value the emitter refuses to write
-    /// (a <see cref="YamlEmitException"/>: past its output limits, too deep), so one such
-    /// value never stops the site from being built (ruling R21 d).
-    /// </summary>
-    internal const string UnwritableValueNote = "(not shown: this value cannot be written as YAML)";
-
     private static (string Text, bool Structured) DisplayValue(YamlValue value)
     {
         if (value.AsDisplayString() is { } scalar)

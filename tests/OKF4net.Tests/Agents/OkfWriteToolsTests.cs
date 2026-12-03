@@ -183,6 +183,25 @@ public class OkfWriteToolsTests
         Assert.False(File.Exists(Path.Combine(tmp.Path, "tables", "refunds.md")));
     }
 
+    /// <summary>
+    /// v0.3 §4: producers MUST NOT write duplicate keys. Frontmatter YAML handed to the
+    /// writer with two equal keys is refused by the reader, naming the key and both lines,
+    /// and nothing is written (row 4-5 of the 2026-11-30 gap report, whose evidence wrote
+    /// both <c>title</c> lines to disk).
+    /// </summary>
+    [Fact]
+    public void WriteConcept_frontmatter_with_a_duplicate_key_is_refused_and_writes_nothing()
+    {
+        using var tmp = new TempDir();
+        var tools = NewToolsOverFixtureCopy(tmp);
+        var duplicated = "type: BigQuery Table\ntitle: a\ntitle: b\ndescription: d\n";
+
+        var result = tools.WriteConcept("tables/refunds", duplicated, "Body.\n");
+
+        Assert.Contains("line 3: duplicate mapping key \"title\" (first at line 2)", result, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(tmp.Path, "tables", "refunds.md")));
+    }
+
     [Fact]
     public void WriteConcept_path_traversal_id_is_refused()
     {

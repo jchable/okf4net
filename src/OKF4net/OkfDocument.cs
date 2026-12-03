@@ -42,7 +42,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// <summary>
     /// Everything after the frontmatter. When <see cref="Parse"/> read a frontmatter block,
     /// its line breaks are LF (CRLF always; a lone CR when the opening fence ends with one),
-    /// the blank separator line is removed and there is no final line break.
+    /// the blank separator line is removed and the last line's line break is dropped (a body
+    /// that ends with blank lines keeps the line breaks before them).
     /// </summary>
     public string Body { get; }
 
@@ -233,7 +234,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     /// <summary>
     /// <paramref name="raw"/>, the text after the closing fence, with its line breaks as LF and
-    /// no final one: the form of <see cref="Body"/> (design §6.5, point 6). After an opening
+    /// the last line's own line break dropped (a trailing blank line keeps the one before it):
+    /// the form of <see cref="Body"/> (design §6.5, point 6). After an opening
     /// fence ending with a lone CR, a lone CR is a line break too (<see cref="TextLines"/>);
     /// in an LF or CRLF file it is kept as the character it is (<see cref="LfLines"/>).
     /// </summary>

@@ -56,9 +56,13 @@ whitespace, final newlines, and line endings are all significant.
 
 ## Spec fidelity
 
-OKF4net implements the [OKF v0.2 spec](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md).
-Behavioural changes must stay conformant with the spec — cite the relevant
-section (§) in your PR description. The spec is the authority; where this implementation deliberately reads it differently, or departs from the OKF reference implementation's behaviour, the reason is recorded in `docs/spec-conformance/`.
+OKF4net targets the [OKF v0.3 spec](docs/spec/SPEC.md), vendored verbatim in
+`docs/spec/` (its provenance is in [`docs/spec/README.md`](docs/spec/README.md));
+the code is being brought from v0.2 to v0.3 change by change, and the open gaps
+are the open rows of the
+[gap report](docs/spec-conformance/2026-11-30-okf-spec-gap-report.md).
+Behavioural changes must conform to v0.3 — cite the relevant section with its
+version (`v0.3 §4`) in your PR description. The spec is the authority; where this implementation deliberately reads it differently, or departs from the OKF reference implementation's behaviour, the reason is recorded in `docs/spec-conformance/`.
 
 ## Design documents
 

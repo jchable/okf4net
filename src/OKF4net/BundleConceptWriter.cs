@@ -969,7 +969,7 @@ public sealed class BundleConceptWriter
     /// than risk a silently wrong file if the edit ever disagrees. A YAML tag
     /// is never dropped: the <c>verified</c> list keeps its own, and a stamp
     /// that would replace or discard a tagged value is refused. The ONE
-    /// exception to the byte preservation:a column-0 comment sitting INSIDE the <c>verified:</c>
+    /// exception to the byte preservation: a column-0 comment sitting INSIDE the <c>verified:</c>
     /// block (between the <c>verified:</c> line and the next top-level key),
     /// and any blank line immediately before it there, is replaced along with
     /// the block — there is no way to know which of the stamp's lines such a
@@ -2022,7 +2022,7 @@ public sealed class BundleConceptWriter
                     name = $"{tag} {name}";
                 }
 
-                //The key is stored text (a quoted YAML key can hold any
+                // The key is stored text (a quoted YAML key can hold any
                 // character), and this detail lands inside the one-line
                 // refusal `okf verify` prints and `okf_verify` returns. A
                 // name the shared predicate flags is quoted by the shared
