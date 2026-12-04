@@ -513,6 +513,29 @@ public class OkfWriteToolsTests
         Assert.Equal("Directory Update Log", changeLog.Title);
     }
 
+    /// <summary>
+    /// Final review, I-2, through <c>okf_append_log</c>: a log opening with a fenced block that
+    /// cannot be read as frontmatter is refused by the writer, and the tool surfaces that as its
+    /// usual <c>Error:</c> text, one folded line, the file left byte for byte.
+    /// </summary>
+    [Fact]
+    public async Task AppendLogAsync_surfaces_the_refusal_of_a_log_whose_leading_block_cannot_be_read()
+    {
+        using var tmp = new TempDir();
+        const string Log = "---\ntitle: Change log\ndescription: Note: something\n---\n\n# Log\n\n## 2026-07-21\n* First.\n";
+        var logPath = tmp.Write("log.md", Log);
+        var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 7, 22, 0, 0, 0, DateTimeKind.Utc) };
+
+        var result = await tools.AppendLogAsync("Update", "Second.");
+
+        Assert.Equal(
+            "Error: log.md opens with a fenced block that cannot be read as frontmatter, so nothing was written; "
+            + "fix the block so that it reads as a YAML mapping, or remove it, then append again.",
+            result);
+        Assert.Single(result.Split(EveryLineTerminator));
+        Assert.Equal(Log, File.ReadAllText(logPath));
+    }
+
     [Fact]
     public void AppendLog_invalidates_cache()
     {

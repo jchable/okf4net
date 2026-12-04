@@ -154,6 +154,85 @@ public sealed class ChangeLog
         return end;
     }
 
+    /// <summary>
+    /// Whether <paramref name="text"/>, which opens with no frontmatter block
+    /// (<see cref="FrontmatterBlockLength"/> gave 0), opens instead with a fenced region that a
+    /// re-rendering of the log would delete: a frontmatter its author meant, which the reader
+    /// does not take for one. That is
+    /// <list type="bullet">
+    /// <item>a first line that is <c>---</c> once a leading U+FEFF and leading and trailing
+    /// spaces or tabs are removed (a fence, or a line that only looks like one: see
+    /// <see cref="OkfDocument.FirstLineFenceLookalikeCause"/>);</item>
+    /// <item>a later line that is <c>---</c> once trailing spaces or tabs are removed, the
+    /// first such line, closing the region (an opening fence never closed makes no region:
+    /// the text is the log, as before);</item>
+    /// <item>no day heading (<c>## YYYY-MM-DD</c>, <see cref="IsIsoDate"/>) in the region: a
+    /// region holding one is a thematic break around the log (#258), whose days are read as
+    /// the log they are;</item>
+    /// <item>and a region that, read as a frontmatter block between two exact fences, is not
+    /// valid YAML 1.2, is not a mapping, or is a non-empty mapping (which, the text opening
+    /// with no block, only a fence that merely looks like one can surround). A region read as
+    /// an empty mapping (blank lines, YAML comments such as a <c># Log</c> title) is not this
+    /// case: its lines are read as the log, and only its fences go.</item>
+    /// </list>
+    /// <see cref="BundleConceptWriter.AppendLog"/> refuses such a log rather than delete the
+    /// region; <see cref="Parse"/> and the validator read it as they did.
+    /// </summary>
+    internal static bool OpensWithUnreadableBlock(string text)
+    {
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        var first = TextLines.Next(text, 0);
+        var opening = text[first.Start..first.ContentEnd];
+        if (!OkfDocument.IsFenceLine((opening.StartsWith(ByteOrderMark) ? opening[1..] : opening).Trim(' ', '\t')))
+        {
+            return false;
+        }
+
+        var regionStart = first.TerminatorEnd;
+        for (var start = regionStart; start < text.Length;)
+        {
+            var line = TextLines.Next(text, start);
+            if (OkfDocument.IsFenceLine(text[line.Start..line.ContentEnd].TrimEnd(' ', '\t')))
+            {
+                var region = text[regionStart..line.Start];
+                if (HoldsDayHeading(region))
+                {
+                    return false;
+                }
+
+                // The region ends with its last line's own line break (or is empty).
+                return !OkfDocument.TryParse("---\n" + region + "---\n", out var document, out _)
+                    || !document.Frontmatter.IsEmpty;
+            }
+
+            start = line.TerminatorEnd;
+        }
+
+        return false;
+    }
+
+    /// <summary>U+FEFF, which a UTF-8 file may open with.</summary>
+    private const char ByteOrderMark = (char)0xFEFF;
+
+    /// <summary>Whether a line of <paramref name="region"/> is a <c>## YYYY-MM-DD</c> day heading, as <see cref="Parse"/> reads one.</summary>
+    private static bool HoldsDayHeading(string region)
+    {
+        foreach (var line in LfLines.Split(region))
+        {
+            var t = line.Trim();
+            if (t.StartsWith("## ", StringComparison.Ordinal) && IsIsoDate(t[3..].Trim()))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>Renders the log back to markdown (the §9 log only: a frontmatter block <see cref="Parse"/> skipped is not part of it).</summary>
     public string ToMarkdown()
     {

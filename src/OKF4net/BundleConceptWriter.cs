@@ -1531,8 +1531,13 @@ public sealed class BundleConceptWriter
     /// is written back byte for byte, its fences and line ends included, followed
     /// by a blank line in its closing fence's line end and the re-rendered log, in
     /// LF (so a CRLF block is followed by LF lines). A <c>---</c> thematic break
-    /// around anything else — invalid YAML, comments only, nothing — is no block:
-    /// what it holds is read and rewritten as the log, as before. A log without a
+    /// around anything else — log days, comments only, nothing — is no block:
+    /// what it holds is read and rewritten as the log, as before. A fenced region
+    /// with no day heading that would be a frontmatter but for the reader (invalid
+    /// YAML 1.2, no mapping, or a first line that only looks like a fence, such as
+    /// <c>---</c> followed by blanks; <see cref="ChangeLog.OpensWithUnreadableBlock"/>)
+    /// is refused instead: the append returns an <c>Error:</c> text and writes nothing,
+    /// since re-rendering the log would delete the region. A log without a
     /// block, or created by this call, is written with none. Never throws for expected errors (a <paramref name="kind"/> or
     /// <paramref name="text"/> that <see cref="GuardLogField"/> refuses — empty,
     /// or carrying a line break, a control character or a bidirectional control
@@ -1560,6 +1565,15 @@ public sealed class BundleConceptWriter
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public ValueTask<string> AppendLogAsync(string kind, string text, DateOnly? date = null, CancellationToken ct = default) =>
         AppendLogCoreAsync(kind, text, date, WriteRun.Async(ct));
+
+    /// <summary>
+    /// The result of an append to a <c>log.md</c> that opens with a fenced block the reader does
+    /// not take for a frontmatter (<see cref="ChangeLog.OpensWithUnreadableBlock"/>): nothing is
+    /// written. It names no content of the file.
+    /// </summary>
+    private const string UnreadableLogBlockRefusal =
+        "Error: log.md opens with a fenced block that cannot be read as frontmatter, so nothing was written; "
+        + "fix the block so that it reads as a YAML mapping, or remove it, then append again.";
 
     private async ValueTask<string> AppendLogCoreAsync(string kind, string text, DateOnly? date, WriteRun run)
     {
@@ -1607,6 +1621,13 @@ public sealed class BundleConceptWriter
                     // over below as the bytes it was (#258).
                     var currentText = current?.Text ?? string.Empty;
                     var blockLength = ChangeLog.FrontmatterBlockLength(currentText, out var blockLineEnd);
+                    if (blockLength == 0 && ChangeLog.OpensWithUnreadableBlock(currentText))
+                    {
+                        // Re-rendered from its days, the log would lose the block's lines
+                        // while the append reported success (final review, I-2).
+                        return UnreadableLogBlockRefusal;
+                    }
+
                     var frontmatter = currentText[..blockLength];
                     var changeLog = ChangeLog.ParseFrom(currentText, blockLength);
                     var days = changeLog.Days.ToList();

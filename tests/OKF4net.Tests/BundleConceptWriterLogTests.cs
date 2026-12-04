@@ -127,6 +127,73 @@ public class BundleConceptWriterLogTests
         Assert.Equal("## 2026-07-22\n* First.\n* **Update**: Second.\n\n## 2026-07-21\n* Before.\n", Text(storage, "log.md"));
     }
 
+    /// <summary>The refusal of an append to a log whose leading fenced block cannot be read as frontmatter.</summary>
+    private const string UnreadableBlockRefusal =
+        "Error: log.md opens with a fenced block that cannot be read as frontmatter, so nothing was written; "
+        + "fix the block so that it reads as a YAML mapping, or remove it, then append again.";
+
+    /// <summary>
+    /// Final review, I-2: a log opening with a fenced block the YAML 1.2 reader refuses (a
+    /// <c>: </c> in a plain value, a duplicate key, a C1 control character, a value that is no
+    /// mapping), or whose opening fence only looks like one (blanks after <c>---</c>, an indented
+    /// <c>---</c>, a byte-order mark before it), used to be re-rendered from its days alone: the
+    /// block's lines were gone and the append reported success. The block holds no day, so it is
+    /// no thematic break around the log: the append is refused, nothing is written, and the
+    /// message says what to do without quoting the file.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntitle: Change log\ndescription: Note: something\n---\n")]
+    [InlineData("---\ntitle: a\ntitle: b\n---\n")]
+    [InlineData("---\ntitle: a\u0090b\n---\n")]
+    [InlineData("---\njust words\n---\n")]
+    [InlineData("--- \ntitle: Change log\n---\n")]
+    [InlineData("---  \ntitle: Change log\n---  \n")]
+    [InlineData("---\t\r\ntitle: Change log\r\n---\r\n")]
+    [InlineData("  ---\ntitle: Change log\n---\n")]
+    [InlineData("\uFEFF---\ntitle: Change log\n---\n")]
+    public void A_log_opening_with_a_fenced_block_that_cannot_be_read_as_frontmatter_is_refused_and_left_as_it_was(string block)
+    {
+        var log = block + "\n# Log\n\n## 2026-07-21\n* First.\n";
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);
+        var fired = 0;
+        var writer = new BundleConceptWriter(storage, onWriteCommitted: () => fired++) { UtcNow = () => Noon };
+
+        var result = writer.AppendLog("Update", "Second.");
+
+        Assert.Equal(UnreadableBlockRefusal, result);
+        using (var stored = storage.Read(K("log.md")))
+        using (var bytes = new MemoryStream())
+        {
+            // The bytes, a leading byte-order mark included (Text drops one).
+            stored.Content.CopyTo(bytes);
+            Assert.Equal(Encoding.UTF8.GetBytes(log), bytes.ToArray());
+        }
+
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+        Assert.Equal(0, fired);
+    }
+
+    /// <summary>
+    /// What the refusal leaves alone: a fenced region holding a day heading is a thematic break
+    /// around the log (#258), whatever its opening fence looks like; a region the reader takes
+    /// for an empty mapping (blank lines, YAML comments such as a <c># Log</c> title) loses
+    /// nothing but its fences; an opening fence never closed is no block. Each is rewritten as
+    /// it was before.
+    /// </summary>
+    [Theory]
+    [InlineData("--- \n## 2026-07-21\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("---\n# Log\n---\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("--- \n# Log\n---\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("--- \ntitle: x\n\n## 2026-07-21\n* First.\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    public void A_log_whose_fenced_region_is_a_break_around_days_or_holds_no_yaml_value_is_rewritten_as_before(string log, string expected)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);
+
+        Assert.Equal("Appended a 'Update' entry under 2026-07-22 in log.md.", WriterOver(storage).Writer.AppendLog("Update", "Second."));
+
+        Assert.Equal(expected, Text(storage, "log.md"));
+    }
+
     /// <summary>An entry appended meanwhile to a log with a frontmatter is kept, and so is the frontmatter, on the retried write.</summary>
     [Fact]
     public void A_log_frontmatter_survives_a_retried_append()
