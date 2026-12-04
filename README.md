@@ -132,7 +132,9 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   one of its 402 cases reads as the suite records (an `error` case is refused),
   with LF, CRLF or lone-CR line breaks; every valid case builds except the two
   that hold a duplicate key (`2JQS`, `X38W`), refused as below; and each of the
-  282 cases that record their values as JSON builds exactly those values. The suite is vendored under
+  279 valid cases that record their values as JSON builds exactly those values
+  (282 cases hold an `in.json`; the other three are `error` cases, refused).
+  The suite is vendored under
   [`tests/yaml-test-suite/`](tests/yaml-test-suite/README.md) (MIT) as test
   data; no package or binary carries it.
 
@@ -174,8 +176,9 @@ extensive test suite, including snapshot comparisons of the CLI's output.
     `: ` (`description: Note: text`; put it in quotes), a plain scalar starting
     with `@` or `` ` ``, `[a,,b]`, an unknown escape (`"a\qb"`), a raw control
     character, a "blank" line made of a no-break space or a form feed, text
-    glued to a closing quote, a byte-order mark anywhere in the block but
-    before its document (remove it, or quote the value that holds it). Each
+    glued to a closing quote, a byte-order mark outside a quoted scalar
+    anywhere but before the document (`k: a<BOM>b`; a quoted `"a<BOM>b"` is
+    accepted, so remove it or quote the value that holds it). Each
     message gives the line, counted from the first line after the opening
     fence, and says what to do when that is simple.
 

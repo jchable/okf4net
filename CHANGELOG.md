@@ -47,8 +47,8 @@ and this project adheres to
 - **Frontmatter is read as YAML 1.2 with the core schema (OKF v0.3 §4), by a new reader (#324).**
   The subset parser is gone. The reader follows the YAML 1.2.2 grammar and is judged by
   yaml-test-suite: every one of its 402 cases reads as the suite records, every valid case
-  builds except `2JQS` and `X38W` (refused for a duplicate key), and each of the 282 cases that
-  record their values as JSON builds exactly those values. For a bundle, this means:
+  builds except `2JQS` and `X38W` (refused for a duplicate key), and each of the 279 valid cases
+  that record their values as JSON builds exactly those values. For a bundle, this means:
   - **Valid YAML the subset refused is read:** anchors and aliases (an alias is a copy of the
     anchored value), tags, flow collections and quoted scalars over several lines, complex `?`
     keys, compact sequences (`- - x`), and inside the block `%YAML`/`%TAG` directives and
@@ -61,7 +61,8 @@ and this project adheres to
     (`description: Note: text`, the common case), a plain scalar starting with `@` or `` ` ``,
     `[a,,b]`, an unknown escape (`"a\qb"`), a raw control character, a "blank" line made of a
     no-break space or a form feed, text glued to a closing quote (`"a"#c`), `"k":v` in a block
-    mapping, a byte-order mark anywhere in the block but before its document (`k: a<BOM>b`).
+    mapping, a byte-order mark outside a quoted scalar anywhere but before the document
+    (`k: a<BOM>b`; inside quotes, `"a<BOM>b"`, it is accepted).
     **Migration:** put the value in quotes (`description: "Note: text"`); remove a stray
     byte-order mark, or quote the value that holds it. `okf validate` names the file; the error
     gives the line, counted from the first line after the opening fence, and says what to do

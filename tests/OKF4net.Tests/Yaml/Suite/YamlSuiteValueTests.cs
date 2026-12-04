@@ -7,8 +7,9 @@ namespace OKF4net.Tests.Yaml.Suite;
 
 /// <summary>
 /// The constructed values judged by <c>yaml-test-suite</c> (design §6.8, "Valeurs"): every valid
-/// case builds, or is refused for a rule of design §5 or §6.1 that this list names; a case that
-/// has an <c>in.json</c> builds, document by document, the values it records.
+/// case builds, or is refused for a rule of design §5 or §6.1 that this list names; a valid case
+/// that has an <c>in.json</c> (279 of the 282 that hold one; the other three are <c>error</c>
+/// cases, refused) builds, document by document, the values it records.
 /// </summary>
 public class YamlSuiteValueTests
 {
