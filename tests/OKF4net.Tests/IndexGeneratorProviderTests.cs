@@ -26,6 +26,15 @@ public class IndexGeneratorProviderTests
         return new StreamReader(obj.Content, Encoding.UTF8).ReadToEnd();
     }
 
+    /// <summary>The stored bytes as UTF-8 text, a leading byte-order mark kept (which <see cref="Text"/> drops).</summary>
+    private static string RawText(IBundleProvider p, string key)
+    {
+        using var obj = p.Read(K(key));
+        using var bytes = new MemoryStream();
+        obj.Content.CopyTo(bytes);
+        return Encoding.UTF8.GetString(bytes.ToArray());
+    }
+
     private static InMemoryBundleProvider Storage(params (string Key, string Text)[] objects)
     {
         var storage = new InMemoryBundleProvider(canWrite: true);
@@ -182,6 +191,75 @@ public class IndexGeneratorProviderTests
         var legacy = IndexGenerator.Regenerate(Storage(("index.md", Malformed), ("a.md", Doc("Note", "A", "a."))), IndexGenerator.DefaultSynthesize, BundleLoadOptions.Default, legacy: true);
         Assert.Empty(legacy.Written);
         Assert.Empty(legacy.Failed);
+    }
+
+    /// <summary>
+    /// A root <c>index.md</c> whose first line only looks like a fence (<c>---</c> followed by
+    /// blanks, indented, or after a byte-order mark) parses as a document without frontmatter
+    /// (OKF v0.3 §4), so its <c>okf_version</c> is not read; rewriting it would drop the block
+    /// the author meant, marker included. It is left as it is and reported like an unreadable
+    /// root, the message naming line 1 and why, never the file's content; the string overloads
+    /// skip it silently, as they skip an unreadable root.
+    /// </summary>
+    [Theory]
+    [InlineData("--- \n", "has spaces or tabs after `---`")]
+    [InlineData("---\t\t\r\n", "has spaces or tabs after `---`")]
+    [InlineData("  ---\n", "is not at column 0")]
+    [InlineData("\uFEFF---\n", "starts with a byte-order mark")]
+    [InlineData("\uFEFF ---\n", "starts with a byte-order mark and is not at column 0")]
+    public void A_root_index_whose_first_line_only_looks_like_a_fence_is_left_as_it_is_and_reported(string firstLine, string cause)
+    {
+        var root = firstLine + "okf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var storage = Storage(("index.md", root), ("a/x.md", Doc("Note", "X", "x.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        var failure = Assert.Single(report.Failed);
+        Assert.Equal(K("index.md"), failure.Key);
+        Assert.Equal($"the existing index.md was left as it is: line 1 {cause}, so it opens no frontmatter; fix line 1 first", failure.Reason);
+        Assert.DoesNotContain("okf_version", failure.Reason, StringComparison.Ordinal);
+        Assert.Equal([K("a/index.md")], report.Written);
+        Assert.Equal(root, RawText(storage, "index.md"));
+
+        var legacyStorage = Storage(("index.md", root), ("a.md", Doc("Note", "A", "a.")));
+        var legacy = IndexGenerator.Regenerate(legacyStorage, IndexGenerator.DefaultSynthesize, BundleLoadOptions.Default, legacy: true);
+        Assert.Empty(legacy.Written);
+        Assert.Empty(legacy.Failed);
+        Assert.Equal(root, RawText(legacyStorage, "index.md"));
+    }
+
+    /// <summary>A root <c>index.md</c> without frontmatter whose first line is no fence of any kind is regenerated as before.</summary>
+    [Fact]
+    public void A_root_index_without_frontmatter_or_fence_is_regenerated_as_before()
+    {
+        var storage = Storage(("index.md", "# Knowledge\n---\n"), ("a.md", Doc("Note", "A", "a.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        Assert.True(report.Succeeded);
+        Assert.Equal([K("index.md")], report.Written);
+        Assert.Equal("# Note\n\n* [A](a.md) - a.\n", Text(storage, "index.md"));
+    }
+
+    /// <summary>
+    /// The final review's reproduction through the binary: <c>okf index</c> used to report
+    /// success and rewrite the root without its block, <c>okf_version</c> included. It now
+    /// writes the other indexes and leaves the root byte for byte, as for an unreadable root.
+    /// </summary>
+    [Fact]
+    public void Okf_index_leaves_a_root_index_whose_first_line_only_looks_like_a_fence_as_it_is()
+    {
+        using var tmp = new TempDir();
+        const string Root = "--- \nokf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var rootPath = tmp.Write("index.md", Root);
+        tmp.Write("a/x.md", Doc("Note", "X", "x."));
+
+        var r = TestPaths.Run(["index", tmp.Path]);
+
+        Assert.Equal(0, r.Code);
+        Assert.DoesNotContain("wrote " + rootPath, r.Out, StringComparison.Ordinal);
+        Assert.Contains("wrote " + Path.Combine(tmp.Path, "a", "index.md"), r.Out, StringComparison.Ordinal);
+        Assert.Equal(Root, File.ReadAllText(rootPath));
     }
 
     /// <summary>

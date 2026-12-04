@@ -472,13 +472,14 @@ public static class IndexGenerator
             try
             {
                 var (current, unreadable) = await ReadCurrentIndexAsync(provider, key, isRoot, limits, ct).ConfigureAwait(false);
-                if (unreadable)
+                if (unreadable is not null)
                 {
                     // A pre-existing root index.md that fails to read or parse (locked by
-                    // another process, malformed YAML, bad encoding) is left untouched rather
-                    // than silently overwritten frontmatter-free, so a transient read failure
-                    // can never drop the okf_version marker okf-mcp's discovery relies on.
-                    return legacy ? string.Empty : "the existing index.md could not be read or parsed, so it was left as it is";
+                    // another process, malformed YAML, bad encoding), or whose first line only
+                    // looks like a fence, is left untouched rather than silently overwritten
+                    // frontmatter-free, so a transient read failure or a stray blank can never
+                    // drop the okf_version marker okf-mcp's discovery relies on.
+                    return legacy ? string.Empty : unreadable;
                 }
 
                 var content = body;
@@ -533,10 +534,14 @@ public static class IndexGenerator
     /// <summary>
     /// The <c>index.md</c> under <paramref name="key"/> as it is now: <see langword="null"/>
     /// when there is none; otherwise its version and, for the root, its parsed document
-    /// (strict UTF-8, the core's one bounded reader). <c>Unreadable</c> is set for a root
-    /// <c>index.md</c> that exists but cannot be read, decoded or parsed.
+    /// (strict UTF-8, the core's one bounded reader). <c>Unreadable</c> is the reason a root
+    /// <c>index.md</c> that exists is left as it is: it cannot be read, decoded or parsed, or
+    /// it has no frontmatter block while its first line only looks like a fence (<c>---</c>
+    /// followed by blanks, indented, or after a byte-order mark; OKF v0.3 §4), which a rewrite
+    /// would turn into body text, <c>okf_version</c> included. The reason names line 1 and its
+    /// cause, never the file's content.
     /// </summary>
-    private static async ValueTask<((BundleObjectVersion Version, OkfDocument? Document)? Current, bool Unreadable)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
+    private static async ValueTask<((BundleObjectVersion Version, OkfDocument? Document)? Current, string? Unreadable)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
     {
         try
         {
@@ -545,7 +550,7 @@ public static class IndexGenerator
                 var obj = await provider.ReadAsync(key, null, ct).ConfigureAwait(false);
                 try
                 {
-                    return ((obj.Version, null), false);
+                    return ((obj.Version, null), null);
                 }
                 finally
                 {
@@ -554,15 +559,21 @@ public static class IndexGenerator
             }
 
             var read = await Bundle.ReadTextAtAsync(provider, key, limits, new byte[Bundle.ReadChunkBytes], null, ct).ConfigureAwait(false);
-            return ((read.Version, OkfDocument.Parse(read.Text)), false);
+            var document = OkfDocument.Parse(read.Text);
+            if (document.FirstLineFenceLookalikeCause() is { } displaced)
+            {
+                return (null, $"the existing index.md was left as it is: line 1 {displaced}, so it opens no frontmatter; fix line 1 first");
+            }
+
+            return ((read.Version, document), null);
         }
         catch (BundleObjectNotFoundException)
         {
-            return (null, false);
+            return (null, null);
         }
         catch (Exception e) when (isRoot && e is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException or DocumentParseException)
         {
-            return (null, true);
+            return (null, "the existing index.md could not be read or parsed, so it was left as it is");
         }
     }
 

@@ -150,6 +150,18 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         return trimmed.Length < line.Length && IsFenceLine(trimmed);
     }
 
+    /// <summary>
+    /// For a document <see cref="Parse"/> read as having no frontmatter block, why its first
+    /// line only looks like a fence: <see cref="DisplacedFirstLineFenceCause"/>'s cause, or
+    /// <c>"has spaces or tabs after `---`"</c> when <see cref="FirstLineIsFenceWithTrailingBlanks"/>;
+    /// <see langword="null"/> otherwise. The cause completes <c>line 1 …</c> and never quotes
+    /// the text. A writer that would re-emit such a document refuses it on this (<c>okf fmt</c>,
+    /// the root <c>index.md</c> of <see cref="IndexGenerator"/>): its author's block would
+    /// become body text.
+    /// </summary>
+    internal string? FirstLineFenceLookalikeCause() =>
+        DisplacedFirstLineFenceCause() ?? (FirstLineIsFenceWithTrailingBlanks() ? "has spaces or tabs after `---`" : null);
+
     /// <summary>Creates a document from frontmatter and a body.</summary>
     public OkfDocument(Frontmatter frontmatter, string body)
     {

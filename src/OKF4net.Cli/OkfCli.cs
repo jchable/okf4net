@@ -1077,9 +1077,7 @@ public static class OkfCli
         // A first line that only looks like a fence: formatting would put an empty frontmatter
         // in front of the file and turn the author's own into body text, which the re-read
         // below cannot see, the library reading that file as all body already.
-        var displaced = doc.DisplacedFirstLineFenceCause()
-            ?? (doc.FirstLineIsFenceWithTrailingBlanks() ? "has spaces or tabs after `---`" : null);
-        if (displaced is not null)
+        if (doc.FirstLineFenceLookalikeCause() is { } displaced)
         {
             throw new CliOperationException(
                 $"line 1 {displaced}, so it opens no frontmatter; fix line 1 first (nothing was written)");

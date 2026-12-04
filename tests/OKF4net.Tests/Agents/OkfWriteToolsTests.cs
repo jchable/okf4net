@@ -1026,6 +1026,28 @@ public class OkfWriteToolsTests
         Assert.Equal(2, result.Split(EveryLineTerminator).Count(l => l.StartsWith("- ", StringComparison.Ordinal)));
     }
 
+    /// <summary>
+    /// Final review, I-1, through <c>okf_regenerate_indexes</c>: a root <c>index.md</c> whose first
+    /// line is <c>---</c> followed by a blank opens no frontmatter, and is skipped as an unreadable
+    /// root is (the tool runs the generator's silent-skip mode): the other indexes are written,
+    /// the root keeps its bytes, <c>okf_version</c> included.
+    /// </summary>
+    [Fact]
+    public async Task RegenerateIndexesAsync_leaves_a_root_index_whose_first_line_only_looks_like_a_fence_as_it_is()
+    {
+        using var tmp = new TempDir();
+        const string Root = "--- \nokf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var rootPath = tmp.Write("index.md", Root);
+        tmp.Write("a/x.md", "---\ntype: Note\ntitle: X\ndescription: x.\n---\n\nbody\n");
+        var tools = new OkfBundleTools(tmp.Path);
+
+        var result = await tools.RegenerateIndexesAsync();
+
+        Assert.Contains("Regenerated 1 index file(s):", result, StringComparison.Ordinal);
+        Assert.Contains("a/index.md", result, StringComparison.Ordinal);
+        Assert.Equal(Root, File.ReadAllText(rootPath));
+    }
+
     [Fact]
     public void RegenerateIndexes_invalidates_cache()
     {
