@@ -185,8 +185,8 @@ and this project adheres to
   load under `BundleLoadOptions.MemoryCeilingBytes` can now be refused for a small file that
   copies many nodes. The refusal before any read and the stop of the parallel reads still use
   the byte terms only.
-- The `okf` Native AOT binary grows by 154 624 bytes (+2.92 %) with the new reader (win-x64:
-  5 295 616 to 5 450 240 bytes).
+- The `okf` Native AOT binary grows by 155 136 bytes (+2.93 %) with the new reader (win-x64:
+  5 295 616 to 5 450 752 bytes).
 
 ### Fixed
 
