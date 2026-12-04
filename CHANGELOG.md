@@ -62,7 +62,9 @@ and this project adheres to
     `[a,,b]`, an unknown escape (`"a\qb"`), a raw control character, a "blank" line made of a
     no-break space or a form feed, text glued to a closing quote (`"a"#c`), `"k":v` in a block
     mapping, a byte-order mark outside a quoted scalar anywhere but before the document
-    (`k: a<BOM>b`; inside quotes, `"a<BOM>b"`, it is accepted).
+    (`k: a<BOM>b`; inside quotes, `"a<BOM>b"`, it is accepted), a plain value ending with `:`
+    (`title: A:`), a plain value starting with `%`, or with `-` or `?` and a space
+    (`title: %done`, `title: - x`, `title: ? x`).
     **Migration:** put the value in quotes (`description: "Note: text"`); remove a stray
     byte-order mark, or quote the value that holds it. `okf validate` names the file; the error
     gives the line, counted from the first line after the opening fence, and says what to do
@@ -75,8 +77,17 @@ and this project adheres to
   - **Numbers.** `007`, `-01`, `0o17` and `0x1F` are integers, `1e3`, `-2E+05` and `+.Inf`
     floats. A text field that holds one displays its canonical form (`007` as `7`, `0.30` as
     `0.3`) and gets a `ScalarNotText` warning. An integer outside the signed 64-bit range is
-    refused, where it was text. **Migration:** quote identifiers, codes and versions
-    (`x-code: "007"`, `okf_version: "0.2"`).
+    refused, where it was text. A writer that rewrites a concept re-emits its whole frontmatter
+    from the values read, so it persists that canonical form: `AppendToConceptAtomic` (memory
+    capture included), `WriteConcept` and `okf_write_concept` write `title: 007` as `title: 7`
+    and `0x1F` as `31`, as `okf fmt` does; `okf verify`, which edits only `verified` in place,
+    keeps the spelling. **Migration:** quote identifiers, codes and versions
+    (`x-code: "007"`, `okf_version: "0.2"`) to keep their spelling.
+  - **Three values read differently**, with no error: a trailing no-break space in a plain
+    value is kept (`title: A<NBSP>` was `A`); bare dashes in a nested sequence are null items
+    (`l:\n  -\n  - x` is `[null, x]`, where the subset read `[[x]]`); a `[flow]: v` key is a
+    sequence key, which `Get("[flow]")` no longer finds (it was the text `[flow]`).
+    **Migration:** quote such a key or value (`"[flow]": v`).
   - **Escapes and block scalars read as YAML says.** `\x`, `\u`, `\U`, `\e`, `\N`, `\_`, `\L`,
     `\P`, `\a`, `\v`, characters outside the Basic Multilingual Plane, block scalars with an
     indentation indicator (`|2`) and folded blocks with more-indented lines lost or changed
@@ -104,7 +115,20 @@ and this project adheres to
   the block is YAML content, no longer the "indented frontmatter fence" error (`title: T` then
   ` ---` reads `T ---`). **Migration:** delete the blanks after `---`. `log.md` finds its
   leading block by the same rule, so a `log.md` block fenced by `--- ` is no longer a block:
-  `okf validate` and `AppendLog` read it as log text.
+  `okf validate` reads it as log text, and `AppendLog` refuses it (see below).
+- **Index regeneration leaves a root `index.md` whose line 1 only looks like a fence**
+  (`---` followed by blanks, an indented `---`, a byte-order mark before it), since rewriting it
+  would drop its block, `okf_version` included: the provider overloads of `IndexGenerator`
+  report it as a failure naming line 1 and the cause, while `okf index`, the string overloads
+  and `okf_regenerate_indexes` skip it silently, as they skip an unreadable root.
+  **Migration:** make line 1 exactly `---`, then regenerate.
+- **`AppendLog` and `okf_append_log` refuse a `log.md` that opens with a fenced block that
+  cannot be read as frontmatter** (invalid YAML 1.2 such as `description: Note: text`, a
+  duplicate key, no mapping, or an opening fence that only looks like one) and holds no
+  `## YYYY-MM-DD` day, since re-rendering the log would delete the block: nothing is written
+  and the result is an `Error:` text. **Migration:** fix the block so that it reads as a YAML
+  mapping, or remove it, then append again. A `---` thematic break around days is read as the
+  log, as before.
 - **A lone CR ends a line** in the frontmatter and its fences, as YAML 1.2 §5.4 says, so a file
   whose line breaks are all lone CRs has a frontmatter, where it had none. Its `Body` has LF
   line breaks like every other body (a lone CR inside an LF or CRLF body is kept, as before),
