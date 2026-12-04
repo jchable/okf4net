@@ -46,23 +46,26 @@ and this project adheres to
 
 - **Frontmatter is read as YAML 1.2 with the core schema (OKF v0.3 §4), by a new reader (#324).**
   The subset parser is gone. The reader follows the YAML 1.2.2 grammar and is judged by
-  yaml-test-suite: every one of its 402 cases reads as the suite records, and each case that
-  records its values builds them, except two refused for a duplicate key (`2JQS`, `X38W`). For a
-  bundle, this means:
+  yaml-test-suite: every one of its 402 cases reads as the suite records, every valid case
+  builds except `2JQS` and `X38W` (refused for a duplicate key), and each of the 282 cases that
+  record their values as JSON builds exactly those values. For a bundle, this means:
   - **Valid YAML the subset refused is read:** anchors and aliases (an alias is a copy of the
     anchored value), tags, flow collections and quoted scalars over several lines, complex `?`
     keys, compact sequences (`- - x`), and inside the block `%YAML`/`%TAG` directives and
     `--- …`/`...` markers. A `%YAML 1.x` directive is accepted and read as 1.2; another major
-    version is refused. A `%TAG` directive must be followed by a document start, and a bare
-    `---` line closes the frontmatter, so such a block starts its document with a line such as
-    `--- # tags`.
+    version is refused. A directive (`%YAML` or `%TAG`) must be followed by a document start,
+    and a bare `---` line closes the frontmatter, so a block with a directive starts its
+    document with a line such as `--- # tags`.
   - **Invalid YAML the subset accepted is refused**, and the file is unparseable
     (`UnparseableDocument`, `UnparseableIndex` for an `index.md`): a plain value holding `: `
     (`description: Note: text`, the common case), a plain scalar starting with `@` or `` ` ``,
     `[a,,b]`, an unknown escape (`"a\qb"`), a raw control character, a "blank" line made of a
     no-break space or a form feed, text glued to a closing quote (`"a"#c`), `"k":v` in a block
-    mapping. **Migration:** put the value in quotes (`description: "Note: text"`); the error
-    gives the file and the line, and says so.
+    mapping, a byte-order mark anywhere in the block but before its document (`k: a<BOM>b`).
+    **Migration:** put the value in quotes (`description: "Note: text"`); remove a stray
+    byte-order mark, or quote the value that holds it. `okf validate` names the file; the error
+    gives the line, counted from the first line after the opening fence, and says what to do
+    when that is simple.
   - **A frontmatter with two equal keys is refused**, at any depth and in flow mappings too,
     naming the key and both lines. Before, the first value won silently. Keys are equal as
     YAML compares them (`a` and `"a"`, `1` and `01`), and a repeated `<<` is a duplicate, since
@@ -91,7 +94,7 @@ and this project adheres to
     node it names. YAML's own limit of 1 024 characters for an implicit key is enforced (write
     a longer key after `? `).
   - `YamlParseException` messages all change. `YamlValue.Parse` refuses a second document and
-    duplicate keys, and keeps its other contract (no document gives `null`).
+    duplicate keys, and keeps its other contract (no document gives `YamlNull.Instance`).
 - **A frontmatter fence is a line that is exactly `---` (OKF v0.3 §4, #324).** A first line of
   `---` followed by spaces or tabs opens nothing: the file has no frontmatter (so no `type`, an
   error for a concept) and `okf validate` adds a `FrontmatterFenceTrailingBlanks` warning. As a
@@ -125,8 +128,8 @@ and this project adheres to
     `!`, a tag only a `%TAG` directive can express), and for a tag on a scalar that is not
     text. It can also refuse a value the reader accepted, when escaping or sharing takes it
     past the emitter's unchanged output bounds (16 MiB of shared output, 256 MiB in all); then
-    `OkfDocument.Serialize`, `okf fmt` and `okf verify` fail with nothing written. The
-    `SharedOutputExceededMessage` text now reads "the emitter writes no anchors or aliases".
+    `OkfDocument.Serialize`, `okf fmt` and `okf verify` fail with nothing written. The message
+    of the shared-output refusal now reads "the emitter writes no anchors or aliases".
   - **Migration:** a snapshot of emitter output (an `okfgen --check` baseline, a test
     expectation) changes where such a text appears; regenerate it after reading the diff.
 - **`YamlMapping` lookups ignore a tagged key (#324).** `Get`, `ContainsKey`, `Insert`,
@@ -149,16 +152,16 @@ and this project adheres to
   (a lone CR just before a CRLF in the body, for instance), it fails with `fmt would change a
   value; nothing was written`. It also refuses, before anything, a file whose first line only
   looks like a fence (a byte-order mark, an indented `---`, `---` followed by blanks), which it
-  used to demote to body text under an added `{}` block. `okf fmt --help` names the main
-  losses.
+  used to demote to body text under an added `{}` block. `okf fmt --help` lists these
+  losses and the added `{}` block.
 - **`Bundle.EstimatedMemoryBytes` counts what a frontmatter builds beyond its bytes (#151,
   #324):** the nodes its aliases copy, the collections among them, and the characters of the
   tags its values keep, each by a constant calibrated by `SnapshotMemoryCalibrationTests`. A
   load under `BundleLoadOptions.MemoryCeilingBytes` can now be refused for a small file that
   copies many nodes. The refusal before any read and the stop of the parallel reads still use
   the byte terms only.
-- The `okf` Native AOT binary grows by 154 112 bytes (+2.91 %) with the new reader (win-x64:
-  5 295 616 to 5 449 728 bytes).
+- The `okf` Native AOT binary grows by 154 624 bytes (+2.92 %) with the new reader (win-x64:
+  5 295 616 to 5 450 240 bytes).
 
 ### Fixed
 

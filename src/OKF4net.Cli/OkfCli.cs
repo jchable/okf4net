@@ -192,11 +192,13 @@ public static class OkfCli
             "okf fmt <file> [-w]",
             "Normalize a document by parse + re-serialize.\n\n"
                 + "The whole document is rewritten. Lost: comments, aliases (each one is written\n"
-                + "out in full), number spellings (0.30 becomes 0.3), line endings (CRLF becomes\n"
-                + "LF where there is a frontmatter) and trailing blank lines. No value or tag\n"
-                + "changes: the output is read back first, and if it differs in anything else,\n"
-                + "nothing is written and the command fails. So does a file whose first line only\n"
-                + "looks like a `---` fence.",
+                + "out in full), %YAML and %TAG directives, number spellings (0.30 becomes 0.3),\n"
+                + "the digits a double cannot hold, line endings (CRLF becomes LF where there is a\n"
+                + "frontmatter) and one trailing blank line per run. A file without frontmatter\n"
+                + "gets an empty {} frontmatter in front of it. No value or tag changes: the\n"
+                + "output is read back first, and if it differs in anything else, nothing is\n"
+                + "written and the command fails. So does a file whose first line only looks\n"
+                + "like a `---` fence.",
             [], ["-w", "--write"],
             ["    -w, --write      Rewrite the file in place instead of printing to stdout"],
             CmdFmt),

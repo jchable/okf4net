@@ -130,9 +130,9 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   own reader. The reader follows the YAML grammar, and the public
   [yaml-test-suite](https://github.com/yaml/yaml-test-suite) judges it: every
   one of its 402 cases reads as the suite records (an `error` case is refused),
-  with LF, CRLF or lone-CR line breaks, and each of the 282 cases that record
-  their values as JSON builds those values, except the two that hold a
-  duplicate key (`2JQS`, `X38W`), refused as below. The suite is vendored under
+  with LF, CRLF or lone-CR line breaks; every valid case builds except the two
+  that hold a duplicate key (`2JQS`, `X38W`), refused as below; and each of the
+  282 cases that record their values as JSON builds exactly those values. The suite is vendored under
   [`tests/yaml-test-suite/`](tests/yaml-test-suite/README.md) (MIT) as test
   data; no package or binary carries it.
 
@@ -150,8 +150,8 @@ extensive test suite, including snapshot comparisons of the CLI's output.
     `%YAML 1.x` is accepted and the block read as YAML 1.2 all the same
     (another 1.x version gets a warning), another major version is refused.
     A directive must be followed by a document start, and a bare `---` line is
-    the closing fence, so a block that declares `%TAG` starts its document with
-    a line such as `--- # tags`.
+    the closing fence, so a block with a `%YAML` or `%TAG` directive starts its
+    document with a line such as `--- # tags`.
   - A plain scalar resolves by the core-schema table: `null`, `Null`, `NULL`,
     `~` and the empty value are null; `true`/`false` in those three casings are
     booleans; `[-+]?[0-9]+`, `0o[0-7]+` and `0x[0-9a-fA-F]+` are integers;
@@ -174,8 +174,10 @@ extensive test suite, including snapshot comparisons of the CLI's output.
     `: ` (`description: Note: text`; put it in quotes), a plain scalar starting
     with `@` or `` ` ``, `[a,,b]`, an unknown escape (`"a\qb"`), a raw control
     character, a "blank" line made of a no-break space or a form feed, text
-    glued to a closing quote. Each message gives the line, and says what to do
-    when that is simple.
+    glued to a closing quote, a byte-order mark anywhere in the block but
+    before its document (remove it, or quote the value that holds it). Each
+    message gives the line, counted from the first line after the opening
+    fence, and says what to do when that is simple.
 
   `YamlMapping.Get`, `ContainsKey`, `Insert`, `Remove` and `Keys` (so
   `Frontmatter.ExtensionKeys`) see the untagged text keys only: YAML holds `!x

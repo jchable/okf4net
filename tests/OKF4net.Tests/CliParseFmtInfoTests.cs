@@ -291,7 +291,11 @@ public class CliParseFmtInfoTests
         var result = Run("fmt", "--help");
 
         Assert.Equal(0, result.Code);
-        foreach (var lost in new[] { "comments", "aliases", "line endings", "number spellings", "trailing blank lines" })
+        foreach (var lost in new[]
+        {
+            "comments", "aliases", "line endings", "number spellings", "%YAML and %TAG directives",
+            "digits a double cannot hold", "one trailing blank line per run", "an empty {} frontmatter",
+        })
         {
             Assert.Contains(lost, result.Out, StringComparison.Ordinal);
         }

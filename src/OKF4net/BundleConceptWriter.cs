@@ -1982,8 +1982,9 @@ public sealed class BundleConceptWriter
     /// </summary>
     internal static string DescribeFrontmatterDivergence(YamlMapping expected, YamlMapping actual)
     {
-        // A YamlMapping keeps duplicate keys (the parser pushes entries raw),
-        // and Get returns only the first, so compare EVERY verified entry, in
+        // The reader refuses duplicate keys, but a YamlMapping assembled in
+        // code through the internal raw-entry path can still hold two, and
+        // Get returns only the first, so compare EVERY verified entry, in
         // order and with multiplicity: an edit that adds, drops or alters a
         // second `verified` is a divergence of the verified block itself.
         var expectedVerified = expected.Entries.Where(IsVerified).Select(e => e.Value).ToList();
