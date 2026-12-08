@@ -174,6 +174,44 @@ public class BundleConceptWriterLogTests
     }
 
     /// <summary>
+    /// Ruling R24 (fail closed): a leading fenced region that does not read as frontmatter and
+    /// holds a column-0 line shaped like a mapping key is refused whatever headings it holds, since
+    /// a <c>## </c> line there may be YAML (a comment, a block-scalar line, a quoted scalar's
+    /// continuation) and re-rendering the log would delete the block. Each log is left byte for
+    /// byte and the append refused. The ISO-date row was deleted on append before this lot too.
+    /// </summary>
+    [Theory]
+    [InlineData("--- \nokf_version: \"0.3\"\ntitle: T\ndescription: |\n  ## Overview\n  text\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\ndescription: Note: text\n## Section\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("--- \nokf_version: \"0.3\"\n## Notes\nowner: team-a\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\ntitle: a\ntitle: b\n## x\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("--- \ntags:\n  - a\n## Notes\nowner:\n  - leaked\n---\n# Log\n")]
+    [InlineData("  ---\ntitle: T\nsummary: >\n  ## H\n  more\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("﻿---\ntitle: 'a\n  ## b'\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\ndescription: Note: text\n## 2026-01-01\n* x\n---\n# Log\n")]
+    [InlineData("--- \n\"quoted key\": v\n## 2026-01-01\n---\n")]
+    [InlineData("--- \n{a: 1}\n## 2026-01-01\n---\n")]
+    [InlineData("--- \nmy key:\tv\n## 2026-01-01\n---\n")]
+    [InlineData("--- \nlast key:\n## 2026-01-01\n---\n")]
+    [InlineData("--- \rtitle: T\r## 2026-01-01\r---\r")]
+    public void A_fenced_region_with_a_mapping_key_line_is_refused_whatever_headings_it_holds(string log)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);
+
+        var result = WriterOver(storage).Writer.AppendLog("Update", "Second.");
+
+        Assert.Equal(UnreadableBlockRefusal, result);
+        using (var stored = storage.Read(K("log.md")))
+        using (var bytes = new MemoryStream())
+        {
+            stored.Content.CopyTo(bytes);
+            Assert.Equal(Encoding.UTF8.GetBytes(log), bytes.ToArray());
+        }
+
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// What the refusal leaves alone: a fenced region holding a day heading — any <c>## </c>
     /// heading, as <see cref="ChangeLog.Parse"/> reads one, <c>## Unreleased</c> or a malformed
     /// date included — is a thematic break around the log (#258), whatever its opening fence
@@ -190,6 +228,8 @@ public class BundleConceptWriterLogTests
     [InlineData("---\n## Unreleased\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## Unreleased\n* First.\n")]
     [InlineData("--- \n## 2026-01-01 (v1)\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-01-01 (v1)\n* First.\n")]
     [InlineData("---\n## 2026-1-1\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-1-1\n* First.\n")]
+    [InlineData("---\n# Log\n## Unreleased\n* **Update**: x\n- **Fix**: y\n---\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## Unreleased\n* **Update**: x\n* **Fix**: y\n")]
+    [InlineData("--- \n## 2026-07-21\n* see https://example.com/a\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* see https://example.com/a\n")]
     public void A_log_whose_fenced_region_is_a_break_around_days_or_holds_no_yaml_value_is_rewritten_as_before(string log, string expected)
     {
         var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);

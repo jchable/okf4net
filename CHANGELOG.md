@@ -125,15 +125,22 @@ and this project adheres to
   (`no index files written:` and the reason, exit code 0 as before; `No index.md files were
   regenerated:` and the reason).
   **Migration:** make line 1 exactly `---`, then regenerate.
-- **`AppendLog` and `okf_append_log` refuse a `log.md` that opens with a fenced block that
-  cannot be read as frontmatter** (invalid YAML 1.2 such as `description: Note: text`, a
-  duplicate key, a value that is no mapping, or a non-empty mapping behind an opening fence
-  that only looks like one) and holds no `## ` heading, which the log reads as a day whatever
-  follows it, since re-rendering the log would delete the block: nothing is written and the
-  result is an `Error:` text. **Migration:** fix the block so that it reads as a YAML mapping,
-  or remove it, then append again. A `---` thematic break around days (any `## ` heading,
-  `## Unreleased` included) or around blank and comment lines only is read as the log, as
-  before.
+- **`AppendLog` and `okf_append_log` refuse a `log.md` whose leading fenced block a rewrite
+  would delete.** The block is the region between a first line that is `---` or only looks
+  like it (blanks after it, indented, after a byte-order mark) and the next `---` line, when
+  it does not read as frontmatter: invalid YAML 1.2 such as `description: Note: text`, a
+  duplicate key, a value that is no mapping, or a non-empty mapping behind a first line that
+  only looks like a fence. The append is refused (nothing is written, the result is an
+  `Error:` text) when the block holds a line shaped like a mapping key at column 0 (`key: v`,
+  `key:`, `"quoted key": v`, `{a: 1}`; a line starting with `#`, `*`, `-` or a blank is not
+  one), whatever `## ` headings it also holds, since such a heading may be YAML; or when it
+  holds no such line and no `## ` heading, unless it is blank and comment lines only. A block
+  with no key-shaped line and at least one `## ` heading (any text after it: `## 2026-01-01`,
+  `## Unreleased`, a malformed date) is a thematic break around the log, and a block of blank
+  and comment lines only is read as the log too: their lines are rewritten as the log and
+  their fences dropped. A block with a key-shaped line is refused even when it also holds
+  `## 2026-01-01` days. **Migration:** fix the block so that it reads as a YAML mapping, or remove it, then append
+  again.
 - **A lone CR ends a line** in the frontmatter and its fences, as YAML 1.2 §5.4 says, so a file
   whose line breaks are all lone CRs has a frontmatter, where it had none. Its `Body` has LF
   line breaks like every other body (a lone CR inside an LF or CRLF body is kept, as before),

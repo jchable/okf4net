@@ -612,6 +612,9 @@ public class YamlParserTests
     [InlineData("title: A:", 1, "a mapping value is not allowed here; if the value ends with ':', put the value in quotes")]
     [InlineData("title: A:\tb\n", 1, "a mapping value is not allowed here; if the value holds ':' followed by a tab, put the value in quotes")]
     [InlineData("title: A: b\n", 1, "a mapping value is not allowed here; if the value holds ': ', put the value in quotes")]
+    [InlineData("k: \"a\":\n", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
+    [InlineData("k: [a]:\n", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
+    [InlineData("k: 'a':\tb\n", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
     public void Messages_say_what_the_input_holds(string src, int line, string message)
     {
         var ex = Assert.Throws<YamlParseException>(() => YamlValue.Parse(src));

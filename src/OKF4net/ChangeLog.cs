@@ -166,15 +166,17 @@ public sealed class ChangeLog
     /// <item>a later line that is <c>---</c> once trailing spaces or tabs are removed, the
     /// first such line, closing the region (an opening fence never closed makes no region:
     /// the text is the log, as before);</item>
-    /// <item>no day heading in the region — a line that is <c>## </c> and text once trimmed, which
-    /// <see cref="Parse"/> reads as a day whatever the text (<c>## Unreleased</c>, a malformed
-    /// date): a region holding one is a thematic break around the log (#258), whose days are
-    /// read as the log they are;</item>
-    /// <item>and a region that, read as a frontmatter block between two exact fences, is not
-    /// valid YAML 1.2, is not a mapping, or is a non-empty mapping (which, the text opening
-    /// with no block, only a fence that merely looks like one can surround). A region read as
+    /// <item>and then, failing closed (ruling R24), either a line of the region shaped like a
+    /// mapping key (<see cref="LooksLikeMappingKey"/>), whatever headings the region also holds,
+    /// since a <c>## </c> line beside such a key may be YAML (a comment, a block-scalar line, a
+    /// quoted scalar's continuation) that re-rendering would delete; or, without such a line, no
+    /// day heading (a line that is <c>## </c> and text once trimmed, which <see cref="Parse"/>
+    /// reads as a day whatever the text: <c>## Unreleased</c>, a malformed date) and a region
+    /// that, read as a frontmatter block between two exact fences, is not valid YAML 1.2, is not
+    /// a mapping, or is a non-empty mapping. A region with no key line and a day heading is a
+    /// thematic break around the log (#258), whose days are read as the log they are; one read as
     /// an empty mapping (blank lines, YAML comments such as a <c># Log</c> title) is not this
-    /// case: its lines are read as the log, and only its fences go.</item>
+    /// case either: its lines are read as the log, and only its fences go.</item>
     /// </list>
     /// <see cref="BundleConceptWriter.AppendLog"/> refuses such a log rather than delete the
     /// region; <see cref="Parse"/> and the validator read it as they did.
@@ -200,6 +202,11 @@ public sealed class ChangeLog
             if (OkfDocument.IsFenceLine(text[line.Start..line.ContentEnd].TrimEnd(' ', '\t')))
             {
                 var region = text[regionStart..line.Start];
+                if (HoldsMappingKeyLine(region))
+                {
+                    return true;
+                }
+
                 if (HoldsDayHeading(region))
                 {
                     return false;
@@ -218,6 +225,49 @@ public sealed class ChangeLog
 
     /// <summary>U+FEFF, which a UTF-8 file may open with.</summary>
     private const char ByteOrderMark = (char)0xFEFF;
+
+    /// <summary>Whether a line of <paramref name="region"/>, its lines ended by LF, CRLF or a lone CR as YAML ends them, <see cref="LooksLikeMappingKey"/>.</summary>
+    private static bool HoldsMappingKeyLine(string region)
+    {
+        for (var start = 0; start < region.Length;)
+        {
+            var line = TextLines.Next(region, start);
+            if (LooksLikeMappingKey(region.AsSpan(line.Start, line.ContentEnd - line.Start)))
+            {
+                return true;
+            }
+
+            start = line.TerminatorEnd;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="line"/> is shaped like a block mapping key at column 0: it does not
+    /// start with a space, a tab, <c>#</c> (a comment, a heading), <c>*</c> or <c>-</c> (a log
+    /// entry, a sequence item), and holds a <c>:</c> followed by a space, a tab or the end of the
+    /// line — a plain key (<c>title: T</c>, <c>my key: v</c>, <c>tags:</c>), a quoted one
+    /// (<c>"quoted key": v</c>), or a flow mapping (<c>{a: 1}</c>). A shape, not a parse: a prose
+    /// line such as <c>Note: see below</c> matches too, which refuses rather than deletes.
+    /// </summary>
+    private static bool LooksLikeMappingKey(ReadOnlySpan<char> line)
+    {
+        if (line.IsEmpty || line[0] is ' ' or '\t' or '#' or '*' or '-')
+        {
+            return false;
+        }
+
+        for (var i = 0; i < line.Length; i++)
+        {
+            if (line[i] == ':' && (i + 1 == line.Length || line[i + 1] is ' ' or '\t'))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Whether a line of <paramref name="region"/> is a day heading as <see cref="Parse"/> reads one: <c>## </c> once trimmed, whatever follows (not only a <c>YYYY-MM-DD</c> date).</summary>
     private static bool HoldsDayHeading(string region)

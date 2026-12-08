@@ -1531,13 +1531,15 @@ public sealed class BundleConceptWriter
     /// is written back byte for byte, its fences and line ends included, followed
     /// by a blank line in its closing fence's line end and the re-rendered log, in
     /// LF (so a CRLF block is followed by LF lines). A <c>---</c> thematic break
-    /// around anything else — log days, comments only, nothing — is no block:
-    /// what it holds is read and rewritten as the log, as before. A fenced region
-    /// with no day heading that would be a frontmatter but for the reader (invalid
-    /// YAML 1.2, no mapping, or a first line that only looks like a fence, such as
-    /// <c>---</c> followed by blanks; <see cref="ChangeLog.OpensWithUnreadableBlock"/>)
-    /// is refused instead: the append returns an <c>Error:</c> text and writes nothing,
-    /// since re-rendering the log would delete the region. A log without a
+    /// around log days with no line shaped like a mapping key, or around comments
+    /// only, or nothing, is no block: what it holds is read and rewritten as the log.
+    /// A fenced region that would be a frontmatter but for the reader (invalid YAML 1.2,
+    /// no mapping, or a first line that only looks like a fence, such as <c>---</c>
+    /// followed by blanks) and holds a line shaped like a mapping key, whatever headings
+    /// it also holds, or no day heading at all, is refused instead
+    /// (<see cref="ChangeLog.OpensWithUnreadableBlock"/>, ruling R24): the append returns
+    /// an <c>Error:</c> text and writes nothing, since re-rendering the log would delete
+    /// the region. A log without a
     /// block, or created by this call, is written with none. Never throws for expected errors (a <paramref name="kind"/> or
     /// <paramref name="text"/> that <see cref="GuardLogField"/> refuses — empty,
     /// or carrying a line break, a control character or a bidirectional control

@@ -132,6 +132,9 @@ internal sealed class YamlScanner
     private bool afterJsonNode;
     private int tokenLine = -1;
     private bool tabBeforeToken;
+
+    /// <summary>Whether the token enqueued last, in source order, is a plain scalar (what a refused ':' after it says).</summary>
+    private bool lastTokenIsPlainScalar;
     private int leadingSpacesLine = -1;
     private int leadingSpacesValue;
     private bool documentBoundary = true;
@@ -242,6 +245,7 @@ internal sealed class YamlScanner
 
         queue[(queueHead + queueCount) % queue.Length] = token;
         queueCount++;
+        lastTokenIsPlainScalar = token.Kind == YamlTokenKind.Scalar && token.Style == YamlScalarStyle.Plain;
         work++;
     }
 
@@ -858,9 +862,12 @@ internal sealed class YamlScanner
                     {
                         StaleReason.Length => LongKeyMessage,
                         StaleReason.Line => "an implicit mapping key must be on a single line; write it as an explicit key after '? ', or write the key on one line",
+                        // After a quoted value, a flow collection or an alias, quoting cannot help.
+                        // The ': ' arm keeps its message whatever precedes (pinned by the tests).
                         _ => Ch(1) switch
                         {
                             ' ' => "a mapping value is not allowed here; if the value holds ': ', put the value in quotes",
+                            _ when !lastTokenIsPlainScalar => "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line",
                             '\t' => "a mapping value is not allowed here; if the value holds ':' followed by a tab, put the value in quotes",
                             _ => "a mapping value is not allowed here; if the value ends with ':', put the value in quotes",
                         },
