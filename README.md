@@ -226,8 +226,10 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   output bounds are passed (a value shared by reference written again past
   16 MiB, a text past 256 MiB, too deep for the stack). So it can refuse a value
   the reader accepted, when escaping or sharing takes that value past those
-  bounds. It writes a whole file only on a creation and for `okf fmt`: a write
-  over an existing file writes in this form only what it changes.
+  bounds. It writes a whole file on a creation, for `okf fmt`, and for
+  `WriteConcept` over a file that gives no base or, under `None`, after three
+  conflicts (see the table under the writer below): any other write over an
+  existing file writes in this form only what it changes.
 
   *What a write keeps* (v0.3 §4: a producer that modifies a file does not
   re-serialize what it did not change). Every write over an existing file
@@ -244,11 +246,17 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   file's key order (a key the document leaves out is removed, a new one goes
   last in its mapping). A comment on the lines of a rewritten or removed value
   goes with it; a comment line before an entry or after its last line stays.
+  Comments are tied to lines, not to values: a new key lands before an indented
+  comment line that ends the previous key's list, list items are matched by
+  position (removing the first item leaves its end-of-line comment on the line
+  that then holds the next one), and a new `verified` stamp is written in block
+  form beside stamps written in flow.
   The whole frontmatter is emitted again, every value kept but its comments,
   quoting and layout lost, when an anchor that an alias uses ties the change to
   what does not change, when the change sits under a root key written with
-  `? ` (under a nested one, the value of the entry around it is rewritten), or
-  when the root mapping is written in flow (`{ … }`). Written lines take the
+  `? ` (under a nested one, the value of the entry around it is rewritten),
+  when the root mapping is written in flow (`{ … }`), or when the root
+  mapping's tag changes. Written lines take the
   line break of the line they replace, inserted ones that of the line before
   them. The body is compared as `OkfDocument.Parse` reads it (CRLF as LF,
   trailing line breaks not counted): an equal body keeps every byte, so a write
@@ -539,12 +547,16 @@ caller's condition is always the condition of the write:
 | No base: no frontmatter block, a frontmatter that does not read (invalid YAML, a duplicate key, a bound passed), not UTF-8, over `MaxObjectBytes`, or a read the provider refused or failed | The whole document, with no condition. | The whole document, under `IfMatch(v)`. | Refused. |
 
 So `WriteConcept` remains the way to repair a file the reader refuses, and a
-read that fails never makes fail a write that would have succeeded. Only the
+read that fails never makes a write fail that would have succeeded. Only the
 caller's cancellation stops it: a cancellation the provider raises itself on
-the read counts as a failed read. An edit that cannot be made without
+the read counts as a failed read. (An append and a stamp, which refuse rather
+than write over what they could not read, refuse such a read, naming the
+concept: `Error: concept "<id>" could not be read: the provider cancelled the
+read (OperationCanceledException).`) An edit that cannot be made without
 changing a value writes nothing and returns `Error: '<id>': the existing file
 could not be edited into the document written (…); nothing was written.`
-A creation now reads the key where it used to ask whether it exists.
+Under `None` a creation now reads the key where it used to ask whether it
+exists; under `MustNotExist` nothing is read.
 `AppendLog(kind, text)` appends an entry to the root `log.md` the same way.
 The writer's in-process lock is keyed by the directory for a
 `FileSystemBundleProvider` and by the provider's `Id` for any other provider,
@@ -571,8 +583,12 @@ every other key is removed; a comment on a removed key's lines goes with it,
 a comment line before or after it stays. Where the other keys cannot be
 removed alone (a root mapping written in flow, a key written with `? `, a
 removed entry holding an anchor that an alias uses) the whole frontmatter is
-emitted again, `okf_version`'s value kept. Every other `index.md`, and a root
-without `okf_version`, is the listing alone.
+emitted again, `okf_version`'s value kept. A root whose frontmatter cannot be
+edited that way (a whole re-emission under a root tag the emitter cannot
+write) is left as it is: the report names `index.md` with the exception type,
+and `okf index` and `okf_regenerate_indexes` skip it and say why when they
+wrote nothing. Every other `index.md`, and a root without `okf_version`, is the
+listing alone.
 `IndexGenerator.RegenerateIndexes(path)` and `okf index`
 go through a `FileSystemBundleProvider` and keep their return values and
 output, except for the directories the rule above no longer references and the
@@ -842,8 +858,10 @@ a tag only a `%TAG` directive can write are stamped (the tag stays as written;
 it is refused only when the list must be written again). `okf verify` still
 refuses, writing nothing and naming the concept, a stamp that would replace or
 discard a tagged value (the new stamp would drop the tag) and an edit the
-emitter refuses, and a concept without a frontmatter block (`document has no
-frontmatter fence to edit`, without the concept's name).
+emitter refuses. A concept without a frontmatter block is refused too: `okf
+verify` and `okf_verify` report it as having no `type`, naming it; a library
+caller of `RecordVerifications` gets `document has no frontmatter fence to
+edit`, without the concept's name.
 
 > **What a `verified` stamp does and doesn't prove.** It guarantees the
 > stamp is well-formed, dated, and attached to the concepts named — nothing
@@ -862,10 +880,12 @@ frontmatter fence to edit`, without the concept's name).
 > (inside the `verified:` block too), other actors' stamps, and
 > flow-style/folded scalar spellings elsewhere (`tags: [a, b]`, `generated: {
 > by: …, at: … }`, `description: >`) survive exactly as the bundle had them.
-> A reviewer's diff for a `verify` run is therefore one inserted stamp or one
-> changed date, with no `okf fmt -w` step needed first to keep a reformat
-> from swallowing it, except for the three shapes above that make the whole
-> frontmatter be emitted again.
+> In a `verified` block list of block stamps, a reviewer's diff for a `verify`
+> run is therefore one inserted stamp or one changed date, with no `okf fmt -w`
+> step needed first to keep a reformat from swallowing it. The smallest-grain
+> rewrites above show more (the removed line of an extra key, a flow stamp
+> written again as its list item, a `verified` written again as a value), and
+> the three shapes above re-emit the whole frontmatter.
 > **Never infer
 > a stamp from a PR approval** — that turns "a human
 > approved this diff" into "a human vouches for this knowledge," which are

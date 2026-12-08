@@ -165,9 +165,9 @@ and this project adheres to
   and `okf verify` stamps it. Which reading applies follows the opening fence: in a document
   whose opening fence ends with a lone CR, a body a write hands in has each CR or CRLF taken
   for a line break and written as the file's line break, as the reader takes it; after an LF
-  or CRLF opening fence
-  a lone CR stays a character of the body. The days of a `log.md` whose line breaks are lone CRs are not
-  read yet: its content is still split on LF (the `log.md` rules move in a later change).
+  or CRLF opening fence a lone CR stays a character of the body. The days of a `log.md` whose
+  line breaks are lone CRs are not read yet: its content is still split on LF (the `log.md`
+  rules move in a later change).
 - **What the emitter writes changes (#324)**, so the output of every write path changes where
   it writes such a value: `okf fmt`, a creation, a value a write adds, changes or emits again
   (`WriteConcept` and `okf_write_concept`, memory capture, `okf verify`'s stamp, the root
@@ -210,20 +210,33 @@ and this project adheres to
   CRLF or lone-CR line breaks, and **the file's key order** (a key the document leaves out is
   removed, a new key goes last in its mapping). A comment on the lines of a rewritten or
   removed value goes with it; a comment line before an entry or after its last line stays.
-  Written lines take the line break of the line they replace, inserted lines that of the line
+  Comments are tied to lines, not to values, so three edits can leave one where a reader
+  would not put it: a new key lands before an indented comment line that ends the previous
+  key's list (between `- a` and `# end of tags` when that comment closes `tags`); items are
+  matched by position, so removing a list's first item leaves its end-of-line comment on
+  the line that now holds the next one (`- b  # about a`); and a new `verified` stamp is
+  written in block form beside stamps written in flow (`- { by: …, at: … }`). Written
+  lines take the line break of the line they replace, inserted lines that of the line
   before them. The whole frontmatter is emitted again, every value kept but its comments,
-  quoting and layout lost, when an anchor that an alias uses ties the change to nodes that do
-  not change, when the change sits under a root key written with `? `, or when the root
-  mapping is written in flow. The body is compared as `OkfDocument.Parse` reads it (CRLF as
-  LF, trailing line breaks not counted): an equal body keeps every byte, a body that
-  continues the old one keeps its bytes and gets the new lines in the file's line break, any
-  other replaces everything after the closing fence. So **a write can no longer add or remove
+  quoting and layout lost, when an anchor that an alias uses ties the change to nodes that
+  do not change, when the change sits under a root key written with `? `, when the root
+  mapping is written in flow, or when the root mapping's tag changes. The body is compared as `OkfDocument.Parse` reads it (CRLF as LF,
+  trailing line breaks not counted): an equal body keeps every byte, a body that continues
+  the old one keeps its bytes and gets the new lines in the file's line break, any other
+  replaces everything after the closing fence. So **a write can no longer add or remove
   trailing blank lines** of a body. The result is read back and must be the wanted document
   (`.nan` equal to itself), else the edit is made again at a coarser grain; an edit that
-  still fails writes nothing. Only `okf fmt` still rewrites a whole file, by request.
+  still fails writes nothing. A whole document is still written over an existing file in
+  three cases: by `okf fmt`, on request, and by `WriteConcept` (design §13, choice 7) over a
+  file that gives no base and, under `None`, after three conflicts (both below).
   **Migration:** a caller that relied on a rewrite to reorder keys, drop comments or
   normalise line breaks gets the file's own back: use `okf fmt` for that. A snapshot of a
   written file (a test expectation) now keeps the source's text around the change.
+  **Memory:** a write over a very large concept (`WriteConcept`, an append, a stamp) now
+  holds the file's text, its parse with node positions, the edited text and its read-back
+  at once, and takes two to three times the memory of 0.8.0: measured on Windows x64, an
+  append to a 55 MB concept peaked at about 3.3 GB of working set where 0.8.0 took about
+  1.4 GB, a stamp at 3.4 GB where it took 1.7 GB.
   - **`WriteConcept` and `okf_write_concept`** read the present file for a base, and the
     caller's condition is still the condition of the write. With `None`, over a readable
     file, the edit is written under the version read; a conflict is read and edited again,
@@ -238,8 +251,9 @@ and this project adheres to
     cancellation stops a write: a cancellation the provider raises itself on that read counts
     as a failed read. An edit the engine cannot make (none is known) writes nothing and
     returns ``Error: '<id>': the existing file could not be edited into the document written
-    (…); nothing was written.`` A provider now sees a creation read the key where it used to
-    ask whether it exists. **Migration:** the caller's key order no longer wins over the
+    (…); nothing was written.`` Under `None` a provider now sees a creation read the key
+    where it used to ask whether it exists; under `MustNotExist` nothing is read.
+    **Migration:** the caller's key order no longer wins over the
     file's; to impose an order, `okf fmt` the file or delete it first.
   - **`AppendToConceptAtomic`** (memory capture, `FileMemoryStore`) keeps the frontmatter
     and the existing body byte for byte and adds the new lines in the file's line break (a
@@ -248,6 +262,11 @@ and this project adheres to
     concept, since nothing of its frontmatter is written; an emitter refusal now reads
     ``Error: concept "<id>": the append could not be written (…).`` A file without a
     frontmatter block, or one that does not read, is still refused with the same messages.
+    An append refuses rather than write over what it could not read, so a cancellation the
+    provider raises itself on the read (the caller's token not cancelled) is now refused,
+    nothing written: ``Error: concept "<id>" could not be read: the provider cancelled the
+    read (OperationCanceledException).`` It used to propagate; the caller's own cancellation
+    still does.
   - **`okf verify`, `okf_verify` and `RecordVerifications`** edit only the stamp they record,
     where 0.8.0 re-emitted the whole `verified` block in block form. A new stamp is inserted
     after the last one (at column 0 in a list written at column 0); a replaced stamp's `at`,
@@ -266,9 +285,13 @@ and this project adheres to
     as written; refused only when the list must be written again). **Still
     refused**, writing nothing: a stamp that would replace or discard a tagged value (the
     new stamp would drop the tag), an emitter refusal and a non-conformant concept, each
-    naming the concept, and a concept without a frontmatter block (`document has no
-    frontmatter fence to edit`). The snapshot `verify-dau.md` now differs from its source
-    fixture by the one date the stamp changes.
+    naming the concept, and a concept without a frontmatter block: `okf verify` and
+    `okf_verify` report it as having no `type`, naming it, while a library caller of
+    `RecordVerifications` gets `document has no frontmatter fence to edit`, which does not
+    name it. A cancellation the provider raises itself on a read (the caller's token not
+    cancelled) is refused like an unreadable concept, naming it, where it used to propagate.
+    The snapshot `verify-dau.md` now differs from its source fixture by the one date the
+    stamp changes.
   - **The root `index.md`** keeps its `okf_version` entry as written (number spelling,
     quotes, comment) and its root tag; every other key is removed, a comment on its lines
     with it, while a comment line before or after it stays. A root that declares
@@ -276,13 +299,19 @@ and this project adheres to
     written LF), and when the listing has not changed the lines after the closing fence are
     left as they are. Where the other keys cannot be removed alone (a flow root, a key written
     with `? `, a removed entry holding an anchor that an alias uses) the whole frontmatter is
-    emitted again with the same value. A root without `okf_version` is the listing alone, as
-    before.
+    emitted again with the same value. A root whose frontmatter cannot be edited that way (a
+    whole re-emission under a root tag the emitter cannot write) is left as it is and
+    reported as not written, naming `index.md` and the exception type; `okf index` and
+    `okf_regenerate_indexes` skip it and say why when they wrote nothing, as for a root
+    whose first line only looks like a fence. A root without `okf_version` is the listing
+    alone, as before.
 - **`okf fmt` reads its own output back and refuses to change a value (#324).** It still
-  rewrites the whole document by request, the one write that does (a command whose purpose
-  is to reformat a file the user names is not a producer modifying it for another reason,
-  which v0.3 §4's "SHOULD NOT re-serialize" addresses), and loses comments, aliases (each copy is written in
-  full), `%YAML` and `%TAG` directives, number spellings (`0.30` becomes `0.3`, `TRUE`
+  rewrites the whole document by request, the one write that does so whatever the file
+  holds (`WriteConcept` does only over a file that gives no base, or after three
+  conflicts; see above): a command whose purpose is to reformat a file the user names is
+  not a producer modifying it for another reason, which v0.3 §4's "SHOULD NOT
+  re-serialize" addresses. It loses comments, aliases (each copy is written in full),
+  `%YAML` and `%TAG` directives, number spellings (`0.30` becomes `0.3`, `TRUE`
   becomes `true`), the digits a double cannot hold, CRLF line endings where there is a
   frontmatter, and one trailing blank line of the body per run; a file without frontmatter
   gets an empty `{}` block in front of it and loses a leading byte-order mark, which used to
@@ -310,12 +339,14 @@ and this project adheres to
   names of a few hundred characters read 0.31 of what they retain. A load under
   `BundleLoadOptions.MemoryCeilingBytes` can now be refused for a small file that writes out
   or copies many nodes, or for long names: the name is known from the listing, so the
-  refusal before any read counts it too. **Every bundle's estimate rises** towards what it
+  refusal before any read counts it too. **Most estimates rise** towards what the bundle
   retains, with its frontmatter: `bundles/acme_retail` from 71 074 to about 98 100 bytes (it
   retains about 100 900) and `bundles/ga4` from 77 614 to about 93 600 (about 92 100), loaded
   from a short relative path (each location character counts); a bundle whose frontmatter is
   heavy against its text rises several times (about 3.8 times for concepts holding 50
-  `verified` stamps each). **Migration:** a host that set `MemoryCeilingBytes` from an
+  `verified` stamps each). A bundle of tiny concepts with short names can estimate lower,
+  since the per-object constant fell: ten concepts `a0.md`…`a9.md` holding only
+  `type: N`, loaded from `b`, estimate 14 900 bytes where 0.8.0 gave 23 320. **Migration:** a host that set `MemoryCeilingBytes` from an
   earlier estimate must check it again, and raise it where a bundle it accepted is now
   refused. The reader also
   sizes the list of a mapping it builds to its entries, so a copied mapping no longer holds
@@ -371,8 +402,9 @@ and this project adheres to
   U+E0000–U+E007F included. It now shows it as `okf_read_concept` shows stored text: a CRLF as a
   line feed, every other invisible, bidi or control character, a byte-order mark after the first
   included, as a visible `\u{XXXX}`, with a line saying so when there is one; an index without
-  such a character reads as before. An index whose escaped form would be longer than both the
-  file and 4 MiB is not shown: a line says why.
+  such a character reads as before. An index whose escaped form would be longer than both
+  twice the file and 4 MiB is not shown: a line says why (so an index past 4 MiB is not
+  hidden over a few invisible characters).
 - `okf_read_concept`'s frontmatter block, which writes every invisible, bidi or control
   character of a key or value as an escape, left the tag characters U+E0000–U+E007F raw
   (invisible to a reader, read by a model as the ASCII they mirror): they are now quoted and
