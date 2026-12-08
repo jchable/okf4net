@@ -226,9 +226,40 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   output bounds are passed (a value shared by reference written again past
   16 MiB, a text past 256 MiB, too deep for the stack). So it can refuse a value
   the reader accepted, when escaping or sharing takes that value past those
-  bounds. A write over an existing file re-emits its whole frontmatter in this
-  form, except `okf verify`'s in-place edit of the `verified` block (see `okf
-  verify` below): comments and the file's spellings are not kept yet.
+  bounds. It writes a whole file only on a creation and for `okf fmt`: a write
+  over an existing file writes in this form only what it changes.
+
+  *What a write keeps* (v0.3 §4: a producer that modifies a file does not
+  re-serialize what it did not change). Every write over an existing file
+  (`WriteConcept` and `okf_write_concept`, `AppendToConceptAtomic` and so
+  memory capture and `FileMemoryStore`, `okf verify` and `okf_verify`, the root
+  `index.md`) starts from the file's text and the document wanted, and rewrites
+  only the nodes that differ, each at the smallest grain that holds it: a
+  scalar written on one line, replaced in place, in a flow collection too (its
+  key, the spacing and an end-of-line comment stay); else the value of the
+  nearest block entry or item that holds the change; an entry added after the
+  last one of its block collection; an entry removed with its whole lines.
+  Every byte outside those zones stays: comments,
+  quoting, number spellings (`007`, `0.30`), layout, tags, line breaks, and the
+  file's key order (a key the document leaves out is removed, a new one goes
+  last in its mapping). A comment on the lines of a rewritten or removed value
+  goes with it; a comment line before an entry or after its last line stays.
+  The whole frontmatter is emitted again, every value kept but its comments,
+  quoting and layout lost, when an anchor that an alias uses ties the change to
+  what does not change, when the change sits under a root key written with
+  `? ` (under a nested one, the value of the entry around it is rewritten), or
+  when the root mapping is written in flow (`{ … }`). Written lines take the
+  line break of the line they replace, inserted ones that of the line before
+  them. The body is compared as `OkfDocument.Parse` reads it (CRLF as LF,
+  trailing line breaks not counted): an equal body keeps every byte, so a write
+  can neither add nor remove trailing blank lines; a body that continues the
+  old one keeps its bytes and gets the new lines in the file's line break; any
+  other replaces everything after the closing fence. In a file whose opening
+  fence ends with a lone CR, every CR of the body written is a line break, as
+  the reader takes it. The result is read back and must be the wanted document
+  (`.nan` equal to itself), or the edit is made again at a coarser grain; an
+  edit that still cannot be made without changing a value writes nothing and
+  returns an error. `okfgen --update` still writes each concept anew.
 
   *Fences.* A fence is a line that is exactly `---`, ended by LF, CRLF or a
   lone CR (v0.3 §4). A first line that is `---` followed by spaces or tabs
@@ -495,9 +526,25 @@ Unicode form — so it never writes what the next load would discard. A
 read-only provider makes every write method throw `BundleReadOnlyException`.
 `AppendToConceptAtomic` and `RecordVerifications` write conditioned on the
 version they read and retry a conflict, at most three attempts in all, re-reading each
-time (so `buildBody` must be a pure function of the body it receives);
-`WriteConcept(…, BundleWriteCondition)` lets a caller condition a rewrite on
-the version it read itself, and is never retried.
+time (so `buildBody` must be a pure function of the body it receives); both
+edit the text they read (see "What a write keeps" above) and refuse a file
+without a frontmatter block, or one that does not read, leaving it as it is.
+`WriteConcept` reads the file first too, for a base to edit, and the
+caller's condition is always the condition of the write:
+
+| File present | `None` | `IfMatch(v)` | `MustNotExist` |
+|---|---|---|---|
+| Absent | Created. | Refused, as before. | Created. |
+| Read | Edited, written under the version read; on a conflict read and edited again, three attempts in all, then the whole document written with no condition (an unconditional write never fails on a conflict). | Edited if the version read is `v`, written under `IfMatch(v)`; otherwise written as is under `IfMatch(v)`, which the provider refuses. Never retried. | Refused (nothing is read). |
+| No base: no frontmatter block, a frontmatter that does not read (invalid YAML, a duplicate key, a bound passed), not UTF-8, over `MaxObjectBytes`, or a read the provider refused or failed | The whole document, with no condition. | The whole document, under `IfMatch(v)`. | Refused. |
+
+So `WriteConcept` remains the way to repair a file the reader refuses, and a
+read that fails never makes fail a write that would have succeeded. Only the
+caller's cancellation stops it: a cancellation the provider raises itself on
+the read counts as a failed read. An edit that cannot be made without
+changing a value writes nothing and returns `Error: '<id>': the existing file
+could not be edited into the document written (…); nothing was written.`
+A creation now reads the key where it used to ask whether it exists.
 `AppendLog(kind, text)` appends an entry to the root `log.md` the same way.
 The writer's in-process lock is keyed by the directory for a
 `FileSystemBundleProvider` and by the provider's `Id` for any other provider,
@@ -516,7 +563,16 @@ a file lies under it: an empty directory is not, a directory holding only
 non-`.md` files is. A file or directory below the bundle root whose name starts
 with a dot (`.git`, `.github`) takes no part: it is neither listed nor indexed,
 and an `index.md` already inside one is left as it is. This is regeneration
-only — loading and `okf validate` still read the `.md` files there.
+only — loading and `okf validate` still read the `.md` files there. A root
+`index.md` that declares `okf_version` is edited, not written again: the
+`okf_version` entry keeps its bytes (number spelling, quotes, its comment),
+the root mapping keeps its tag, the listing takes the file's line breaks, and
+every other key is removed; a comment on a removed key's lines goes with it,
+a comment line before or after it stays. Where the other keys cannot be
+removed alone (a root mapping written in flow, a key written with `? `, a
+removed entry holding an anchor that an alias uses) the whole frontmatter is
+emitted again, `okf_version`'s value kept. Every other `index.md`, and a root
+without `okf_version`, is the listing alone.
 `IndexGenerator.RegenerateIndexes(path)` and `okf index`
 go through a `FileSystemBundleProvider` and keep their return values and
 output, except for the directories the rule above no longer references and the
@@ -764,15 +820,30 @@ would be recorded without writing anything; `--at <yyyy-MM-ddTHH:mm:ssZ>`
 overrides the default of "now" for reproducible scripting — a bare date, a
 numeric offset, or fractional seconds are all rejected, not silently rounded.
 
-`okf verify` rewrites the whole `verified` list it edits: other actors' stamps
-keep their values, not their spelling (a flow `{ by, at }` comes back in block
-form). It refuses, and writes nothing, when the stamp it would replace, or a
-malformed scalar `verified` it would discard, carries a YAML tag (the new stamp
-would drop it), when the list holds a tag the emitter cannot write back, and
-when the edited text would not read back as the intended document, as with a
-`verified` value whose anchor an alias elsewhere uses, or a block that ends
-with a YAML `...` marker. Each refusal names the concept. Editing only the
-stamp added or replaced, which would accept those shapes, is planned.
+`okf verify` edits only the stamp it records (see "What a write keeps" above).
+A new stamp is inserted after the last one, with the line break of the line
+before it (a list written at column 0 gets its item at column 0). A replaced
+stamp's `at`, written on one line, is rewritten in place, its end-of-line
+comment kept. Other actors' stamps, comment lines (inside `verified` too),
+quotes, spellings, key order and the body keep their bytes. What the new stamp
+cannot keep in place is rewritten in block form at the smallest grain: a key
+the replaced stamp had beside `by` and `at` is removed with its line, a flow
+stamp that gains or loses a key is written again as its list item, and a
+`verified` that is not a block list (a flow list whose items change otherwise
+than an `at` in place, a scalar, null, a bare mapping) is written again as a
+value; a comment on the lines of what is rewritten or removed goes with it
+(`verified: [..]  # c`, `- { by: human:ada }  # c`). Three shapes make the
+whole frontmatter be emitted again, every value kept but its comments, quoting
+and layout lost: an anchor that an alias uses on `verified`, on one of its
+stamps or inside what is rewritten; `verified` written as an explicit
+`? verified` key; and a root mapping written in flow. A frontmatter holding
+`.nan`, a block ending with a YAML `...` marker, and a `verified` list carrying
+a tag only a `%TAG` directive can write are stamped (the tag stays as written;
+it is refused only when the list must be written again). `okf verify` still
+refuses, writing nothing and naming the concept, a stamp that would replace or
+discard a tagged value (the new stamp would drop the tag) and an edit the
+emitter refuses, and a concept without a frontmatter block (`document has no
+frontmatter fence to edit`, without the concept's name).
 
 > **What a `verified` stamp does and doesn't prove.** It guarantees the
 > stamp is well-formed, dated, and attached to the concepts named — nothing
@@ -784,18 +855,17 @@ stamp added or replaced, which would accept those shapes, is planned.
 > Credibility comes from *where the stamp lands*: in a diff a human reviewed,
 > under branch protection, where the reviewer sees the assertion and can
 > reject it. That argument only works if the diff is legible, which is why
-> `verify` is deliberately **not** like every other write path in this
-> library: instead of re-serializing the whole document, it edits the
-> `verified:` block **in place** in the raw text (`FrontmatterBlockEdit`) and
-> leaves every other byte untouched — CRLF line endings, YAML comments, and
+> `verify`, like every write of this library over an existing file, edits
+> the raw text **in place** (`Internal/FrontmatterEdit`) instead of
+> re-serializing the document: it touches only the stamp it adds or replaces
+> and leaves every other byte untouched — CRLF line endings, YAML comments
+> (inside the `verified:` block too), other actors' stamps, and
 > flow-style/folded scalar spellings elsewhere (`tags: [a, b]`, `generated: {
 > by: …, at: … }`, `description: >`) survive exactly as the bundle had them.
-> The one exception is a column-0 comment sitting *inside* the `verified:`
-> block itself (between the `verified:` line and the next top-level key): it
-> is replaced along with the block it comments on, since there is no way to
-> know which of the stamp's lines it was meant to annotate. A reviewer's diff
-> for a `verify` run is therefore just the changed `verified:` lines, with no
-> `okf fmt -w` step needed first to keep the reformat from swallowing it.
+> A reviewer's diff for a `verify` run is therefore one inserted stamp or one
+> changed date, with no `okf fmt -w` step needed first to keep a reformat
+> from swallowing it, except for the three shapes above that make the whole
+> frontmatter be emitted again.
 > **Never infer
 > a stamp from a PR approval** — that turns "a human
 > approved this diff" into "a human vouches for this knowledge," which are
@@ -874,8 +944,8 @@ navigation; both are described in
 [viewer docs](https://jchable.github.io/okf4net/docs/viewer/). The right-hand
 column can be resized with a splitter (drag it, or use the arrow keys). The Inter,
 Inter Tight and Space Mono fonts are embedded.
-A frontmatter key or value the YAML emitter refuses to write (nested too deep,
-or holding a tag only a `%TAG` directive can write) is shown as
+A frontmatter key or value the YAML emitter refuses to write (one holding a tag
+only a `%TAG` directive can write) is shown as
 `(not shown: this value cannot be written as YAML)` rather than stopping the
 build. Emitted frontmatter text is also limited to 4 MiB per page and 64 MiB
 per site (a value nested deep is written with twice its depth in indentation
@@ -989,6 +1059,22 @@ of truth for which tools count, so a write tool added later cannot slip past a
 host's own filtering either. The parameterless `GetTools()` keeps its
 historical ungated meaning so existing hosts are not changed under them.
 
+`okf_write_concept` rewrites an existing concept only after `okf_read_concept`
+showed this session that concept whole, at the version the image holds; it
+creates one only after a read showed it absent. A read records nothing when
+it could not show the frontmatter (`(frontmatter not shown: …)`: past the
+display limit, or holding a tag only a `%TAG` directive can write), and says
+the concept cannot be rewritten through the tool. A file that exists but is
+no concept (invalid YAML, a duplicate key, an unterminated fence, a bound
+passed) is shown as stored, in a fenced `text` block, a CRLF as a line feed
+and every invisible, bidi or control character other than a tab as a visible
+`\u{XXXX}`, and only then may it be repaired; a text longer than 4 MiB, or one
+that changed since the load, authorises nothing. What the tools show is
+limited to 4 MiB of emitted frontmatter per concept read, and the tag
+characters U+E0000–U+E007F are written as escapes in `okf_read_concept`'s
+frontmatter block (`\UXXXXXXXX`) and in the `index.md` text `okf_browse`
+shows (`\u{XXXX}`).
+
 The core `OKF4net` library stays dependency-free (BCL only); only
 `OKF4net.Agents` references `Microsoft.Agents.AI`, and `OKF4net.Providers.S3` references
 `AWSSDK.S3` (see [Hard rules](CLAUDE.md) for the per-project dependency policy).
@@ -1053,10 +1139,13 @@ the detail into your own logs.
 exchange with no LLM call — the last user message and the agent's final
 response are appended to one memory concept per UTC day
 (`<MemoryDirectory>/<yyyy-MM-dd>`), plus a matching `log.md` entry. Captured
-text is blockquote-neutralized (each line prefixed with `>`) so injected markdown
-structure (`---`, headings, a fake `# Citations` section) can't be mistaken
-for genuine document structure. Writes go through the same
-`OkfBundleTools.WriteConcept`/`AppendLog` calls — and therefore the same
+text is blockquote-neutralized (each line prefixed with `>`, a line ending at
+LF, CRLF or a lone CR, which a Markdown reader also takes for a line break) so
+injected markdown structure (`---`, headings, a fake `# Citations` section)
+can't be mistaken for genuine document structure. An append edits the day's
+concept in place (see "What a write keeps" above), so a hand edit of its
+frontmatter or earlier entries survives the next capture. Writes go through the same
+`OkfBundleTools.AppendToConceptAtomic`/`AppendLog` calls — and therefore the same
 producer-grade validation, write lock and reparse-point guards — any other
 caller would use, and the provider never throws toward the invocation
 pipeline. The write lock and the reparse-point guards have precise scopes —
