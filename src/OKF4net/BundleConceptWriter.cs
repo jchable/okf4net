@@ -958,20 +958,35 @@ public sealed class BundleConceptWriter
     /// adds — or replaces, at its position — the <c>{ by, at }</c> entry of
     /// <paramref name="by"/> in each concept's §5.2 <c>verified</c> list.
     ///
-    /// <b>Byte-preservation guarantee.</b> Only the stamp recorded changes in
-    /// the file: the targeted edit (design §6.5, <see cref="FrontmatterEdit"/>)
-    /// rewrites the <c>at</c> of a replaced stamp in place, or inserts the new
-    /// stamp after the last one (a flow list that gains an item is written
-    /// again in block form), and keeps every other byte — line endings,
-    /// comments (inside the <c>verified</c> list too), quotes, scalar
-    /// spellings, key order and the body. The one exception: when an anchor an
-    /// alias uses ties the stamps to other nodes, the frontmatter is emitted
-    /// again whole, every value kept. The edited text is read back and compared
-    /// with the WHOLE intended document (frontmatter, key order included, NaN
-    /// equal to NaN, and body), not merely a stamp count; a text that does not
-    /// match is never written. A concept with no frontmatter block is refused.
-    /// A YAML tag is never dropped: the <c>verified</c> list keeps its own, and
-    /// a stamp that would replace or discard a tagged value is refused.
+    /// <b>What the file keeps.</b> The write goes through the targeted edit
+    /// (design §6.5, <see cref="FrontmatterEdit"/>), which rewrites only what
+    /// the stamp changes and keeps every byte outside it: line endings,
+    /// comment lines (inside the <c>verified</c> list too), quotes, scalar
+    /// spellings, key order and the body. A new stamp is inserted after the
+    /// last one. A replaced stamp's <c>at</c>, when it is written on one line,
+    /// is rewritten in place, its end-of-line comment kept. Anything else is
+    /// rewritten whole, at the smallest grain that holds it: a key the new
+    /// stamp drops is removed with its line from a block mapping; a flow
+    /// mapping that loses or gains a key is written again in block form as
+    /// the block list item that holds it; and the whole value of
+    /// <c>verified</c> is written again in block form when it is not a block
+    /// list (a flow list whose items change otherwise than an <c>at</c> in
+    /// place, a scalar, null, a bare mapping). A comment on the lines of a rewritten or removed value
+    /// goes with it (<c>verified: [..]  # c</c>, <c>verified: ~  # c</c>,
+    /// <c>verified: # c</c>, <c>- { by: human:ada }  # c</c>, the comment of a
+    /// removed line).
+    /// Three shapes make the whole frontmatter be emitted again, every value
+    /// kept but its comments, quoting and layout lost: an anchor that an
+    /// alias uses on <c>verified</c>, on one of its stamps or inside what is
+    /// rewritten; <c>verified</c> written as an explicit key
+    /// (<c>? verified</c>); and a frontmatter whose root mapping is written in
+    /// flow style (<c>{ type: …, verified: … }</c>). The edited text is read
+    /// back and compared with the WHOLE intended document (frontmatter, key
+    /// order included, NaN equal to NaN, and body), not merely a stamp count;
+    /// a text that does not match is never written. A concept with no
+    /// frontmatter block is refused. A YAML tag is never dropped: the
+    /// <c>verified</c> list keeps its own, and a stamp that would replace or
+    /// discard a tagged value is refused.
     ///
     /// Fully validated before the first write: inside one hold of the bundle
     /// lock, every concept id is checked and resolved to its bundle key, then
@@ -1390,10 +1405,13 @@ public sealed class BundleConceptWriter
         // only, never `generated`.
         wanted.Insert("verified", upserted);
 
-        // The targeted edit (design §6.5) writes only what changed -- the `at` of
-        // a replaced stamp in place, a new stamp inserted after the last one -- and
-        // keeps every other byte, unless an alias ties the stamps to other nodes,
-        // where the frontmatter is emitted again whole. It reads its candidate back
+        // The targeted edit (design §6.5) rewrites only what changed, at the
+        // smallest grain that holds it, and keeps every byte outside it; a comment
+        // on a rewritten or removed value's lines goes with it. The whole
+        // frontmatter is emitted again (comments, quoting and layout lost) for an
+        // anchor an alias uses on what changes, a `verified` written as an
+        // explicit key, and a root mapping in flow style; RecordVerifications'
+        // doc comment lists the cases. It reads its candidate back
         // and compares it with the WHOLE expected document, frontmatter (key order
         // included, NaN equal to NaN) and body (point 7), so no stamp count stands
         // in for that check. The body handed back is the one read: it keeps its bytes.
