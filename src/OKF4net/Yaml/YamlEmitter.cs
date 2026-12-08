@@ -203,8 +203,9 @@ public static class YamlEmitter
     /// some 50 MB of text. Nothing refuses it on read (no refusal of valid YAML is added for
     /// it), and a write keeps the file's own text (the targeted edit), so what shows it bounds
     /// it: <c>okf_read_concept</c>'s frontmatter block (<see cref="EmitEscapingInvisible"/>) and
-    /// <c>okf-render</c>'s structured frontmatter values, one budget per page
-    /// (<see cref="EmitForDisplay"/>), each showing its "not shown" note past it.
+    /// <c>okf-render</c>'s structured frontmatter values, one budget per page, under
+    /// a site-wide one of 64 MiB (<see cref="EmitForDisplay"/>, ruling R36), each
+    /// showing its "not shown" note past it.
     /// </summary>
     internal const int MaxDisplayChars = 4 * 1024 * 1024;
 

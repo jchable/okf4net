@@ -869,11 +869,13 @@ navigation; both are described in
 [viewer docs](https://jchable.github.io/okf4net/docs/viewer/). The right-hand
 column can be resized with a splitter (drag it, or use the arrow keys). The Inter,
 Inter Tight and Space Mono fonts are embedded.
-A frontmatter key or value the YAML emitter refuses to write (past its output
-bounds) is shown as `(not shown: this value cannot be written as YAML)` rather
-than stopping the build, and so is one that would take the page's structured
-frontmatter values past 4 MiB of text (a value nested deep is written with
-twice its depth in indentation for each scalar: 8 KB of YAML can make 6.9 MB).
+A frontmatter key or value the YAML emitter refuses to write (nested too deep,
+or holding a tag only a `%TAG` directive can write) is shown as
+`(not shown: this value cannot be written as YAML)` rather than stopping the
+build. Emitted frontmatter text is also limited to 4 MiB per page and 64 MiB
+per site (a value nested deep is written with twice its depth in indentation
+for each scalar: 8 KB of YAML can make 6.9 MB); a value past either limit is
+shown as a note naming that limit.
 It is read-only, and has no full-text search: a static site has no server
 to run the shared `ConceptSearch` scorer, and mirroring its weights in
 JavaScript would fork it. Interactive browsing with search is planned as a

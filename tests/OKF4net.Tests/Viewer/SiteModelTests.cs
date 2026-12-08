@@ -148,10 +148,9 @@ public class SiteModelTests
 
     /// <summary>
     /// A frontmatter the reader accepts can hold a value the emitter refuses to write: here a
-    /// 1 024-character string of controls (each written as a 4-character escape) shared by
-    /// 5 000 alias copies, as a value and inside a key, which would be written out past the
-    /// emitter's 16 MiB limit on repeated text. The page shows a short fixed note in that
-    /// value's place (ruling R21 d) instead of the build dying.
+    /// mapping, as a value and as a key, tagged with a tag only a <c>%TAG</c> directive can
+    /// write. The page shows a short fixed note in that value's place (ruling R21 d) instead of
+    /// the build dying, and the note says why.
     /// </summary>
     [Fact]
     public void Build_shows_a_fixed_note_for_a_value_the_emitter_refuses()
@@ -164,23 +163,19 @@ public class SiteModelTests
         var entries = site.Pages.Single(p => p.Title == "T").Frontmatter;
         var y = entries.Single(e => e.Key == "y");
         Assert.Equal(SiteModel.UnwritableValueNote, y.Value);
+        Assert.Equal("(not shown: this value cannot be written as YAML)", SiteModel.UnwritableValueNote);
         Assert.False(y.Structured);
         Assert.Equal("k", entries.Single(e => e.Key == SiteModel.UnwritableValueNote).Value);
-        Assert.Equal(1_024, entries.Single(e => e.Key == "s").Value.Length);
+        Assert.Equal("plain", entries.Single(e => e.Key == "s").Value);
     }
 
     /// <summary>
     /// The concept of <see cref="Build_shows_a_fixed_note_for_a_value_the_emitter_refuses"/>: read
-    /// by the reader within every bound (5 120 000 characters and 10 000 nodes copied by
-    /// aliases), refused by the emitter.
+    /// by the reader, refused by the emitter (a tag resolved from <c>%TAG !e! foo</c> is neither
+    /// local nor a URI, so no form without the directive gives it back).
     /// </summary>
-    internal static string UnwritableValueConcept()
-    {
-        var control = ((char)92).ToString() + "x01";
-        var copies = string.Join(", ", Enumerable.Repeat("*s", 5_000));
-        return "---\ntype: note\ntitle: T\ndescription: D\ns: &s \"" + string.Concat(Enumerable.Repeat(control, 1_024)) + "\"\n"
-            + "y: [[" + copies + "]]\n? [[" + copies + "]]\n: k\n---\nBody.\n";
-    }
+    internal static string UnwritableValueConcept() =>
+        "---\n%TAG !e! foo\n--- # tags\ntype: note\ntitle: T\ndescription: D\ns: plain\ny: !e!bar {a: 1}\n? !e!bar {b: 2}\n: k\n---\nBody.\n";
 
     /// <summary>
     /// Ruling R31: a value nested 990 deep around 3 000 scalars, 8 KB of valid YAML, is written with
@@ -200,7 +195,8 @@ public class SiteModelTests
 
         var entries = SiteModel.Build(bundle).Pages.Single(p => p.Title == "T").Frontmatter;
 
-        Assert.Equal(SiteModel.UnwritableValueNote, entries.Single(e => e.Key == "deep").Value);
+        Assert.Equal(SiteModel.PageLimitNote, entries.Single(e => e.Key == "deep").Value);
+        Assert.Equal("(not shown: this value's text would pass the 4 MiB of frontmatter a page shows)", SiteModel.PageLimitNote);
         Assert.Equal("a:\n  - 1\n  - 2", entries.Single(e => e.Key == "small").Value);
     }
 
@@ -219,11 +215,38 @@ public class SiteModelTests
 
         var entries = SiteModel.Build(Bundle.Load(tmp.Path)).Pages.Single(p => p.Title == "T").Frontmatter;
 
-        var shown = entries.Where(e => e.Key.StartsWith("deep", StringComparison.Ordinal) && e.Value != SiteModel.UnwritableValueNote).ToList();
+        var shown = entries.Where(e => e.Key.StartsWith("deep", StringComparison.Ordinal) && e.Value != SiteModel.PageLimitNote).ToList();
         Assert.Equal(["deep1"], shown.Select(e => e.Key));
-        Assert.Equal(SiteModel.UnwritableValueNote, entries.Single(e => e.Key == "deep2").Value);
-        Assert.Equal(SiteModel.UnwritableValueNote, entries.Single(e => e.Key == "deep3").Value);
+        Assert.Equal(SiteModel.PageLimitNote, entries.Single(e => e.Key == "deep2").Value);
+        Assert.Equal(SiteModel.PageLimitNote, entries.Single(e => e.Key == "deep3").Value);
         Assert.True(entries.Sum(e => (long)e.Key.Length + e.Value.Length) <= YamlEmitter.MaxDisplayChars);
+    }
+
+    /// <summary>
+    /// Ruling R36: besides each page's limit, the site shows at most
+    /// <see cref="SiteModel.MaxSiteDisplayChars"/> (64 MiB) of emitted frontmatter, so a bundle of many
+    /// such pages cannot hold gigabytes in memory or on disk. Pinned with a smaller site budget (the
+    /// internal overload): three pages of one 2.96 MB value each, under 8 MiB, show the first two and
+    /// the site note on the third.
+    /// </summary>
+    [Fact]
+    public void Build_shows_the_site_s_structured_values_under_one_budget()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        for (var i = 1; i <= 3; i++)
+        {
+            tmp.Write($"c{i}.md", $"---\ntype: note\ntitle: T{i}\ndescription: D\ndeep: {NestedAround(990, 1_000)}\n---\nBody.\n");
+        }
+
+        var site = SiteModel.Build(Bundle.Load(tmp.Path), siteDisplayChars: 8 * 1024 * 1024);
+
+        string Deep(int i) => site.Pages.Single(p => p.Title == $"T{i}").Frontmatter.Single(e => e.Key == "deep").Value;
+        Assert.True(Deep(1).Length > 2_000_000);
+        Assert.True(Deep(2).Length > 2_000_000);
+        Assert.Equal(SiteModel.SiteLimitNote, Deep(3));
+        Assert.Equal("(not shown: this value's text would pass the 64 MiB of frontmatter the site shows)", SiteModel.SiteLimitNote);
+        Assert.Equal(64 * 1024 * 1024, SiteModel.MaxSiteDisplayChars);
     }
 
     /// <summary>A flow value: <paramref name="depth"/> nested sequences around <paramref name="scalars"/> scalars.</summary>

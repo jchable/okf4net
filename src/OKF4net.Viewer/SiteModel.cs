@@ -47,7 +47,10 @@ public static class SiteModel
     /// <see cref="ViewerSite.ParseErrors"/> rather than aborting.
     /// </summary>
     /// <param name="bundle">The loaded bundle to project.</param>
-    public static ViewerSite Build(Bundle bundle)
+    public static ViewerSite Build(Bundle bundle) => Build(bundle, MaxSiteDisplayChars);
+
+    /// <summary><see cref="Build(Bundle)"/> with the site's display limit as a parameter, so tests can reach it cheaply.</summary>
+    internal static ViewerSite Build(Bundle bundle, int siteDisplayChars)
     {
         // The index first: the page head reads the trust tier and the stale
         // date from it and never re-derives them (spec §11.3, C5).
@@ -61,6 +64,7 @@ public static class SiteModel
         var concepts = bundle.Concepts;
         var pages = new List<ViewerPage>(concepts.Count);
         var entries = new List<IndexEntry>(concepts.Count);
+        var budget = new DisplayBudget(siteDisplayChars);
 
         foreach (var concept in concepts)
         {
@@ -70,7 +74,7 @@ public static class SiteModel
             // load-bearing: IndexGenerator groups an empty `type` under
             // "Other", so they must match the old TypeOf/DescriptionOf
             // behaviour exactly.
-            var page = BuildPage(bundle, concept, indexed[concept.Id.ToString()]);
+            var page = BuildPage(bundle, concept, indexed[concept.Id.ToString()], budget);
             pages.Add(page);
             entries.Add(new IndexEntry(
                 Type: concept.Document.Frontmatter.Type ?? string.Empty,
@@ -93,7 +97,7 @@ public static class SiteModel
         };
     }
 
-    private static ViewerPage BuildPage(Bundle bundle, Concept concept, IndexConcept indexed)
+    private static ViewerPage BuildPage(Bundle bundle, Concept concept, IndexConcept indexed, DisplayBudget budget)
     {
         var frontmatter = concept.Document.Frontmatter;
 
@@ -114,7 +118,7 @@ public static class SiteModel
             concept.Id,
             title,
             PagePath(concept.Id),
-            FrontmatterEntries(frontmatter),
+            FrontmatterEntries(frontmatter, budget),
             concept.Document.Body,
             links,
             backlinks)
@@ -158,12 +162,68 @@ public static class SiteModel
 
     /// <summary>
     /// What a page shows in place of a frontmatter key or value the emitter refuses to write
-    /// (a <see cref="YamlEmitException"/>: past its output limits, too deep), so one such
-    /// value never stops the site from being built (ruling R21 d), and in place of one whose
-    /// text would take the page's structured values past <see cref="YamlEmitter.MaxDisplayChars"/>
-    /// (ruling R31).
+    /// (a <see cref="YamlEmitException"/>: nested too deep, holding a tag only a <c>%TAG</c>
+    /// directive can write), so one such value never stops the site from being built
+    /// (ruling R21 d).
     /// </summary>
     internal const string UnwritableValueNote = "(not shown: this value cannot be written as YAML)";
+
+    /// <summary>
+    /// What a page shows in place of a key or value whose text would take the page's structured
+    /// frontmatter past <see cref="YamlEmitter.MaxDisplayChars"/> (ruling R31: a value nested deep
+    /// is written with twice its depth in indentation per scalar, so 8 KB of YAML can make 6.9 MB).
+    /// </summary>
+    internal const string PageLimitNote = "(not shown: this value's text would pass the 4 MiB of frontmatter a page shows)";
+
+    /// <summary>
+    /// What a page shows in place of a key or value whose text would take the whole site's
+    /// structured frontmatter past <see cref="MaxSiteDisplayChars"/> (ruling R36).
+    /// </summary>
+    internal const string SiteLimitNote = "(not shown: this value's text would pass the 64 MiB of frontmatter the site shows)";
+
+    /// <summary>
+    /// The most emitted frontmatter text a whole site shows, in characters: 64 MiB (ruling R36).
+    /// Each page is limited to <see cref="YamlEmitter.MaxDisplayChars"/>, but a bundle has as many
+    /// pages as concepts, and the site model holds every page before it is written: this bounds
+    /// that text in memory and on disk (128 MB of UTF-16 at most).
+    /// </summary>
+    internal const int MaxSiteDisplayChars = 64 * 1024 * 1024;
+
+    /// <summary>
+    /// What is left of the page's and the site's display limits. One per site, its page part reset
+    /// for each page (<see cref="StartPage"/>).
+    /// </summary>
+    private sealed class DisplayBudget(int site)
+    {
+        private int _page = YamlEmitter.MaxDisplayChars;
+        private int _site = site;
+
+        public void StartPage() => _page = YamlEmitter.MaxDisplayChars;
+
+        /// <summary>
+        /// <paramref name="value"/>'s compact YAML emission without its final line break, taken from
+        /// both limits; otherwise the note that says why it is not shown.
+        /// </summary>
+        public (string Text, bool Shown) Emit(YamlValue value)
+        {
+            var limit = Math.Min(_page, _site);
+            try
+            {
+                var text = YamlEmitter.EmitForDisplay(value, limit);
+                _page -= text.Length;
+                _site -= text.Length;
+                return (text.TrimEnd('\n'), true);
+            }
+            catch (YamlEmitException e) when (e.Message.EndsWith(YamlEmitter.DisplaySizeExceededMessage, StringComparison.Ordinal))
+            {
+                return (_site < _page ? SiteLimitNote : PageLimitNote, false);
+            }
+            catch (YamlEmitException)
+            {
+                return (UnwritableValueNote, false);
+            }
+        }
+    }
 
     /// <summary>
     /// A frontmatter value as one display string, and whether it is a
@@ -173,10 +233,10 @@ public static class SiteModel
     /// emission, line breaks kept (the cell shows it as pre-formatted text) --
     /// dropping it would silently hide <c>sources</c> and every structured
     /// producer key -- and is never truncated. A value the emitter refuses to
-    /// write, or whose emission would pass what is left of the page's
-    /// <paramref name="budget"/>, is shown as <see cref="UnwritableValueNote"/>.
+    /// write, or whose emission would pass what is left of the page's or the
+    /// site's <paramref name="budget"/>, is shown as the note that says which.
     /// </summary>
-    private static (string Text, bool Structured) DisplayValue(YamlValue value, ref int budget)
+    private static (string Text, bool Structured) DisplayValue(YamlValue value, DisplayBudget budget)
     {
         if (value.AsDisplayString() is { } scalar)
         {
@@ -203,30 +263,8 @@ public static class SiteModel
             }
         }
 
-        return Emitted(value, ref budget) is { } text
-            ? (text, value is YamlSequence or YamlMapping)
-            : (UnwritableValueNote, false);
-    }
-
-    /// <summary>
-    /// A value's compact YAML emission without its final line break, taken from what is left of
-    /// the page's <paramref name="budget"/> (ruling R31: a value nested deep is written with twice
-    /// its depth in indentation per scalar, so a few kilobytes of YAML can take megabytes of
-    /// text, and a page has as many values as its frontmatter); null when the emitter refuses it
-    /// or the budget cannot hold it.
-    /// </summary>
-    private static string? Emitted(YamlValue value, ref int budget)
-    {
-        try
-        {
-            var text = YamlEmitter.EmitForDisplay(value, budget);
-            budget -= text.Length;
-            return text.TrimEnd('\n');
-        }
-        catch (YamlEmitException)
-        {
-            return null;
-        }
+        var (text, shown) = budget.Emit(value);
+        return (text, shown && value is YamlSequence or YamlMapping);
     }
 
     /// <summary>The keys the title and the chips already show: never among the four unfolded entries (A27).</summary>
@@ -235,15 +273,15 @@ public static class SiteModel
     /// <summary>How many entries the folded frontmatter box shows (A27).</summary>
     internal const int FoldedEntries = 4;
 
-    private static List<ViewerFrontmatterEntry> FrontmatterEntries(Frontmatter frontmatter)
+    private static List<ViewerFrontmatterEntry> FrontmatterEntries(Frontmatter frontmatter, DisplayBudget budget)
     {
         var entries = new List<ViewerFrontmatterEntry>();
         var unfolded = 0;
-        var budget = YamlEmitter.MaxDisplayChars;
+        budget.StartPage();
         foreach (var e in frontmatter.AsMapping().Entries)
         {
-            var key = e.Key.AsDisplayString() ?? Emitted(e.Key, ref budget) ?? UnwritableValueNote;
-            var (text, structured) = DisplayValue(e.Value, ref budget);
+            var key = e.Key.AsDisplayString() ?? budget.Emit(e.Key).Text;
+            var (text, structured) = DisplayValue(e.Value, budget);
             var extra = true;
             // Matched as YamlMapping.Get matches: an untagged string key only (`!x title` is not
             // the title), whatever the display text of the key.
