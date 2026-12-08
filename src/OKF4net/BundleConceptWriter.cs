@@ -879,7 +879,7 @@ public sealed class BundleConceptWriter
     /// <param name="conceptId">The concept id (path without <c>.md</c>).</param>
     /// <param name="frontmatterYamlIfCreating">The frontmatter used only when the concept does not exist yet.</param>
     /// <param name="buildBody">Gets the current body (<see langword="null"/> for a new concept) and returns the new one.</param>
-    /// <param name="ct">Cancels the operation before its commit; a cancelled wait for the lock leaves nothing held.</param>
+    /// <param name="ct">Cancels the operation before its commit; a cancelled wait for the lock leaves nothing held. A cancellation the provider raises on the read while <paramref name="ct"/> is not cancelled (a timeout of its own) is a read that failed: the append is refused, naming the concept, and nothing is written.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public ValueTask<string> AppendToConceptAtomicAsync(
         string conceptId,
@@ -943,7 +943,18 @@ public sealed class BundleConceptWriter
                     // Strict UTF-8: a non-UTF-8 concept file throws
                     // DecoderFallbackException (caught by RunTool below)
                     // rather than being silently re-decoded and rewritten.
-                    var current = await ReadCurrentAsync(target.Key, run).ConfigureAwait(false);
+                    (string Text, BundleObjectVersion Version)? current;
+                    try
+                    {
+                        current = await ReadCurrentAsync(target.Key, run).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException e) when (!run.Ct.IsCancellationRequested)
+                    {
+                        // R30, for an append: a cancellation the provider raises on its own is a
+                        // failed read, and an append refuses rather than write over what it could
+                        // not read. Only the caller's cancellation propagates.
+                        return ReadCancelledByProvider(conceptId, e);
+                    }
 
                     // Fail-closed: if the existing concept has malformed
                     // frontmatter (hand-edited, or a prior partial/crashed
@@ -1022,6 +1033,19 @@ public sealed class BundleConceptWriter
         // kept so an append can never write a re-serialized document over the file.
         return edit.Coarsest == EditGrain.NoBase ? (null, NoFrontmatterToEdit) : (edit.Text, null);
     }
+
+    /// <summary>
+    /// The refusal of an append or a stamp whose read the provider cancelled while the caller's
+    /// token was not cancelled (R30: a timeout of its own, say). Both refuse rather than write over
+    /// what they could not read; worded as a stamp's unreadable target, the exception's type named,
+    /// never its text.
+    /// </summary>
+    private static string ReadCancelledByProvider(string conceptId, OperationCanceledException e) =>
+        $"Error: concept {DebugQuote.Quote(conceptId)} could not be read: {ProviderCancelledReadDetail(e)}.";
+
+    /// <summary>The cause in <see cref="ReadCancelledByProvider"/>, without its final period.</summary>
+    private static string ProviderCancelledReadDetail(OperationCanceledException e) =>
+        $"the provider cancelled the read ({e.GetType().Name})";
 
     /// <summary>The refusal of an append <see cref="AppendToConceptAtomic"/> cannot write.</summary>
     private static string NotAppendable(string conceptId, string detail) =>
@@ -1107,7 +1131,9 @@ public sealed class BundleConceptWriter
     /// first commit stops the batch between two objects and returns the outcome: the stamps that
     /// landed in <see cref="VerificationOutcome.Records"/>, the objects not attempted in
     /// <see cref="VerificationOutcome.Report"/>'s <c>Failed</c> list, and the write notification still run
-    /// for each stamp that landed (the handle's image is invalidated).
+    /// for each stamp that landed (the handle's image is invalidated). Only the caller's cancellation
+    /// does that: one the provider raises on a read while <paramref name="ct"/> is not cancelled (a
+    /// timeout of its own) is a read that failed, refused like an unreadable concept, naming it.
     /// </summary>
     /// <param name="conceptIds">The concepts to stamp.</param>
     /// <param name="by">The §7 actor.</param>
@@ -1441,7 +1467,19 @@ public sealed class BundleConceptWriter
     /// <param name="run">How the operation runs (token, synchronous or not).</param>
     private async ValueTask<(string? Error, PreparedStamp Stamp)> PrepareStampAsync(ConceptTarget target, string conceptId, string by, string stampedAt, WriteRun run)
     {
-        if (await ReadCurrentAsync(target.Key, run).ConfigureAwait(false) is not { } current)
+        (string Text, BundleObjectVersion Version)? read;
+        try
+        {
+            read = await ReadCurrentAsync(target.Key, run).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException e) when (!run.Ct.IsCancellationRequested)
+        {
+            // R30, for a stamp: a cancellation the provider raises on its own is a failed read,
+            // and a stamp refuses rather than write over what it could not read.
+            return (ReadCancelledByProvider(conceptId, e), default);
+        }
+
+        if (read is not { } current)
         {
             return ($"Error: concept {DebugQuote.Quote(conceptId)} does not exist.", default);
         }
@@ -2276,6 +2314,12 @@ public sealed class BundleConceptWriter
                 // `okf validate`/`info`/etc. report a clean `error:` line
                 // instead of a stack trace; this check owes verify the same.
                 return new VerificationTargetProblem(VerificationTargetProblemKind.Unreadable, conceptIds[i], ex.Message);
+            }
+            catch (OperationCanceledException ex) when (!run.Ct.IsCancellationRequested)
+            {
+                // R30: a cancellation the provider raises on its own (the caller's token is not
+                // cancelled) is a read that failed; only the caller's cancellation propagates.
+                return new VerificationTargetProblem(VerificationTargetProblemKind.Unreadable, conceptIds[i], ProviderCancelledReadDetail(ex));
             }
             catch (Exception ex) when (ex is OkfException or System.Text.DecoderFallbackException)
             {

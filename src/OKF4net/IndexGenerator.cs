@@ -175,7 +175,8 @@ public static class IndexGenerator
     /// frontmatter block while its first non-blank line only looks like a fence (line 1 a
     /// <c>---</c> followed by blanks or a comment, indented, or after a byte-order mark; or, after
     /// blank lines, such a line or a <c>---</c> opening lines that hold an <c>okf_version</c> key),
-    /// is left untouched and skipped. Any other failure — an I/O error, a name the storage
+    /// or whose frontmatter cannot be edited down to its <c>okf_version</c> (a whole re-emission
+    /// the emitter refuses), is left untouched and skipped. Any other failure — an I/O error, a name the storage
     /// cannot hold, a write that kept conflicting — propagates and ends the run, as
     /// an I/O error did before the provider: the <c>index.md</c> files written
     /// until then stay written. A name the storage cannot hold ends the run with a
@@ -201,14 +202,14 @@ public static class IndexGenerator
 
     /// <summary>
     /// <see cref="RegenerateIndexesWith(string, Synthesize)"/>, also giving the reason a root
-    /// <c>index.md</c> whose first non-blank line only looks like a fence was left as it is, or
-    /// <see langword="null"/> when none was: the <c>string</c> overloads skip it silently, and
-    /// <c>okf index</c> says why when it wrote nothing. The reason names that line and its cause,
-    /// never the file's content.
+    /// <c>index.md</c> whose first non-blank line only looks like a fence, or whose frontmatter
+    /// the edit refuses, was left as it is, or <see langword="null"/> when none was: the
+    /// <c>string</c> overloads skip it silently, and <c>okf index</c> says why when it wrote
+    /// nothing. The reason names index.md and its cause, never the file's content.
     /// </summary>
-    internal static IReadOnlyList<string> RegenerateIndexesWith(string bundleRoot, Synthesize synthesize, out string? rootLeftForFence)
+    internal static IReadOnlyList<string> RegenerateIndexesWith(string bundleRoot, Synthesize synthesize, out string? rootLeft)
     {
-        rootLeftForFence = null;
+        rootLeft = null;
         if (!Directory.Exists(bundleRoot))
         {
             return [];
@@ -219,7 +220,7 @@ public static class IndexGenerator
         var root = ReparsePoints.CanonicalizeRoot(bundleRoot);
         string? left = null;
         var report = Regenerate(new FileSystemBundleProvider(root), synthesize, BundleLoadOptions.Default, legacy: true, reason => left = reason);
-        rootLeftForFence = left;
+        rootLeft = left;
         return [.. report.Written.Select(key => BundleDisplayPath.Compose(root, key))];
     }
 
@@ -257,7 +258,7 @@ public static class IndexGenerator
     /// included; that <c>index.md</c> is neither read nor written), refused by the provider (a
     /// link on its path), a name the storage cannot hold or a creation the tree check refuses, a
     /// write that kept conflicting, an I/O error, or a root <c>index.md</c> that could not be
-    /// read or parsed (left untouched). The reasons are library-authored, but for the key
+    /// read, parsed or edited (left untouched). The reasons are library-authored, but for the key
     /// policy's own reason. A failure ends nothing: the other directories are written.
     /// </returns>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
@@ -283,15 +284,16 @@ public static class IndexGenerator
     /// and every other failure propagates, ending the run; <c>relativeDir</c> uses the OS
     /// separator. Otherwise every per-directory failure becomes a <see cref="BundleWriteFailure"/>
     /// and the run goes on; <c>relativeDir</c> uses <c>/</c>. In <paramref name="legacy"/> mode,
-    /// <paramref name="onRootLeftForFence"/> receives the reason a root <c>index.md</c> whose
-    /// first non-blank line only looks like a fence was skipped (the report does not carry it).
+    /// <paramref name="onRootLeft"/> receives the reason a root <c>index.md</c> whose first
+    /// non-blank line only looks like a fence, or whose frontmatter the edit refuses, was skipped
+    /// (the report does not carry it).
     /// </summary>
-    internal static BundleWriteReport Regenerate(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, Action<string>? onRootLeftForFence = null)
+    internal static BundleWriteReport Regenerate(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, Action<string>? onRootLeft = null)
     {
         // The synchronous regeneration serves only a provider that completes before it returns
         // (#152); refused before any listing or write.
         SyncBridge.RequireSynchronousProvider(provider);
-        return SyncBridge.Run(RegenerateAsync(provider, synthesize, options, legacy, synchronous: true, CancellationToken.None, onRootLeftForFence));
+        return SyncBridge.Run(RegenerateAsync(provider, synthesize, options, legacy, synchronous: true, CancellationToken.None, onRootLeft));
     }
 
     /// <summary>
@@ -330,10 +332,11 @@ public static class IndexGenerator
 
     /// <summary>
     /// The regeneration, as <see cref="Regenerate"/> describes it. In <paramref name="legacy"/>
-    /// mode, <paramref name="onRootLeftForFence"/> receives the reason a root <c>index.md</c>
-    /// whose first non-blank line only looks like a fence was skipped (the report does not carry it).
+    /// mode, <paramref name="onRootLeft"/> receives the reason a root <c>index.md</c> whose first
+    /// non-blank line only looks like a fence, or whose frontmatter the edit refuses, was skipped
+    /// (the report does not carry it).
     /// </summary>
-    internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct, Action<string>? onRootLeftForFence = null)
+    internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct, Action<string>? onRootLeft = null)
     {
         var limits = options.Limits;
         var validator = new BundleKeyValidator(provider.NativeConstraints, options.KeyPolicy, options.ExtraKeyValidators);
@@ -451,7 +454,7 @@ public static class IndexGenerator
             BeforeLateReparseCheckForTest?.Invoke(directory.Length == 0 ? provider.Location : BundleDisplayPath.Compose(provider.Location, BundleKey.Parse(directory)));
 
             var indexKey = BundleKey.Parse(directory.Length == 0 ? IndexFile : directory + "/" + IndexFile);
-            var failure = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, BuildIndexText(entries), legacy, synchronous, onRootLeftForFence, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
+            var failure = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, BuildIndexText(entries), legacy, synchronous, onRootLeft, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
             if (failure is not null)
             {
                 if (failure.Length > 0)
@@ -490,11 +493,11 @@ public static class IndexGenerator
     /// Reads and writes one <c>index.md</c>, retrying a conflict (spec §4, decision B5):
     /// <see langword="null"/> once written; otherwise the reason it was not, or an empty
     /// string for a silent skip (<paramref name="legacy"/>: a key the policy refuses, a provider
-    /// refusal, an unreadable root). In <paramref name="legacy"/> mode every other failure is thrown,
-    /// and the reason a root whose first non-blank line only looks like a fence is skipped goes to
-    /// <paramref name="onRootLeftForFence"/>.
+    /// refusal, an unreadable root, a root the frontmatter edit refuses). In <paramref name="legacy"/>
+    /// mode every other failure is thrown, and the reason a root whose first non-blank line only
+    /// looks like a fence, or a root the edit refuses, is skipped goes to <paramref name="onRootLeft"/>.
     /// </summary>
-    private static async ValueTask<string?> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, string body, bool legacy, bool synchronous, Action<string>? onRootLeftForFence, CancellationToken ct)
+    private static async ValueTask<string?> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, string body, bool legacy, bool synchronous, Action<string>? onRootLeft, CancellationToken ct)
     {
         // The run's key policy covers the index keys it produces, as it covers every concept the
         // writer writes (spec §2, decision B2): an index.md the validator refuses — a host's own
@@ -518,7 +521,7 @@ public static class IndexGenerator
                     // drop the okf_version marker okf-mcp's discovery relies on.
                     if (legacy && fenceLookalike)
                     {
-                        onRootLeftForFence?.Invoke(unreadable);
+                        onRootLeft?.Invoke(unreadable);
                     }
 
                     return legacy ? string.Empty : unreadable;
@@ -538,7 +541,24 @@ public static class IndexGenerator
                     // a value not changed is not re-serialized) and the mapping its tag.
                     var wanted = new YamlMapping { Tag = root.Document.Frontmatter.AsMapping().Tag };
                     wanted.Insert("okf_version", okfVersion);
-                    content = FrontmatterEdit.Apply(root.Text, wanted, body).Text;
+                    try
+                    {
+                        content = FrontmatterEdit.Apply(root.Text, wanted, body).Text;
+                    }
+                    catch (Exception e) when (e is YamlEmitException or DocumentValidationException)
+                    {
+                        // A root the edit cannot write (a whole re-emission under a tag the
+                        // emitter refuses, a candidate that never reads back) is left as it is,
+                        // like an unreadable one: the reason names index.md and the exception
+                        // type, never the emitter's message, which can quote the file's tag.
+                        var left = $"the existing index.md was left as it is: its frontmatter could not be edited to keep okf_version alone ({e.GetType().Name})";
+                        if (legacy)
+                        {
+                            onRootLeft?.Invoke(left);
+                        }
+
+                        return legacy ? string.Empty : left;
+                    }
                 }
 
                 if (current is null && await BundleTreeCheck.CheckCreationAsync(provider, validator, key, limits, ct).ConfigureAwait(false) is { } conflict)

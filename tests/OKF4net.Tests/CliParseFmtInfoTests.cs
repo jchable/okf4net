@@ -173,6 +173,22 @@ public class CliParseFmtInfoTests
         Assert.Equal(Root, File.ReadAllText(rootPath));
     }
 
+    /// <summary>Final review (M1): a root the frontmatter edit refuses is left as it is, and <c>okf index</c> says why, naming index.md.</summary>
+    [Fact]
+    public void Index_that_leaves_a_root_the_edit_refuses_says_why()
+    {
+        using var tmp = new TempDir();
+        const string Root = "---\n%TAG !e! foo\n--- !e!bar\n{okf_version: \"0.3\", extra: 1}\n---\n";
+        var rootPath = tmp.Write("index.md", Root);
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nBody.\n");
+
+        var result = Run("index", tmp.Path);
+
+        Assert.Equal(0, result.Code);
+        Assert.Equal("no index files written: the existing index.md was left as it is: its frontmatter could not be edited to keep okf_version alone (YamlEmitException)\n", result.Out);
+        Assert.Equal(Root, File.ReadAllText(rootPath));
+    }
+
     [Fact]
     public void Fmt_normalises_spelling_and_keeps_values()
     {

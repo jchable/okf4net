@@ -909,21 +909,22 @@ public static class OkfCli
         RequireBundleRoot(path);
 
         IReadOnlyList<string> written;
-        string? rootLeftForFence;
+        string? rootLeft;
         try
         {
-            written = IndexGenerator.RegenerateIndexesWith(path, IndexGenerator.DefaultSynthesize, out rootLeftForFence);
+            written = IndexGenerator.RegenerateIndexesWith(path, IndexGenerator.DefaultSynthesize, out rootLeft);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             throw new CliOperationException(e.Message);
         }
 
-        if (written.Count == 0 && rootLeftForFence is not null)
+        if (written.Count == 0 && rootLeft is not null)
         {
             // The only index left as it is, rather than an empty bundle: the reason names
-            // line 1 and its cause, never the file's content.
-            stdout.Write($"no index files written: {rootLeftForFence}\n");
+            // index.md and its cause (the line that only looks like a fence, or the edit
+            // refused), never the file's content.
+            stdout.Write($"no index files written: {rootLeft}\n");
         }
         else if (written.Count == 0)
         {

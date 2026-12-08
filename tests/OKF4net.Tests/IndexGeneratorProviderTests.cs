@@ -159,6 +159,36 @@ public class IndexGeneratorProviderTests
     }
 
     /// <summary>
+    /// Final review (M1): a root that must be emitted again whole (written in flow) under a tag the
+    /// emitter refuses cannot be edited. The root is left as it is, reported by name, never by
+    /// content, and the other directories are written; the string overloads skip it and hand
+    /// the reason to their callback, as for a root that only looks like a fence.
+    /// </summary>
+    [Fact]
+    public void A_root_index_the_edit_refuses_is_left_as_it_is_and_reported()
+    {
+        const string Root = "---\n%TAG !e! foo\n--- !e!bar\n{okf_version: \"0.3\", extra: 1}\n---\n";
+        const string Reason = "the existing index.md was left as it is: its frontmatter could not be edited to keep okf_version alone (YamlEmitException)";
+        var storage = Storage(("index.md", Root), ("a/x.md", Doc("Note", "X", "x.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        var failure = Assert.Single(report.Failed);
+        Assert.Equal(K("index.md"), failure.Key);
+        Assert.Equal(Reason, failure.Reason);
+        Assert.Equal([K("a/index.md")], report.Written);
+        Assert.Equal(Root, RawText(storage, "index.md"));
+
+        var legacyStorage = Storage(("index.md", Root), ("a/x.md", Doc("Note", "X", "x.")));
+        string? left = null;
+        var legacy = IndexGenerator.Regenerate(legacyStorage, IndexGenerator.DefaultSynthesize, BundleLoadOptions.Default, legacy: true, reason => left = reason);
+        Assert.Equal([K("a/index.md")], legacy.Written);
+        Assert.Empty(legacy.Failed);
+        Assert.Equal(Reason, left);
+        Assert.Equal(Root, RawText(legacyStorage, "index.md"));
+    }
+
+    /// <summary>
     /// Where the other keys cannot be removed alone (a root written in flow, a key written with
     /// <c>?</c>, an <c>okf_version</c> that is an alias into a removed key), the whole frontmatter
     /// is emitted again (design §6.5, point 4): the value stays, its spelling does not.

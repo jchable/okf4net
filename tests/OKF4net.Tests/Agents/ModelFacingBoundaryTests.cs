@@ -421,7 +421,7 @@ public class ModelFacingBoundaryTests
 
     /// <summary>
     /// The escaped form of an index is bounded as the stored text of <c>okf_read_concept</c> is: past
-    /// the larger of the file's own length and the display limit, it is not built and a line says so,
+    /// the larger of twice the file's own length and the display limit, it is not built and a line says so,
     /// so a control-filled index cannot be shown eight times its size.
     /// </summary>
     [Fact]
@@ -435,6 +435,25 @@ public class ModelFacingBoundaryTests
         var output = await tools.BrowseAsync(null, CancellationToken.None);
 
         Assert.Equal("index.md of the bundle root cannot be shown: with its invisible, bidi or control characters written as \\u{XXXX}, it would be too long.\n", output);
+    }
+
+    /// <summary>
+    /// Final review (M2): an index longer than the display limit is not hidden over one invisible
+    /// character. The bound is twice the file's length (or the display limit), so the escapes of a
+    /// few characters fit; only a text that mostly escapes passes it.
+    /// </summary>
+    [Fact]
+    public async Task Browse_shows_a_large_index_holding_one_invisible_character()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "# Root\n" + new string('a', YamlEmitter.MaxDisplayChars + 16) + "​\n");
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nA.\n");
+        var tools = new OkfBundleTools(tmp.Path);
+
+        var output = await tools.BrowseAsync(null, CancellationToken.None);
+
+        Assert.StartsWith("index.md of the bundle root:\n", output, StringComparison.Ordinal);
+        Assert.Contains("a\\u{200B}\n", output, StringComparison.Ordinal);
     }
 
     /// <summary>

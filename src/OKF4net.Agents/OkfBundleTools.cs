@@ -769,9 +769,10 @@ public sealed class OkfBundleTools
                 // Shown as okf_read_concept shows stored text (BlockKind.IndexText): an invisible,
                 // bidi or control character, a tag character included, is a visible escape of up to
                 // nine characters. Counted, not built, first: the escaped form may not outgrow the
-                // larger of the file and the display limit, so a control-filled index is not shown
-                // eight times its size.
-                var bound = Math.Max(index.Length, YamlEmitter.MaxDisplayChars);
+                // larger of twice the file and the display limit, so a control-filled index is not
+                // shown eight times its size, while an index past the limit is not hidden over a few
+                // escapes (bounded by the file's length alone, one escape would leave it no room).
+                var bound = Math.Max(2L * index.Length, YamlEmitter.MaxDisplayChars);
                 var shownLength = ModelTextBuilder.ShownStoredTextLength(index, bound);
                 var text = new ModelTextBuilder();
                 if (shownLength > bound)
@@ -1420,7 +1421,7 @@ public sealed class OkfBundleTools
         return await RunToolAsync(async () =>
         {
             IReadOnlyList<BundleKey> written;
-            string? rootLeftForFence = null;
+            string? rootLeft = null;
             var lease = await _writer.EnterWriteLockAsync(ct).ConfigureAwait(false);
             try
             {
@@ -1431,7 +1432,7 @@ public sealed class OkfBundleTools
                     // second provider built from the root: the output of this tool does
                     // not change, and a confinement boundary the host gave the provider
                     // still applies.
-                    written = (await IndexGenerator.RegenerateAsync(_handle.Provider, IndexGenerator.DefaultSynthesize, _handle.Options, legacy: true, synchronous: false, ct, reason => rootLeftForFence = reason).ConfigureAwait(false)).Written;
+                    written = (await IndexGenerator.RegenerateAsync(_handle.Provider, IndexGenerator.DefaultSynthesize, _handle.Options, legacy: true, synchronous: false, ct, reason => rootLeft = reason).ConfigureAwait(false)).Written;
                 }
                 finally
                 {
@@ -1445,13 +1446,13 @@ public sealed class OkfBundleTools
                 lease.Dispose();
             }
 
-            if (written.Count == 0 && rootLeftForFence is not null)
+            if (written.Count == 0 && rootLeft is not null)
             {
-                // The only index left as it is, not an empty bundle: the reason names the line
-                // that looks like a fence and its cause, never the file's content, and is a
-                // folded value on one line.
+                // The only index left as it is, not an empty bundle: the reason names index.md
+                // and its cause (the line that looks like a fence, or the edit refused), never
+                // the file's content, and is a folded value on one line.
                 var left = new ModelTextBuilder();
-                left.Line($"No index.md files were regenerated: {rootLeftForFence}.");
+                left.Line($"No index.md files were regenerated: {rootLeft}.");
                 return left.ToString();
             }
 

@@ -358,6 +358,124 @@ public class BundleConceptWriterRetryTests
         Assert.Equal(Emitted(FmMau, "mine\n"), Text(storage, "metrics/dau.md"));
     }
 
+    /// <summary>The refusal of an append or a stamp whose read the provider cancelled on its own.</summary>
+    private const string ProviderCancelledRead = "Error: concept \"metrics/dau\" could not be read: the provider cancelled the read (OperationCanceledException).";
+
+    /// <summary>
+    /// Final review (M4): an append refuses rather than overwrite, so a cancellation the provider
+    /// raises on its read while the caller's token is not cancelled is the usual refusal naming the
+    /// concept, nothing written, sync and async; a cancelled caller's token still propagates.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_append_whose_read_the_provider_cancels_itself_is_refused(bool asynchronous)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Doc);
+        var provider = new HookedReads(storage) { BeforeRead = _ => throw new OperationCanceledException("the provider's own timeout") };
+        var writer = new BundleConceptWriter(provider);
+        using var notCancelled = new CancellationTokenSource();
+        storage.ClearCalls();
+
+        var result = asynchronous
+            ? await writer.AppendToConceptAtomicAsync("metrics/dau", Fm, body => body + "\nappended\n", notCancelled.Token)
+            : writer.AppendToConceptAtomic("metrics/dau", Fm, body => body + "\nappended\n");
+
+        Assert.Equal(ProviderCancelledRead, result);
+        Assert.Empty(Writes(storage));
+        Assert.Equal(Doc, Text(storage, "metrics/dau.md"));
+    }
+
+    /// <summary>The other side of M4: the caller's own cancellation on an append's read still propagates.</summary>
+    [Fact]
+    public async Task An_append_whose_caller_cancels_on_the_read_throws()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Doc);
+        using var cts = new CancellationTokenSource();
+        var provider = new HookedReads(storage)
+        {
+            BeforeRead = _ =>
+            {
+                cts.Cancel();
+                throw new OperationCanceledException(cts.Token);
+            },
+        };
+        var writer = new BundleConceptWriter(provider);
+        storage.ClearCalls();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await writer.AppendToConceptAtomicAsync("metrics/dau", Fm, body => body + "\nappended\n", cts.Token));
+
+        Assert.Empty(Writes(storage));
+        Assert.Equal(Doc, Text(storage, "metrics/dau.md"));
+    }
+
+    /// <summary>
+    /// Final review (M4): a stamp refuses rather than overwrite, so a cancellation the provider
+    /// raises on a read (the target check's, read 1, or the stamp's own, read 2) while the caller's
+    /// token is not cancelled is the usual refusal naming the concept, nothing written, sync and
+    /// async.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    [InlineData(true, 2)]
+    public async Task A_stamp_whose_read_the_provider_cancels_itself_is_refused(bool asynchronous, int failingRead)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Doc);
+        var provider = new HookedReads(storage)
+        {
+            BeforeRead = n =>
+            {
+                if (n == failingRead)
+                {
+                    throw new OperationCanceledException("the provider's own timeout");
+                }
+            },
+        };
+        var writer = new BundleConceptWriter(provider);
+        using var notCancelled = new CancellationTokenSource();
+        storage.ClearCalls();
+
+        var outcome = asynchronous
+            ? await writer.RecordVerificationsAsync(["metrics/dau"], "human:ada", null, notCancelled.Token)
+            : writer.RecordVerifications(["metrics/dau"], "human:ada");
+
+        Assert.False(outcome.Recorded);
+        Assert.Equal(ProviderCancelledRead, outcome.Message);
+        Assert.Empty(outcome.Records);
+        Assert.Empty(Writes(storage));
+        Assert.Equal(Doc, Text(storage, "metrics/dau.md"));
+    }
+
+    /// <summary>The other side of M4: the caller's own cancellation on a stamp's read still propagates.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_stamp_whose_caller_cancels_on_the_read_throws(int failingRead)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Doc);
+        using var cts = new CancellationTokenSource();
+        var provider = new HookedReads(storage)
+        {
+            BeforeRead = n =>
+            {
+                if (n == failingRead)
+                {
+                    cts.Cancel();
+                    throw new OperationCanceledException(cts.Token);
+                }
+            },
+        };
+        var writer = new BundleConceptWriter(provider);
+        storage.ClearCalls();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await writer.RecordVerificationsAsync(["metrics/dau"], "human:ada", null, cts.Token));
+
+        Assert.Empty(Writes(storage));
+        Assert.Equal(Doc, Text(storage, "metrics/dau.md"));
+    }
+
     /// <summary>A read-only provider and a refused id are refused as before, before anything is read.</summary>
     [Fact]
     public void A_refused_write_reads_nothing()
