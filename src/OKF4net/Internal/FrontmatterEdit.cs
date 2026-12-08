@@ -50,7 +50,9 @@ internal sealed record FrontmatterEditResult(string Text, EditGrain Coarsest, in
 /// <item>The expected document is fixed first (point 2): the wanted values in the file's key
 /// order (keys matched by the key comparator of design §6.1, a new key last in its mapping, sequence
 /// items matched by position), and the wanted body as <see cref="OkfDocument.Parse"/> reads it
-/// after <see cref="OkfDocument.Serialize"/>.</item>
+/// after <see cref="OkfDocument.Serialize"/>; in a document whose opening fence ends with a lone
+/// CR, every CR or CRLF of the wanted body is first taken for a line break, as the reader takes
+/// those of the file.</item>
 /// <item>One walk over the node tree and the wanted value, never recursive, finds each difference
 /// at its finest place and gives it the smallest grain the table allows; a change that fits no
 /// grain where it is climbs to the value of the nearest enclosing block entry, and to the whole
@@ -96,6 +98,14 @@ internal static class FrontmatterEdit
         var read = YamlReader.ReadSingle(existingText, envelope.BlockStart, envelope.BlockEnd);
         var keys = new YamlKeyInterner(int.MaxValue);
         var expected = (YamlMapping)Merge(read.Value, wanted, keys);
+
+        // After an opening fence ending with a lone CR the reader takes every CR of a body for
+        // a line break (design §6.5, point 6), so the wanted body is read the same way. After
+        // an LF or CRLF fence a lone CR is content and stays.
+        if (envelope.OpenTerminator == "\r")
+        {
+            wantedBody = wantedBody.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        }
 
         // R27: the body read and the body wanted go through the same normalisation; equal, the
         // body is unchanged and keeps every byte (a final blank line, a CRLF, a content CR).

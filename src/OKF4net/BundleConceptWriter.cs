@@ -817,9 +817,10 @@ public sealed class BundleConceptWriter
     /// that continues the received one keeps the existing body but for its final line break,
     /// then takes the appended lines, each with that line break (the closing fence's when the
     /// file has no final one). Any other body replaces everything after the closing fence.
+    /// In a file whose line break is a lone CR, every CR or CRLF of the new body is a line
+    /// break; elsewhere a lone CR stays a character of the body.
     /// A file with no frontmatter block, or one that does not read, is refused and left as it
-    /// is. So is a body the file cannot hold: a lone CR appended to a file whose line break is
-    /// a lone CR.
+    /// is.
     /// </summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>memory/2026-07-24</c>.</param>
     /// <param name="frontmatterYamlIfCreating">
@@ -985,8 +986,8 @@ public sealed class BundleConceptWriter
         }
         catch (DocumentValidationException e)
         {
-            // The body cannot be written into this file without changing it (a lone CR
-            // appended to a file whose line break is a lone CR).
+            // The engine's own last refusal (nothing it writes reads back as the expected
+            // document); no input of an append is known to reach it. Nothing is written.
             return (null, NotAppendable(conceptId, e.Message));
         }
 

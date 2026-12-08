@@ -373,6 +373,51 @@ public class FrontmatterEditTests
         Assert.StartsWith(input, result.Text, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// In a document whose opening fence ends with a lone CR the reader takes every CR of the
+    /// body for a line break, so the wanted body is read the same way: a CR or a CRLF in it is a
+    /// line break, written as the file writes its own.
+    /// </summary>
+    [Theory]
+    [InlineData("Body.\nx\ry\r\nz\r", "x\ry\rz\r", "Body.\nx\ny\nz")] // prolonged
+    [InlineData("Body.\rx", "x\r", "Body.\nx")] // prolonged, the join itself a CR
+    [InlineData("Body.\r\r\nx", "\rx\r", "Body.\n\nx")] // a CR then a CRLF: two line breaks
+    [InlineData("Body.\r", "", "Body.")] // the body as read: nothing changes
+    public void In_a_lone_cr_document_every_cr_of_the_wanted_body_is_a_line_break(string wantedBody, string added, string readBack)
+    {
+        const string input = "---\rtype: T\r---\r\rBody.\r";
+
+        var result = FrontmatterEdit.Apply(input, Map(("type", "T")), wantedBody);
+
+        Assert.Equal(input + added, result.Text);
+        Assert.Equal(readBack, OkfDocument.Parse(result.Text).Body);
+        Assert.Equal(EditGrain.None, result.Coarsest);
+        Assert.Equal(0, result.UnannouncedEscalations);
+    }
+
+    [Fact]
+    public void A_replaced_body_of_a_lone_cr_document_reads_its_crs_as_line_breaks()
+    {
+        var result = FrontmatterEdit.Apply("---\rtype: T\r---\r\rBody.\r", Map(("type", "T")), "Other.\r\nMore\rLast");
+
+        Assert.Equal("---\rtype: T\r---\r\rOther.\rMore\rLast\r", result.Text);
+        Assert.Equal(0, result.UnannouncedEscalations);
+    }
+
+    /// <summary>After an LF or CRLF opening fence a lone CR in a body stays the character it is.</summary>
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void A_lone_cr_stays_content_in_an_lf_or_crlf_document(string eol)
+    {
+        var input = $"---{eol}type: T{eol}---{eol}{eol}Body.{eol}";
+
+        var result = FrontmatterEdit.Apply(input, Map(("type", "T")), "Body.\na\rb");
+
+        Assert.Equal(input + "a\rb" + eol, result.Text);
+        Assert.Equal("Body.\na\rb", OkfDocument.Parse(result.Text).Body);
+    }
+
     [Fact]
     public void Duplicate_wanted_keys_are_refused_like_the_emitter_refuses_them()
     {

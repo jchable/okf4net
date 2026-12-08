@@ -642,26 +642,20 @@ public class BundleConceptWriterTests
     }
 
     /// <summary>
-    /// In a file whose line break is a lone CR, a lone CR in the appended text can only be read
-    /// as a line break: the edit cannot write that body, and the refusal names the concept. With
-    /// a tag only a <c>%TAG</c> directive can write, the edit's last resort (the whole
-    /// frontmatter emitted again) stops at the tag instead, and names the concept too.
+    /// In a file whose line break is a lone CR, a lone CR in the appended text is a line break
+    /// like the file's own: the append is written and reads back. A tag only a <c>%TAG</c>
+    /// directive can write stays where it is.
     /// </summary>
     [Theory]
-    [InlineData(
-        "---\rtype: M\rtitle: T\rdescription: D\r---\r\rbody\r",
-        "Error: concept \"m\": the append could not be written (the document could not be edited without changing a value).")]
-    [InlineData(
-        "---\r%TAG !e! foo\r--- # start\rtype: M\rtitle: T\rdescription: D\rx: !e!bar v\r---\r\rbody\r",
-        "Error: concept \"m\": the append could not be written (YAML emit error: tag foobar cannot be written")]
-    public void An_append_the_edit_cannot_write_is_refused_naming_the_concept(string before, string expected)
+    [InlineData("---\rtype: M\rtitle: T\rdescription: D\r---\r\rbody\r")]
+    [InlineData("---\r%TAG !e! foo\r--- # start\rtype: M\rtitle: T\rdescription: D\rx: !e!bar v\r---\r\rbody\r")]
+    public void A_lone_cr_in_text_appended_to_a_lone_cr_file_is_a_line_break(string before)
     {
         using var tmp = new TempDir();
-        tmp.Write("m.md", before);
 
-        var result = new BundleConceptWriter(tmp.Path).AppendToConceptAtomic("m", ValidFrontmatter, body => body + "\na\rb");
+        var after = AppendTo(tmp, before, body => body + "\na\rb");
 
-        Assert.StartsWith(expected, result, StringComparison.Ordinal);
-        Assert.Equal(before, File.ReadAllText(Path.Combine(tmp.Path, "m.md")));
+        Assert.Equal(before + "a\rb\r", after);
+        Assert.Equal("body\na\nb", OkfDocument.Parse(after).Body);
     }
 }

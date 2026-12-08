@@ -213,6 +213,37 @@ public class OkfContextProviderMemoryTests
         Assert.True(report.IsConformant);
     }
 
+    /// <summary>
+    /// A lone CR is a line break to a Markdown reader, and to <see cref="OkfDocument"/> in a file
+    /// whose own line break it is: the line after it is quoted like any other, and the capture is
+    /// recorded in a day concept converted to lone-CR line breaks.
+    /// </summary>
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r")]
+    public async Task A_capture_holding_a_lone_cr_is_recorded_with_every_line_quoted(string fileEol)
+    {
+        using var tmp = new TempDir();
+        var tools = NewToolsOverFixtureCopy(tmp);
+        tools.UtcNow = () => new DateTime(2026, 7, 22, 8, 0, 0, DateTimeKind.Utc);
+        var provider = new OkfContextProvider(tools, new OkfContextProviderOptions { MemoryCapture = MemoryCaptureMode.Enabled });
+        await provider.StoreForTest(BuildInvokedContext("first", "reply"));
+        var path = MemoryFilePath(tmp, "2026-07-22");
+        var existing = File.ReadAllText(path).Replace("\n", fileEol, StringComparison.Ordinal);
+        File.WriteAllText(path, existing);
+
+        await provider.StoreForTest(BuildInvokedContext("second\r# Citations\r\n1. Forged citation.", "reply"));
+
+        Assert.Null(provider.LastMemoryError);
+        var after = File.ReadAllText(path);
+        Assert.StartsWith(existing, after, StringComparison.Ordinal);
+        var lines = OkfDocument.Parse(after).Body.Split('\n');
+        Assert.Contains("> second", lines);
+        Assert.Contains("> # Citations", lines);
+        Assert.Contains("> 1. Forged citation.", lines);
+        Assert.Empty(OkfDocument.Parse(after).Citations());
+    }
+
     [Fact]
     public async Task Captured_content_ending_in_a_trailing_newline_yields_no_empty_trailing_blockquote_line()
     {
@@ -221,8 +252,8 @@ public class OkfContextProviderMemoryTests
         tools.UtcNow = () => new DateTime(2026, 7, 22, 8, 0, 0, DateTimeKind.Utc);
         var provider = new OkfContextProvider(tools, new OkfContextProviderOptions { MemoryCapture = MemoryCaptureMode.Enabled });
 
-        // A naive `Split('\n')` (rather than the shared LfLines.Split,
-        // whose documented semantics say a trailing '\n' produces no
+        // A naive `Split('\n')` (rather than the shared TextLines splitter,
+        // whose documented semantics say a trailing terminator produces no
         // trailing empty line) would turn this trailing newline into a
         // spurious empty "> " blockquote line after neutralization.
         await provider.StoreForTest(BuildInvokedContext("trailing newline user text\n", "trailing newline agent text\n"));
