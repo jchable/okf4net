@@ -463,11 +463,9 @@ public sealed class Bundle
                             var links = document.Links();
                             scannedLinks.Add(links);
 
-                            // What only the parse knows: the links, the nodes aliases copied, the tags expanded.
-                            estimate += SnapshotMemory.OfLinks(links.Count)
-                                + SnapshotMemory.OfAliasCopies(document.AliasCopiedNodes)
-                                + SnapshotMemory.OfAliasCopiedCollections(document.AliasCopiedCollections)
-                                + SnapshotMemory.OfRetainedTags(document.RetainedTagChars);
+                            // What only the parse knows: the links, and the frontmatter's values (the nodes written
+                            // out and those aliases copied, the tags kept).
+                            estimate += SnapshotMemory.OfLinks(links.Count) + SnapshotMemory.OfFrontmatter(document);
                             if (ceiling is { } parsed && estimate > parsed)
                             {
                                 throw Translate(new BundleMemoryCeilingExceededException(parsed, estimate), null);

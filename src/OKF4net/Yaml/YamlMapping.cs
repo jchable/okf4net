@@ -15,7 +15,7 @@ namespace OKF4net.Yaml;
 /// </summary>
 public sealed class YamlMapping : YamlValue
 {
-    private readonly List<(YamlValue Key, YamlValue Value)> _entries = [];
+    private readonly List<(YamlValue Key, YamlValue Value)> _entries;
     private ReadOnlyCollection<(YamlValue Key, YamlValue Value)>? _entriesView;
     private volatile Dictionary<string, int>? _index; // lazily built; see IndexOf
 
@@ -27,9 +27,14 @@ public sealed class YamlMapping : YamlValue
     internal long KeyProbes { get; private set; }
 
     /// <summary>Creates an empty mapping.</summary>
-    public YamlMapping()
-    {
-    }
+    public YamlMapping() => _entries = [];
+
+    /// <summary>
+    /// Creates an empty mapping with room for <paramref name="capacity"/> entries: the reader
+    /// builds a mapping whose size it knows, so its list holds no unused room, which the memory
+    /// estimate does not count (design §6.1, "Plafond mémoire").
+    /// </summary>
+    internal YamlMapping(int capacity) => _entries = new(capacity);
 
     /// <summary>Number of key/value pairs (including duplicates and non-string keys).</summary>
     public int Count => _entries.Count;

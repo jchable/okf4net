@@ -199,11 +199,20 @@ and this project adheres to
   used to demote to body text under an added `{}` block. `okf fmt --help` lists these
   losses and the added `{}` block.
 - **`Bundle.EstimatedMemoryBytes` counts what a frontmatter builds beyond its bytes (#151,
-  #324):** the nodes its aliases copy, the collections among them, and the characters of the
-  tags its values keep, each by a constant calibrated by `SnapshotMemoryCalibrationTests`. A
-  load under `BundleLoadOptions.MemoryCeilingBytes` can now be refused for a small file that
-  copies many nodes. The refusal before any read and the stop of the parallel reads still use
-  the byte terms only.
+  #324):** the nodes its text writes out, the collections and mapping entries among them, the
+  nodes its aliases copy and the collections among those, and the tags its values keep (their
+  strings and characters), each by a constant calibrated by `SnapshotMemoryCalibrationTests`.
+  Before, a node written out was counted by its bytes only: 3 000 `{}` in a list retained about
+  fifteen times their estimate, so a ceiling could be passed that many times over without any
+  alias. A load under `BundleLoadOptions.MemoryCeilingBytes` can now be refused for a small
+  file that writes out or copies many nodes. The per-object constant drops from 2 300 to 1 430,
+  since the frontmatter is now counted apart, so an ordinary bundle's estimate rises with its
+  frontmatter, towards what it retains: `bundles/acme_retail` from 71 074 to 98 344 bytes
+  (it retains about 100 900), `bundles/ga4` from 77 614 to 93 016 (about 92 100). **Migration:**
+  a host that set a ceiling close to an earlier estimate may need to raise it. The reader also
+  sizes the list of a mapping it builds to its entries, so a copied mapping no longer holds
+  unused room. The refusal before any read and the stop of the parallel reads still use the
+  byte terms only.
 - The `okf` Native AOT binary grows by 155 136 bytes (+2.93 %) with the new reader (win-x64:
   5 295 616 to 5 450 752 bytes).
 

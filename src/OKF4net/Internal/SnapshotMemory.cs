@@ -5,22 +5,30 @@ namespace OKF4net.Internal;
 /// The estimate behind <see cref="Bundle.EstimatedMemoryBytes"/> and the memory ceiling (#151). The managed
 /// size of an image is not cheaply measurable in .NET, so this is a linear model over what the load reads:
 /// each concept object costs <see cref="PerObjectBytes"/> plus <see cref="PerUtf8Byte"/> times its size in
-/// UTF-8 bytes (its text held as UTF-16 strings, the frontmatter tree), and each link its body holds
-/// <see cref="PerLinkBytes"/> (the scanned link, its resolved form, its backlink entry: a link-heavy bundle
-/// costs several times its text). Three more terms count what a frontmatter holds that its bytes do not (design
-/// 6.1): each node its aliases copied costs <see cref="PerAliasCopiedNodeBytes"/> (a kilobyte of YAML can build
-/// 100,000 of them; the text of a copied scalar is shared and counted once), each of those that is a sequence or a
-/// mapping costs <see cref="PerAliasCopiedCollectionBytes"/> more (a new object and its storage), and each character
-/// of a tag its values keep costs <see cref="PerRetainedTagCharBytes"/> (a <c>%TAG</c> prefix is written once and
-/// expanded into every tag that uses it; alias copies share those strings). A tag written in full is counted by both
-/// its bytes and this term, an over-count bounded by the text that wrote it.
+/// UTF-8 bytes (its text held as UTF-16 strings), and each link its body holds <see cref="PerLinkBytes"/> (the
+/// scanned link, its resolved form, its backlink entry: a link-heavy bundle costs several times its text).
+/// <para>
+/// The other terms count what a frontmatter's values hold that its bytes do not (design 6.1), all known once it is
+/// parsed (<see cref="OfFrontmatter"/>). Each node written out in the text, keys and empty values included, costs
+/// <see cref="PerParsedNodeBytes"/> (a value object, its slot, the shell of its string: <c>[a,a,a]</c> holds 32 bytes
+/// of objects for every two of text), each of those that is a sequence or a mapping
+/// <see cref="PerParsedCollectionBytes"/> more (its list), and each mapping entry
+/// <see cref="PerParsedMappingEntryBytes"/> (its pair, and its slot in the key index a lookup builds). Each node an
+/// alias copied costs <see cref="PerAliasCopiedNodeBytes"/> (a kilobyte of YAML can build 100,000 of them; the text
+/// of a copied scalar is shared and counted once), each of those that is a sequence or a mapping
+/// <see cref="PerAliasCopiedCollectionBytes"/> more (a new object and its storage). Each tag a value keeps costs
+/// <see cref="PerRetainedTagBytes"/> (its string) and <see cref="PerRetainedTagCharBytes"/> per character (a
+/// <c>%TAG</c> prefix is written once and expanded into every tag that uses it; alias copies share those strings). A
+/// tag written in full is counted by both its bytes and these terms, an over-count bounded by the text that wrote it.
+/// </para>
 /// <para>
 /// The constants are calibrated by <c>SnapshotMemoryCalibrationTests</c>, which measures retained bytes over
-/// reference bundles and pins the estimate within its stated tolerance. A hostile document chooses the shape its
-/// aliases copy, so the collection constant is set from the dearest one measured, the one-entry mapping (a list with
-/// room for four entries holding one): the cheaper containers are counted high, an empty sequence about two and a
-/// half times what it retains. These terms cover what aliases copy; a collection written out in the text is
-/// counted by its bytes only, which for the smallest ones is well below what it retains.
+/// reference bundles (on Windows x64; CI runs the same test on Linux) and pins the estimate within its stated
+/// tolerance. A hostile document chooses its shape, so each constant of the frontmatter terms is set from the dearest
+/// shape measured for it, which then reads about 1.00, a fifth above the tolerance's floor of 0.8: the cheaper shapes
+/// are counted high, a list of nulls (one shared value, only its slot) up to about nine times what it retains, every
+/// other shape measured at most about twice. <see cref="PerObjectBytes"/> keeps the four ordinary shapes' estimates as
+/// they were before the nodes written out were counted, to the byte.
 /// </para>
 /// <para>
 /// The byte terms are known before a concept is parsed and the other terms after, so the byte terms alone are a
@@ -31,8 +39,13 @@ namespace OKF4net.Internal;
 /// </summary>
 internal static class SnapshotMemory
 {
-    /// <summary>The fixed cost of one concept object: the <c>Concept</c>, its document, frontmatter mapping, index entries.</summary>
-    internal const long PerObjectBytes = 2_300;
+    /// <summary>
+    /// The fixed cost of one concept object: the <c>Concept</c>, its document, its index entries. It was 2,300 while the
+    /// frontmatter's values were in it; the ordinary calibration shapes' frontmatter (11 nodes written out, 2 of them
+    /// collections, 4 mapping entries) is now counted by the terms of <see cref="OfFrontmatter"/>, so their 976 bytes
+    /// came out of it: 2,300 - (11 x 66 + 2 x 24 + 4 x 24) = 1,430, which leaves those shapes' estimates unchanged.
+    /// </summary>
+    internal const long PerObjectBytes = 1_430;
 
     /// <summary>The cost per UTF-8 byte of the object's content (UTF-16 strings: about two).</summary>
     internal const long PerUtf8Byte = 2;
@@ -41,36 +54,86 @@ internal static class SnapshotMemory
     internal const long PerLinkBytes = 350;
 
     /// <summary>
-    /// The cost of one node an alias copied, descendants and mapping keys included: its slot in the collection that
-    /// holds it. Not one reading but the value two calibration shapes admit together (measured on Windows x64).
-    /// <c>SnapshotMemoryCalibrationTests</c> reports, per copied node, 12.15 bytes for a copied 50-entry mapping and
-    /// 17.70 for a mapping just past a doubling of its entry list (17, 65, 129 entries), whose list has the most unused
-    /// room. Each figure is what the shape retains once the other terms are taken out, so it also carries what those
-    /// terms miss for its concepts (the root mapping, the anchored original) spread over its nodes: a reading of the
-    /// whole shape, not of a slot alone. The estimate of the first shape must stay at most 1.25 times its measure (a
-    /// constant above 15.83 takes it past), that of the second at least 0.8 times (a constant below 13.92 takes the
-    /// 129-entry mapping under), so only 14 and 15 satisfy both. 15 is taken: it
-    /// reads 1.19 and 0.86, a margin on both sides, where 14 would read 0.80 on the 129-entry mapping, no margin at all.
+    /// The cost of one node written out in the frontmatter's text, besides its bytes: a value object, its slot in the
+    /// collection that holds it, a string's header. Set from the dearest scalar measured, a list of two-character
+    /// strings (<c>[ab,ab,...]</c>, three bytes each): 65.76 bytes per node once the other terms are taken out, so 66.
+    /// One-character strings retain less (the string's header is rounded up the same), integers and booleans less again,
+    /// and a null, which is one shared value, only its slot: counted as a node, a list of nulls is over-estimated.
     /// </summary>
-    internal const long PerAliasCopiedNodeBytes = 15;
+    internal const long PerParsedNodeBytes = 66;
 
-    /// <summary>The estimate for the nodes one concept's aliases copied.</summary>
-    internal static long OfAliasCopies(int nodes) => PerAliasCopiedNodeBytes * nodes;
+    /// <summary>
+    /// What a sequence or mapping written out costs besides <see cref="PerParsedNodeBytes"/>: its list. Set from the
+    /// dearest collection measured, the empty mapping (<c>{}</c>, whose object is the largest): 23.72 bytes, so 24.
+    /// </summary>
+    internal const long PerParsedCollectionBytes = 24;
+
+    /// <summary>
+    /// What one entry of a mapping written out costs besides its key and value nodes: its pair in the mapping's list
+    /// (sized to the entries read) and, for a mapping a lookup has indexed (the root, on every load), its slot in that
+    /// index. Set from the dearest mapping measured, a root mapping of 1,025 keys with two-character values: 24.0
+    /// bytes per entry (23.95 to 24.03 from run to run), so 24.
+    /// </summary>
+    internal const long PerParsedMappingEntryBytes = 24;
+
+    /// <summary>
+    /// What one tag string a value keeps costs besides <see cref="PerRetainedTagCharBytes"/> for its characters: the
+    /// string's header. Set from the dearest tag measured, the shortest a value keeps (<c>!a ab</c>): 21.77 bytes, so 22.
+    /// </summary>
+    internal const long PerRetainedTagBytes = 22;
+
+    /// <summary>
+    /// The cost of one node an alias copied, descendants and mapping keys included: its slot in the collection that
+    /// holds it, a copied mapping's list being sized to its entries. Set from the dearest shape measured: per copied
+    /// node, a copied mapping of 17 entries retains 7.17 bytes, of 50 entries 7.44, of 65 entries 7.47, of 129 entries
+    /// 7.51, once the other terms are taken out, so 8. Each figure is a reading of the whole shape (what the other terms
+    /// miss for its concepts is spread over its nodes), not of a slot alone.
+    /// </summary>
+    internal const long PerAliasCopiedNodeBytes = 8;
 
     /// <summary>
     /// What a copied sequence or mapping costs besides <see cref="PerAliasCopiedNodeBytes"/>: a new object and its
-    /// storage. Set from the dearest shape, a one-entry mapping.
+    /// storage. Set from the dearest shape measured, a one-entry mapping used as a key (<c>{{a: b}: v}</c>): 112.08
+    /// bytes per copied collection, so 113.
     /// </summary>
-    internal const long PerAliasCopiedCollectionBytes = 149;
-
-    /// <summary>The estimate for the collections among the nodes one concept's aliases copied.</summary>
-    internal static long OfAliasCopiedCollections(int collections) => PerAliasCopiedCollectionBytes * collections;
+    internal const long PerAliasCopiedCollectionBytes = 113;
 
     /// <summary>The cost per character of a tag a value keeps (a UTF-16 string).</summary>
     internal const long PerRetainedTagCharBytes = 2;
 
-    /// <summary>The estimate for the tags one concept's frontmatter keeps, of <paramref name="chars"/> characters together.</summary>
+    /// <summary>The estimate for the nodes one concept's aliases copied.</summary>
+    internal static long OfAliasCopies(int nodes) => PerAliasCopiedNodeBytes * nodes;
+
+    /// <summary>The estimate for the collections among the nodes one concept's aliases copied.</summary>
+    internal static long OfAliasCopiedCollections(int collections) => PerAliasCopiedCollectionBytes * collections;
+
+    /// <summary>The estimate for the characters of the tags one concept's frontmatter keeps, <paramref name="chars"/> together.</summary>
     internal static long OfRetainedTags(long chars) => PerRetainedTagCharBytes * chars;
+
+    /// <summary>The estimate for the tag strings one concept's frontmatter keeps.</summary>
+    internal static long OfRetainedTagStrings(long tags) => PerRetainedTagBytes * tags;
+
+    /// <summary>The estimate for the nodes written out in one concept's frontmatter.</summary>
+    internal static long OfParsedNodes(long nodes) => PerParsedNodeBytes * nodes;
+
+    /// <summary>The estimate for the collections among the nodes written out in one concept's frontmatter.</summary>
+    internal static long OfParsedCollections(long collections) => PerParsedCollectionBytes * collections;
+
+    /// <summary>The estimate for the entries of the mappings written out in one concept's frontmatter.</summary>
+    internal static long OfParsedMappingEntries(long entries) => PerParsedMappingEntryBytes * entries;
+
+    /// <summary>
+    /// Every term of <paramref name="document"/>'s frontmatter, known once it is parsed: the nodes written out and
+    /// those aliases copied, their collections and entries, the tags kept. Zero for a document without a block.
+    /// </summary>
+    internal static long OfFrontmatter(OkfDocument document) =>
+        OfParsedNodes(document.ParsedNodes)
+        + OfParsedCollections(document.ParsedCollections)
+        + OfParsedMappingEntries(document.ParsedMappingEntries)
+        + OfAliasCopies(document.AliasCopiedNodes)
+        + OfAliasCopiedCollections(document.AliasCopiedCollections)
+        + OfRetainedTagStrings(document.RetainedTags)
+        + OfRetainedTags(document.RetainedTagChars);
 
     /// <summary>The estimate for the links of one concept.</summary>
     internal static long OfLinks(int count) => PerLinkBytes * count;

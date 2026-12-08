@@ -345,10 +345,12 @@ refused before any I/O starts. `LoadAsync` reads the concepts with at most
 `BundleLimits.MaxConcurrentRequests` reads in flight, and reports the failing key
 of the smallest rank whatever finished first. Every image reports the memory it
 takes as an estimate, `Bundle.EstimatedMemoryBytes`: a linear model over the size
-of the concept objects read and the links they hold, plus three terms for what a
-frontmatter builds beyond its own bytes (the nodes its aliases copy, the
-collections among them, and the characters of the tags its values keep: a
-kilobyte of YAML can copy 100 000 nodes), calibrated against retained bytes. It
+of the concept objects read and the links they hold, plus terms for what a
+frontmatter builds beyond its own bytes (the nodes its text writes out, their
+collections and mapping entries, the nodes its aliases copy and the collections
+among those, and the tags its values keep: `[{},{},…]` takes about thirty times
+its text, and a kilobyte of YAML can copy 100 000 nodes), calibrated against
+retained bytes. It
 is an approximation, not a heap measurement. A host can bound it with
 `BundleLoadOptions.MemoryCeilingBytes` (no ceiling by default). A load that would
 exceed the ceiling is refused with `BundleMemoryCeilingExceededException`, inside

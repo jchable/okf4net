@@ -18,7 +18,27 @@ namespace OKF4net.Yaml;
 /// applied and dropped. A tag expanded from a handle may be far longer than the text that wrote it.
 /// </param>
 /// <param name="VersionDirective">The version the document's <c>%YAML</c> directive declares, or null.</param>
-internal sealed record YamlDocumentRead(YamlNode? Root, YamlValue Value, int AliasCopiedNodes, int AliasCopiedCollections, long RetainedTagChars, string? VersionDirective);
+/// <param name="ParsedNodes">
+/// The nodes written out in the text, as opposed to copied by an alias: every scalar (keys and
+/// empty values included) and every sequence or mapping.
+/// </param>
+/// <param name="ParsedCollections">How many of <paramref name="ParsedNodes"/> are sequences or mappings.</param>
+/// <param name="ParsedMappingEntries">The entries of those mappings, each a key/value pair in its mapping's list.</param>
+/// <param name="RetainedTags">
+/// How many of <paramref name="ParsedNodes"/> keep a tag: each holds its own tag string (an alias
+/// copy shares its original's), whose characters <paramref name="RetainedTagChars"/> counts.
+/// </param>
+internal sealed record YamlDocumentRead(
+    YamlNode? Root,
+    YamlValue Value,
+    int AliasCopiedNodes,
+    int AliasCopiedCollections,
+    long RetainedTagChars,
+    string? VersionDirective,
+    long ParsedNodes = 0,
+    long ParsedCollections = 0,
+    long ParsedMappingEntries = 0,
+    long RetainedTags = 0);
 
 /// <summary>Counted work of one read, for the tests that prove it linear (counted, never timed).</summary>
 internal sealed class YamlReadCounters
@@ -115,6 +135,10 @@ internal static class YamlReader
     {
         var interner = new YamlKeyInterner(int.MaxValue);
         long retainedTagChars = 0;
+        long retainedTags = 0;
+        long parsedNodes = 0;
+        long parsedCollections = 0;
+        long parsedEntries = 0;
         var copiedCollections = 0;
         try
         {
@@ -125,7 +149,18 @@ internal static class YamlReader
                 // An alias shares the tag strings of what it copies; every other node's tag is its own.
                 if (node.Kind != YamlNodeKind.Alias)
                 {
-                    retainedTagChars += node.Value.Tag?.Length ?? 0;
+                    parsedNodes++;
+                    if (node.Kind != YamlNodeKind.Scalar)
+                    {
+                        parsedCollections++;
+                        parsedEntries += node.Entries.Count;
+                    }
+
+                    if (node.Value.Tag is { } tag)
+                    {
+                        retainedTags++;
+                        retainedTagChars += tag.Length;
+                    }
                 }
             }
         }
@@ -134,7 +169,7 @@ internal static class YamlReader
             counters?.KeyWork += interner.Work;
         }
 
-        return new YamlDocumentRead(document.Root, document.Root.Value!, (int)document.AliasCopiedNodes, copiedCollections, retainedTagChars, document.VersionDirective);
+        return new YamlDocumentRead(document.Root, document.Root.Value!, (int)document.AliasCopiedNodes, copiedCollections, retainedTagChars, document.VersionDirective, parsedNodes, parsedCollections, parsedEntries, retainedTags);
     }
 
     private static YamlValue Build(YamlNode node, YamlKeyInterner interner, YamlReadCounters? counters, ref int copiedCollections)
@@ -268,7 +303,7 @@ internal static class YamlReader
             }
             else
             {
-                var map = new YamlMapping { Tag = from.Tag };
+                var map = new YamlMapping(children.Count / 2) { Tag = from.Tag };
                 for (var i = 0; i < children.Count; i += 2)
                 {
                     map.PushRaw(children[i], children[i + 1]);

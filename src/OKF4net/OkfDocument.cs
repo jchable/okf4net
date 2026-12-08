@@ -90,6 +90,35 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     internal long RetainedTagChars { get; private init; }
 
     /// <summary>
+    /// The nodes written out in the frontmatter's text, keys and empty values included,
+    /// as opposed to copied by an alias (0 for a document built by the constructor):
+    /// each is a value, a slot in its collection and, for most, an object, which its
+    /// few bytes of text do not pay for (design §6.1, "Plafond mémoire"). Not part of
+    /// <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal long ParsedNodes { get; private init; }
+
+    /// <summary>
+    /// How many of <see cref="ParsedNodes"/> are sequences or mappings, each an object
+    /// with its own storage. Not part of <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal long ParsedCollections { get; private init; }
+
+    /// <summary>
+    /// The entries of the mappings among <see cref="ParsedNodes"/>, each a pair in its
+    /// mapping's list (and in its key index once a key is looked up). Not part of
+    /// <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal long ParsedMappingEntries { get; private init; }
+
+    /// <summary>
+    /// How many of <see cref="ParsedNodes"/> keep a tag, each its own string, whose
+    /// characters <see cref="RetainedTagChars"/> counts. Not part of
+    /// <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal long RetainedTags { get; private init; }
+
+    /// <summary>
     /// For a document <see cref="Parse"/> read as having no frontmatter block, why
     /// its first line looks like a fence but is not one: it would be a fence (see
     /// <see cref="IsFenceLine"/>) once a leading U+FEFF and leading and trailing
@@ -243,6 +272,10 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             AliasCopiedNodes = read.AliasCopiedNodes,
             AliasCopiedCollections = read.AliasCopiedCollections,
             RetainedTagChars = read.RetainedTagChars,
+            ParsedNodes = read.ParsedNodes,
+            ParsedCollections = read.ParsedCollections,
+            ParsedMappingEntries = read.ParsedMappingEntries,
+            RetainedTags = read.RetainedTags,
         };
     }
 

@@ -12,10 +12,14 @@ namespace OKF4net.Tests.Providers;
 /// <see cref="GC.GetTotalMemory(bool)"/> with the image alive and then dropped (the provider stays alive throughout, so its storage is in
 /// the baseline). Four shapes — many tiny concepts, medium ones, a few large ones, link-heavy ones — so the two
 /// constants of the linear model are pinned on more than one point; further shapes hold what the bytes do not,
-/// the nodes aliases copy and the tags a <c>%TAG</c> handle expands. The tolerance is stated, not tuned per shape:
+/// the nodes the text writes out, the nodes aliases copy and the tags a <c>%TAG</c> handle expands, and the two
+/// sample bundles stand for ordinary ones. The tolerance is stated, not tuned per shape:
 /// the estimate must stay within a factor of <see cref="Tolerance"/> of the measurement, either way, except over
-/// the many shapes aliases may copy, which one pair of constants may not under-count and may over-count up to
-/// <see cref="AliasOverEstimate"/>.
+/// the many shapes a frontmatter may take, which the constants may not under-count and may over-count up to
+/// <see cref="AliasOverEstimate"/> (aliases) or <see cref="WrittenOutOverEstimate"/> (nodes written out; a list of
+/// nulls has its own bound).
+/// The figures quoted in <see cref="SnapshotMemory"/> are this test's output on Windows x64; CI also runs it on Linux,
+/// where each shape that sets a constant has the fifth of the tolerance below it as its margin.
 /// Not parallel with other tests: the measure reads the whole heap.
 /// </summary>
 [Collection(nameof(SnapshotMemoryCalibrationCollection))]
@@ -55,8 +59,8 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     /// <summary>
     /// What aliases copy, shape by shape: a copied collection is a new object, a copied scalar is shared. None may be
     /// counted below the tolerance, since a hostile document picks its shape; the constant of a copied collection is set
-    /// from the worst of them, the one-entry mapping (a list with room for four entries holding one), so the cheaper
-    /// containers are over-counted, up to <see cref="AliasOverEstimate"/>.
+    /// from the worst of them, a one-entry mapping used as a key, so the cheaper containers are over-counted, up to
+    /// <see cref="AliasOverEstimate"/>.
     /// </summary>
     [SkippableTheory]
     [InlineData("one-entry mappings", "{a: b}")]
@@ -86,11 +90,11 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     }
 
     /// <summary>
-    /// A mapping's entry list doubles its room, so a mapping one entry past a power of two holds the most unused
-    /// room, and a copied node of it retains more than one of a fuller mapping (the 50 entries of
-    /// <see cref="The_estimate_counts_the_nodes_aliases_copy"/>). Its estimate is below its measure (about 0.86 on
-    /// Windows), within the tolerance: the node constant sits between the two figures the tests report, so that both
-    /// ends stay within it (<see cref="SnapshotMemory.PerAliasCopiedNodeBytes"/> says how it was set).
+    /// A mapping's entry list doubles its room as it grows, so a mapping one entry past a power of two would hold the
+    /// most unused room (it did, and a copied node of a 129-entry mapping retained 1.46 times one of the 50 entries of
+    /// <see cref="The_estimate_counts_the_nodes_aliases_copy"/>). The reader now sizes the list of a mapping it copies
+    /// to its entries, so the figures per copied node of these shapes stay close (7.17 to 7.51 bytes on Windows), and
+    /// <see cref="SnapshotMemory.PerAliasCopiedNodeBytes"/> is set from the dearest of them.
     /// </summary>
     [SkippableTheory]
     [InlineData(17)]
@@ -107,6 +111,144 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
 
     /// <summary>How far above the retained bytes the estimate of an alias shape may be.</summary>
     private const double AliasOverEstimate = 3;
+
+    /// <summary>
+    /// What the text writes out, shape by shape, without any alias: each node is a value object and a slot, which a few
+    /// bytes of text do not pay for (1,000 <c>{}</c> in a list retained 0.09 of their estimate, 1,000 <c>!a b</c> 0.17,
+    /// before the nodes were counted). None may be counted below the tolerance, since a hostile document picks its
+    /// shape: each constant is set from the dearest shape of its kind (<paramref name="unit"/> names it, and the output
+    /// gives what one unit retains once the other terms are taken out), so the others are over-counted, up to
+    /// <see cref="WrittenOutOverEstimate"/>. Two-character strings are the dearest scalars (a string's header is rounded
+    /// up the same for one or two characters), the empty mapping the dearest collection, a root mapping (indexed by the
+    /// load's lookups) the dearest entries, the shortest tag the dearest tag.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("two-character strings", "ab", 1_000, "node")]
+    [InlineData("one-character strings", "a", 1_000, null)]
+    [InlineData("six-character strings", "abcdef", 1_000, null)]
+    [InlineData("words", "revenue", 1_000, null)]
+    [InlineData("integers", "1", 1_000, null)]
+    [InlineData("booleans", "true", 1_000, null)]
+    [InlineData("tagged strings", "!a ab", 1_000, "tag")]
+    [InlineData("empty mappings", "{}", 1_000, "collection")]
+    [InlineData("empty sequences", "[]", 1_000, null)]
+    [InlineData("tagged empty sequences", "!a []", 1_000, null)]
+    [InlineData("nested empty sequences", "[[]]", 1_000, null)]
+    [InlineData("one-item sequences", "[a]", 1_000, null)]
+    [InlineData("one-key mappings", "{a}", 1_000, null)]
+    [InlineData("one-entry mappings", "{a: b}", 1_000, null)]
+    [InlineData("17-item sequences", "[ab,ab,ab,ab,ab,ab,ab,ab,ab,ab,ab,ab,ab,ab,ab,ab,ab]", 100, null)]
+    [InlineData("17-entry mappings", "{a: ab, b: ab, c: ab, d: ab, e: ab, f: ab, g: ab, h: ab, i: ab, j: ab, k: ab, l: ab, m: ab, n: ab, o: ab, p: ab, q: ab}", 100, null)]
+    public void No_shape_written_out_is_under_estimated(string shape, string item, int items, string? unit)
+    {
+        SkipOnMacOS();
+
+        var provider = BuildWrittenOutItems(count: 100, item, items);
+        var ratio = Ratio(shape, provider, Term(provider, unit));
+
+        Assert.InRange(ratio, 1 / Tolerance, WrittenOutOverEstimate);
+    }
+
+    /// <summary>
+    /// A root mapping of 1,025 keys, one past a doubling: its entries are counted as well as its nodes, its list being
+    /// sized to them and its key index built by the load's lookups. With two-character values it is the dearest
+    /// mapping measured, which sets <see cref="SnapshotMemory.PerParsedMappingEntryBytes"/>.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("root keys with values", "ab", "entry")]
+    [InlineData("root keys with empty values", null, null)]
+    public void No_root_mapping_is_under_estimated(string shape, string? value, string? unit)
+    {
+        SkipOnMacOS();
+
+        var provider = BuildRootKeys(count: 100, keys: 1_025, value);
+        var ratio = Ratio(shape, provider, Term(provider, unit));
+
+        Assert.InRange(ratio, 1 / Tolerance, WrittenOutOverEstimate);
+    }
+
+    /// <summary>
+    /// A null is one shared value: in a list it retains only its slot, and is counted as any node, so a list of nulls is
+    /// the most over-estimated shape (about 7.3 here, 70 bytes counted for 8 as the list grows: 8.75 at most).
+    /// Over-counting refuses earlier, never later, and no frontmatter is built of nulls to load more.
+    /// </summary>
+    [SkippableFact]
+    public void A_list_of_nulls_is_over_estimated_within_its_bound()
+    {
+        SkipOnMacOS();
+
+        var ratio = Ratio("nulls", BuildWrittenOutItems(count: 100, "~", 1_000), term: null);
+
+        Assert.InRange(ratio, 1 / Tolerance, 9);
+    }
+
+    /// <summary>
+    /// The upstream sample bundles, read whole: ordinary frontmatter, many keys and lists per concept. Before the nodes
+    /// written out were counted their estimates read 0.70 and 0.84 of what they retain (on Windows), the frontmatter
+    /// beyond the calibration shapes' own being uncounted.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("acme_retail")]
+    [InlineData("ga4")]
+    public void The_estimate_of_a_sample_bundle_stays_within_its_tolerance(string name)
+    {
+        SkipOnMacOS();
+
+        var directory = Path.Combine(RepositoryRoot(), "bundles", name);
+        var provider = new InMemoryBundleProvider();
+        foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+        {
+            provider.Add(Path.GetRelativePath(directory, file).Replace('\\', '/'), File.ReadAllBytes(file));
+        }
+
+        AssertWithinTolerance(name, provider);
+    }
+
+    /// <summary>How far above the retained bytes the estimate of a shape written out may be (a list of nulls aside).</summary>
+    private const double WrittenOutOverEstimate = 2.5;
+
+    private static string RepositoryRoot()
+    {
+        var directory = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(directory, "OKF4net.sln")))
+        {
+            directory = Path.GetDirectoryName(directory) ?? throw new InvalidOperationException("OKF4net.sln not found above the test assembly");
+        }
+
+        return directory;
+    }
+
+    /// <summary>
+    /// Concepts whose root mapping holds <paramref name="keys"/> keys besides <c>type</c> and <c>title</c>, each with
+    /// <paramref name="value"/> or an empty value.
+    /// </summary>
+    internal static InMemoryBundleProvider BuildRootKeys(int count, int keys, string? value)
+    {
+        var provider = new InMemoryBundleProvider();
+        var text = string.Concat(Enumerable.Range(0, keys).Select(k => value is null ? $"k{k}:\n" : $"k{k}: {value}\n"));
+        for (var i = 0; i < count; i++)
+        {
+            provider.Add($"area{i % 20:D2}/c{i:D5}.md", $"---\ntype: Metric\ntitle: Concept {i}\n{text}---\n\nBody.\n");
+        }
+
+        return provider;
+    }
+
+    /// <summary>
+    /// Concepts whose frontmatter holds a flow sequence of <paramref name="items"/> copies of <paramref name="item"/>,
+    /// separated by a bare comma: the fewest bytes per node.
+    /// </summary>
+    internal static InMemoryBundleProvider BuildWrittenOutItems(int count, string item, int items)
+    {
+        var provider = new InMemoryBundleProvider();
+        var sequence = string.Join(",", Enumerable.Repeat(item, items));
+        for (var i = 0; i < count; i++)
+        {
+            provider.Add($"area{i % 20:D2}/c{i:D5}.md", $"---\ntype: Metric\ntitle: Concept {i}\nbase: [{sequence}]\n---\n\nBody.\n");
+        }
+
+        return provider;
+    }
 
     /// <summary>Concepts whose tags are expanded from a long <c>%TAG</c> prefix: a small text, long strings.</summary>
     [SkippableFact]
@@ -148,6 +290,17 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
 
         return ratio;
     }
+
+    /// <summary>The term of the frontmatter estimate named <paramref name="unit"/>, with its units over <paramref name="provider"/>'s bundle; null for none.</summary>
+    private static (string Unit, long Units, Func<long, long> Of)? Term(InMemoryBundleProvider provider, string? unit) => unit switch
+    {
+        null => null,
+        "node" => ("written-out node", Total(provider, d => d.ParsedNodes), SnapshotMemory.OfParsedNodes),
+        "collection" => ("written-out collection", Total(provider, d => d.ParsedCollections), SnapshotMemory.OfParsedCollections),
+        "entry" => ("written-out mapping entry", Total(provider, d => d.ParsedMappingEntries), SnapshotMemory.OfParsedMappingEntries),
+        "tag" => ("kept tag string", Total(provider, d => d.RetainedTags), SnapshotMemory.OfRetainedTagStrings),
+        _ => throw new ArgumentOutOfRangeException(nameof(unit), unit, "no such term"),
+    };
 
     /// <summary>The sum of <paramref name="count"/> over the concepts of a load that is unreachable once this returns.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]

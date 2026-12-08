@@ -128,6 +128,25 @@ public class YamlReaderTests
         Assert.Equal(0, Read("").RetainedTagChars);
     }
 
+    [Fact]
+    public void The_nodes_written_out_are_counted_apart_from_alias_copies()
+    {
+        var read = Read("a: &s [1, !t x]\nb: {k: v}\nc: *s\nd:\n");
+
+        // The root, the keys a b c d, the sequence and its 1 and x, the mapping and its k and v, the empty value of d:
+        // the alias is not one, the nodes it copies are counted apart.
+        Assert.Equal(12, read.ParsedNodes);
+        Assert.Equal(3, read.ParsedCollections); // the root, the sequence, the mapping
+        Assert.Equal(5, read.ParsedMappingEntries); // a b c d, and k
+        Assert.Equal(1, read.RetainedTags); // !t on x; the alias shares it
+        Assert.Equal(3, read.AliasCopiedNodes);
+
+        Assert.Equal(1, Read("v").ParsedNodes);
+        Assert.Equal(0, Read("v").ParsedCollections);
+        Assert.Equal(0, Read("# only a comment").ParsedNodes);
+        Assert.Equal(0, Read("- !!str 1\n- ! c").RetainedTags); // a core tag and the non-specific one are dropped
+    }
+
     // ---- aliases ----
 
     [Fact]

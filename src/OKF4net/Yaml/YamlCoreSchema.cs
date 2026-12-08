@@ -119,7 +119,7 @@ internal static class YamlCoreSchema
             return new YamlSequence(items) { Tag = tag };
         }
 
-        var map = new YamlMapping { Tag = tag };
+        var map = new YamlMapping(node.Entries.Count) { Tag = tag };
         foreach (var entry in node.Entries)
         {
             map.PushRaw(entry.Key.Value!, entry.Value.Value!);
