@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using OKF4net.Internal;
 using OKF4net.Providers;
+using OKF4net.Yaml;
 
 namespace OKF4net;
 
@@ -148,6 +149,16 @@ public static class IndexGenerator
     /// the returned list); regeneration continues with the remaining directories.
     /// The bundle root itself is never inspected: a symlinked or mounted root is a
     /// legitimate setup and is indexed like any other.
+    /// </para>
+    /// <para>
+    /// <b>The root's <c>okf_version</c>.</b> A root <c>index.md</c> that declares one keeps that
+    /// entry as it is written (number spelling, quotes, comment), its mapping's tag and the
+    /// comment lines that belong to no other key; every other key is removed, and the listing
+    /// takes the file's line breaks. A listing that has not changed leaves every byte after the
+    /// closing fence. Where the other keys cannot be removed alone (a mapping written in flow, a
+    /// key written with <c>?</c>, an alias tying <c>okf_version</c> to a removed key), the whole
+    /// frontmatter is emitted again, with the same value. Without an <c>okf_version</c>, and in
+    /// every other <c>index.md</c>, the file is the listing alone.
     /// </para>
     /// <para>
     /// <b>Atomic, conditional writes.</b> Each <c>index.md</c> is committed
@@ -514,14 +525,16 @@ public static class IndexGenerator
                 // The bundle-root index.md is the only place frontmatter is spec-sanctioned
                 // at all (§12: the okf_version marker, see Bundle.OkfVersion), and even there
                 // ONLY the okf_version key is sanctioned (§8) -- every other index.md must
-                // have none. So only the root's existing okf_version value (never the rest
+                // have none. So only the root's existing okf_version entry (never the rest
                 // of its frontmatter) is carried forward; a non-root index.md is body only.
                 // Both self-heal every §8 violation regeneration can reach.
-                if (current?.Document?.Frontmatter.Get("okf_version") is { } okfVersion)
+                if (current?.Root is { } root && root.Document.Frontmatter.Get("okf_version") is { } okfVersion)
                 {
-                    var rootFrontmatter = new Frontmatter();
-                    rootFrontmatter.Set("okf_version", okfVersion);
-                    content = new OkfDocument(rootFrontmatter, body).Serialize();
+                    // The file's own text, edited (design §6.5): the entry keeps its bytes (§4,
+                    // a value not changed is not re-serialized) and the mapping its tag.
+                    var wanted = new YamlMapping { Tag = root.Document.Frontmatter.AsMapping().Tag };
+                    wanted.Insert("okf_version", okfVersion);
+                    content = FrontmatterEdit.Apply(root.Text, wanted, body).Text;
                 }
 
                 if (current is null && await BundleTreeCheck.CheckCreationAsync(provider, validator, key, limits, ct).ConfigureAwait(false) is { } conflict)
@@ -560,15 +573,15 @@ public static class IndexGenerator
 
     /// <summary>
     /// The <c>index.md</c> under <paramref name="key"/> as it is now: <see langword="null"/>
-    /// when there is none; otherwise its version and, for the root, its parsed document
-    /// (strict UTF-8, the core's one bounded reader). <c>Unreadable</c> is the reason a root
+    /// when there is none; otherwise its version and, for the root, its text and parsed
+    /// document (strict UTF-8, the core's one bounded reader). <c>Unreadable</c> is the reason a root
     /// <c>index.md</c> that exists is left as it is: it cannot be read, decoded or parsed, or
     /// it has no frontmatter block while its first line only looks like a fence (<c>---</c>
     /// followed by blanks, indented, or after a byte-order mark; OKF v0.3 §4), which a rewrite
     /// would turn into body text, <c>okf_version</c> included. The reason names line 1 and its
     /// cause, never the file's content; <c>FenceLookalike</c> is set for that last case only.
     /// </summary>
-    private static async ValueTask<((BundleObjectVersion Version, OkfDocument? Document)? Current, string? Unreadable, bool FenceLookalike)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
+    private static async ValueTask<((BundleObjectVersion Version, (string Text, OkfDocument Document)? Root)? Current, string? Unreadable, bool FenceLookalike)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
     {
         try
         {
@@ -592,7 +605,7 @@ public static class IndexGenerator
                 return (null, $"the existing index.md was left as it is: line 1 {displaced}, so it opens no frontmatter; fix line 1 first", true);
             }
 
-            return ((read.Version, document), null, false);
+            return ((read.Version, (read.Text, document)), null, false);
         }
         catch (BundleObjectNotFoundException)
         {

@@ -107,6 +107,114 @@ public class IndexGeneratorProviderTests
     }
 
     [Fact]
+    public void A_root_index_changed_meanwhile_is_read_again_and_the_new_text_is_edited()
+    {
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", "---\nokf_version: \"0.2\"\n---\n\n# stale\n"));
+        storage.BeforeNextWrite(p => p.Add("index.md", "---\n# since\nokf_version: 0.30\n---\n\n# stale\n"));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        Assert.Equal([K("index.md")], report.Written);
+        Assert.Equal("---\n# since\nokf_version: 0.30\n---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
+    }
+
+    /// <summary>The root's frontmatter is the file's own, edited: a tag on its mapping stays.</summary>
+    [Fact]
+    public void A_tag_on_the_root_index_mapping_is_kept()
+    {
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", "---\n!acme\nokf_version: \"0.2\"\ntitle: x\n---\n\n# stale\n"));
+
+        Assert.True(IndexGenerator.RegenerateIndexes(storage).Succeeded);
+
+        Assert.Equal("---\n!acme\nokf_version: \"0.2\"\n---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
+    }
+
+    /// <summary>
+    /// The <c>okf_version</c> value is not emitted again, whatever it is. Emitted in block style,
+    /// 150 000 items 500 sequences deep would make an index of 150 MB.
+    /// </summary>
+    [Fact]
+    public void A_huge_okf_version_value_keeps_its_bytes_and_is_not_emitted_again()
+    {
+        var entry = "okf_version: " + new string('[', 500) + string.Join(',', Enumerable.Repeat("a", 150_000)) + new string(']', 500) + "\n";
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", $"---\n{entry}title: x\n---\n\n# stale\n"));
+
+        Assert.True(IndexGenerator.RegenerateIndexes(storage).Succeeded);
+
+        var text = RawText(storage, "index.md");
+        Assert.True(text.Length < entry.Length + 100, $"{text.Length} characters written");
+        Assert.True(string.Equals($"---\n{entry}---\n\n# Note\n\n* [A](a.md) - a.\n", text, StringComparison.Ordinal), "the entry's bytes changed");
+    }
+
+    /// <summary>A tag only a <c>%TAG</c> directive can write is one the emitter refuses: the entry is kept, so nothing refuses.</summary>
+    [Fact]
+    public void An_okf_version_the_emitter_could_not_write_is_kept()
+    {
+        const string Block = "%TAG !e! foo\n--- # tags\nokf_version: !e!bar \"0.2\"\n";
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", $"---\n{Block}title: x\n---\n\n# stale\n"));
+
+        Assert.True(IndexGenerator.RegenerateIndexes(storage).Succeeded);
+
+        Assert.Equal($"---\n{Block}---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
+    }
+
+    /// <summary>
+    /// Where the other keys cannot be removed alone (a root written in flow, a key written with
+    /// <c>?</c>, an <c>okf_version</c> that is an alias into a removed key), the whole frontmatter
+    /// is emitted again (design §6.5, point 4): the value stays, its spelling does not.
+    /// </summary>
+    [Theory]
+    [InlineData("{okf_version: 0.30, title: x}\n", "okf_version: 0.3\n")]
+    [InlineData("okf_version: '0.2'\n? title\n: x\n", "okf_version: \"0.2\"\n")]
+    [InlineData("a: &v '0.2'\nokf_version: *v\n", "okf_version: \"0.2\"\n")]
+    // A flow root with nothing to remove is not touched.
+    [InlineData("{okf_version: 0.30}\n", "{okf_version: 0.30}\n")]
+    public void A_root_frontmatter_that_cannot_be_edited_in_place_is_emitted_again_with_the_same_value(string before, string after)
+    {
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", $"---\n{before}---\n\n# stale\n"));
+
+        Assert.True(IndexGenerator.RegenerateIndexes(storage).Succeeded);
+
+        Assert.Equal($"---\n{after}---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
+    }
+
+    /// <summary>The regenerated body takes the root's line breaks, and a regeneration of its own output changes nothing.</summary>
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void A_root_index_keeps_its_line_breaks_and_a_second_regeneration_changes_nothing(string eol)
+    {
+        string Lines(params string[] lines) => string.Concat(lines.Select(l => l + eol));
+        const string Entry = "okf_version: \"0.2\"  # pinned";
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", Lines("---", Entry, "title: x", "---", "", "# stale")));
+        var expected = Lines("---", Entry, "---", "", "# Note", "", "* [A](a.md) - a.");
+
+        IndexGenerator.RegenerateIndexes(storage);
+        Assert.Equal(expected, RawText(storage, "index.md"));
+        IndexGenerator.RegenerateIndexes(storage);
+        Assert.Equal(expected, RawText(storage, "index.md"));
+
+        // A listing that only grows is appended to, with the same line breaks.
+        storage.Add("b.md", Doc("Note", "B", "b."));
+        IndexGenerator.RegenerateIndexes(storage);
+        Assert.Equal(expected + Lines("* [B](b.md) - b."), RawText(storage, "index.md"));
+    }
+
+    /// <summary>A listing that has not changed keeps every byte after the fence: no blank line is added, none removed.</summary>
+    [Fact]
+    public void A_root_index_whose_listing_is_current_is_written_back_unchanged()
+    {
+        const string Root = "---\nokf_version: \"0.2\"\n---\n# Note\n\n* [A](a.md) - a.\n\n\n";
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", Root));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        Assert.Equal([K("index.md")], report.Written);
+        Assert.Equal(Root, RawText(storage, "index.md"));
+    }
+
+    [Fact]
     public void An_index_that_keeps_conflicting_is_a_failure_and_the_other_directories_are_written()
     {
         var storage = Storage(("a/x.md", Doc("Note", "X", "x.")));
