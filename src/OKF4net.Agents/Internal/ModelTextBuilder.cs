@@ -29,6 +29,10 @@ internal enum BlockKind
     /// A directory's <c>index.md</c> (<c>okf_browse</c>): info string
     /// <c>markdown</c>, after a literal line saying whose index it is, so that
     /// the file can neither pass for the tool's own text nor leave a fence open.
+    /// Written through <see cref="ModelTextBuilder.ShownStoredText"/>, as
+    /// <see cref="StoredText"/> is: a CRLF is a line feed, and every other character
+    /// <see cref="ModelText.Fold"/> would change, a tag character included, is a visible
+    /// <c>\u{XXXX}</c>.
     /// </summary>
     IndexText,
 
@@ -186,7 +190,7 @@ internal sealed class ModelTextBuilder
             _text.Append('\n');
         }
 
-        AppendFenced(_text, (kind == BlockKind.StoredText ? ShownStoredText(text) : text).TrimEnd('\n'), info);
+        AppendFenced(_text, (kind is BlockKind.StoredText or BlockKind.IndexText ? ShownStoredText(text) : text).TrimEnd('\n'), info);
         _text.Append('\n');
         return this;
     }

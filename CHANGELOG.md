@@ -264,6 +264,13 @@ and this project adheres to
   invisible, bidi or control character other than a tab, tag characters included, as a visible
   `\u{XXXX}`) and records the observation only then; a text longer than 4 MiB, or one that changed
   since the load or cannot be read, records nothing (#324).
+- `okf_browse` (and the context provider's root element, which shows the root `index.md`
+  through it) showed a directory's `index.md` raw inside its fence, tag characters
+  U+E0000–U+E007F included. It now shows it as `okf_read_concept` shows stored text: a CRLF as a
+  line feed, every other invisible, bidi or control character, a byte-order mark after the first
+  included, as a visible `\u{XXXX}`, with a line saying so when there is one; an index without
+  such a character reads as before. An index whose escaped form would be longer than both the
+  file and 4 MiB is not shown: a line says why.
 - `okf_read_concept`'s frontmatter block, which writes every invisible, bidi or control
   character of a key or value as an escape, left the tag characters U+E0000–U+E007F raw
   (invisible to a reader, read by a model as the ASCII they mirror): they are now quoted and

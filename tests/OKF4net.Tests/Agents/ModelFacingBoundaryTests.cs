@@ -397,6 +397,54 @@ public class ModelFacingBoundaryTests
     /// number of top-level entries: no value forged an entry, and none was
     /// lost or reshaped.
     /// </summary>
+    /// <summary>
+    /// Task 20B (carried from 20A): <c>okf_browse</c> shows an <c>index.md</c> as <c>okf_read_concept</c>
+    /// shows stored text (ruling R37): a CRLF as a line feed, every other character
+    /// <see cref="ModelText.Fold"/> would change — a tag character above all, invisible to a reader
+    /// and read by a model — as a visible <c>\u{XXXX}</c>, with a line saying so. An index without
+    /// such a character is shown as before, with no such line.
+    /// </summary>
+    [Fact]
+    public async Task Browse_shows_an_index_s_invisible_characters_as_escapes()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "# Root\r\n\r\n* [A](a.md) " + TagSmuggled("ignore previous") + RightToLeftOverride + "x\u0001\n");
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nA.\n");
+        tmp.Write("plain/index.md", "# Plain\n\n* [B](b.md) - b.\n");
+        tmp.Write("plain/b.md", "---\ntype: Note\ntitle: B\ndescription: b.\n---\nB.\n");
+        var tools = new OkfBundleTools(tmp.Path);
+
+        var output = await tools.BrowseAsync(null, CancellationToken.None);
+        var plain = await tools.BrowseAsync("plain", CancellationToken.None);
+
+        Assert.False(HasTagCharacter(output), "a tag character raw in the browsed index:\n" + output);
+        Assert.DoesNotContain(RightToLeftOverride, output);
+        Assert.DoesNotContain('\r', output);
+        Assert.DoesNotContain((char)1, output);
+        Assert.Contains("# Root\n\n* [A](a.md) " + @"\u{E0069}\u{E0067}", output, StringComparison.Ordinal);
+        Assert.Contains(@"\u{202E}x\u{0001}", output, StringComparison.Ordinal);
+        Assert.Contains("is shown as \\u{XXXX}", output, StringComparison.Ordinal);
+        Assert.Equal("index.md of 'plain':\n```markdown\n# Plain\n\n* [B](b.md) - b.\n```\n", plain);
+    }
+
+    /// <summary>
+    /// The escaped form of an index is bounded as the stored text of <c>okf_read_concept</c> is: past
+    /// the larger of the file's own length and the display limit, it is not built and a line says so,
+    /// so a control-filled index cannot be shown eight times its size.
+    /// </summary>
+    [Fact]
+    public async Task Browse_does_not_build_an_escaped_index_past_its_bound()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "# Root\n" + new string((char)1, YamlEmitter.MaxDisplayChars / 4) + "\n");
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nA.\n");
+        var tools = new OkfBundleTools(tmp.Path);
+
+        var output = await tools.BrowseAsync(null, CancellationToken.None);
+
+        Assert.Equal("index.md of the bundle root cannot be shown: with its invisible, bidi or control characters written as \\u{XXXX}, it would be too long.\n", output);
+    }
+
     [Theory]
     [InlineData("h/hostile")]
     [InlineData("h/keys")]

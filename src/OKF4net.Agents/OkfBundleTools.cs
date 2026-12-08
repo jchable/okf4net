@@ -760,7 +760,26 @@ public sealed class OkfBundleTools
                 // neither pass for a generated listing or an error message nor leave a fence
                 // open behind it (in the context provider's root element above all).
                 var index = (await bundle.ReadResourceTextAsync(indexKey, null, ct).ConfigureAwait(false)).Text;
+                if (index.Length > 0 && index[0] == (char)0xFEFF)
+                {
+                    index = index[1..];
+                }
+
+                // Shown as okf_read_concept shows stored text (BlockKind.IndexText): an invisible,
+                // bidi or control character, a tag character included, is a visible escape of up to
+                // nine characters. Counted, not built, first: the escaped form may not outgrow the
+                // larger of the file and the display limit, so a control-filled index is not shown
+                // eight times its size.
+                var bound = Math.Max(index.Length, YamlEmitter.MaxDisplayChars);
+                var shownLength = ModelTextBuilder.ShownStoredTextLength(index, bound);
                 var text = new ModelTextBuilder();
+                if (shownLength > bound)
+                {
+                    return segments.Length == 0
+                        ? text.Line($"index.md of the bundle root cannot be shown: with its invisible, bidi or control characters written as \\u{{XXXX}}, it would be too long.").ToString()
+                        : text.Line($"index.md of '{relPath}' cannot be shown: with its invisible, bidi or control characters written as \\u{{XXXX}}, it would be too long.").ToString();
+                }
+
                 if (segments.Length == 0)
                 {
                     text.Line($"index.md of the bundle root:");
@@ -770,7 +789,14 @@ public sealed class OkfBundleTools
                     text.Line($"index.md of '{relPath}':");
                 }
 
-                return text.Block(BlockKind.IndexText, index.Length > 0 && index[0] == (char)0xFEFF ? index[1..] : index).ToString();
+                // Every escape is longer than its character, and only a CRLF's CR is dropped: the
+                // text holds a character to escape exactly when it is shown longer than that.
+                if (shownLength > index.Length - CountCrLf(index))
+                {
+                    text.Line($"An invisible, bidi or control character other than a tab is shown as \\u{{XXXX}}, and a CRLF as a line feed.");
+                }
+
+                return text.Block(BlockKind.IndexText, index).ToString();
             }
             catch (FileNotFoundException)
             {
@@ -2267,6 +2293,18 @@ public sealed class OkfBundleTools
         }
 
         return text.ToString();
+    }
+
+    /// <summary>The number of CRLF pairs in <paramref name="text"/>, each shown as one line feed (<see cref="ModelTextBuilder.ShownStoredText"/>).</summary>
+    private static int CountCrLf(string text)
+    {
+        var count = 0;
+        for (var i = text.IndexOf("\r\n", StringComparison.Ordinal); i >= 0; i = text.IndexOf("\r\n", i + 2, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 
     /// <summary>

@@ -156,8 +156,9 @@ public static class IndexGenerator
     /// comment lines that belong to no other key; every other key is removed, and the listing
     /// takes the file's line breaks. A listing that has not changed leaves every byte after the
     /// closing fence. Where the other keys cannot be removed alone (a mapping written in flow, a
-    /// key written with <c>?</c>, an alias tying <c>okf_version</c> to a removed key), the whole
-    /// frontmatter is emitted again, with the same value. Without an <c>okf_version</c>, and in
+    /// key written with <c>?</c>, or any removed entry holding an
+    /// anchor that an alias uses, whether that alias is in <c>okf_version</c>'s value or in
+    /// another removed entry), the whole frontmatter is emitted again, with the same value. Without an <c>okf_version</c>, and in
     /// every other <c>index.md</c>, the file is the listing alone.
     /// </para>
     /// <para>
