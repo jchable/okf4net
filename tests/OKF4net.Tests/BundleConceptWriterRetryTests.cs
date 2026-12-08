@@ -162,6 +162,21 @@ public class BundleConceptWriterRetryTests
         Assert.InRange(delay.TotalMilliseconds, 10, 40);
     }
 
+    /// <summary>Each attempt edits the text that attempt read (design §6.5): what the other writer wrote stays, byte for byte.</summary>
+    [Fact]
+    public void A_retried_append_edits_the_text_it_read_last()
+    {
+        const string theirs = "---\r\n# theirs\r\ntype: 'M'\r\ntitle: T\r\ndescription: D\r\n---\r\n\r\nchanged elsewhere\r\n";
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Doc);
+        var (writer, _) = WriterOver(storage);
+        storage.BeforeNextWrite(p => p.Add("metrics/dau.md", theirs));
+
+        var result = writer.AppendToConceptAtomic("metrics/dau", Fm, body => body + "\nappended\n");
+
+        Assert.StartsWith("Written metrics/dau (updated,", result, StringComparison.Ordinal);
+        Assert.Equal(theirs + "appended\r\n", Text(storage, "metrics/dau.md"));
+    }
+
     [Fact]
     public void A_creation_that_meets_a_concept_created_meanwhile_reads_it_and_builds_on_it()
     {

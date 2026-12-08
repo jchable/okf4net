@@ -1228,10 +1228,8 @@ public sealed class OkfBundleTools
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>memory/2026-07-24</c>.</param>
     /// <param name="frontmatterYamlIfCreating">
     /// Frontmatter used only when the concept does not yet exist. When it
-    /// already exists, its own current frontmatter is re-read and
-    /// re-serialized unchanged (mirroring how a caller that read-then-called
-    /// <see cref="WriteConcept"/> would carry it forward) and this parameter
-    /// is ignored.
+    /// already exists, its own frontmatter stays as the file writes it and
+    /// this parameter is ignored.
     /// </param>
     /// <param name="buildBody">
     /// Given the concept's current body (<see langword="null"/> if it does

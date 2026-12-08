@@ -54,6 +54,26 @@ public class FileMemoryStoreTests
         Assert.All(read.Passages, p => Assert.Equal("memory:User", p.SourceId));
     }
 
+    /// <summary>A second capture edits the day's concept: what a person changed in it by hand stays (design §6.5).</summary>
+    [Fact]
+    public async Task A_second_write_appends_to_a_hand_edited_memory_concept_without_rewriting_it()
+    {
+        using var tmp = new TempDir();
+        var store = UserStore(tmp);
+        var scope = new KnowledgeAccessScope(tenantId: "acme", userId: "alice");
+        Assert.True((await store.WriteAsync(scope, Entry("first"), MemoryTier.User)).Written);
+        var path = MemPath(tmp.Path, MemoryTier.User, scope, "2026-07-27.md");
+        var edited = File.ReadAllText(path)
+            .Replace("type: AgentMemory", "# reviewed by hand\ntype: 'AgentMemory'", StringComparison.Ordinal)
+            .Replace("\n", "\r\n", StringComparison.Ordinal);
+        File.WriteAllText(path, edited);
+
+        var write = await store.WriteAsync(scope, Entry("second"), MemoryTier.User);
+
+        Assert.True(write.Written, write.Error);
+        Assert.Equal(edited + "\r\n## 10:00:00 UTC\r\n\r\nsecond\r\n", File.ReadAllText(path));
+    }
+
     [Fact]
     public async Task A_tenant_A_scope_cannot_read_tenant_B_memory()
     {

@@ -814,9 +814,8 @@ public sealed class OkfContextProvider : AIContextProvider
     /// re-spelling of it — one actor string, not two copies that could drift.
     ///
     /// This is the ONLY place the stamp can come from on these paths: both
-    /// write through <c>AppendToConceptAtomic</c>, which reaches
-    /// <c>BuildValidatedContent</c>'s string overload directly and so never
-    /// runs the writer's <c>MaybeStampGenerated</c> — turning on
+    /// write through <c>AppendToConceptAtomic</c>, which never runs the
+    /// writer's <c>MaybeStampGenerated</c> — turning on
     /// <c>AutoStampGenerated</c> would not stamp these concepts.
     ///
     /// Every scalar here is built as a <see cref="YamlValue"/> and emitted

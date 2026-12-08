@@ -442,4 +442,226 @@ public class BundleConceptWriterTests
             junction?.Dispose();
         }
     }
+
+    // ---- an append edits the concept it appends to (design §6.5) ----
+
+    /// <summary>A frontmatter that a re-serialization would change in many ways, LF form.</summary>
+    private const string HandWrittenFrontmatter =
+        "---\n"
+        + "# a comment of its own\n"
+        + "type: 'M'   # trailing\n"
+        + "title: 't'\n"
+        + "description: >\n"
+        + "  folded text\n"
+        + "  over two lines\n"
+        + "flow: { by: x, at: y }\n"
+        + "code: \"007\"\n"
+        + "ratio: 0.30\n"
+        + "nan: .nan\n"
+        + "base: &b [ 1 ]\n"
+        + "copy: *b\n"
+        + "---\n";
+
+    private static string WithEol(string text, string eol) => text.Replace("\n", eol, StringComparison.Ordinal);
+
+    private static string AppendTo(TempDir tmp, string before, Func<string?, string> buildBody)
+    {
+        tmp.Write("m.md", before);
+
+        var result = new BundleConceptWriter(tmp.Path).AppendToConceptAtomic("m", ValidFrontmatter, buildBody);
+
+        Assert.StartsWith("Written m (updated,", result, StringComparison.Ordinal);
+        return File.ReadAllText(Path.Combine(tmp.Path, "m.md"));
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void An_append_keeps_the_frontmatter_and_the_existing_body_byte_for_byte(string eol)
+    {
+        using var tmp = new TempDir();
+        var before = WithEol(HandWrittenFrontmatter + "\nBody line one.\nBody line two.\n", eol);
+
+        var after = AppendTo(tmp, before, body => body + "\n- new line");
+
+        Assert.Equal(before + "- new line" + eol, after);
+    }
+
+    [Theory]
+    [InlineData("\n", "\r\n")]
+    [InlineData("\r\n", "\r\n")]
+    [InlineData("\r\n", "\n")]
+    public void The_appended_text_takes_the_files_line_ending(string fileEol, string textEol)
+    {
+        using var tmp = new TempDir();
+        var before = WithEol(HandWrittenFrontmatter + "\nBody.\n", fileEol);
+
+        var after = AppendTo(tmp, before, body => body + textEol + "one" + textEol + "two" + textEol);
+
+        Assert.Equal(before + "one" + fileEol + "two" + fileEol, after);
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void An_append_to_a_body_ending_with_a_blank_line_extends_it(string eol)
+    {
+        var before = WithEol(HandWrittenFrontmatter + "\nBody.\n\n", eol);
+
+        // Appended to the body as read, which ends with the line break of its blank line.
+        using var direct = new TempDir();
+        Assert.Equal(before + "- new line" + eol, AppendTo(direct, before, body => body + "\n- new line"));
+
+        // The memory capture's own transform (FileMemoryStore, OkfContextProvider).
+        using var memory = new TempDir();
+        Assert.Equal(before + "## s" + eol, AppendTo(memory, before, body => body!.TrimEnd('\n') + "\n\n## s\n"));
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void An_append_to_a_concept_with_an_empty_body_writes_it_after_a_blank_line(string eol)
+    {
+        using var tmp = new TempDir();
+        var before = WithEol(HandWrittenFrontmatter, eol);
+        var seen = new List<string?>();
+
+        var after = AppendTo(tmp, before, body =>
+        {
+            seen.Add(body);
+            return body + "- new line\n";
+        });
+
+        Assert.Equal([string.Empty], seen);
+        Assert.Equal(before + eol + "- new line" + eol, after);
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void An_append_to_a_concept_without_a_final_newline_ends_the_last_line_first(string eol)
+    {
+        using var tmp = new TempDir();
+        var before = WithEol(HandWrittenFrontmatter + "\nBody.", eol);
+
+        var after = AppendTo(tmp, before, body => body + "\n- new line");
+
+        Assert.Equal(before + eol + "- new line" + eol, after);
+    }
+
+    [Theory]
+    [InlineData("---\ntype: T\ntitle: T\ndescription: D\n---\n\na\nb\n", "a\nb")]
+    [InlineData("---\r\ntype: T\r\ntitle: T\r\ndescription: D\r\n---\r\n\r\na\r\nb\r\n\r\n", "a\nb\n")]
+    [InlineData("---\rtype: T\rtitle: T\rdescription: D\r---\r\ra\rb\r", "a\nb")]
+    [InlineData("---\ntype: T\ntitle: T\ndescription: D\n---\n\na\rb\n", "a\rb")]
+    public void The_callback_still_receives_the_normalised_body(string before, string expected)
+    {
+        using var tmp = new TempDir();
+        var seen = new List<string?>();
+
+        var after = AppendTo(tmp, before, body =>
+        {
+            seen.Add(body);
+            return body!;
+        });
+
+        Assert.Equal([expected], seen);
+        Assert.Equal(before, after); // a body handed back as read changes no byte
+    }
+
+    [Fact]
+    public void An_append_to_an_unreadable_concept_is_still_refused()
+    {
+        using var tmp = new TempDir();
+        const string before = "---\ntype: T\ntype: U\ntitle: T\ndescription: D\n---\n\nbody\n";
+        tmp.Write("m.md", before);
+        Assert.False(OkfDocument.TryParse(before, out _, out var parseError));
+        var calls = 0;
+
+        var result = new BundleConceptWriter(tmp.Path).AppendToConceptAtomic("m", ValidFrontmatter, _ => $"{++calls}");
+
+        Assert.Equal("Error: " + parseError, result);
+        Assert.Equal(0, calls);
+        Assert.Equal(before, File.ReadAllText(Path.Combine(tmp.Path, "m.md")));
+    }
+
+    /// <summary>
+    /// A file with no frontmatter block gives the edit no base: it is refused by the producer
+    /// validation, as before, never written again from scratch.
+    /// </summary>
+    [Theory]
+    [InlineData("# just a body\n")]
+    [InlineData("")]
+    [InlineData("  ---\ntype: T\ntitle: T\ndescription: D\n---\n")]
+    [InlineData("--- \ntype: T\ntitle: T\ndescription: D\n--- \n")]
+    [InlineData("---\n---\nbody\n")]
+    public void An_append_to_a_concept_without_frontmatter_is_refused_and_nothing_is_written(string before)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("m.md", before);
+
+        var result = new BundleConceptWriter(tmp.Path).AppendToConceptAtomic("m", ValidFrontmatter, body => body + "\nmore\n");
+
+        Assert.Equal("Error: Missing required frontmatter keys: type, title, description", result);
+        Assert.Equal(before, File.ReadAllText(Path.Combine(tmp.Path, "m.md")));
+    }
+
+    /// <summary>
+    /// A tag only a <c>%TAG</c> directive can write is one the emitter refuses. An append emits
+    /// nothing of the existing frontmatter, so it succeeds and the tag stays as written.
+    /// </summary>
+    [Fact]
+    public void An_append_keeps_a_tag_only_a_directive_can_write()
+    {
+        using var tmp = new TempDir();
+        const string before = "---\n%TAG !e! foo\n--- # start\ntype: M\ntitle: T\ndescription: D\nx: !e!bar v\n---\n\nbody\n";
+
+        var after = AppendTo(tmp, before, body => body + "\nmore");
+
+        Assert.Equal(before + "more\n", after);
+        Assert.Equal("foobar", OkfDocument.Parse(after).Frontmatter.Get("x")!.Tag);
+    }
+
+    [Fact]
+    public void An_append_creating_a_concept_with_a_tag_that_cannot_be_written_is_refused_naming_it()
+    {
+        using var tmp = new TempDir();
+
+        var result = new BundleConceptWriter(tmp.Path).AppendToConceptAtomic(
+            "m", "%TAG !e! foo\n---\ntype: M\ntitle: T\ndescription: D\nx: !e!bar v\n", _ => "body\n");
+
+        Assert.StartsWith(
+            "Error: concept \"m\": the append could not be written (YAML emit error: tag foobar cannot be written",
+            result,
+            StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(tmp.Path, "m.md")));
+    }
+
+    /// <summary>
+    /// In a file whose line break is a lone CR, a lone CR in the appended text can only be read
+    /// as a line break: the edit cannot write that body, and the refusal names the concept. With
+    /// a tag only a <c>%TAG</c> directive can write, the edit's last resort (the whole
+    /// frontmatter emitted again) stops at the tag instead, and names the concept too.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        "---\rtype: M\rtitle: T\rdescription: D\r---\r\rbody\r",
+        "Error: concept \"m\": the append could not be written (the document could not be edited without changing a value).")]
+    [InlineData(
+        "---\r%TAG !e! foo\r--- # start\rtype: M\rtitle: T\rdescription: D\rx: !e!bar v\r---\r\rbody\r",
+        "Error: concept \"m\": the append could not be written (YAML emit error: tag foobar cannot be written")]
+    public void An_append_the_edit_cannot_write_is_refused_naming_the_concept(string before, string expected)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("m.md", before);
+
+        var result = new BundleConceptWriter(tmp.Path).AppendToConceptAtomic("m", ValidFrontmatter, body => body + "\na\rb");
+
+        Assert.StartsWith(expected, result, StringComparison.Ordinal);
+        Assert.Equal(before, File.ReadAllText(Path.Combine(tmp.Path, "m.md")));
+    }
 }

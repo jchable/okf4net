@@ -804,19 +804,28 @@ public sealed class BundleConceptWriter
     /// at most <see cref="MaxAttempts"/> attempts, with a short random delay
     /// between them (spec §4) — and after the last one the conflict is
     /// returned as an <c>Error: ...</c> message. Reuses the exact same target validation (<see cref="ValidateConceptTarget"/>),
-    /// producer-grade validation and serialization (<see cref="BuildValidatedContent(string, string)"/>),
+    /// producer-grade validation (<see cref="OkfDocument.Validate"/>),
     /// and write (<see cref="WriteValidatedContentLockedAsync"/>) and notification (<see cref="WriteThenNotifyAsync"/>)
     /// steps <see cref="WriteConcept(string, string, string)"/> itself uses — this is a locked
     /// read-modify-write wrapped AROUND that same core, not a divergent
     /// second write path.
+    ///
+    /// <b>What an existing file keeps.</b> The write is the targeted edit (design §6.5,
+    /// <see cref="FrontmatterEdit"/>) of the text just read. The frontmatter is not written
+    /// again: its comments, quoting, layout, line breaks and tags keep their bytes. A body
+    /// handed back as received (a final line break does not count) keeps every byte. A body
+    /// that continues the received one keeps the existing body but for its final line break,
+    /// then takes the appended lines, each with that line break (the closing fence's when the
+    /// file has no final one). Any other body replaces everything after the closing fence.
+    /// A file with no frontmatter block, or one that does not read, is refused and left as it
+    /// is. So is a body the file cannot hold: a lone CR appended to a file whose line break is
+    /// a lone CR.
     /// </summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>memory/2026-07-24</c>.</param>
     /// <param name="frontmatterYamlIfCreating">
     /// Frontmatter used only when the concept does not yet exist. When it
-    /// already exists, its own current frontmatter is re-read and
-    /// re-serialized unchanged (mirroring how a caller that read-then-called
-    /// <see cref="WriteConcept(string, string, string)"/> would carry it forward) and this parameter
-    /// is ignored.
+    /// already exists, its own frontmatter stays as the file writes it and
+    /// this parameter is ignored.
     /// </param>
     /// <param name="buildBody">
     /// Given the concept's current body (<see langword="null"/> if it does
@@ -903,34 +912,22 @@ public sealed class BundleConceptWriter
                 // commit is open (issue #178).
                 return await WriteThenNotifyAsync(committed => WithRetriesAsync(subject, async () =>
                 {
-                    string frontmatterYaml;
-                    string? currentBody;
-
                     // Strict UTF-8: a non-UTF-8 concept file throws
                     // DecoderFallbackException (caught by RunTool below)
                     // rather than being silently re-decoded and rewritten.
                     var current = await ReadCurrentAsync(target.Key, run).ConfigureAwait(false);
-                    if (current is { } existing)
-                    {
-                        // Fail-closed: if the existing concept has malformed
-                        // frontmatter (hand-edited, or a prior partial/crashed
-                        // write), OkfDocument.Parse throws DocumentParseException
-                        // (caught by RunTool -> Error text) so this append is
-                        // dropped rather than overwriting a possibly important
-                        // file. This is stricter than a permissive bundle-load
-                        // path, which would treat an unparseable file as absent
-                        // and silently recreate it.
-                        var existingDoc = OkfDocument.Parse(existing.Text);
-                        frontmatterYaml = existingDoc.Frontmatter.AsMapping().ToYamlString();
-                        currentBody = existingDoc.Body;
-                    }
-                    else
-                    {
-                        frontmatterYaml = frontmatterYamlIfCreating;
-                        currentBody = null;
-                    }
 
-                    var newBody = buildBody(currentBody);
+                    // Fail-closed: if the existing concept has malformed
+                    // frontmatter (hand-edited, or a prior partial/crashed
+                    // write), OkfDocument.Parse throws DocumentParseException
+                    // (caught by RunTool -> Error text) so this append is
+                    // dropped rather than overwriting a possibly important
+                    // file. This is stricter than a permissive bundle-load
+                    // path, which would treat an unparseable file as absent
+                    // and silently recreate it.
+                    var existingDoc = current is { } existing ? OkfDocument.Parse(existing.Text) : null;
+
+                    var newBody = buildBody(existingDoc?.Body);
                     if (newBody is null)
                     {
                         return "Error: body must not be null.";
@@ -941,7 +938,22 @@ public sealed class BundleConceptWriter
                         return "Error: invalid body — it must not contain a null character.";
                     }
 
-                    var (content, buildError) = BuildValidatedContent(frontmatterYaml, newBody);
+                    string? content;
+                    string? buildError;
+                    try
+                    {
+                        (content, buildError) = existingDoc is null
+                            ? BuildValidatedContent(frontmatterYamlIfCreating, newBody)
+                            : EditAppendedContent(conceptId, current!.Value.Text, existingDoc, newBody);
+                    }
+                    catch (YamlEmitException e)
+                    {
+                        // A creation emits the caller's frontmatter; an edit emits it only on
+                        // its last resort. Either way a tag only a %TAG directive can write
+                        // has no form the emitter could give it back in (design §6.4, point 2).
+                        return NotAppendable(conceptId, e.Message);
+                    }
+
                     if (buildError is not null)
                     {
                         return buildError;
@@ -952,6 +964,40 @@ public sealed class BundleConceptWriter
             },
             () => subject).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// The content of an append to an existing concept: the producer validation a creation runs,
+    /// on the file's own frontmatter and <paramref name="newBody"/>, then the targeted edit of
+    /// <paramref name="text"/> (design §6.5), which changes the body only. A file with no
+    /// frontmatter block has an empty frontmatter and fails that validation, so it is never
+    /// written over. Writes nothing.
+    /// </summary>
+    /// <exception cref="DocumentValidationException">The frontmatter fails producer validation.</exception>
+    /// <exception cref="YamlEmitException">The edit had to emit the frontmatter again and the emitter refused it.</exception>
+    private static (string? Content, string? Error) EditAppendedContent(string conceptId, string text, OkfDocument existing, string newBody)
+    {
+        new OkfDocument(existing.Frontmatter, newBody).Validate();
+
+        FrontmatterEditResult edit;
+        try
+        {
+            edit = FrontmatterEdit.Apply(text, existing.Frontmatter.AsMapping(), newBody);
+        }
+        catch (DocumentValidationException e)
+        {
+            // The body cannot be written into this file without changing it (a lone CR
+            // appended to a file whose line break is a lone CR).
+            return (null, NotAppendable(conceptId, e.Message));
+        }
+
+        // NoBase is unreachable while the validation above refuses a file without a block;
+        // kept so an append can never write a re-serialized document over the file.
+        return edit.Coarsest == EditGrain.NoBase ? (null, NoFrontmatterToEdit) : (edit.Text, null);
+    }
+
+    /// <summary>The refusal of an append <see cref="AppendToConceptAtomic"/> cannot write.</summary>
+    private static string NotAppendable(string conceptId, string detail) =>
+        $"Error: concept {DebugQuote.Quote(conceptId)}: the append could not be written ({detail}).";
 
     /// <summary>
     /// Records a review of every concept in <paramref name="conceptIds"/>:
@@ -2275,8 +2321,8 @@ public sealed class BundleConceptWriter
 
     /// <summary>
     /// Parses <paramref name="frontmatterYaml"/> and delegates to the
-    /// <see cref="BuildValidatedContent(YamlValue, string)"/> overload. The
-    /// <see cref="AppendToConceptAtomic"/> path enters here (it parses only
+    /// <see cref="BuildValidatedContent(YamlValue, string)"/> overload. A creation by
+    /// <see cref="AppendToConceptAtomic"/> enters here (it parses only
     /// once); <see cref="WriteConcept(string, string, string)"/> parses up front in
     /// <see cref="ParseFrontmatterAndMaybeStamp"/> and enters the overload
     /// directly. Throws <see cref="Yaml.YamlParseException"/> (line-tagged
@@ -2290,9 +2336,10 @@ public sealed class BundleConceptWriter
     /// Builds and validates the <see cref="OkfDocument"/> for the already-parsed
     /// <paramref name="frontmatter"/> against <paramref name="body"/>, then
     /// serializes it — the exact producer-grade validation
-    /// <see cref="WriteConcept(string, string, string)"/> performs, shared verbatim with
-    /// <see cref="AppendToConceptAtomic"/> so the two can never validate
-    /// divergently. Throws <see cref="DocumentValidationException"/> (failed
+    /// <see cref="WriteConcept(string, string, string)"/> performs, shared verbatim with a
+    /// creation by <see cref="AppendToConceptAtomic"/>; an append to an existing concept runs
+    /// the same <see cref="OkfDocument.Validate"/> (<see cref="EditAppendedContent"/>) so the
+    /// two can never validate divergently. Throws <see cref="DocumentValidationException"/> (failed
     /// producer validation), caught by the caller's <see cref="RunToolAsync"/>
     /// wrapper, rather than returning an error for that case; only
     /// "frontmatter parses but isn't a mapping" is reported via the returned
