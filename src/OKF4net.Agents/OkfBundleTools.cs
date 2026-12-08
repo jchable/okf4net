@@ -565,10 +565,17 @@ public sealed class OkfBundleTools
                 if (bundle.ObjectVersions.TryGetValue(missingKey, out var existingVersion))
                 {
                     var reason = UnreadableReason(bundle, missingKey);
+                    var tooLong = ModelTextBuilder.Message($"Concept '{id}' exists but could not be read as a concept: {reason}Its text cannot be shown: it is longer than {YamlEmitter.MaxDisplayChars} characters. It cannot be rewritten through this tool.");
                     string stored;
                     try
                     {
-                        stored = (await bundle.ReadResourceTextAsync(missingKey, existingVersion, ct).ConfigureAwait(false)).Text;
+                        // A shown character takes at most three UTF-8 bytes (a CRLF two, for its one line feed), so
+                        // an object over three times the limit can never fit: the read stops there.
+                        stored = (await bundle.ReadResourceTextBoundedAsync(missingKey, existingVersion, 3L * YamlEmitter.MaxDisplayChars, ct).ConfigureAwait(false)).Text;
+                    }
+                    catch (BundleObjectTooLargeException)
+                    {
+                        return tooLong;
                     }
                     catch (BundleVersionMismatchException)
                     {
@@ -581,9 +588,11 @@ public sealed class OkfBundleTools
                         return ModelTextBuilder.Message($"Concept '{id}' exists but could not be read as a concept: {reason}Its text cannot be shown: {why}. It cannot be rewritten through this tool.");
                     }
 
-                    if (ModelTextBuilder.ShownStoredText(stored).Length > YamlEmitter.MaxDisplayChars)
+                    // Counted, not built: building the escaped text of a control-filled file before comparing took
+                    // twelve bytes per stored byte.
+                    if (ModelTextBuilder.ShownStoredTextLength(stored, YamlEmitter.MaxDisplayChars) > YamlEmitter.MaxDisplayChars)
                     {
-                        return ModelTextBuilder.Message($"Concept '{id}' exists but could not be read as a concept: {reason}Its text cannot be shown: it is longer than {YamlEmitter.MaxDisplayChars} characters. It cannot be rewritten through this tool.");
+                        return tooLong;
                     }
 
                     var shown = new ModelTextBuilder();

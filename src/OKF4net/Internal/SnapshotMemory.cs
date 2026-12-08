@@ -38,7 +38,8 @@ namespace OKF4net.Internal;
 /// The byte terms and the name terms are known before a concept is parsed (the name from the listing) and the
 /// other terms after, so they alone are a lower bound of the whole: the refusal before any read (from the sizes and
 /// the keys the listing declares) and the stop of the parallel reads use them, and never refuse what the load would
-/// have accepted (beyond a byte-order mark, which a declared size counts and the decoded text does not).
+/// have accepted (a byte-order mark included: the strict decoder keeps it, so the text counts its three bytes as the
+/// declared size does).
 /// </para>
 /// </summary>
 internal static class SnapshotMemory
@@ -154,7 +155,8 @@ internal static class SnapshotMemory
     /// <summary>
     /// The cost of one character of the provider's <see cref="IBundleProvider.Location"/>, per concept (ruling R38): its
     /// display path holds it, in UTF-16. Set from the calibration's long-location shape against its short-name
-    /// reference (a location of 209 characters against 15): 2.02 bytes per character, so 2.
+    /// reference (locations of 209 and 2,009 characters against 15): 2.02 and 2.00 bytes per extra character, so 2;
+    /// on the 2,009-character shape 1 or 3 would take the ratio outside the tolerance (0.69, 1.36).
     /// </summary>
     internal const long PerLocationCharBytes = 2;
 

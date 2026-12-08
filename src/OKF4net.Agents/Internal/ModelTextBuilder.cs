@@ -207,33 +207,103 @@ internal sealed class ModelTextBuilder
         var sb = new StringBuilder(text.Length);
         for (var i = 0; i < text.Length; i++)
         {
-            var c = text[i];
-            if (ModelText.IsTagPair(text, i))
+            var (kind, codePoint) = StoredTextUnit(text, i);
+            switch (kind)
             {
-                AppendCodePoint(sb, char.ConvertToUtf32(c, text[i + 1]));
-                i++;
-                continue;
+                case StoredUnit.Kept:
+                    sb.Append(text[i]);
+                    break;
+                case StoredUnit.Escaped:
+                    sb.Append(@"\u{").Append(codePoint.ToString("X4", CultureInfo.InvariantCulture)).Append('}');
+                    break;
             }
 
-            if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+            if (codePoint > char.MaxValue)
             {
-                continue; // the CR of a CRLF: the line feed that follows is the line break
-            }
-
-            if (c is '\n' or '\t' || ModelText.Classify(c) == ModelTextCharClass.Ordinary)
-            {
-                sb.Append(c);
-            }
-            else
-            {
-                AppendCodePoint(sb, c);
+                i++; // the low surrogate of the pair just written
             }
         }
 
         return sb.ToString();
+    }
 
-        static void AppendCodePoint(StringBuilder sb, int codePoint) =>
-            sb.Append("\\u{").Append(codePoint.ToString("X4", CultureInfo.InvariantCulture)).Append('}');
+    /// <summary>
+    /// The length of <see cref="ShownStoredText"/>'s result, counted without building it, by the same
+    /// classification (<see cref="StoredTextUnit"/>), so the two cannot drift: the count stops at the first
+    /// character that takes it past <paramref name="stopAfter"/> and returns that count. A text past the display
+    /// limit is thus found at the cost of reading up to the limit, never of building its escaped form (twelve bytes
+    /// per stored control byte).
+    /// </summary>
+    /// <param name="text">The stored text.</param>
+    /// <param name="stopAfter">The length past which counting stops.</param>
+    internal static long ShownStoredTextLength(string text, long stopAfter)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        long length = 0;
+        for (var i = 0; i < text.Length && length <= stopAfter; i++)
+        {
+            var (kind, codePoint) = StoredTextUnit(text, i);
+            length += kind switch
+            {
+                StoredUnit.Kept => 1,
+                StoredUnit.Escaped => 3 + Math.Max(4, HexDigits(codePoint)) + 1, // \u{ digits }
+                _ => 0,
+            };
+
+            if (codePoint > char.MaxValue)
+            {
+                i++;
+            }
+        }
+
+        return length;
+
+        static int HexDigits(int value)
+        {
+            var digits = 1;
+            while ((value >>= 4) != 0)
+            {
+                digits++;
+            }
+
+            return digits;
+        }
+    }
+
+    /// <summary>What one position of a stored text becomes when shown (<see cref="StoredTextUnit"/>).</summary>
+    private enum StoredUnit
+    {
+        /// <summary>Written as it is.</summary>
+        Kept,
+
+        /// <summary>Not written: the CR of a CRLF, whose line feed is the line break.</summary>
+        Dropped,
+
+        /// <summary>Written <c>\u{XXXX}</c>.</summary>
+        Escaped,
+    }
+
+    /// <summary>
+    /// The one classification of <see cref="ShownStoredText"/> and <see cref="ShownStoredTextLength"/>: what
+    /// <c>text[i]</c> becomes, and its code point (above U+FFFF for a tag character, whose low surrogate the
+    /// caller then skips).
+    /// </summary>
+    private static (StoredUnit Kind, int CodePoint) StoredTextUnit(string text, int i)
+    {
+        var c = text[i];
+        if (ModelText.IsTagPair(text, i))
+        {
+            return (StoredUnit.Escaped, char.ConvertToUtf32(c, text[i + 1]));
+        }
+
+        if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+        {
+            return (StoredUnit.Dropped, c);
+        }
+
+        return c is '\n' or '\t' || ModelText.Classify(c) == ModelTextCharClass.Ordinary
+            ? (StoredUnit.Kept, c)
+            : (StoredUnit.Escaped, c);
     }
 
     /// <summary>

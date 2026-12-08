@@ -920,11 +920,13 @@ public sealed class Bundle
 
     /// <summary>
     /// The memory this image takes, estimated (#151): a linear model over the size of every concept object the
-    /// load read, its links, the nodes its frontmatter's aliases copied (a copied sequence or mapping counting
-    /// for more than a shared scalar) and the characters of the tags its frontmatter keeps (a <c>%TAG</c> prefix
-    /// expands into every tag that uses it) — approximate, not a measurement of the managed heap (a calibration
-    /// test pins it against retained bytes on reference bundles, and holds that no aliased shape it measures is
-    /// counted below its tolerance, some being counted well above). The figure
+    /// load read, its name (the characters of its key, and of the provider's <see cref="Location"/>, which its
+    /// display path holds), its links, the nodes its frontmatter writes out (with the collections and mapping entries
+    /// among them), the nodes its frontmatter's aliases copied (a copied sequence or mapping counting for more than a
+    /// shared scalar), and the tags its frontmatter keeps, strings and characters (a <c>%TAG</c> prefix expands into
+    /// every tag that uses it) — approximate, not a measurement of the managed heap (a calibration test pins it
+    /// against retained bytes on reference bundles, and holds that no frontmatter shape it measures is counted below
+    /// its tolerance, some being counted well above). The figure
     /// <see cref="BundleLoadOptions.MemoryCeilingBytes"/> is enforced against. Index files, <c>log.md</c> and the
     /// executable resources surveyed at the load are not held by the image and are not counted.
     /// </summary>
@@ -1460,7 +1462,16 @@ public sealed class Bundle
     /// <exception cref="IOException">The object is missing, too large, or cannot be read (a failure of that object, never of the storage).</exception>
     /// <exception cref="BundleLoadException">The provider failed rather than the object (#247): a typed provider failure other than a refusal, a missing object, an oversized object or a version mismatch — a bound, a network, a credential, a timeout — or a raw storage error raised while reading the object (a device not ready, a network path or host unreachable, a timeout, <c>EIO</c>). Global, like a load failure: the message names the key and the exception type only; the cause is the inner exception. A provider reports only what it raises: the filesystem provider still reports a share lost BEFORE the read (while it matches the object's name) as a missing object, <see cref="FileNotFoundException"/>.</exception>
     /// <exception cref="System.Text.DecoderFallbackException">The content is not valid UTF-8.</exception>
-    public async ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextAsync(BundleKey key, BundleObjectVersion? expected = null, CancellationToken ct = default)
+    public ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextAsync(BundleKey key, BundleObjectVersion? expected = null, CancellationToken ct = default) =>
+        ReadResourceTextBoundedAsync(key, expected, Options.Limits.MaxObjectBytes, ct);
+
+    /// <summary>
+    /// <see cref="ReadResourceTextAsync(BundleKey, BundleObjectVersion?, CancellationToken)"/> under a byte bound of
+    /// its own, at most the image's <see cref="BundleLimits.MaxObjectBytes"/>: a caller that can use only so much of
+    /// the text (<c>okf_read_concept</c>'s stored-text display) stops the read there, with
+    /// <see cref="BundleObjectTooLargeException"/>, instead of reading and decoding the whole object.
+    /// </summary>
+    internal async ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextBoundedAsync(BundleKey key, BundleObjectVersion? expected, long maxBytes, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
         if (!IsKeyAllowed(key, out var reason))
@@ -1468,9 +1479,10 @@ public sealed class Bundle
             throw new UnauthorizedAccessException(reason);
         }
 
+        var limits = maxBytes < Options.Limits.MaxObjectBytes ? Options.Limits with { MaxObjectBytes = maxBytes } : Options.Limits;
         try
         {
-            return await ReadTextAtAsync(Provider, key, Options.Limits, new byte[ReadChunkBytes], expected, ct).ConfigureAwait(false);
+            return await ReadTextAtAsync(Provider, key, limits, new byte[ReadChunkBytes], expected, ct).ConfigureAwait(false);
         }
         catch (BundleVersionMismatchException)
         {

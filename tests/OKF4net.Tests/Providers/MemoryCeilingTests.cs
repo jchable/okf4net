@@ -140,6 +140,23 @@ public class MemoryCeilingTests
         Assert.Equal(0, Reads(store));
     }
 
+    /// <summary>
+    /// A byte-order mark is kept by the strict decoder (U+FEFF, three bytes again when the text is counted), so the
+    /// byte term a load adds for an object is exactly what its declared size gives the refusal before any read: a
+    /// ceiling equal to the estimate is not refused by the preflight.
+    /// </summary>
+    [Fact]
+    public void A_byte_order_mark_is_counted_the_same_before_and_after_the_read()
+    {
+        var bytes = (byte[])[0xEF, 0xBB, 0xBF, .. "Body, no frontmatter."u8, 0x0A];
+        var store = new InMemoryBundleProvider().Add("n000.md", bytes);
+
+        var unbounded = Bundle.Load(store);
+
+        Assert.Equal(SnapshotMemory.OfObject(bytes.Length) + SnapshotMemory.OfName(BundleKey.Parse("n000.md"), store.Location), unbounded.EstimatedMemoryBytes);
+        Assert.Equal(1, Bundle.Load(store, new BundleLoadOptions { MemoryCeilingBytes = unbounded.EstimatedMemoryBytes }).Count);
+    }
+
     [Fact]
     public void Links_count_toward_the_ceiling_after_the_parse()
     {

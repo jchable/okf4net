@@ -68,7 +68,8 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     /// <summary>
     /// What a concept's name costs (ruling R38): its key is held in several forms (the key, the concept id's
     /// segments, the display path, the image's indexes) and its display path also holds the provider's location.
-    /// Two shapes against a reference with short names: keys of 205 characters, and a location of 209. Each constant
+    /// Shapes against a reference with short names: keys of 205 characters, locations of 209 and 2,009 (the last pins
+    /// <see cref="SnapshotMemory.PerLocationCharBytes"/>: 1 or 3 would take it outside the tolerance). Each constant
     /// is set from the difference between its shape's measure and the reference's, per extra character (8.00 bytes
     /// per key character, 2.02 per location character on Windows); the per-unit figure the output gives is lower,
     /// since it also carries the reference's own over-estimate (1.07).
@@ -77,6 +78,7 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     [InlineData("short names", 6, 6, null)]
     [InlineData("long keys", 190, 6, "key character")]
     [InlineData("long location", 6, 200, "location character")]
+    [InlineData("very long location", 6, 2_000, "location character")]
     public void The_estimate_counts_what_names_hold(string shape, int keyFiller, int idChars, string? unit)
     {
         SkipOnMacOS();
