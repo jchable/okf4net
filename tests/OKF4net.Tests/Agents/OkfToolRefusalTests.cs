@@ -104,6 +104,32 @@ public class OkfToolRefusalTests
         Assert.Equal("No index.md files were regenerated (empty bundle?).", result);
     }
 
+    /// <summary>
+    /// Final review (item 2): when the only index is a root <c>index.md</c> left as it is because
+    /// its line 1 only looks like a fence, the tool says so and names the cause on one line, never
+    /// the file's content, rather than suggesting an empty bundle.
+    /// </summary>
+    [Theory]
+    [InlineData("--- \n", "has spaces or tabs after `---`")]
+    [InlineData("  ---\n", "is not at column 0")]
+    [InlineData("﻿---\n", "starts with a byte-order mark")]
+    public async Task Regenerating_the_indexes_says_why_a_root_whose_line_1_only_looks_like_a_fence_was_left(string firstLine, string cause)
+    {
+        using var tmp = new TempDir();
+        var root = firstLine + "okf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var rootPath = tmp.Write("index.md", root);
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nBody.\n");
+        var tools = new OkfBundleTools(tmp.Path);
+
+        var result = await tools.RegenerateIndexesAsync(CancellationToken.None);
+
+        Assert.Equal(
+            $"No index.md files were regenerated: the existing index.md was left as it is: line 1 {cause}, so it opens no frontmatter; fix line 1 first.\n",
+            result);
+        Assert.DoesNotContain("okf_version", result, StringComparison.Ordinal);
+        Assert.Equal(new System.Text.UTF8Encoding(false).GetBytes(root), File.ReadAllBytes(rootPath));
+    }
+
     private static OkfBundleTools Wired(TempDir tmp, FakeRuntime runtime) =>
         new(tmp.Path, new AttestationOrchestrator(
             new AttestationRuntimeRegistry(new Dictionary<string, IAttestationRuntime> { ["bigquery"] = runtime })));

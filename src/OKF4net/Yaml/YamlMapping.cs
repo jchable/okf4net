@@ -6,12 +6,12 @@ namespace OKF4net.Yaml;
 /// <summary>
 /// An ordered YAML mapping (`{...}` or block `key: value`). Preserves
 /// insertion / source order: entries are a flat list of <em>typed</em>
-/// <c>(Key, Value)</c> pairs — not a string-keyed dictionary. The OKF subset
-/// always uses scalar string keys in
-/// practice, but the parser accepts (and the emitter faithfully re-emits) any
-/// scalar key, and duplicate keys are preserved rather than deduplicated
-/// (only <see cref="Insert"/>, the typed-consumer convenience method, dedups
-/// by replacing in place).
+/// <c>(Key, Value)</c> pairs — not a string-keyed dictionary. Frontmatter
+/// uses string keys in practice, but the reader accepts, and the emitter
+/// re-emits, any key: a scalar, a tagged scalar, a collection. The reader
+/// refuses two keys YAML holds equal, and so does the emitter, for a mapping
+/// built in code with <c>PushRaw</c> (<see cref="Insert"/>, the
+/// typed-consumer convenience method, dedups by replacing in place).
 /// </summary>
 public sealed class YamlMapping : YamlValue
 {
@@ -39,7 +39,9 @@ public sealed class YamlMapping : YamlValue
 
     /// <summary>
     /// Looks up a value by string key: the first entry whose key is a
-    /// <see cref="YamlString"/> equal to <paramref name="key"/>.
+    /// <see cref="YamlString"/> equal to <paramref name="key"/> and carrying no
+    /// <see cref="YamlValue.Tag"/>. A tagged key is a different key to YAML:
+    /// it is reached through <see cref="Entries"/> only.
     /// </summary>
     public YamlValue? Get(string key)
         => IndexOf(key) is var i and >= 0 ? _entries[i].Value : null;
@@ -49,7 +51,8 @@ public sealed class YamlMapping : YamlValue
 
     /// <summary>
     /// Inserts (or, if a matching string key already exists, replaces in
-    /// place) a value, preserving the position of an existing key. Returns
+    /// place) a value, preserving the position of an existing key. A key
+    /// carrying a <see cref="YamlValue.Tag"/> never matches. Returns
     /// the previous value, if any. Used by typed consumers like
     /// <see cref="OKF4net.Frontmatter.Set"/>; the parser uses
     /// <see cref="PushRaw"/> instead, which never dedups.
@@ -70,7 +73,7 @@ public sealed class YamlMapping : YamlValue
     }
 
     /// <summary>
-    /// Removes the first entry whose key is a string equal to
+    /// Removes the first entry whose key is an untagged string equal to
     /// <paramref name="key"/>, preserving order of the rest.
     /// </summary>
     public YamlValue? Remove(string key)
@@ -91,7 +94,7 @@ public sealed class YamlMapping : YamlValue
     }
 
     /// <summary>
-    /// Position of the first entry whose key is a <see cref="YamlString"/>
+    /// Position of the first entry whose key is an untagged <see cref="YamlString"/>
     /// equal (ordinal) to <paramref name="key"/>, or -1. Served from a
     /// key → first-position dictionary built on the first lookup, so a mapping
     /// that is only parsed and emitted never pays for it. Not thread-safe
@@ -110,7 +113,7 @@ public sealed class YamlMapping : YamlValue
             for (var i = 0; i < _entries.Count; i++)
             {
                 KeyProbes++;
-                if (_entries[i].Key is YamlString s)
+                if (_entries[i].Key is YamlString { Tag: null } s)
                 {
                     index.TryAdd(s.Value, i);
                 }
@@ -134,7 +137,7 @@ public sealed class YamlMapping : YamlValue
 
         // Append-only: never builds the index, only keeps an existing one
         // current (a duplicate leaves the first position in place).
-        if (_index is not null && key is YamlString s)
+        if (_index is not null && key is YamlString { Tag: null } s)
         {
             _index.TryAdd(s.Value, _entries.Count - 1);
         }
@@ -153,9 +156,12 @@ public sealed class YamlMapping : YamlValue
         _entriesView ??= new ReadOnlyCollection<(YamlValue Key, YamlValue Value)>(_entries);
 
     /// <summary>
-    /// Iterates over string keys only, in insertion order, skipping any
-    /// non-string keys (duplicates are NOT filtered — a repeated string key
-    /// appears once per occurrence).
+    /// Iterates over untagged string keys only, in insertion order, skipping
+    /// non-string keys and keys carrying a <see cref="YamlValue.Tag"/>, so
+    /// <see cref="Get"/> finds every key listed (duplicates are NOT filtered —
+    /// a repeated string key appears once per occurrence). The skipped keys are
+    /// reached through <see cref="Entries"/>.
     /// </summary>
-    public IEnumerable<string> Keys => _entries.Select(e => e.Key).OfType<YamlString>().Select(s => s.Value);
+    public IEnumerable<string> Keys =>
+        _entries.Select(e => e.Key).OfType<YamlString>().Where(s => s.Tag is null).Select(s => s.Value);
 }

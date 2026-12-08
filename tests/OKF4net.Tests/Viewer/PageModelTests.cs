@@ -191,6 +191,21 @@ public class PageModelTests
         Assert.Equal(new[] { "a", "b", "c", "d" }, page.Frontmatter.Where(e => !e.Extra).Select(e => e.Key));
     }
 
+    /// <summary>
+    /// T4 review: a tagged key (<c>!x title</c>) is not the key the title shows, by the rule
+    /// <see cref="OKF4net.Yaml.YamlMapping.Get"/> follows (untagged string keys only), so it is one
+    /// of the four unfolded entries.
+    /// </summary>
+    [Fact]
+    public void A_tagged_key_spelled_like_one_shown_above_is_not_folded_as_one()
+    {
+        using var tmp = new TempDir();
+        var page = Page(tmp, "type: Note\ntitle: T\n!x title: tagged\na: 1\nb: 2\nc: 3\nd: 4\n");
+
+        Assert.Equal(new[] { "tagged", "1", "2", "3" }, page.Frontmatter.Where(e => !e.Extra).Select(e => e.Value));
+        Assert.Equal(new[] { "T", "4" }, page.Frontmatter.Where(e => e.Extra && e.Value != "Note").Select(e => e.Value));
+    }
+
     [Fact]
     public void Frontmatter_joins_a_sequence_of_scalars_and_keeps_other_structures_as_compact_yaml()
     {

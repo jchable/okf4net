@@ -132,7 +132,7 @@ public sealed class OkfBundleTools
     private const string ConceptIdDescription = "The concept id, e.g. 'tables/orders'.";
     private const string WriteConceptDescription = "Create or update a concept document. The frontmatter must contain non-empty type, title and description (producer-grade validation is enforced before writing).";
     private const string WriteConceptIdDescription = "The concept id (path without .md), e.g. 'tables/refunds'.";
-    private const string FrontmatterYamlDescription = "Frontmatter as YAML (subset), without the '---' delimiters; nested maps and lists keep their structure (e.g. the frontmatter block okf_read_concept shows, as is).";
+    private const string FrontmatterYamlDescription = "Frontmatter as YAML 1.2, without the '---' delimiters; nested maps and lists keep their structure (e.g. the frontmatter block okf_read_concept shows, as is).";
     private const string BodyDescription = "The markdown body.";
     private const string GetComputationDescription = "Read an Attested Computation's §10 contract (runtime, parameters, executor, attester) and its sanctioned computation source (inline code, or the text of a referenced file).";
     private const string ComputationIdDescription = "The concept id, e.g. 'computations/monthly-revenue'.";
@@ -969,7 +969,7 @@ public sealed class OkfBundleTools
     /// thin delegate onto <see cref="BundleConceptWriter.WriteConcept(string, string, string)"/>.
     /// </summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>tables/refunds</c>.</param>
-    /// <param name="frontmatterYaml">Frontmatter as YAML (the same subset used inside a document's frontmatter block, without the <c>---</c> delimiters; nested maps and lists keep their structure, as in the block <c>okf_read_concept</c> shows).</param>
+    /// <param name="frontmatterYaml">Frontmatter as YAML 1.2 (as inside a document's frontmatter block, without the <c>---</c> delimiters; nested maps and lists keep their structure, as in the block <c>okf_read_concept</c> shows).</param>
     /// <param name="body">The markdown body.</param>
     [Obsolete("Use WriteConceptAsync: the synchronous tool methods work over a provider that completes synchronously only, and are removed in the release after 0.8.0 (#152).")]
     public string WriteConcept(string conceptId, string frontmatterYaml, string body) =>
@@ -980,7 +980,7 @@ public sealed class OkfBundleTools
     /// asynchronously. A host method: it requires and records no observation.
     /// </summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>).</param>
-    /// <param name="frontmatterYaml">Frontmatter as YAML (subset), without the <c>---</c> delimiters.</param>
+    /// <param name="frontmatterYaml">Frontmatter as YAML 1.2, without the <c>---</c> delimiters.</param>
     /// <param name="body">The markdown body.</param>
     /// <param name="ct">Cancels the write before its commit.</param>
     [Description(WriteConceptDescription)]
@@ -1348,6 +1348,7 @@ public sealed class OkfBundleTools
         return await RunToolAsync(async () =>
         {
             IReadOnlyList<BundleKey> written;
+            string? rootLeftForFence = null;
             var lease = await _writer.EnterWriteLockAsync(ct).ConfigureAwait(false);
             try
             {
@@ -1358,7 +1359,7 @@ public sealed class OkfBundleTools
                     // second provider built from the root: the output of this tool does
                     // not change, and a confinement boundary the host gave the provider
                     // still applies.
-                    written = (await IndexGenerator.RegenerateAsync(_handle.Provider, IndexGenerator.DefaultSynthesize, _handle.Options, legacy: true, synchronous: false, ct).ConfigureAwait(false)).Written;
+                    written = (await IndexGenerator.RegenerateAsync(_handle.Provider, IndexGenerator.DefaultSynthesize, _handle.Options, legacy: true, synchronous: false, ct, reason => rootLeftForFence = reason).ConfigureAwait(false)).Written;
                 }
                 finally
                 {
@@ -1370,6 +1371,15 @@ public sealed class OkfBundleTools
             finally
             {
                 lease.Dispose();
+            }
+
+            if (written.Count == 0 && rootLeftForFence is not null)
+            {
+                // The only index left as it is, not an empty bundle: the reason names line 1
+                // and its cause, never the file's content, and is a folded value on one line.
+                var left = new ModelTextBuilder();
+                left.Line($"No index.md files were regenerated: {rootLeftForFence}.");
+                return left.ToString();
             }
 
             if (written.Count == 0)
@@ -2430,11 +2440,12 @@ public sealed class OkfBundleTools
     /// same emitter with one reader-facing option: a key or value holding an
     /// invisible, bidi, line-separator or control character is quoted with
     /// that character as a <c>\uXXXX</c> escape, so none is shown raw (astral
-    /// tag characters excepted: the subset cannot escape them). The round trip
-    /// stays exact. What is written to disk is unchanged.
-    /// A mapping the emitter refuses (past its nesting or size bounds, which a
-    /// mapping the parser read cannot reach; only one built in code can) is
-    /// reported on one line instead. Internal as a test seam for that line.
+    /// tag characters excepted: the option reads one UTF-16 unit and leaves
+    /// them raw). The round trip stays exact. What is written to disk does not
+    /// take the option. A mapping the emitter refuses is reported on one line
+    /// instead: past its nesting or size bounds (only a mapping built in code
+    /// can be), or holding a tag only a <c>%TAG</c> directive could write (a
+    /// mapping read from a file can). Internal as a test seam for that line.
     /// </summary>
     internal static void AppendFrontmatterBlock(ModelTextBuilder text, Frontmatter frontmatter)
     {

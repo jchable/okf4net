@@ -145,6 +145,42 @@ public class SiteModelTests
         Assert.Contains("core", tags.Value);
     }
 
+    /// <summary>
+    /// A frontmatter the reader accepts can hold a value the emitter refuses to write: here a
+    /// 1 024-character string of controls (each written as a 4-character escape) shared by
+    /// 5 000 alias copies, as a value and inside a key, which would be written out past the
+    /// emitter's 16 MiB limit on repeated text. The page shows a short fixed note in that
+    /// value's place (ruling R21 d) instead of the build dying.
+    /// </summary>
+    [Fact]
+    public void Build_shows_a_fixed_note_for_a_value_the_emitter_refuses()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        tmp.Write("c.md", UnwritableValueConcept());
+        var site = SiteModel.Build(Bundle.Load(tmp.Path));
+
+        var entries = site.Pages.Single(p => p.Title == "T").Frontmatter;
+        var y = entries.Single(e => e.Key == "y");
+        Assert.Equal(SiteModel.UnwritableValueNote, y.Value);
+        Assert.False(y.Structured);
+        Assert.Equal("k", entries.Single(e => e.Key == SiteModel.UnwritableValueNote).Value);
+        Assert.Equal(1_024, entries.Single(e => e.Key == "s").Value.Length);
+    }
+
+    /// <summary>
+    /// The concept of <see cref="Build_shows_a_fixed_note_for_a_value_the_emitter_refuses"/>: read
+    /// by the reader within every bound (5 120 000 characters and 10 000 nodes copied by
+    /// aliases), refused by the emitter.
+    /// </summary>
+    internal static string UnwritableValueConcept()
+    {
+        var control = ((char)92).ToString() + "x01";
+        var copies = string.Join(", ", Enumerable.Repeat("*s", 5_000));
+        return "---\ntype: note\ntitle: T\ndescription: D\ns: &s \"" + string.Concat(Enumerable.Repeat(control, 1_024)) + "\"\n"
+            + "y: [[" + copies + "]]\n? [[" + copies + "]]\n: k\n---\nBody.\n";
+    }
+
     [Fact]
     public void Build_records_the_bundle_root()
     {

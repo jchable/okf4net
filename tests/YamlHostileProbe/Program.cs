@@ -27,7 +27,7 @@ using OKF4net.Yaml;
 // The "emit-*" cases build values in code that reuse one object in several
 // places (a collection: YamlMapping is mutable, YamlSequence is immutable and
 // meant to be shared; or a long string, as a value or a key) and print what
-// YamlValue.ToYamlString did with them (issue #189). The OKF YAML subset has
+// YamlValue.ToYamlString did with them (issue #189). The emitter writes
 // no anchors or aliases, so every reuse is written in full: reuse that
 // multiplies the output (a diamond chain doubles it per level, one collection
 // or string held by many slots multiplies it by their count) must be refused
@@ -36,11 +36,20 @@ using OKF4net.Yaml;
 // catches a hang; an OutOfMemoryException or ArgumentOutOfRangeException is
 // "unexpected"). A value that holds itself is refused by the 1000 rule.
 //
+// The other text cases aim at the bounds of design §6.1: alias expansion
+// (nodes, characters, nesting), a %TAG prefix copied into many tags, integer
+// range, implicit key length and flow nesting; and at large inputs that must be
+// accepted within the harness's deadline (many keys that differ late, many
+// anchors, aliases at their bound, also on the small stack).
+//
 // The "small-stack-*" cases run on a new thread with a 256 KB stack: smaller
-// than a 1000-deep document (block or flow) needs, so they reach the parser's and the
-// emitter's stack guard (RuntimeHelpers.TryEnsureSufficientExecutionStack)
-// rather than the 1000 rule. They report a refusal, or success if the stack
-// happens to suffice — never a crash.
+// than a 1000-deep document (block or flow) needed when the parser recursed. The
+// YAML 1.2 reader never recurses, so the parse cases are accepted whatever the
+// stack (the sequence case's frontmatter step is then refused because its root is
+// a sequence, not a mapping); the emitter still recurses, and reaches its stack
+// guard (RuntimeHelpers.TryEnsureSufficientExecutionStack) rather than the 1000
+// rule. They report a refusal, or success if the stack happens to suffice —
+// never a crash.
 const int SmallStack = 256 * 1024;
 
 var name = args.Length == 1 ? args[0] : string.Empty;
@@ -50,6 +59,8 @@ List<string>? lines = name switch
     "small-stack-block-sequences" => OnSmallStack(() => ParseBoth(BlockSequences(1000))),
     "small-stack-flow" => OnSmallStack(() => ParseBoth("k: " + new string('[', 999) + "v" + new string(']', 999))),
     "small-stack-emit" => OnSmallStack(() => [Emit(Built(1000))]),
+    // The "alias-nodes" shape with 99 aliases, the last count the bound accepts.
+    "small-stack-aliases" => OnSmallStack(() => ParseBoth(ListAliased(items: 1_000, aliases: 99))),
     "value-deep-built" => DeepBuiltEquality(),
     "value-cycles" => CyclicEquality(),
     "value-diamonds" => DiamondEquality(),
@@ -307,16 +318,20 @@ static string? Build(string name) => name switch
     // A flow value under a compact "- key:" mapping: "- k: [[[…".
     "flow-under-compact-mapping" => "- k: " + new string('[', 100_000),
 
-    // 50 000 empty items "-", each at column 0: an empty item followed by an
-    // item at its own column opens a nested sequence, so this recurses
-    // ParseSequence -> ParseNested -> ParseSequence once per line. ("- "
-    // repeated on ONE line is a plain scalar, not a recursion test.)
-    "dash-lines" => string.Concat(Enumerable.Repeat("-\n", 50_000)),
+    // 50 000 dashes, each opening a sequence nested in the previous one. The old
+    // subset read 50 000 "-" lines at column 0 that way (refused on line 1001);
+    // in YAML 1.2 those lines are ONE flat sequence of null items, which the
+    // reader accepts (YamlParserTests.A_long_run_of_bare_dashes_is_one_flat_sequence).
+    // YAML nests by dashes on one line instead ("- - - v", compact sequences), so
+    // that is the input now, and the refusal is on line 1, where the whole
+    // nesting is.
+    "dash-lines" => string.Concat(Enumerable.Repeat("- ", 50_000)) + "v",
 
-    // The same recursion entered as an indentation-relaxed sequence under a
-    // key (ParseNested -> ParseSequence at the key's own column): "k:" then
-    // 100 000 "-" lines at column 0.
-    "relaxed-sequence-under-key" => "k:\n" + string.Concat(Enumerable.Repeat("-\n", 100_000)),
+    // The same nesting entered as an indentation-relaxed (indentless) sequence
+    // under a key: "k:" then 100 000 compact "- " on the next line. The old
+    // input, 100 000 "-" lines at column 0, is a flat sequence in YAML 1.2 (see
+    // "dash-lines"); the refusal is on line 2, the line of the dashes.
+    "relaxed-sequence-under-key" => "k:\n" + string.Concat(Enumerable.Repeat("- ", 100_000)) + "v",
 
     // 50 000 levels mixing block and flow: 999 block mappings, then 49 001
     // flow mappings on the last key's line. Flow cannot contain block, so
@@ -330,8 +345,117 @@ static string? Build(string name) => name switch
     // everything it accepts.
     "limit-block-mappings" => BlockThenFlow(1000, 0),
 
+    // A 1 000-item anchored list (1 001 nodes) aliased 101 times: the 100th
+    // alias, on line 102, would pass 100 000 copied nodes.
+    "alias-nodes" => ListAliased(items: 1_000, aliases: 101),
+
+    // A 1 MiB anchored string aliased 17 times: 16 copies are exactly the
+    // character bound, the 17th (line 19) passes it.
+    "alias-text" => "a: &a " + new string('x', 1024 * 1024) + "\nb:\n" + string.Concat(Enumerable.Repeat("- *a\n", 17)),
+
+    // A mapping spine 990 deep around 40 items, anchored, aliased 49 times on
+    // line 2: within the node bound (2 021 nodes per copy), but each copy
+    // would be written with about 2 million characters of block indentation.
+    // About 5 KB that wrote a 53 MB page; the 9th alias passes the bound.
+    "alias-indentation" => "x: &s " + string.Concat(Enumerable.Repeat("{a: ", 990)) + "[" + string.Join(",", Enumerable.Repeat("a", 40)) + "]"
+        + new string('}', 990) + "\ny: [" + string.Join(", ", Enumerable.Repeat("*s", 49)) + "]",
+
+    // An empty list tagged with a 1 MiB verbatim tag, aliased 17 times: the
+    // copies keep the tag and are written with it, so 16 copies are exactly the
+    // character bound and the 17th (line 19) passes it.
+    "alias-tagged-text" => "a: &a !<tag:x," + new string('t', 1024 * 1024 - 6) + "> []\nb:\n" + string.Concat(Enumerable.Repeat("- *a\n", 17)),
+
+    // Ten levels, each a list of ten aliases of the previous one: 10^10 leaves
+    // if expanded. The copies pass the node bound on line 5.
+    "alias-chain" => AliasChain(levels: 10, width: 10),
+
+    // A collection holding an alias of itself.
+    "alias-recursive" => "a: &a [*a]",
+
+    // Three anchored flow lists of 400 levels, each wrapping an alias of the
+    // one before: the text nests 401 deep at most, the expanded value 1201.
+    "alias-nesting" => "a: &a " + Wrapped("v", 400) + "\nb: &b " + Wrapped("*a", 400) + "\nc: " + Wrapped("*b", 400),
+
+    // A %TAG prefix of 100 000 characters used by 30 000 distinct tags: three
+    // billion characters if resolved. The 168th use (line 170) passes 16 MiB.
+    // The document starts with "--- #", not a bare "---", so that the same text
+    // stays one block inside a concept's frontmatter fences.
+    "tag-expansion" => TagExpansion(prefixLength: 100_000, tags: 30_000),
+
+    // An integer of 10 000 digits.
+    "int-huge" => "k: " + new string('7', 10_000),
+
+    // A plain key of 100 000 characters before ": v".
+    "long-implicit-key" => new string('k', 100_000) + ": v",
+
+    // 100 000 unclosed flow sequences, one per line.
+    "flow-deep-multiline" => string.Concat(Enumerable.Repeat("[\n", 100_000)),
+
+    // 2 000 explicit sequence keys of 500 common items and one that differs.
+    "complex-keys-shared-prefix" => ComplexKeys(keys: 2_000, commonItems: 500),
+
+    // 50 000 anchored scalars, each aliased once.
+    "many-anchors" => ManyAnchors(50_000),
+
     _ => null,
 };
+
+static string ListAliased(int items, int aliases) =>
+    "a: &a [" + string.Join(", ", Enumerable.Repeat("x", items)) + "]\nb:\n"
+    + string.Concat(Enumerable.Repeat("- *a\n", aliases));
+
+static string AliasChain(int levels, int width)
+{
+    var sb = new StringBuilder("a0: &a0 [").AppendJoin(", ", Enumerable.Repeat("x", width)).Append("]\n");
+    for (var i = 1; i < levels; i++)
+    {
+        sb.Append($"a{i}: &a{i} [").AppendJoin(", ", Enumerable.Repeat($"*a{i - 1}", width)).Append("]\n");
+    }
+
+    return sb.ToString();
+}
+
+static string Wrapped(string inner, int levels) => new string('[', levels) + inner + new string(']', levels);
+
+static string TagExpansion(int prefixLength, int tags)
+{
+    var sb = new StringBuilder("%TAG !e! !").Append('p', prefixLength - 1).Append("\n--- # tags\n");
+    for (var i = 0; i < tags; i++)
+    {
+        sb.Append($"- !e!t{i} v\n");
+    }
+
+    return sb.ToString();
+}
+
+static string ComplexKeys(int keys, int commonItems)
+{
+    var common = string.Concat(Enumerable.Repeat("x, ", commonItems));
+    var sb = new StringBuilder();
+    for (var i = 0; i < keys; i++)
+    {
+        sb.Append("? [").Append(common).Append(i).Append("]\n: v\n");
+    }
+
+    return sb.ToString();
+}
+
+static string ManyAnchors(int count)
+{
+    var sb = new StringBuilder("a:\n");
+    for (var i = 0; i < count; i++)
+    {
+        sb.Append($"- &a{i} x\n");
+    }
+
+    sb.Append("b:\n");
+    for (var i = 0; i < count; i++)
+    {
+        sb.Append($"- *a{i}\n");
+    }
+
+    return sb.ToString();
+}
 
 static string BlockThenFlow(int blockLevels, int flowLevels)
 {

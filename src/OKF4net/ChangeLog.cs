@@ -116,12 +116,15 @@ public sealed class ChangeLog
     /// opening fence through its closing fence and that fence's own line end, if it has
     /// one — or 0 when it opens with none.
     ///
-    /// <para>The fences are found by the predicate <see cref="OkfDocument.Parse"/> uses
-    /// (<see cref="OkfDocument.IsFenceLine"/>), and the region between them counts as a
+    /// <para>The block is found by the recogniser <see cref="OkfDocument.Parse"/> uses
+    /// (<see cref="FrontmatterEnvelope.Find"/>: fences that are exactly <c>---</c>, on lines
+    /// ended by LF, CRLF or a lone CR), so the two always agree on where it ends; a log
+    /// split on LF alone would pass over a fence after a lone CR and close the block at a
+    /// later thematic break, hiding the days between. The region between the fences counts as a
     /// frontmatter only when <see cref="OkfDocument.Parse"/> reads it as a non-empty
     /// YAML mapping — what the loader reads as a concept's frontmatter. Anything else is
     /// log content and gives 0: an opening fence never closed, and a region that is not
-    /// valid YAML in the supported subset, is not a mapping, or holds no key (empty, or
+    /// valid YAML 1.2, is not a mapping, or holds no key (empty, or
     /// comments only). That is what keeps a log opening with a <c>---</c> thematic break
     /// (§9's own spec uses them) from having the days inside it hidden from the
     /// validator, <c>okf_changes_since</c> and the writer. A region that does parse as a
@@ -132,59 +135,174 @@ public sealed class ChangeLog
     /// only to decide whether it is one, never re-emitted.</para>
     /// </summary>
     /// <param name="text">The whole <c>log.md</c> text.</param>
-    /// <param name="lineEnd">The closing fence's line end (<c>"\n"</c> or <c>"\r\n"</c>), or the opening fence's when the closing one ends the text; <c>"\n"</c> when there is no block.</param>
+    /// <param name="lineEnd">The closing fence's line end (<c>"\n"</c>, <c>"\r\n"</c> or <c>"\r"</c>), or the opening fence's when the closing one ends the text; <c>"\n"</c> when there is no block.</param>
     internal static int FrontmatterBlockLength(string text, out string lineEnd)
     {
         lineEnd = "\n";
-
-        // The first line alone decides most logs: no fence, no block, nothing split.
-        var next = NextLine(text, 0, out var content, out var openingEnd);
-        if (!OkfDocument.IsFenceLine(content))
+        if (FrontmatterEnvelope.Find(text, out var envelope, out _) != FrontmatterEnvelopeKind.Found)
         {
             return 0;
         }
 
-        while (next < text.Length)
+        var end = envelope.BodyStart;
+        if (!OkfDocument.TryParse(text[..end], out var doc, out _) || !doc.HasFrontmatterBlock || doc.Frontmatter.IsEmpty)
         {
-            var start = next;
-            next = NextLine(text, start, out content, out var end);
-            if (!OkfDocument.IsFenceLine(content))
+            return 0;
+        }
+
+        lineEnd = envelope.CloseTerminator.Length > 0 ? envelope.CloseTerminator : envelope.OpenTerminator;
+        return end;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="text"/>, which opens with no frontmatter block
+    /// (<see cref="FrontmatterBlockLength"/> gave 0), opens instead with a fenced region that a
+    /// re-rendering of the log would delete: a frontmatter its author meant, which the reader
+    /// does not take for one. That is
+    /// <list type="bullet">
+    /// <item>a first line that is <c>---</c> once a leading U+FEFF and leading and trailing
+    /// spaces or tabs are removed (a fence, or a line that only looks like one: see
+    /// <see cref="OkfDocument.FirstLineFenceLookalikeCause"/>);</item>
+    /// <item>a later line that is <c>---</c> once trailing spaces or tabs are removed, the
+    /// first such line, closing the region (an opening fence never closed makes no region:
+    /// the text is the log, as before);</item>
+    /// <item>and a region holding a line the log cannot take (<see cref="IsLogRegion"/>, ruling
+    /// R25: only what a re-render keeps, or drops anywhere in a log, is allowed, so any other
+    /// line, a YAML key above all, refuses rather than be deleted), or fences and region holding
+    /// a lone CR (<see cref="Parse"/> splits on LF only, so the re-render would drop the lines a
+    /// lone CR joins).</item>
+    /// </list>
+    /// <see cref="BundleConceptWriter.AppendLog"/> refuses such a log rather than delete the
+    /// region; <see cref="Parse"/> and the validator read it as they did.
+    /// </summary>
+    internal static bool OpensWithUnreadableBlock(string text)
+    {
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        var first = TextLines.Next(text, 0);
+        var opening = text[first.Start..first.ContentEnd];
+        if (!OkfDocument.IsFenceLine((opening.StartsWith(ByteOrderMark) ? opening[1..] : opening).Trim(' ', '\t')))
+        {
+            return false;
+        }
+
+        var regionStart = first.TerminatorEnd;
+        for (var start = regionStart; start < text.Length;)
+        {
+            var line = TextLines.Next(text, start);
+            if (OkfDocument.IsFenceLine(text[line.Start..line.ContentEnd].TrimEnd(' ', '\t')))
+            {
+                // Parse splits the log on LF only: a lone CR in the fences or the region would
+                // join lines the re-render then drops, so the block is not taken for the log.
+                return HasLoneCr(text, line.TerminatorEnd) || !IsLogRegion(text[regionStart..line.Start]);
+            }
+
+            start = line.TerminatorEnd;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Ruling R26, 1: whether the frontmatter block <paramref name="text"/> opens with (its first
+    /// <paramref name="blockLength"/> characters, <see cref="FrontmatterBlockLength"/>) holds a CR
+    /// not followed by LF. The block is found where YAML ends lines, the log is read on LF alone,
+    /// so lines around such a CR may belong to neither: <see cref="BundleConceptWriter.AppendLog"/>
+    /// refuses rather than lose them.
+    /// </summary>
+    internal static bool BlockHoldsLoneCr(string text, int blockLength) => HasLoneCr(text, blockLength);
+
+    /// <summary>
+    /// Ruling R26, 2: whether the frontmatter block <paramref name="text"/> opens with holds a line
+    /// <see cref="Parse"/> would read as a day (split on LF, <c>## </c> and text once trimmed)
+    /// while the text after it has an entry (<c>* </c> or <c>- </c> and text once trimmed) before
+    /// its first day. Read without the block, that entry belongs to the block's day; the
+    /// re-render, which starts after the block, would drop it.
+    /// </summary>
+    internal static bool BlockDayStrandsEntries(string text, int blockLength)
+    {
+        if (!LfLines.Split(text[..blockLength]).Any(line => line.Trim().StartsWith("## ", StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        foreach (var line in LfLines.Split(text[blockLength..]))
+        {
+            var t = line.Trim();
+            if (t.StartsWith("## ", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (BulletBody(t) is not null)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether the first <paramref name="length"/> characters of <paramref name="text"/> hold a CR not followed by LF.</summary>
+    private static bool HasLoneCr(string text, int length)
+    {
+        for (var i = 0; i < length; i++)
+        {
+            if (text[i] == '\r' && (i + 1 >= text.Length || text[i + 1] != '\n'))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether every line of <paramref name="region"/> (ended by LF, CRLF or a lone CR, as YAML
+    /// ends them) is one the log can take (ruling R25): blank (spaces or tabs only); starting with
+    /// <c>#</c> at column 0 (a title, a <c>## </c> day, a heading or comment the re-render drops
+    /// as it drops it anywhere in the log); or starting with <c>* </c> or <c>- </c> at column 0
+    /// after a line starting with <c>## </c> (an entry of that day). An empty region is one. No
+    /// YAML is guessed at: an indented line, a key, a bullet before any day, anything else is not.
+    /// </summary>
+    private static bool IsLogRegion(string region)
+    {
+        var daySeen = false;
+        for (var start = 0; start < region.Length;)
+        {
+            var line = TextLines.Next(region, start);
+            var content = region.AsSpan(line.Start, line.ContentEnd - line.Start);
+            start = line.TerminatorEnd;
+            if (content.TrimStart(" \t").IsEmpty)
             {
                 continue;
             }
 
-            if (!OkfDocument.TryParse(text[..next], out var doc, out _) || !doc.HasFrontmatterBlock || doc.Frontmatter.IsEmpty)
+            // Trimmed as Parse trims a line: a `## ` with no text after it is no day, a `* ` with
+            // no text no entry, and both would be dropped.
+            var trimmed = content.Trim();
+            if (content[0] == '#')
             {
-                return 0;
+                daySeen |= trimmed.StartsWith("## ", StringComparison.Ordinal);
+                continue;
             }
 
-            lineEnd = end.Length > 0 ? end : openingEnd;
-            return next;
+            if (daySeen && (content[0] is '*' or '-') && BulletBody(trimmed.ToString()) is not null)
+            {
+                continue;
+            }
+
+            return false;
         }
 
-        return 0;
+        return true;
     }
 
-    /// <summary>
-    /// The line of <paramref name="text"/> starting at <paramref name="start"/>, split the
-    /// way <see cref="LfLines"/> splits (on <c>\n</c>, a preceding <c>\r</c> stripped):
-    /// its content, its line end, and the offset just past that line end.
-    /// </summary>
-    private static int NextLine(string text, int start, out string content, out string lineEnd)
-    {
-        var lf = text.IndexOf('\n', start);
-        if (lf < 0)
-        {
-            content = text[start..];
-            lineEnd = string.Empty;
-            return text.Length;
-        }
-
-        var contentEnd = lf > start && text[lf - 1] == '\r' ? lf - 1 : lf;
-        content = text[start..contentEnd];
-        lineEnd = text[contentEnd..(lf + 1)];
-        return lf + 1;
-    }
+    /// <summary>U+FEFF, which a UTF-8 file may open with.</summary>
+    private const char ByteOrderMark = (char)0xFEFF;
 
     /// <summary>Renders the log back to markdown (the §9 log only: a frontmatter block <see cref="Parse"/> skipped is not part of it).</summary>
     public string ToMarkdown()

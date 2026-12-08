@@ -172,7 +172,8 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
 
     /// <summary>
     /// The keys present that are not well-known OKF fields — i.e. the
-    /// producer-defined extension keys consumers must preserve (§4.1).
+    /// producer-defined extension keys consumers must preserve (§4.1). Like
+    /// <see cref="YamlMapping.Keys"/>, it lists untagged string keys only.
     /// </summary>
     public IReadOnlyList<string> ExtensionKeys =>
         _map.Keys.Where(k => !KnownKeys.Contains(k, StringComparer.Ordinal)).ToList();

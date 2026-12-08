@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using OKF4net.Cli;
+using OKF4net.Yaml;
+
 namespace OKF4net.Tests;
 
 /// <summary>
@@ -127,6 +130,200 @@ public class CliParseFmtInfoTests
         Assert.Equal(0, result.Code);
         Assert.Equal("no index files written (empty bundle?)\n", result.Out);
         Assert.Empty(Directory.EnumerateFileSystemEntries(tmp.Path));
+    }
+
+    /// <summary>
+    /// Final review: when the only index is a root <c>index.md</c> left as it is because its line 1
+    /// only looks like a fence, <c>okf index</c> says so and names the cause on one line, never
+    /// the file's content, rather than suggesting an empty bundle; the exit code is unchanged.
+    /// </summary>
+    [Theory]
+    [InlineData("--- \n", "has spaces or tabs after `---`")]
+    [InlineData("  ---\n", "is not at column 0")]
+    [InlineData("﻿---\n", "starts with a byte-order mark")]
+    public void Index_that_leaves_a_root_whose_line_1_only_looks_like_a_fence_says_why_it_wrote_nothing(string firstLine, string cause)
+    {
+        using var tmp = new TempDir();
+        var root = firstLine + "okf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var rootPath = tmp.Write("index.md", root);
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nBody.\n");
+
+        var result = Run("index", tmp.Path);
+
+        Assert.Equal(0, result.Code);
+        Assert.Equal($"no index files written: the existing index.md was left as it is: line 1 {cause}, so it opens no frontmatter; fix line 1 first\n", result.Out);
+        Assert.DoesNotContain("okf_version", result.Out, StringComparison.Ordinal);
+        // The bytes, a leading byte-order mark included (ReadAllText drops one).
+        Assert.Equal(new System.Text.UTF8Encoding(false).GetBytes(root), File.ReadAllBytes(rootPath));
+    }
+
+    [Fact]
+    public void Fmt_normalises_spelling_and_keeps_values()
+    {
+        using var tmp = new TempDir();
+        const string Original =
+            "---\r\n# a comment\r\ntype: Note\r\nratio: 0.30\r\nnothing: .NaN\r\nflag: TRUE\r\ncode: \"007\"\r\n" +
+            "a: &x [1]\r\nb: *x\r\nt: !x v\r\n---\r\n\r\nfirst\r\nsecond\r\n";
+        const string Formatted =
+            "---\ntype: Note\nratio: 0.3\nnothing: .nan\nflag: true\ncode: \"007\"\n" +
+            "a:\n  - 1\nb:\n  - 1\nt: !x v\n---\n\nfirst\nsecond\n";
+        var file = tmp.Write("doc.md", Original);
+
+        var result = Run("fmt", "-w", file);
+
+        Assert.Equal(0, result.Code);
+        Assert.Equal(string.Empty, result.Err);
+        Assert.Equal(Formatted, File.ReadAllText(file));
+        var before = OkfDocument.Parse(Original);
+        var after = OkfDocument.Parse(File.ReadAllText(file));
+        Assert.True(YamlValue.EqualsTreatingNaNAsEqual(before.Frontmatter.AsMapping(), after.Frontmatter.AsMapping()));
+        Assert.Equal(before.Body, after.Body);
+    }
+
+    [Theory]
+    [InlineData("a dropped key")]
+    [InlineData("a changed value")]
+    [InlineData("a changed tag")]
+    [InlineData("a changed body")]
+    [InlineData("a blank line inside the body gone")]
+    [InlineData("a final lone carriage return gone")]
+    [InlineData("a text that does not parse")]
+    public void Fmt_refuses_to_write_a_changed_value(string damage)
+    {
+        var body = damage switch
+        {
+            "a blank line inside the body gone" => "bo\n\ndy",
+            "a final lone carriage return gone" => "body\r",
+            _ => "body",
+        };
+        var document = new OkfDocument(OkfDocument.Parse("---\ntype: Note\nt: !x v\n---\n").Frontmatter, body);
+        string Serialize(OkfDocument d) => damage switch
+        {
+            "a dropped key" => "---\ntype: Note\n---\n\nbody\n",
+            "a changed value" => "---\ntype: Other\nt: !x v\n---\n\nbody\n",
+            "a changed tag" => "---\ntype: Note\nt: v\n---\n\nbody\n",
+            "a changed body" => "---\ntype: Note\nt: !x v\n---\n\nbody \n",
+            "a blank line inside the body gone" => "---\ntype: Note\nt: !x v\n---\n\nbo\ndy\n",
+            "a final lone carriage return gone" => "---\ntype: Note\nt: !x v\n---\n\nbody\n",
+            _ => "---\ntype: Note\n",
+        };
+
+        var refusal = Assert.Throws<OkfCli.CliOperationException>(() => OkfCli.FormatChecked(document, Serialize));
+
+        Assert.Equal("fmt would change a value; nothing was written", refusal.Message);
+    }
+
+    [Fact]
+    public void Fmt_accepts_the_text_Serialize_writes_and_returns_it()
+    {
+        var document = new OkfDocument(OkfDocument.Parse("---\ntype: Note\nn: .nan\n---\n").Frontmatter, "body\n");
+
+        var text = OkfCli.FormatChecked(document, d => d.Serialize());
+
+        Assert.Equal(document.Serialize(), text);
+    }
+
+    /// <summary>
+    /// Line endings and the line breaks ending the body are spelling, not values (design
+    /// §6.6): a difference in those alone is not a refusal.
+    /// </summary>
+    [Theory]
+    // No frontmatter: Parse keeps such a body raw, CRLF included.
+    [InlineData("# Index\r\n\r\n- a\r\n", "---\n{}\n---\n\n# Index\r\n\r\n- a\r\n")]
+    [InlineData("a\r\n\r\n\r\n", "---\n{}\n---\n\na\r\n\r\n\r\n")]
+    // A body ending in two or more blank lines.
+    [InlineData("---\ntype: Note\n---\n\nbody\n\n\n", "---\ntype: Note\n---\n\nbody\n\n")]
+    [InlineData("---\r\ntype: Note\r\n---\r\n\r\nbody\r\n\r\n\r\n\r\n\r\n", "---\ntype: Note\n---\n\nbody\n\n\n\n")]
+    // Fences ending in a lone CR: every line break of the file is one.
+    [InlineData("---\rtype: Note\r---\r\rfirst\rsecond\r\r\r", "---\ntype: Note\n---\n\nfirst\nsecond\n\n")]
+    public void Fmt_formats_a_file_whose_line_breaks_alone_would_differ(string original, string formatted)
+    {
+        using var tmp = new TempDir();
+        var file = tmp.Write("doc.md", original);
+
+        var result = Run("fmt", "-w", file);
+
+        Assert.Equal(string.Empty, result.Err);
+        Assert.Equal(0, result.Code);
+        Assert.Equal(formatted, File.ReadAllText(file));
+    }
+
+    /// <summary>
+    /// A first line that only looks like a fence opens no frontmatter, so formatting would put
+    /// an empty one in front and turn the author's frontmatter into body text.
+    /// </summary>
+    [Theory]
+    [InlineData("bom", "starts with a byte-order mark")]
+    [InlineData("indented", "is not at column 0")]
+    [InlineData("bom and indented", "starts with a byte-order mark and is not at column 0")]
+    [InlineData("trailing space", "has spaces or tabs after `---`")]
+    [InlineData("trailing tab, CRLF", "has spaces or tabs after `---`")]
+    [InlineData("bom and trailing space", "starts with a byte-order mark")]
+    public void Fmt_refuses_a_file_whose_first_line_only_looks_like_a_fence(string shape, string cause)
+    {
+        var bom = ((char)0xFEFF).ToString();
+        var first = shape switch
+        {
+            "bom" => bom + "---\n",
+            "indented" => "  ---\n",
+            "bom and indented" => bom + "  ---\n",
+            "trailing space" => "--- \n",
+            "trailing tab, CRLF" => "---\t\r\n",
+            _ => bom + "--- \n",
+        };
+        using var tmp = new TempDir();
+        var file = tmp.Write("doc.md", first + "type: Secret\n---\nBody.\n");
+        var before = File.ReadAllBytes(file);
+
+        foreach (var args in new string[][] { ["fmt", file], ["fmt", "-w", file] })
+        {
+            var result = Run(args);
+
+            Assert.Equal(1, result.Code);
+            Assert.Equal(
+                $"error: line 1 {cause}, so it opens no frontmatter; fix line 1 first (nothing was written)\n",
+                result.Err);
+            Assert.Equal(string.Empty, result.Out);
+            Assert.Equal(before, File.ReadAllBytes(file));
+        }
+    }
+
+    /// <summary>
+    /// A document <c>Serialize</c> cannot give back: a lone CR before a CRLF inside an LF body
+    /// is a character of the body, and writing it before the body's LF makes a CRLF. Folding
+    /// the parsed body's line endings a second time would accept that loss.
+    /// </summary>
+    [Theory]
+    [InlineData]
+    [InlineData("-w")]
+    public void Fmt_leaves_a_file_it_would_change_untouched(params string[] flags)
+    {
+        using var tmp = new TempDir();
+        const string Original = "---\ntype:    Note\n---\n\nfirst\r\r\nsecond\n";
+        var file = tmp.Write("doc.md", Original);
+
+        var result = Run(["fmt", .. flags, file]);
+
+        Assert.Equal(1, result.Code);
+        Assert.Equal("error: fmt would change a value; nothing was written\n", result.Err);
+        Assert.Equal(string.Empty, result.Out);
+        Assert.Equal(Original, File.ReadAllText(file));
+    }
+
+    [Fact]
+    public void Fmt_help_says_what_is_lost()
+    {
+        var result = Run("fmt", "--help");
+
+        Assert.Equal(0, result.Code);
+        foreach (var lost in new[]
+        {
+            "comments", "aliases", "line endings", "number spellings", "%YAML and %TAG directives",
+            "digits a double cannot hold", "one trailing blank line per run", "an empty {} frontmatter",
+        })
+        {
+            Assert.Contains(lost, result.Out, StringComparison.Ordinal);
+        }
     }
 
     private static bool CanOpenForWriting(string path)

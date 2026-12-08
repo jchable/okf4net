@@ -25,7 +25,7 @@ public class CliDisplayPathTests
     {
         using var tmp = new TempDir();
         tmp.Write("tables/orders.md", "---\ntype: Table\ntitle: Orders\ndescription: d\nresource: missing.sql\n---\n");
-        tmp.Write("tables/broken.md", "---\ntype: Note\nk: *a\n---\nbody\n"); // a YAML alias: the subset rejects it, so it lands in ParseErrors
+        tmp.Write("tables/broken.md", "---\ntype: Note\nk: *a\n---\nbody\n"); // an alias with no anchor: the reader rejects it, so it lands in ParseErrors
         var expectedOrders = Path.Combine(tmp.Path, "tables", "orders.md");
         var expectedBroken = Path.Combine(tmp.Path, "tables", "broken.md");
 

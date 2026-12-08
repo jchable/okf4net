@@ -72,16 +72,28 @@ public class DocumentTests
 
     // ---- §4 fence: "`---` on its own line" -----------------------------------
 
+    [Fact]
+    public void A_column_0_fence_opens_and_closes()
+    {
+        var doc = OkfDocument.Parse("---\ntype: X\n---\nbody\n");
+        Assert.Equal("X", doc.Frontmatter.Type);
+        Assert.Equal("body", doc.Body);
+    }
+
+    /// <summary>
+    /// Porting rule (iii): these opened and closed a frontmatter until OKF v0.3 §4
+    /// (design §6.3) made a fence a line of exactly <c>---</c>. A first line followed
+    /// by spaces or tabs opens nothing: the whole text is the body.
+    /// </summary>
     [Theory]
-    [InlineData("---\ntype: X\n---\nbody\n")]
     [InlineData("---  \ntype: X\n---  \nbody\n")]
     [InlineData("---\t\ntype: X\n---\t\nbody\n")]
     [InlineData("--- \t\ntype: X\n---\nbody\n")]
-    public void A_column_0_fence_with_optional_trailing_spaces_or_tabs_opens_and_closes(string src)
+    public void A_fence_with_trailing_spaces_or_tabs_opens_nothing(string src)
     {
         var doc = OkfDocument.Parse(src);
-        Assert.Equal("X", doc.Frontmatter.Type);
-        Assert.Equal("body", doc.Body);
+        Assert.True(doc.Frontmatter.IsEmpty);
+        Assert.Equal(src, doc.Body);
     }
 
     [Fact]
@@ -107,52 +119,74 @@ public class DocumentTests
     }
 
     /// <summary>
-    /// H3 review I1 (§4): an indented <c>---</c> line inside the frontmatter, outside a
-    /// block scalar's content, is a parse error naming the mistyped fence, not YAML
-    /// content. Before this, the first row loaded with <c>type</c> = <c>"X ---"</c>. The
-    /// second row, one of the reviewer's shapes, loaded with the <c># Heading</c> line
-    /// silently read as a YAML comment. Rows cover a plain-scalar continuation, a nested
-    /// mapping, a sequence, a flow-collection continuation, a nested bare node, a tab,
-    /// and trailing whitespace. Also covered (round 2, N1): a flow collection or quoted
-    /// string that starts on its own line and meets the fence while unterminated. The
-    /// "line N" prefix counts from the first frontmatter line, the golden-locked
-    /// convention for every YAML error. This message alone also gives the file line
-    /// (N + 1), since pointing at the mistyped line is its purpose (round 2, N2).
+    /// H3 review I1 (§4) made an indented <c>---</c> line inside the frontmatter a
+    /// parse error of its own, naming the mistyped fence. OKF v0.3 §4 and design §6.3
+    /// make it YAML content again, valid or not by the grammar ("Une ligne --- indentée
+    /// n'est plus une erreur à part"). Porting rule (i): these rows are valid YAML 1.2
+    /// and are read with the value YAML gives, an indented <c>---</c> being a plain
+    /// scalar or a plain scalar's continuation (YAML 1.2.2 §7.3.3). The reviewer's
+    /// first shape now loads with <c>title</c> = <c>"T ---"</c> and its
+    /// <c># Heading</c> line read as a YAML comment, as any YAML reader reads it.
     /// </summary>
     [Theory]
-    [InlineData("---\ntype: X\n  ---\n---\nbody\n", 2)]
-    [InlineData("---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\n---\n\n## Section\ntext\n", 3)]
-    [InlineData("---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\nSome text.\n\n---\n\nMore.\n", 3)]
-    [InlineData("---\ntype: X\nouter:\n  a: 1\n  ---\n---\nbody\n", 4)]
-    [InlineData("---\ntype: X\ntags:\n  - a\n  ---\n---\nbody\n", 4)]
-    [InlineData("---\ntype: X\ntags: [a,\n  ---\n  b]\n---\nbody\n", 3)]
-    [InlineData("---\ntype: X\nk:\n  ---\n---\nbody\n", 3)]
-    [InlineData("---\ntype: X\n\t---\n---\nbody\n", 2)]
-    [InlineData("---\ntype: X\n  ---  \n---\nbody\n", 2)]
-    [InlineData("---\r\ntype: X\r\n ---\r\n---\r\nbody\r\n", 2)]
-    [InlineData("---\ntype: Metric\ndescription: |\n  text\n ---\n\n# Heading\n\n---\n\n## Section\n", 4)]
-    [InlineData("---\ntype: X\nd:\n  - |\n      deep\n    ---\n---\nbody\n", 5)]
-    [InlineData("---\ntype: X\nk:\n  [a,\n  ---\n  b]\n---\nbody\n", 4)]
-    [InlineData("---\ntype: X\nk:\n  {a: 1,\n  ---\n---\nbody\n", 4)]
-    [InlineData("---\ntype: X\nk:\n  \"abc\n  ---\n---\nbody\n", 4)]
-    [InlineData("---\ntype: X\nk:\n  'abc\n  ---\n---\nbody\n", 4)]
-    public void An_indented_dash_line_inside_the_frontmatter_names_the_mistyped_fence(string src, int line)
+    [InlineData("---\ntype: X\n  ---\n---\nbody\n", "type", "X ---", "body")]
+    [InlineData("---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\n---\n\n## Section\ntext\n", "title", "T ---", "## Section\ntext")]
+    [InlineData("---\ntype: X\nk:\n  ---\n---\nbody\n", "k", "---", "body")]
+    [InlineData("---\ntype: X\n  ---  \n---\nbody\n", "type", "X ---", "body")]
+    [InlineData("---\r\ntype: X\r\n ---\r\n---\r\nbody\r\n", "type", "X ---", "body")]
+    public void An_indented_dash_line_inside_the_frontmatter_is_yaml_content(string src, string key, string value, string body)
     {
-        var ex = Assert.Throws<DocumentParseException>(() => OkfDocument.Parse(src));
-        Assert.Equal(
-            $"Invalid YAML in frontmatter: YAML error at line {line}: indented frontmatter fence: a `---` line must start at column 0 (§4) (file line {line + 1})",
-            ex.Message);
+        var doc = OkfDocument.Parse(src);
+        Assert.Equal(value, doc.Frontmatter.Get(key)!.AsString());
+        Assert.Equal(body, doc.Body);
+    }
+
+    /// <summary>The flow rows of the theory above: an indented <c>---</c> inside an open flow sequence is a plain scalar, continued by <c>b</c> (porting rule (i)).</summary>
+    [Theory]
+    [InlineData("---\ntype: X\ntags: [a,\n  ---\n  b]\n---\nbody\n", "tags")]
+    [InlineData("---\ntype: X\nk:\n  [a,\n  ---\n  b]\n---\nbody\n", "k")]
+    public void An_indented_dash_line_inside_a_flow_sequence_is_an_item(string src, string key)
+    {
+        var items = OkfDocument.Parse(src).Frontmatter.Get(key)!.AsSequence()!;
+        Assert.Equal(new[] { "a", "--- b" }, items.Select(i => i.AsString()).ToArray());
     }
 
     /// <summary>
-    /// N2 guard: only the indented-fence message gains a file line. Every other YAML
-    /// error keeps its exact, golden-locked format (<c>validate-reserved.out</c>).
+    /// Porting rule (ii): these rows stay refused, by the YAML grammar rather than as
+    /// a mistyped fence, so the message changes, and the line with it where the
+    /// grammar breaks elsewhere: the indented <c>---</c> cannot continue the value
+    /// before it, an unterminated flow collection or quoted scalar runs to the end of
+    /// the block, a tab cannot indent. No "file line" is added: there is no blank
+    /// fence line in these blocks.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\nSome text.\n\n---\n\nMore.\n", 7, "expected ':' after a mapping key on the same line")]
+    [InlineData("---\ntype: X\nouter:\n  a: 1\n  ---\n---\nbody\n", 4, "expected ':' after a mapping key on the same line")]
+    [InlineData("---\ntype: X\ntags:\n  - a\n  ---\n---\nbody\n", 4, "expected ':' after a mapping key on the same line")]
+    [InlineData("---\ntype: X\n\t---\n---\nbody\n", 2, "a tab character cannot indent a block collection or a mapping key; indent with spaces")]
+    [InlineData("---\ntype: Metric\ndescription: |\n  text\n ---\n\n# Heading\n\n---\n\n## Section\n", 4, "expected a mapping key")]
+    [InlineData("---\ntype: X\nd:\n  - |\n      deep\n    ---\n---\nbody\n", 5, "expected '-' to start the next entry of a block sequence")]
+    [InlineData("---\ntype: X\nk:\n  {a: 1,\n  ---\n---\nbody\n", 5, "a flow collection is not closed: its ']' or '}' is missing")]
+    [InlineData("---\ntype: X\nk:\n  \"abc\n  ---\n---\nbody\n", 3, "a quoted scalar is not closed")]
+    [InlineData("---\ntype: X\nk:\n  'abc\n  ---\n---\nbody\n", 3, "a quoted scalar is not closed")]
+    public void An_indented_dash_line_that_breaks_the_grammar_is_refused_by_it(string src, int line, string message)
+    {
+        var ex = Assert.Throws<DocumentParseException>(() => OkfDocument.Parse(src));
+        Assert.Equal($"Invalid YAML in frontmatter: YAML error at line {line}: {message}", ex.Message);
+    }
+
+    /// <summary>
+    /// A YAML error's line counts from the first frontmatter line (the golden-locked
+    /// convention, <c>validate-reserved.out</c>), and only a blank fence line adds a
+    /// file line (<see cref="FrontmatterEnvelopeTests"/>). Porting rule (ii): the
+    /// reader's message, and its line, the end of the block where the open flow
+    /// sequence is found unterminated (it was line 1 with the old parser).
     /// </summary>
     [Fact]
     public void Other_yaml_errors_keep_their_exact_format()
     {
         var ex = Assert.Throws<DocumentParseException>(() => OkfDocument.Parse("---\ntitle: [unterminated\n---\nbody\n"));
-        Assert.Equal("Invalid YAML in frontmatter: YAML error at line 1: expected ',' or ']' in flow sequence", ex.Message);
+        Assert.Equal("Invalid YAML in frontmatter: YAML error at line 2: a flow collection is not closed: its ']' or '}' is missing", ex.Message);
     }
 
     /// <summary>
@@ -193,15 +227,17 @@ public class DocumentTests
     }
 
     /// <summary>
-    /// Only spaces and tabs may follow the three dashes. Other whitespace that
-    /// <c>string.Trim</c> used to strip (NO-BREAK SPACE, vertical tab, form feed,
-    /// a lone carriage return not followed by <c>\n</c>) leaves the line ordinary text.
+    /// Nothing may follow the three dashes. Other whitespace that
+    /// <c>string.Trim</c> used to strip (NO-BREAK SPACE, vertical tab, form feed)
+    /// leaves the line ordinary text. A lone carriage return was a row here too; it
+    /// is a line break now (OKF v0.3 §4 via YAML 1.2.2 §5.4, design §6.3), so
+    /// <c>---\r</c> closes the block: see
+    /// <see cref="FrontmatterEnvelopeTests.Every_line_break_delimits_a_fence"/>.
     /// </summary>
     [Theory]
     [InlineData("---\ntype: X\n---\u00A0\nbody\n")]
     [InlineData("---\ntype: X\n---\v\nbody\n")]
     [InlineData("---\ntype: X\n---\f\nbody\n")]
-    [InlineData("---\ntype: X\n---\r")]
     [InlineData("---\ntype: X\n----\n--- x\n")]
     public void A_dash_line_with_anything_but_spaces_or_tabs_after_it_does_not_close(string src)
     {
@@ -261,15 +297,17 @@ public class DocumentTests
     }
 
     /// <summary>
-    /// A rejected YAML feature surfaces from <see cref="OkfDocument.Parse"/> as a
-    /// <see cref="DocumentParseException"/> naming it, with the line counted from
-    /// the first frontmatter line, like every other YAML error.
+    /// A reader refusal surfaces from <see cref="OkfDocument.Parse"/> as a
+    /// <see cref="DocumentParseException"/>, with the line counted from the first
+    /// frontmatter line, like every other YAML error. Porting rule (ii): aliases
+    /// are YAML now, and one without an anchor is refused as such (it used to be
+    /// refused as an unsupported feature).
     /// </summary>
     [Fact]
     public void A_rejected_yaml_feature_is_a_document_parse_error()
     {
         var ex = Assert.Throws<DocumentParseException>(() => OkfDocument.Parse("---\ntype: X\nk: *a\n---\nbody\n"));
-        Assert.StartsWith("Invalid YAML in frontmatter: YAML error at line 2: YAML aliases", ex.Message, StringComparison.Ordinal);
+        Assert.Equal("Invalid YAML in frontmatter: YAML error at line 2: alias *a has no anchor", ex.Message);
     }
 
     [Fact]
@@ -396,5 +434,94 @@ public class DocumentTests
 
         Assert.Equal(canonical, once);
         Assert.Equal(once, twice);
+    }
+
+    /// <summary>
+    /// Design §6.2 and §6.4, point 2: a tag the reader kept is written back by
+    /// <see cref="OkfDocument.Serialize"/>, on a value, on a sequence (here
+    /// <c>verified</c>) and on the root mapping (plan decision 4: <c>--- !tag</c> on
+    /// the block's first line, inside the fences).
+    /// </summary>
+    [Fact]
+    public void Serialize_keeps_the_tags_it_read()
+    {
+        const string Text =
+            "---\ntype: T\ntitle: !x v\nverified: !stamps\n  - by: alice\n    at: 2026-12-01\n---\n\nbody\n";
+        var serialized = OkfDocument.Parse(Text).Serialize();
+        Assert.Equal(
+            "---\ntype: T\ntitle: !x v\nverified: !stamps\n  -\n    by: alice\n    at: 2026-12-01\n---\n\nbody\n",
+            serialized);
+        var reparsed = OkfDocument.Parse(serialized).Frontmatter;
+        Assert.Equal("!x", reparsed.Get("title")!.Tag);
+        Assert.Equal("!stamps", reparsed.Get("verified")!.Tag);
+
+        const string Rooted = "---\n--- !root\ntype: T\n---\n\nbody\n";
+        var root = OkfDocument.Parse(Rooted);
+        Assert.Equal("!root", root.Frontmatter.AsMapping().Tag);
+        Assert.Equal(Rooted, root.Serialize());
+        Assert.Equal("!root", OkfDocument.Parse(root.Serialize()).Frontmatter.AsMapping().Tag);
+    }
+
+    /// <summary>
+    /// YAML's white space is the space and the tab only, so any other character .NET calls
+    /// white space is content, at the end of the last frontmatter value too: trimming the
+    /// emitted block with <c>string.TrimEnd()</c> dropped it.
+    /// </summary>
+    [Theory]
+    [InlineData(0x85)]
+    [InlineData(0xA0)]
+    [InlineData(0x1680)]
+    [InlineData(0x2000)]
+    [InlineData(0x2003)]
+    [InlineData(0x200A)]
+    [InlineData(0x2028)]
+    [InlineData(0x2029)]
+    [InlineData(0x202F)]
+    [InlineData(0x205F)]
+    [InlineData(0x3000)]
+    public void Serialize_keeps_a_trailing_unicode_space_of_the_last_frontmatter_value(int codePoint)
+    {
+        var space = ((char)codePoint).ToString();
+
+        // The last line of the block ends with the value: quoted or plain, alone, or in a list.
+        foreach (var (block, expected) in new[]
+        {
+            ($"type: T\ntitle: \"x{space}\"", (YamlValue)new YamlString("x" + space)),
+            ($"type: T\ntitle: x{space}", new YamlString("x" + space)),
+            ($"type: T\ntitle: {space}", new YamlString(space)),
+            ($"type: T\ntitle:\n  - x{space}", new YamlSequence([new YamlString("x" + space)])),
+        })
+        {
+            var doc = OkfDocument.Parse($"---\n{block}\n---\n\nbody\n");
+            Assert.Equal(expected, doc.Frontmatter.Get("title"));
+
+            var reread = OkfDocument.Parse(doc.Serialize());
+
+            Assert.Equal(expected, reread.Frontmatter.Get("title"));
+            Assert.Equal(doc, reread);
+        }
+    }
+
+    /// <summary>
+    /// A lone CR ending the body is part of it. Writing one LF after it made a CRLF, which
+    /// the next parse read as the body's final line break and dropped.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntype: T\n---\n\nbody\r", "body\r")]
+    [InlineData("---\ntype: T\n---\r\rfirst\rsecond\r", "\rfirst\rsecond\r")]
+    [InlineData("---\r\ntype: T\r\n---\r\n\r\nbody\r", "body\r")]
+    [InlineData("---\ntype: T\n---\n\nbody\r\r\n", "body\r")]
+    [InlineData("a\rb\r", "a\rb\r")]
+    public void A_body_ending_in_a_lone_cr_survives_serialize_and_parse(string text, string body)
+    {
+        var doc = OkfDocument.Parse(text);
+        Assert.Equal(body, doc.Body);
+
+        var written = doc.Serialize();
+        var reread = OkfDocument.Parse(written);
+
+        Assert.Equal(body, reread.Body);
+        Assert.Equal(doc, reread);
+        Assert.Equal(written, reread.Serialize());
     }
 }

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // pins the obsolete path-based projections (lot D): the strings they always were, until their removal
+using OKF4net.Yaml;
+
 namespace OKF4net.Tests;
 
 /// <summary>
@@ -369,6 +371,62 @@ public class ValidateTests
         Assert.False(report.IsConformant);
     }
 
+    // A key carrying a tag is not `okf_version`, whatever its text (§12). The
+    // mapping is built in code and the predicate asked directly; the test below
+    // reads the same keys from an index.md on disk, now that the reader keeps tags.
+    [Theory]
+    [InlineData("other", true)]
+    [InlineData("other", false)]
+    [InlineData("okf_version", true)]
+    [InlineData("okf_version", false)]
+    public void Root_index_frontmatter_with_a_tagged_key_declares_more_than_okf_version(string taggedKey, bool besideOkfVersion)
+    {
+        var frontmatter = new YamlMapping();
+        if (besideOkfVersion)
+        {
+            frontmatter.Insert("okf_version", new YamlString("0.2"));
+        }
+
+        frontmatter.PushRaw(new YamlString(taggedKey) { Tag = "!x" }, new YamlString("0.2"));
+
+        Assert.False(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
+    }
+
+    /// <summary>
+    /// End to end: the YAML 1.2 reader keeps a tag outside the core schema on the
+    /// key (design §6.1), so a tagged key on disk is another key than
+    /// <c>okf_version</c>, beside it or alone: still extra frontmatter (§12).
+    /// </summary>
+    [Theory]
+    [InlineData("---\nokf_version: \"0.2\"\n!x other: 1\n---\n\n# Listing\n")]
+    [InlineData("---\n!x okf_version: \"0.2\"\n---\n\n# Listing\n")]
+    [InlineData("---\nokf_version: \"0.2\"\n!x okf_version: \"0.2\"\n---\n\n# Listing\n")]
+    public void Root_index_frontmatter_with_a_tagged_key_on_disk_is_an_error(string index)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", "---\ntype: Note\n---\nbody\n");
+        tmp.Write("index.md", index);
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.Contains(report.Of(Severity.Error), d => d.Code == DiagnosticCode.RootIndexExtraFrontmatter && d.Field == "okf_version");
+        Assert.False(report.IsConformant);
+    }
+
+    [Fact]
+    public void Root_index_frontmatter_check_is_unchanged_for_untagged_and_non_string_keys()
+    {
+        var frontmatter = new YamlMapping();
+        frontmatter.Insert("okf_version", new YamlString("0.2"));
+        Assert.True(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
+
+        // A non-string key was never looked at, and still is not.
+        frontmatter.PushRaw(new YamlInt(1), new YamlInt(2));
+        Assert.True(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
+
+        frontmatter.Insert("other", new YamlInt(1));
+        Assert.False(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
+    }
+
     [Fact]
     public void Index_with_no_frontmatter_produces_no_diagnostic()
     {
@@ -406,6 +464,22 @@ public class ValidateTests
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
 
         Assert.DoesNotContain(report.Diagnostics, d => d.Code == DiagnosticCode.LogDateInvalid);
+    }
+
+    /// <summary>
+    /// The adversarial review's log: a lone CR ends the block's last line, so the block closes
+    /// at the next <c>---</c> line, as <see cref="OkfDocument.Parse"/> closes it. The later
+    /// thematic break is log content, and the invalid day before it is reported.
+    /// </summary>
+    [Fact]
+    public void A_lone_cr_before_the_closing_fence_hides_no_log_date_heading()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("log.md", "---\ntitle: x\r---\r\n# Log\n\n## not-a-date\n- hidden entry\n\n---\n\n## 2026-01-01\n- visible\n");
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var diag = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.LogDateInvalid);
+        Assert.Equal("log date heading is not ISO-8601 `YYYY-MM-DD`: \"not-a-date\"", diag.Message);
     }
 
     [Fact]
@@ -596,10 +670,10 @@ public class ValidateTests
     }
 
     [Fact]
-    public void GeneratedMalformed_is_appended_after_every_existing_code()
+    public void GeneratedMalformed_is_appended_after_every_earlier_code()
     {
         // New members are appended, never inserted: a consumer compares codes by value.
-        Assert.Equal(DiagnosticCode.GeneratedMalformed, Enum.GetValues<DiagnosticCode>().Max());
+        // (The codes appended after this one are pinned by FrontmatterSyntaxDiagnosticsTests.)
         Assert.Equal((int)DiagnosticCode.KeyNotPortable + 1, (int)DiagnosticCode.GeneratedMalformed);
     }
 

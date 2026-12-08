@@ -58,7 +58,7 @@ public class YamlEmitterEscapeInvisibleTests
         Assert.DoesNotContain(shown, ch => ch != '\n' && YamlEmitter.IsInvisibleOrBreaking(ch));
         Assert.Contains("plain: \"a", shown, StringComparison.Ordinal);
         Assert.Contains("\"k", shown, StringComparison.Ordinal);
-        Assert.True(map.Equals(YamlParser.Parse(shown)), category + ":\n" + shown);
+        Assert.True(map.Equals(YamlValue.Parse(shown)), category + ":\n" + shown);
     }
 
     [Fact]
@@ -76,7 +76,7 @@ public class YamlEmitterEscapeInvisibleTests
             map.Insert("v", new YamlString("x" + c + "y"));
             var shown = YamlEmitter.EmitEscapingInvisible(map);
             Assert.DoesNotContain(shown, ch => ch != '\n' && YamlEmitter.IsInvisibleOrBreaking(ch));
-            Assert.True(map.Equals(YamlParser.Parse(shown)), "U+" + code.ToString("X4", CultureInfo.InvariantCulture));
+            Assert.True(map.Equals(YamlValue.Parse(shown)), "U+" + code.ToString("X4", CultureInfo.InvariantCulture));
         }
     }
 
@@ -101,15 +101,23 @@ public class YamlEmitterEscapeInvisibleTests
         map.Insert("v", new YamlString("a" + c + "b"));
 
         // Outside C0 (whose handling on disk is whatever it always was), each of
-        // these characters stays a raw plain scalar on disk: the option is for
-        // shown text only.
+        // these characters stays raw on disk: the option is for shown text only.
+        // It stays a plain scalar unless YAML 1.2 forbids it there: a C1 control
+        // other than NEL, and the BOM, are not printable outside quotes (YAML
+        // 1.2.2 rules 1 and 27), so the reader would refuse the plain form and
+        // the emitter double-quotes it (design §6.4, point 1; porting rule (v)):
+        // the BOM raw, a C1 control as a \u00XX escape, since YAML 1.2 does not
+        // allow it raw even inside quotes (rule 1) and libyaml and PyYAML refuse it
+        // there (task 7, porting rule (v)).
         var disk = YamlEmitter.Emit(map);
         if (c >= ' ')
         {
-            Assert.Equal("v: a" + c + "b\n", disk);
+            var inQuotes = c is >= (char)0x80 and <= (char)0x9F ? "\\u" + ((int)c).ToString("x4", CultureInfo.InvariantCulture) : c.ToString();
+            var plain = c is not ((>= '\u0080' and <= '\u009F' and not '\u0085') or '\uFEFF');
+            Assert.Equal(plain ? "v: a" + c + "b\n" : "v: \"a" + inQuotes + "b\"\n", disk);
         }
 
-        Assert.True(map.Equals(YamlParser.Parse(disk)), category);
+        Assert.True(map.Equals(YamlValue.Parse(disk)), category);
     }
 
     [Fact]
@@ -122,6 +130,6 @@ public class YamlEmitterEscapeInvisibleTests
         var shown = YamlEmitter.EmitEscapingInvisible(map);
 
         Assert.Contains(tag, shown, StringComparison.Ordinal);
-        Assert.True(map.Equals(YamlParser.Parse(shown)));
+        Assert.True(map.Equals(YamlValue.Parse(shown)));
     }
 }

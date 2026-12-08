@@ -18,20 +18,23 @@ namespace OKF4net.Internal;
 /// dropped comments, and reflowed folded/flow scalars everywhere in the
 /// document, not just where the stamp landed.
 ///
+/// <para>Interim (lot 2, design decision 5): PR C replaces this type with the
+/// targeted-edit engine. Lines end at LF, CRLF or a lone CR
+/// (<see cref="TextLines"/>), as for <see cref="OkfDocument.Parse"/>.</para>
+///
 /// <para><b>Block rule:</b> a key's block starts at the line that DEFINES
-/// that key by this library's own parser rules
-/// (<see cref="YamlParser.TryReadTopLevelKeyLine"/> — so <c>key:</c>,
-/// <c>"key":</c>, <c>'key':</c>, and <c>key :</c> are all recognized, exactly
-/// as <see cref="Yaml.YamlMapping.Get"/>'s first-wins lookup would find them;
+/// that key for the YAML reader (<see cref="YamlReader"/>: the column-0 line
+/// of the root mapping's entry whose key is that untagged string — so
+/// <c>key:</c>, <c>"key":</c>, <c>'key':</c>, and <c>key :</c> are all
+/// recognized, exactly as <see cref="Yaml.YamlMapping.Get"/> would find them;
 /// see finding #C7-1, where a hand-rolled column-0-prefix check missed the
 /// quoted/spaced spellings and inserted a silently shadowed duplicate
 /// instead) and ends before the next line whose first character is neither a
 /// space nor <c>#</c> (the next top-level key), or before the closing
-/// <c>---</c>. A key line with NO inline value also absorbs a following
-/// column-0 <c>-</c>/<c>- …</c> run — YAML's indentless block-sequence form,
-/// which this library's own parser accepts (<c>BlockParser.ParseNested</c>)
-/// but which used to look like "the next top-level key" to this type and cut
-/// the block off mid-sequence. A column-0 comment line inside the block
+/// <c>---</c>. A key line whose value does not start on it also absorbs a
+/// following column-0 <c>-</c>/<c>- …</c> run — YAML's indentless
+/// block-sequence form, which used to look like "the next top-level key" to
+/// this type and cut the block off mid-sequence. A column-0 comment line inside the block
 /// belongs to it and is replaced with it (documented in the README); a
 /// TRAILING run of blank lines does not (see
 /// <see cref="ReplaceTopLevelKey"/>'s implementation) and normally survives
@@ -44,8 +47,8 @@ namespace OKF4net.Internal;
 /// where the frontmatter/body boundary sits (finding #C7-2: they used to,
 /// which let a fence-shaped line inside another key's block-scalar body
 /// silently swap places with the real closing fence for one of the two
-/// readers but not the other). That predicate accepts only a column-0
-/// <c>---</c> followed by nothing but spaces or tabs (§4), so an indented
+/// readers but not the other). That predicate accepts only a line that is
+/// exactly <c>---</c> (OKF v0.3 §4), so an indented
 /// <c>---</c> -- e.g. a line of another key's block-scalar body -- is content
 /// for this scan exactly as it is for <c>Parse</c>. This type used to refuse a
 /// closing fence that was not at column 0 (finding #C7-A), because
@@ -57,8 +60,8 @@ namespace OKF4net.Internal;
 /// <para>The document is re-parsed by the caller after the edit, and the
 /// caller is expected to verify the result by FULL STRUCTURAL EQUALITY
 /// against the intended document (frontmatter + body), not by a weaker
-/// sanity check like a stamp count — this type does not itself validate
-/// YAML, and a corrupted edit (e.g. the shadowed-duplicate case above) can
+/// sanity check like a stamp count — this type reads the YAML only to locate
+/// the key and validates nothing it writes, and a corrupted edit (e.g. the shadowed-duplicate case above) can
 /// still re-parse into something superficially plausible.</para>
 /// </summary>
 internal static class FrontmatterBlockEdit
@@ -92,7 +95,7 @@ internal static class FrontmatterBlockEdit
     /// </exception>
     internal static string ReplaceTopLevelKey(string documentText, string key, string emittedBlock)
     {
-        var spans = LfLines.SplitSpans(documentText);
+        var spans = TextLines.SplitSpans(documentText);
 
         string Content(int i) => documentText.Substring(spans[i].Start, spans[i].ContentEnd - spans[i].Start);
 
@@ -125,37 +128,9 @@ internal static class FrontmatterBlockEdit
         }
 
         // No separate column-0 check on `close` (finding #C7-A's refusal used to
-        // live here): OkfDocument.IsFenceLine only accepts a line starting with
-        // "---", so the fence found above is at column 0 by construction.
-
-        // Locate the line that DEFINES `key` at the top level (column 0),
-        // using this library's own parser rule for what a mapping-entry line
-        // is -- not a hand-rolled prefix match -- so a quoted or
-        // whitespace-shifted spelling of `key` is found exactly where
-        // YamlMapping.Get's first-wins lookup would find it (finding #C7-1).
-        // A line that does not start at column 0 with a non-blank,
-        // non-comment character cannot be a top-level entry at all, so it is
-        // skipped before even asking the parser. That includes an indented
-        // "---" (block-scalar content, not a fence); no column-0 fence line
-        // can occur before `close`, which is the first one.
-        var keyLine = -1;
-        var keyHasInlineValue = false;
-        for (var i = 1; i < close; i++)
-        {
-            var content = Content(i);
-            if (content.Length == 0 || content[0] is ' ' or '\t' or '#')
-            {
-                continue;
-            }
-
-            if (YamlParser.TryReadTopLevelKeyLine(content) is { } parsed
-                && string.Equals(parsed.KeyName, key, StringComparison.Ordinal))
-            {
-                keyLine = i;
-                keyHasInlineValue = parsed.HasInlineValue;
-                break;
-            }
-        }
+        // live here): OkfDocument.IsFenceLine only accepts the line "---", so the
+        // fence found above is at column 0 by construction.
+        FindKeyLine(documentText, spans, close, key, out var keyLine, out var keyHasInlineValue);
 
         int start;
         int end;
@@ -175,9 +150,8 @@ internal static class FrontmatterBlockEdit
 
                 // YAML's indentless block-sequence form (`key:\n- a\n- b`,
                 // no extra indent on the items) is only legal when the key
-                // line itself carried no inline value -- exactly the
-                // condition BlockParser.ParseNested checks before it looks
-                // for one. Absorbing a column-0 `-`/`- …` run otherwise would
+                // line itself carried no inline value (the value's content
+                // starts on a later line). Absorbing a column-0 `-`/`- …` run otherwise would
                 // swallow a line that could not possibly belong to this
                 // key's already-inline value in the first place (the
                 // original document would already have failed to parse).
@@ -221,5 +195,65 @@ internal static class FrontmatterBlockEdit
         // what preserves every OTHER line's own terminator byte-for-byte,
         // even in a document that mixes CRLF and LF (finding #C7-3).
         return documentText[..spans[start].Start] + blockText + documentText[spans[end].Start..];
+    }
+
+    /// <summary>
+    /// Locates the line that DEFINES <paramref name="key"/> at the top level, by reading the
+    /// block with the YAML reader (interim, design decision 5 of the lot 2 plan): the line of
+    /// the root mapping's entry whose key is the untagged string <paramref name="key"/> — every
+    /// spelling YAML reads as that key (<c>key:</c>, <c>"key":</c>, <c>'key':</c>, <c>key :</c>),
+    /// exactly where <see cref="YamlMapping.Get"/> finds it (finding #C7-1) — when that entry
+    /// starts at column 0 and is not written as an explicit <c>?</c> key; -1 otherwise.
+    /// <paramref name="keyHasInlineValue"/> is whether the value's content starts on that line.
+    /// </summary>
+    /// <exception cref="YamlParseException">The block is not one valid YAML document (the caller parsed it first).</exception>
+    private static void FindKeyLine(string documentText, List<LineSpan> spans, int close, string key, out int keyLine, out bool keyHasInlineValue)
+    {
+        keyLine = -1;
+        keyHasInlineValue = false;
+        var root = YamlReader.ReadSingle(documentText, spans[0].TerminatorEnd, spans[close].Start).Root;
+        if (root is null || root.Kind != YamlNodeKind.Mapping)
+        {
+            return;
+        }
+
+        foreach (var entry in root.Entries)
+        {
+            if (entry.Key.Value is not YamlString { Tag: null } name || !string.Equals(name.Value, key, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var line = LineOf(spans, entry.Key.PropertiesStart);
+            if (entry.ExplicitKey || spans[line].Start != entry.Key.PropertiesStart)
+            {
+                return;
+            }
+
+            keyLine = line;
+            keyHasInlineValue = entry.Value.ContentStart < spans[line].TerminatorEnd;
+            return;
+        }
+    }
+
+    /// <summary>The index of the line of <paramref name="spans"/> that holds <paramref name="offset"/>.</summary>
+    private static int LineOf(List<LineSpan> spans, int offset)
+    {
+        var low = 0;
+        var high = spans.Count - 1;
+        while (low < high)
+        {
+            var mid = (low + high + 1) / 2;
+            if (spans[mid].Start <= offset)
+            {
+                low = mid;
+            }
+            else
+            {
+                high = mid - 1;
+            }
+        }
+
+        return low;
     }
 }

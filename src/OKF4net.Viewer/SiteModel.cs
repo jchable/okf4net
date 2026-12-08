@@ -157,13 +157,21 @@ public static class SiteModel
     }
 
     /// <summary>
+    /// What a page shows in place of a frontmatter key or value the emitter refuses to write
+    /// (a <see cref="YamlEmitException"/>: past its output limits, too deep), so one such
+    /// value never stops the site from being built (ruling R21 d).
+    /// </summary>
+    internal const string UnwritableValueNote = "(not shown: this value cannot be written as YAML)";
+
+    /// <summary>
     /// A frontmatter value as one display string, and whether it is a
     /// structure (spec §11.3, C6). A scalar is shown as written; a non-empty
     /// sequence of scalars is joined by <c>", "</c> (the mockup's
     /// <c>finance, margin, attested</c>); anything else keeps P1's compact YAML
     /// emission, line breaks kept (the cell shows it as pre-formatted text) --
     /// dropping it would silently hide <c>sources</c> and every structured
-    /// producer key -- and is never truncated.
+    /// producer key -- and is never truncated. A value the emitter refuses to
+    /// write is shown as <see cref="UnwritableValueNote"/>.
     /// </summary>
     private static (string Text, bool Structured) DisplayValue(YamlValue value)
     {
@@ -192,7 +200,22 @@ public static class SiteModel
             }
         }
 
-        return (value.ToYamlString().TrimEnd('\n'), value is YamlSequence or YamlMapping);
+        return Emitted(value) is { } text
+            ? (text, value is YamlSequence or YamlMapping)
+            : (UnwritableValueNote, false);
+    }
+
+    /// <summary>A value's compact YAML emission without its final line break, or null when the emitter refuses it.</summary>
+    private static string? Emitted(YamlValue value)
+    {
+        try
+        {
+            return value.ToYamlString().TrimEnd('\n');
+        }
+        catch (YamlEmitException)
+        {
+            return null;
+        }
     }
 
     /// <summary>The keys the title and the chips already show: never among the four unfolded entries (A27).</summary>
@@ -207,10 +230,13 @@ public static class SiteModel
         var unfolded = 0;
         foreach (var e in frontmatter.AsMapping().Entries)
         {
-            var key = e.Key.AsDisplayString() ?? e.Key.ToYamlString().TrimEnd('\n');
+            var key = e.Key.AsDisplayString() ?? Emitted(e.Key) ?? UnwritableValueNote;
             var (text, structured) = DisplayValue(e.Value);
             var extra = true;
-            if (!ShownAbove.Contains(key) && unfolded < FoldedEntries)
+            // Matched as YamlMapping.Get matches: an untagged string key only (`!x title` is not
+            // the title), whatever the display text of the key.
+            var shownAbove = e.Key is YamlString { Tag: null } plain && ShownAbove.Contains(plain.Value);
+            if (!shownAbove && unfolded < FoldedEntries)
             {
                 unfolded++;
                 extra = false;
