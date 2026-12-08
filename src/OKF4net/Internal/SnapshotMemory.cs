@@ -27,8 +27,8 @@ namespace OKF4net.Internal;
 /// tolerance. A hostile document chooses its shape, so each constant of the frontmatter terms is set from the dearest
 /// shape measured for it, which then reads about 1.00, a fifth above the tolerance's floor of 0.8: the cheaper shapes
 /// are counted high, a list of nulls (one shared value, only its slot) up to about nine times what it retains, every
-/// other shape measured at most about twice. <see cref="PerObjectBytes"/> keeps the four ordinary shapes' estimates as
-/// they were before the nodes written out were counted, to the byte.
+/// other shape measured at most about twice. <see cref="PerObjectBytes"/> is set between a shape without frontmatter
+/// and the tiny ordinary shape, each with a margin.
 /// </para>
 /// <para>
 /// The byte terms are known before a concept is parsed and the other terms after, so the byte terms alone are a
@@ -40,12 +40,16 @@ namespace OKF4net.Internal;
 internal static class SnapshotMemory
 {
     /// <summary>
-    /// The fixed cost of one concept object: the <c>Concept</c>, its document, its index entries. It was 2,300 while the
-    /// frontmatter's values were in it; the ordinary calibration shapes' frontmatter (11 nodes written out, 2 of them
-    /// collections, 4 mapping entries) is now counted by the terms of <see cref="OfFrontmatter"/>, so their 976 bytes
-    /// came out of it: 2,300 - (11 x 66 + 2 x 24 + 4 x 24) = 1,430, which leaves those shapes' estimates unchanged.
+    /// The fixed cost of one concept object: the <c>Concept</c>, its document, its index entries. Set from two
+    /// calibration shapes that bracket it (Windows x64, once the frontmatter terms of <see cref="OfFrontmatter"/> are
+    /// counted apart): 5,000 concepts without frontmatter retain 1,221 bytes each besides their text, and estimate at
+    /// most 1.25 times that below 1,531; the ordinary shape of 2,000 tiny concepts (11 nodes written out, 2
+    /// collections, 4 entries each, whose frontmatter terms are set from dearer shapes) estimates at least 0.8 times its
+    /// measure above 800. 1,330 sits where both keep a margin of 13 % or more (1.09 and 0.96), and the other
+    /// ordinary shapes read 0.97 to 1.00. It was 2,300 while the frontmatter's values were in it, then 1,430, which
+    /// kept the ordinary shapes exact but read the shape without frontmatter at 1.17.
     /// </summary>
-    internal const long PerObjectBytes = 1_430;
+    internal const long PerObjectBytes = 1_330;
 
     /// <summary>The cost per UTF-8 byte of the object's content (UTF-16 strings: about two).</summary>
     internal const long PerUtf8Byte = 2;

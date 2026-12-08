@@ -45,6 +45,26 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
         AssertWithinTolerance(shape, Build(count, bodyBytes, linksPerConcept));
     }
 
+    /// <summary>
+    /// Many concepts with no frontmatter and a one-line body: what is left is the fixed cost of a concept
+    /// (the output gives it per concept), one of the two shapes that bracket
+    /// <see cref="SnapshotMemory.PerObjectBytes"/> with the tiny ordinary shape above, which says how it was set.
+    /// It reads 1.09 on Windows.
+    /// </summary>
+    [SkippableFact]
+    public void The_fixed_cost_of_a_concept_without_frontmatter_stays_within_its_tolerance()
+    {
+        SkipOnMacOS();
+
+        var provider = new InMemoryBundleProvider();
+        for (var i = 0; i < 5_000; i++)
+        {
+            provider.Add($"area{i % 20:D2}/c{i:D5}.md", $"Body {i}.\n");
+        }
+
+        AssertWithinTolerance("no frontmatter", provider, ("concept", 5_000, n => n * SnapshotMemory.PerObjectBytes));
+    }
+
     /// <summary>Concepts whose frontmatter anchors a mapping and aliases it: a small text, a large tree.</summary>
     [SkippableFact]
     public void The_estimate_counts_the_nodes_aliases_copy()
