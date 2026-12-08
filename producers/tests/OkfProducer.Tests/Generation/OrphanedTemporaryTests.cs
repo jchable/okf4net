@@ -102,9 +102,9 @@ public class OrphanedTemporaryTests
     [Fact]
     public void A_directory_kept_for_an_orphan_is_never_a_dead_link_in_its_parents_index()
     {
-        // The parent is re-indexed here, because a sibling concept survives. IndexGenerator lists any
-        // subdirectory holding a file, and writes an index only where there is markdown -- so the
-        // kept directory needs an index of its own.
+        // The parent is re-indexed here, because a sibling concept survives. IndexGenerator skips the
+        // temporary (a dot name) and lists a subdirectory only for what it holds besides -- so the
+        // kept directory is listed through an index of its own, written before the regeneration.
         using var tmp = new Layout();
         tmp.Write([A, B]);
         tmp.Plant("code/csharp/n/u/" + Orphan);
@@ -118,6 +118,30 @@ public class OrphanedTemporaryTests
             "b.md",
             File.ReadAllText(Path.Combine(tmp.Bundle, "code", "csharp", "n", "u", "index.md")),
             StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The indexes the producer leaves around a directory kept for an orphan are the ones `okf index`
+    /// writes over the same tree: a later regeneration changes none of them. Before, the kept
+    /// directory's index was written after the regeneration, which had skipped the directory (it held
+    /// only a dot name), so the next `okf index` added it to its parent's index.
+    /// </summary>
+    [Fact]
+    public void The_indexes_around_a_directory_kept_for_an_orphan_are_what_okf_index_writes()
+    {
+        using var tmp = new Layout();
+        tmp.Write([A, B]);
+        tmp.Plant("code/csharp/n/u/" + Orphan);
+        tmp.Write([A]);
+        var before = Indexes(tmp.Bundle);
+
+        IndexGenerator.RegenerateIndexes(tmp.Bundle);
+
+        Assert.Equal(before, Indexes(tmp.Bundle));
+
+        static SortedDictionary<string, string> Indexes(string bundle) =>
+            new(Directory.EnumerateFiles(bundle, "index.md", SearchOption.AllDirectories)
+                .ToDictionary(p => Path.GetRelativePath(bundle, p), File.ReadAllText), StringComparer.Ordinal);
     }
 
     [Fact]
