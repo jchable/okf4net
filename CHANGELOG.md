@@ -241,6 +241,14 @@ and this project adheres to
   concept cannot be rewritten through this tool, and authorises neither a rewrite nor a run;
   `okf_get_computation`, which shows the contract and the code in full, still authorises a run
   (#324).
+- **Security:** `okf_read_concept` on an object that exists but is no concept (an unterminated
+  fence, a duplicate key, an integer beyond 64 bits, nesting past 1 000, a root that is no
+  mapping, invalid YAML) said it could be rewritten and recorded a full-concept observation while
+  showing none of its text, so `okf_write_concept` could then replace content the model never
+  saw. It now shows the text as stored in a fenced `text` block (a CRLF as a line feed, every
+  invisible, bidi or control character other than a tab, tag characters included, as a visible
+  `\u{XXXX}`) and records the observation only then; a text longer than 4 MiB, or one that changed
+  since the load or cannot be read, records nothing (#324).
 - `okf_read_concept`'s frontmatter block, which writes every invisible, bidi or control
   character of a key or value as an escape, left the tag characters U+E0000–U+E007F raw
   (invisible to a reader, read by a model as the ASCII they mirror): they are now quoted and

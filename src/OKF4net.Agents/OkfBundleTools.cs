@@ -557,13 +557,42 @@ public sealed class OkfBundleTools
                 // is NOT absent: recording it absent would make the write a MustNotExist
                 // that the storage refuses ("already exists"), and the re-read would say
                 // "not found" again, for ever. Where the image holds a version of the
-                // object, show it as read in full at that version, so that the repair is a
-                // rewrite conditioned on it (IfMatch), as the writer allows it.
+                // object, show its text as stored, at that version, and only then record it as
+                // read in full, so that the repair is a rewrite conditioned on it (IfMatch), as the
+                // writer allows it, of a text the model saw (ruling R37). A text that cannot be
+                // shown whole (past the display limit, not UTF-8, unreadable, changed since the
+                // load) records nothing.
                 if (bundle.ObjectVersions.TryGetValue(missingKey, out var existingVersion))
                 {
+                    var reason = UnreadableReason(bundle, missingKey);
+                    string stored;
+                    try
+                    {
+                        stored = (await bundle.ReadResourceTextAsync(missingKey, existingVersion, ct).ConfigureAwait(false)).Text;
+                    }
+                    catch (BundleVersionMismatchException)
+                    {
+                        _handle.Invalidate(); // the image is behind: the next read shows the new text
+                        return ModelTextBuilder.Message($"Concept '{id}' exists but could not be read as a concept: {reason}It changed since the bundle was loaded; read it again.");
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or DecoderFallbackException)
+                    {
+                        var why = e is DecoderFallbackException ? "it is not valid UTF-8" : "it could not be read";
+                        return ModelTextBuilder.Message($"Concept '{id}' exists but could not be read as a concept: {reason}Its text cannot be shown: {why}. It cannot be rewritten through this tool.");
+                    }
+
+                    if (ModelTextBuilder.ShownStoredText(stored).Length > YamlEmitter.MaxDisplayChars)
+                    {
+                        return ModelTextBuilder.Message($"Concept '{id}' exists but could not be read as a concept: {reason}Its text cannot be shown: it is longer than {YamlEmitter.MaxDisplayChars} characters. It cannot be rewritten through this tool.");
+                    }
+
+                    var shown = new ModelTextBuilder();
+                    shown.Line($"Concept '{id}' exists but could not be read as a concept: {reason}It can be rewritten with okf_write_concept.");
+                    shown.Line($"Its text as stored follows; a CRLF is shown as a line feed, and an invisible, bidi or control character other than a tab as \\u{{XXXX}}.").Line();
+                    shown.Block(BlockKind.StoredText, stored);
                     shownKey = missingKey;
                     shownVersion = existingVersion;
-                    return ModelTextBuilder.Message($"Concept '{id}' exists but could not be read as a concept: {UnreadableReason(bundle, missingKey)} It can be rewritten with okf_write_concept.");
+                    return shown.ToString();
                 }
 
                 if (bundle.ParseProblems.Any(p => missingKey.Equals(p.Key)))

@@ -39,6 +39,15 @@ internal enum BlockKind
     /// <c>yaml</c>.
     /// </summary>
     Frontmatter,
+
+    /// <summary>
+    /// The text of an object that exists but is no concept, as stored (<c>okf_read_concept</c>, ruling
+    /// R37): info string <c>text</c>, written through <see cref="ModelTextBuilder.ShownStoredText"/>, so
+    /// a CRLF is a line feed and every other character <see cref="ModelText.Fold"/> would change
+    /// (a lone CR or another line terminator, a control, a bidi control, an invisible format
+    /// character, a tag character) is a visible <c>\u{XXXX}</c>; a tab and a line feed are kept.
+    /// </summary>
+    StoredText,
 }
 
 /// <summary>
@@ -76,6 +85,7 @@ internal sealed class ModelTextBuilder
 {
     private const string MarkdownInfo = "markdown";
     private const string YamlInfo = "yaml";
+    private const string TextInfo = "text";
     private const char Backslash = (char)92;
 
     /// <summary>
@@ -167,6 +177,7 @@ internal sealed class ModelTextBuilder
             BlockKind.ConceptBody or BlockKind.IndexText => MarkdownInfo,
             BlockKind.ComputationSource => string.Empty,
             BlockKind.Frontmatter => YamlInfo,
+            BlockKind.StoredText => TextInfo,
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "not a block kind"),
         };
 
@@ -175,9 +186,54 @@ internal sealed class ModelTextBuilder
             _text.Append('\n');
         }
 
-        AppendFenced(_text, text.TrimEnd('\n'), info);
+        AppendFenced(_text, (kind == BlockKind.StoredText ? ShownStoredText(text) : text).TrimEnd('\n'), info);
         _text.Append('\n');
         return this;
+    }
+
+    /// <summary>
+    /// <paramref name="text"/> as a <see cref="BlockKind.StoredText"/> block shows it (ruling R37): a CRLF
+    /// becomes a line feed; a line feed and a tab are kept; every other character <see cref="ModelText.Fold"/>
+    /// would change — another line terminator (a lone CR, VT, FF, NEL, U+2028, U+2029), a control, a bidi
+    /// control, an invisible format character, a tag character U+E0000–U+E007F — is written <c>\u{XXXX}</c>
+    /// (its code point, at least four upper-case hex digits), so nothing invisible, reordering or
+    /// line-breaking reaches the model raw and each such character is still there to see. A literal
+    /// <c>\u{…}</c> in the text is shown as it is: the notation is for a reader, nothing parses it back.
+    /// </summary>
+    /// <param name="text">The stored text.</param>
+    internal static string ShownStoredText(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var sb = new StringBuilder(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (ModelText.IsTagPair(text, i))
+            {
+                AppendCodePoint(sb, char.ConvertToUtf32(c, text[i + 1]));
+                i++;
+                continue;
+            }
+
+            if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+            {
+                continue; // the CR of a CRLF: the line feed that follows is the line break
+            }
+
+            if (c is '\n' or '\t' || ModelText.Classify(c) == ModelTextCharClass.Ordinary)
+            {
+                sb.Append(c);
+            }
+            else
+            {
+                AppendCodePoint(sb, c);
+            }
+        }
+
+        return sb.ToString();
+
+        static void AppendCodePoint(StringBuilder sb, int codePoint) =>
+            sb.Append("\\u{").Append(codePoint.ToString("X4", CultureInfo.InvariantCulture)).Append('}');
     }
 
     /// <summary>
