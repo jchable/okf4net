@@ -812,13 +812,15 @@ becomes `0.3`, `0x1F` becomes `31`, `TRUE` becomes `true`), the digits a double
 cannot hold (`3.14159265358979323846` becomes `3.141592653589793`), CRLF line
 endings where there is a frontmatter (they become LF), and one trailing blank
 line of the body per run. A file without frontmatter gets an empty `{}` block in
-front of it, its text kept as the body. It never changes a value or a tag: it
+front of it, its text kept as the body, and loses a leading byte-order mark (an
+encoding mark, like line endings). It never changes a value or a tag: it
 reads its own output back and compares, and if anything else differs (a lone
 CR just before a CRLF in the body, for instance) it writes nothing and fails
 with `fmt would change a value; nothing was written`. It also refuses, before
-anything, a file whose first line only looks like a fence (a byte-order mark,
-an indented `---`, or `---` followed by blanks): that frontmatter would
-otherwise become body text under an added `{}` block, so fix line 1 first. A
+anything, a file whose first non-blank line only looks like a fence (a
+byte-order mark, an indented `---`, `---` followed by blanks or a `# comment`,
+or a `---` after blank lines): that frontmatter would otherwise become body
+text under an added `{}` block, so fix that line first. A
 value the emitter refuses to write (see "YAML 1.2, core schema" above) is an
 error too, with nothing written.
 

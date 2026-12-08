@@ -195,10 +195,10 @@ public static class OkfCli
                 + "out in full), %YAML and %TAG directives, number spellings (0.30 becomes 0.3),\n"
                 + "the digits a double cannot hold, line endings (CRLF becomes LF where there is a\n"
                 + "frontmatter) and one trailing blank line per run. A file without frontmatter\n"
-                + "gets an empty {} frontmatter in front of it. No value or tag changes: the\n"
-                + "output is read back first, and if it differs in anything else, nothing is\n"
-                + "written and the command fails. So does a file whose first line only looks\n"
-                + "like a `---` fence.",
+                + "gets an empty {} frontmatter in front of it and loses a leading byte-order mark.\n"
+                + "No value or tag changes: the output is read back first, and if it differs in\n"
+                + "anything else, nothing is written and the command fails. So does a file whose\n"
+                + "first non-blank line only looks like a `---` fence.",
             [], ["-w", "--write"],
             ["    -w, --write      Rewrite the file in place instead of printing to stdout"],
             CmdFmt),
@@ -1087,6 +1087,14 @@ public static class OkfCli
         if (doc.FenceLookalikeProblem() is { } lookalike)
         {
             throw new CliOperationException(lookalike + " (nothing was written)");
+        }
+
+        // A byte-order mark leading a file without frontmatter is an encoding mark, like its line
+        // endings (ruling R34): kept, it would follow the added {} block into the middle of the file.
+        // A file with frontmatter cannot have one: a mark before its fence makes it a lookalike.
+        if (!doc.HasFrontmatterBlock && doc.Body.StartsWith((char)0xFEFF))
+        {
+            doc = new OkfDocument(doc.Frontmatter, doc.Body[1..]);
         }
 
         // Checked before either mode: nothing is written, to the file or to stdout, on a refusal.

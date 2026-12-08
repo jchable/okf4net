@@ -194,12 +194,14 @@ and this project adheres to
   full), `%YAML` and `%TAG` directives, number spellings (`0.30` becomes `0.3`, `TRUE`
   becomes `true`), the digits a double cannot hold, CRLF line endings where there is a
   frontmatter, and one trailing blank line of the body per run; a file without frontmatter
-  gets an empty `{}` block in front of it. If the output read back differs in anything else
-  (a lone CR just before a CRLF in the body, for instance), it fails with `fmt would change a
-  value; nothing was written`. It also refuses, before anything, a file whose first line only
-  looks like a fence (a byte-order mark, an indented `---`, `---` followed by blanks), which it
-  used to demote to body text under an added `{}` block. `okf fmt --help` lists these
-  losses and the added `{}` block.
+  gets an empty `{}` block in front of it and loses a leading byte-order mark, which used to
+  end up after that block, in the middle of the file. If the output read back differs in
+  anything else (a lone CR just before a CRLF in the body, for instance), it fails with `fmt
+  would change a value; nothing was written`. It also refuses, before anything, a file whose
+  first non-blank line only looks like a fence (a byte-order mark, an indented `---`, `---`
+  followed by blanks or a `# comment`, a `---` after blank lines or after a line holding only
+  a byte-order mark), which it used to demote to body text under an added `{}` block. `okf
+  fmt --help` lists these losses and the added `{}` block.
 - **`Bundle.EstimatedMemoryBytes` counts what a frontmatter builds beyond its bytes (#151,
   #324):** the nodes its text writes out, the collections and mapping entries among them, the
   nodes its aliases copy and the collections among those, and the tags its values keep (their

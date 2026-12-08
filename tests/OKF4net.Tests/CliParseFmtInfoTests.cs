@@ -305,6 +305,70 @@ public class CliParseFmtInfoTests
     }
 
     /// <summary>
+    /// Ruling R34: the lookalike is the first non-blank line, so a frontmatter demoted by a leading
+    /// blank line, by a line holding only a byte-order mark, by a YAML comment after <c>---</c> or
+    /// by a non-breaking space is refused too, rather than put under an added <c>{}</c> block.
+    /// </summary>
+    [Theory]
+    [InlineData("blank line", "line 2 is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first")]
+    [InlineData("lone bom line", "line 2 is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first")]
+    [InlineData("comment", "line 1 has a comment after `---`, so it opens no frontmatter; fix line 1 first")]
+    [InlineData("nbsp", "line 1 has blank characters other than spaces or tabs after `---`, so it opens no frontmatter; fix line 1 first")]
+    [InlineData("blank lines and indented, CRLF", "line 3 is not at column 0 and comes after blank lines only, so it opens no frontmatter; fix line 3 and remove the lines before it first")]
+    public void Fmt_refuses_a_file_whose_first_non_blank_line_only_looks_like_a_fence(string shape, string problem)
+    {
+        var first = shape switch
+        {
+            "blank line" => "\n---\n",
+            "lone bom line" => (char)0xFEFF + "\n---\n",
+            "comment" => "--- # c\n",
+            "nbsp" => "---" + (char)0xA0 + "\n",
+            _ => "\r\n \t\r\n  ---\r\n",
+        };
+        using var tmp = new TempDir();
+        var file = tmp.Write("doc.md", first + "type: Secret\n---\nBody.\n");
+        var before = File.ReadAllBytes(file);
+
+        foreach (var args in new string[][] { ["fmt", file], ["fmt", "-w", file] })
+        {
+            var result = Run(args);
+
+            Assert.Equal(1, result.Code);
+            Assert.Equal($"error: {problem} (nothing was written)\n", result.Err);
+            Assert.Equal(string.Empty, result.Out);
+            Assert.Equal(before, File.ReadAllBytes(file));
+        }
+    }
+
+    /// <summary>
+    /// Ruling R34: a byte-order mark leading a file without frontmatter is an encoding mark, like
+    /// line endings: fmt drops it rather than move it after the added <c>{}</c> block, into the
+    /// middle of the file.
+    /// </summary>
+    [Theory]
+    [InlineData]
+    [InlineData("-w")]
+    public void Fmt_drops_the_byte_order_mark_of_a_file_without_frontmatter(params string[] flags)
+    {
+        using var tmp = new TempDir();
+        var file = tmp.Write("doc.md", (char)0xFEFF + "# Title\n\nText.\n");
+        const string Formatted = "---\n{}\n---\n\n# Title\n\nText.\n";
+
+        var result = Run(["fmt", .. flags, file]);
+
+        Assert.Equal(string.Empty, result.Err);
+        Assert.Equal(0, result.Code);
+        if (flags.Length == 0)
+        {
+            Assert.Equal(Formatted, result.Out);
+        }
+        else
+        {
+            Assert.Equal(new System.Text.UTF8Encoding(false).GetBytes(Formatted), File.ReadAllBytes(file));
+        }
+    }
+
+    /// <summary>
     /// A document <c>Serialize</c> cannot give back: a lone CR before a CRLF inside an LF body
     /// is a character of the body, and writing it before the body's LF makes a CRLF. Folding
     /// the parsed body's line endings a second time would accept that loss.
@@ -336,6 +400,7 @@ public class CliParseFmtInfoTests
         {
             "comments", "aliases", "line endings", "number spellings", "%YAML and %TAG directives",
             "digits a double cannot hold", "one trailing blank line per run", "an empty {} frontmatter",
+            "a leading byte-order mark", "first non-blank line",
         })
         {
             Assert.Contains(lost, result.Out, StringComparison.Ordinal);
