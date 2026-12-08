@@ -408,6 +408,155 @@ public class FrontmatterEditTests
         Assert.Equal(input.Replace("leaf: old", "leaf: new"), result.Text);
     }
 
+    // ---- fix round 1 ------------------------------------------------------------
+
+    /// <summary>
+    /// R27: a body is unchanged when the wanted one and the one read are equal once both go
+    /// through the same normalisation (Parse after Serialize); then every byte after the closing
+    /// fence stays, a final blank line, a CRLF or a content CR included.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntype: T\n---\nL1\nL2\n\n")]
+    [InlineData("---\r\ntype: T\r\n---\r\nA\r\n\r\n")]
+    [InlineData("---\ntype: T\n---\nX\r\n\r\n")]
+    [InlineData("---\ntype: T\n---\r\r\r\n\r\nX\r\n")]
+    public void A_body_handed_back_keeps_every_byte(string input)
+    {
+        var body = OkfDocument.Parse(input).Body;
+        var unchanged = FrontmatterEdit.Apply(input, Fm(input), body);
+        Assert.Equal(input, unchanged.Text);
+        Assert.Equal(EditGrain.None, unchanged.Coarsest);
+        Assert.Equal(0, unchanged.UnannouncedEscalations);
+
+        var wanted = Fm(input);
+        wanted.Insert("type", "U");
+        var edited = FrontmatterEdit.Apply(input, wanted, body);
+        Assert.Equal(input.Replace("type: T", "type: U"), edited.Text);
+        Assert.Equal(EditGrain.ScalarInPlace, edited.Coarsest);
+        Assert.Equal(0, edited.UnannouncedEscalations);
+    }
+
+    [Theory]
+    [InlineData("---\ntype: T\n---\nL1\nL2\n\n", "More\n")]
+    [InlineData("---\r\ntype: T\r\n---\r\nA\r\n\r\n", "More\r\n")]
+    public void A_body_ending_with_a_blank_line_is_prolonged_after_it(string input, string appended)
+    {
+        var body = OkfDocument.Parse(input).Body;
+        var result = FrontmatterEdit.Apply(input, Fm(input), body + "\nMore");
+        Assert.Equal(input + appended, result.Text);
+        Assert.Equal(body + "\nMore", OkfDocument.Parse(result.Text).Body);
+        Assert.Equal(0, result.UnannouncedEscalations);
+    }
+
+    /// <summary>
+    /// A closing fence ending with a lone CR in an LF file: the body's line breaks are the opening
+    /// fence's, since a lone CR there is no line break of the body.
+    /// </summary>
+    [Fact]
+    public void A_closing_fence_ending_with_a_lone_CR_in_an_LF_file_takes_the_opening_line_break()
+    {
+        const string input = "---\ntype: T\n---\rBody.\n";
+        var replaced = FrontmatterEdit.Apply(input, Fm(input), "Other.");
+        Assert.Equal("---\ntype: T\n---\n\nOther.\n", replaced.Text);
+        Assert.Equal(EditGrain.None, replaced.Coarsest);
+        Assert.Equal(0, replaced.UnannouncedEscalations);
+
+        var prolonged = FrontmatterEdit.Apply(input, Fm(input), "Body.\nMore");
+        Assert.Equal(input + "More\n", prolonged.Text);
+        Assert.Equal(0, prolonged.UnannouncedEscalations);
+    }
+
+    /// <summary>
+    /// A keep-chomped block scalar (<c>|+</c>) takes the blank lines that follow it as content: a
+    /// removal right after one takes the blank lines (and the comment lines indented into it)
+    /// that the scalar would otherwise absorb, so its value does not change.
+    /// </summary>
+    public static IEnumerable<object[]> KeepChompingCases() =>
+    [
+        ["---\na: |+\n  x\n\nb: 1\n\nc: 2\n---\n", "remove b", "---\na: |+\n  x\n\nc: 2\n---\n", "EntryRemoved"],
+        ["---\na: |+\n  x\n\nb: 1\n\n---\n", "remove b", "---\na: |+\n  x\n\n---\n", "EntryRemoved"],
+        ["---\nm:\n  a: |+\n    x\n\n  b: 1\n\nz: 1\n---\n", "remove m/b", "---\nm:\n  a: |+\n    x\n\nz: 1\n---\n", "EntryRemoved"],
+        ["---\nl:\n  - |+\n    x\n\n  - y\n\nz: 1\n---\n", "truncate l", "---\nl:\n  - |+\n    x\n\nz: 1\n---\n", "EntryRemoved"],
+        ["---\na: |+\n  x\n\nb: 1\n\nc: 2\n\nd: 3\n---\n", "remove b c", "---\na: |+\n  x\n\nd: 3\n---\n", "EntryRemoved"],
+        ["---\na: |+\n  x\nb: 1\n  # about b\nc: 2\n---\n", "remove b", "---\na: |+\n  x\nc: 2\n---\n", "EntryRemoved"],
+        ["---\na: |+\n  x\nb: 1\n# c\nc: 2\n---\n", "remove b", "---\na: |+\n  x\n# c\nc: 2\n---\n", "EntryRemoved"],
+        ["---\na: |+\n  x\n\n---\n", "add b", "---\na: |+\n  x\n\nb: 1\n---\n", "EntryAdded"],
+        ["---\nm:\n  a: |+\n    x\n\nz: 1\n---\n", "add m/b", "---\nm:\n  a: |+\n    x\n\n  b: 1\nz: 1\n---\n", "EntryAdded"],
+        ["---\na: |+\n  x\n\nb: 1\n\nc: 2\n---\n", "replace b", "---\na: |+\n  x\n\nb:\n  p: 1\n\nc: 2\n---\n", "EntryValue"],
+        ["---\na: |+\n  x\n\nb: 1\n\nc: 2\n---\n", "remove b, add d", "---\na: |+\n  x\n\nc: 2\nd: 1\n---\n", "EntryRemoved"],
+    ];
+
+    [Theory]
+    [MemberData(nameof(KeepChompingCases))]
+    public void A_keep_chomped_scalar_keeps_its_value_beside_an_edit(string input, string change, string expectedText, string grain)
+    {
+        var wanted = Fm(input);
+        switch (change)
+        {
+            case "remove b":
+                wanted.Remove("b");
+                break;
+            case "remove m/b":
+                ((YamlMapping)wanted.Get("m")!).Remove("b");
+                break;
+            case "truncate l":
+                wanted.Insert("l", new YamlSequence([((YamlSequence)wanted.Get("l")!).Items[0]]));
+                break;
+            case "remove b c":
+                wanted.Remove("b");
+                wanted.Remove("c");
+                break;
+            case "add b":
+                wanted.Insert("b", 1L);
+                break;
+            case "add m/b":
+                ((YamlMapping)wanted.Get("m")!).Insert("b", 1L);
+                break;
+            case "replace b":
+                wanted.Insert("b", Map(("p", 1L)));
+                break;
+            case "remove b, add d":
+                wanted.Remove("b");
+                wanted.Insert("d", 1L);
+                break;
+        }
+
+        var result = FrontmatterEdit.Apply(input, wanted, OkfDocument.Parse(input).Body);
+        Assert.Equal(expectedText, result.Text);
+        Assert.Equal(grain, result.Coarsest.ToString());
+        Assert.Equal(0, result.UnannouncedEscalations);
+        Assert.True(YamlValue.EqualsTreatingNaNAsEqual(wanted, OkfDocument.Parse(result.Text).Frontmatter.AsMapping()));
+    }
+
+    /// <summary>A comment or blank line between sequence items belongs to no item: truncation takes each item's own lines.</summary>
+    [Fact]
+    public void Truncating_a_sequence_keeps_the_comment_lines_between_its_items()
+    {
+        const string input = "---\ntype: T\nlist:\n  - x\n  - y\n  # about z\n\n  - z\n# after list\n---\n";
+        var wanted = Fm(input);
+        wanted.Insert("list", new YamlValue[] { "x" });
+        var result = FrontmatterEdit.Apply(input, wanted, "");
+        Assert.Equal("---\ntype: T\nlist:\n  - x\n  # about z\n\n# after list\n---\n", result.Text);
+        Assert.Equal(EditGrain.EntryRemoved, result.Coarsest);
+        Assert.Equal(0, result.UnannouncedEscalations);
+    }
+
+    /// <summary>
+    /// Lines removed after a line ending with a lone CR, before an empty LF line: the CR and the
+    /// LF would join into one CRLF. The preceding line keeps its CR, and the empty line stays one.
+    /// </summary>
+    [Fact]
+    public void A_removal_never_joins_a_lone_CR_with_the_next_LF()
+    {
+        const string input = "---\ntype: T\rlit: x\n\nnext: 1\n---\n";
+        var wanted = Fm(input);
+        wanted.Remove("lit");
+        var result = FrontmatterEdit.Apply(input, wanted, "");
+        Assert.Equal("---\ntype: T\r\r\nnext: 1\n---\n", result.Text);
+        Assert.Equal(EditGrain.EntryRemoved, result.Coarsest);
+        Assert.Equal(0, result.UnannouncedEscalations);
+    }
+
     /// <summary>
     /// Layouts the generator does not write (directive and document markers inside the block,
     /// keep chomping, a line break that differs from its neighbours', an indentless sequence, a
@@ -453,6 +602,7 @@ public class FrontmatterEditTests
     {
         var rng = new Random(20261202);
         var grains = new Dictionary<EditGrain, int>();
+        var truncations = 0;
         for (var i = 0; i < 2000; i++)
         {
             var g = GeneratedCase.Make(rng, i);
@@ -483,8 +633,18 @@ public class FrontmatterEditTests
             }
 
             g.AssertOnlyTheZoneChanged(result.Text, context);
+            if (g.TruncatedFrontmatter is { } truncatedText)
+            {
+                FrontmatterEnvelope.Find(result.Text, out var resultEnvelope, out _);
+                Assert.True(truncatedText == result.Text[..resultEnvelope.BodyStart], $"{context}\nexpected frontmatter:\n{truncatedText}");
+                truncations++;
+            }
+
             grains[result.Coarsest] = grains.GetValueOrDefault(result.Coarsest) + 1;
         }
+
+        // A truncation of a block sequence has an exact oracle: it must be reached too.
+        Assert.True(truncations >= 25, $"truncations: {truncations}");
 
         // The generator must reach every grain, or the test proves less than it says.
         foreach (var grain in new[] { EditGrain.ScalarInPlace, EditGrain.EntryValue, EditGrain.EntryAdded, EditGrain.EntryRemoved, EditGrain.WholeFrontmatter })
@@ -495,9 +655,10 @@ public class FrontmatterEditTests
 
     /// <summary>
     /// One generated pair: a mapping written in a mix of styles (block and flow collections,
-    /// plain, single- and double-quoted scalars, block scalars, values on the next line, compact
-    /// collections in sequences, comments, LF, CRLF or CR line breaks, an anchor and its alias),
-    /// and one change at a random path. The test knows which root entry the change lies in, so it
+    /// plain, single- and double-quoted scalars, block scalars with keep chomping among them,
+    /// values on the next line, compact collections in sequences, blank and comment lines between
+    /// entries, trailing comments, LF, CRLF or CR line breaks, an anchor and its alias), and one
+    /// change at a random path (a removal in a sequence may truncate it, which has an exact oracle). The test knows which root entry the change lies in, so it
     /// knows the zone the edit may touch: that entry's lines (or, for a key added to the root,
     /// the point after the last entry), and the whole block only when the change touches the
     /// anchored entry.
@@ -511,7 +672,7 @@ public class FrontmatterEditTests
         [
             "x", "hello world", "a:b", "c, d", "it's", "say \"hi\"", "two\nlines", "#tag", "- dash", "yes", "123", "",
             "\u00fcn\u00ef", "a [b]", "{q}", "trail ", "x # y", "2026-07-01T00:00:00Z", "human:ada", "null", "1.5",
-            "tab\there", "multi\nline\ntext\n", "back\\slash", "*star", "&amp", "!bang", "50%",
+            "tab\there", "multi\nline\ntext\n", "back\\slash", "*star", "&amp", "!bang", "50%", "kept\n\n", "kept\n",
         ];
 
         private const string AnchorKey = "ref";
@@ -559,7 +720,7 @@ public class FrontmatterEditTests
             {
                 0 => "",
                 1 => "\nBody text.\n",
-                2 => "\nBody.\n\nMore.\n",
+                2 => rng.Next(2) == 0 ? "\nBody.\n\nMore.\n" : "\nL1\nL2\n\n",
                 _ => "No blank line.\n",
             };
             var lf = "---\n" + fm + "---\n" + body;
@@ -574,7 +735,7 @@ public class FrontmatterEditTests
             // The change, applied to a copy of the value as read; the caller may list keys in any
             // order, and the expected document is the file's order (design §6.5, point 2).
             var changed = (YamlMapping)Clone(parsed.Frontmatter.AsMapping());
-            var (change, rootKey, rootAdd) = ApplyChange(rng, changed);
+            var (change, rootKey, rootAdd, truncated) = ApplyChange(rng, changed);
             var wanted = rng.Next(3) == 0 ? (YamlMapping)Shuffle(rng, changed) : (YamlMapping)Clone(changed);
             var expected = (YamlMapping)InFileOrder(parsed.Frontmatter.AsMapping(), wanted);
 
@@ -585,7 +746,11 @@ public class FrontmatterEditTests
                 1 => "Replaced.",
                 _ => currentBody,
             };
-            var expectedBody = OkfDocument.Parse(new OkfDocument(new Frontmatter(), wantedBody).Serialize()).Body;
+            // R27: the body is unchanged when both sides agree once normalised alike (Parse after
+            // Serialize); then the body read stays, byte for byte.
+            static string Normalised(string b) => OkfDocument.Parse(new OkfDocument(new Frontmatter(), b).Serialize()).Body;
+            var bodyChanged = Normalised(wantedBody) != Normalised(currentBody);
+            var expectedBody = bodyChanged ? Normalised(wantedBody) : currentBody;
 
             FrontmatterEnvelope.Find(input, out var envelope, out _);
             var root = YamlReader.ReadSingle(input, envelope.BlockStart, envelope.BlockEnd).Root!;
@@ -609,6 +774,16 @@ public class FrontmatterEditTests
                 zoneEnd = TerminatorEnd(input, LastChar(entry.Value));
             }
 
+            // A removal right after a keep-chomped scalar also takes the blank lines (and the
+            // comment lines indented into it) the scalar would absorb: the zone may reach past them.
+            if (!whole && change.StartsWith("remove", StringComparison.Ordinal))
+            {
+                while (zoneEnd < envelope.BlockEnd && IsAbsorbable(input, zoneEnd))
+                {
+                    zoneEnd = TerminatorEnd(input, zoneEnd);
+                }
+            }
+
             return new GeneratedCase
             {
                 Input = input,
@@ -620,8 +795,96 @@ public class FrontmatterEditTests
                 Change = change + (wantedBody == currentBody ? "" : " + body"),
                 ZoneStart = zoneStart,
                 ZoneEnd = zoneEnd,
-                BodyChanged = expectedBody != currentBody,
+                BodyChanged = bodyChanged,
+                TruncatedFrontmatter = whole || truncated is null ? null : TruncationOracle(input, envelope, root, truncated),
             };
+        }
+
+        /// <summary>
+        /// For a block sequence truncated from item <c>i &gt; 0</c>, reached through block
+        /// collections only (no alias, no flow, no explicit key), the frontmatter text the edit
+        /// must give: the input without each removed item's own lines, every comment and blank
+        /// line between them kept. Null when the path leaves that case.
+        /// </summary>
+        public string? TruncatedFrontmatter { get; init; }
+
+        private static string? TruncationOracle(string input, FrontmatterEnvelope envelope, YamlNode root, List<object> truncated)
+        {
+            var node = root;
+            foreach (var step in truncated.Take(truncated.Count - 1))
+            {
+                if (node.Kind == YamlNodeKind.Alias || node.Flow)
+                {
+                    return null;
+                }
+
+                if (step is string key)
+                {
+                    var entry = node.Entries.Single(e => e.Key.Value is YamlString { Value: var k } && k == key);
+                    if (entry.ExplicitKey)
+                    {
+                        return null;
+                    }
+
+                    node = entry.Value;
+                }
+                else
+                {
+                    node = node.Items[(int)step];
+                }
+            }
+
+            var from = (int)truncated[^1];
+            if (node.Kind != YamlNodeKind.Sequence || node.Flow || from == 0)
+            {
+                return null;
+            }
+
+            // Right after a keep-chomped scalar, the removal also takes the blank lines it would
+            // absorb (the keep-chomping cases test that): no exact text here.
+            var keepEnds = new HashSet<int>();
+            var stack = new Stack<YamlNode>([root]);
+            while (stack.TryPop(out var n))
+            {
+                if (n.Style is YamlScalarStyle.Literal or YamlScalarStyle.Folded && input.AsSpan(n.ContentStart, Math.Min(3, n.ContentEnd - n.ContentStart)).Contains('+'))
+                {
+                    keepEnds.Add(n.ContentEnd);
+                }
+
+                foreach (var child in n.Items.Concat(n.Entries.SelectMany(e => new[] { e.Key, e.Value })))
+                {
+                    stack.Push(child);
+                }
+            }
+
+            var sb = new StringBuilder();
+            var cursor = 0;
+            for (var i = from; i < node.Items.Count; i++)
+            {
+                var start = LineStart(input, node.Items[i].IntroducerEnd - 1);
+                if (keepEnds.Contains(start))
+                {
+                    return null;
+                }
+
+                sb.Append(input, cursor, start - cursor);
+                cursor = TerminatorEnd(input, LastChar(node.Items[i]));
+            }
+
+            sb.Append(input, cursor, envelope.BodyStart - cursor);
+            return sb.ToString();
+        }
+
+        /// <summary>Whether the line at <paramref name="start"/> is blank, or a comment line indented by at least one space.</summary>
+        private static bool IsAbsorbable(string text, int start)
+        {
+            var i = start;
+            while (i < text.Length && text[i] is ' ' or '\t')
+            {
+                i++;
+            }
+
+            return i >= text.Length || text[i] is '\n' or '\r' || (text[i] == '#' && i > start);
         }
 
         /// <summary>
@@ -679,7 +942,8 @@ public class FrontmatterEditTests
             var roll = rng.Next(depth >= 3 ? 7 : 10);
             return roll switch
             {
-                0 or 1 or 2 => Strings[rng.Next(Strings.Length)],
+                // One string in six is a text that ends with line breaks: a `|`/`|+` block scalar.
+                0 or 1 or 2 => rng.Next(6) == 0 ? (rng.Next(2) == 0 ? "kept\n\n" : "kept\n") : Strings[rng.Next(Strings.Length)],
                 3 => new YamlInt(rng.Next(-1000, 1000)),
                 4 => new YamlFloat(rng.Next(4) switch { 0 => 1.5, 1 => -0.25, 2 => 1e10, _ => double.NaN }),
                 5 => new YamlBool(rng.Next(2) == 0),
@@ -774,7 +1038,7 @@ public class FrontmatterEditTests
         /// item, or remove a key or an item, at a random path. Returns its description, the root
         /// key it lies under, and whether it adds a key to the root itself.
         /// </summary>
-        private static (string Change, string RootKey, bool RootAdd) ApplyChange(Random rng, YamlMapping root)
+        private static (string Change, string RootKey, bool RootAdd, List<object>? Truncated) ApplyChange(Random rng, YamlMapping root)
         {
             while (true)
             {
@@ -794,7 +1058,7 @@ public class FrontmatterEditTests
                     while (YamlValue.EqualsTreatingNaNAsEqual(fresh, old));
 
                     Replace(root, path, _ => fresh);
-                    return ("set " + Show(path), (string)path[0], false);
+                    return ("set " + Show(path), (string)path[0], false, null);
                 }
 
                 if (kind < 7)
@@ -810,7 +1074,7 @@ public class FrontmatterEditTests
                         if (path.Count == 0)
                         {
                             root.Insert(key, item);
-                            return ($"add {key} to the root", key, true);
+                            return ($"add {key} to the root", key, true, null);
                         }
 
                         Replace(root, path, v =>
@@ -819,15 +1083,17 @@ public class FrontmatterEditTests
                             copy.Insert(key, item);
                             return copy;
                         });
-                        return ($"add {key} to {Show(path)}", (string)path[0], false);
+                        return ($"add {key} to {Show(path)}", (string)path[0], false, null);
                     }
 
                     Replace(root, path, v => new YamlSequence([.. ((YamlSequence)v).Items, item]) { Tag = v.Tag });
-                    return ($"append to {Show(path)}", (string)path[0], false);
+                    return ($"append to {Show(path)}", (string)path[0], false, null);
                 }
 
-                // Remove a key or an item (items after it move up: sequences pair by position).
-                var removable = paths.Where(p => p.Count > 0).ToList();
+                // Remove a key or an item (items after it move up: sequences pair by position). One
+                // time in three, a sequence is truncated from an item past its first, when it has one.
+                var truncations = rng.Next(2) == 0 ? paths.Where(p => p.Count > 1 && p[^1] is int and > 0).ToList() : [];
+                var removable = truncations.Count > 0 ? truncations : paths.Where(p => p.Count > 0).ToList();
                 var victim = removable[rng.Next(removable.Count)];
                 if (victim.Count == 1 && root.Count <= 1)
                 {
@@ -836,6 +1102,9 @@ public class FrontmatterEditTests
 
                 var parent = victim.Take(victim.Count - 1).ToList();
                 var last = victim[^1];
+
+                // In a sequence, half the time the item and every item after it go (a truncation).
+                var truncate = last is int && (truncations.Count > 0 || rng.Next(2) == 0);
                 if (parent.Count == 0)
                 {
                     root.Remove((string)last);
@@ -845,12 +1114,12 @@ public class FrontmatterEditTests
                     Replace(root, parent, v => v switch
                     {
                         YamlMapping m => RemoveKey(m, (string)last),
-                        YamlSequence s => new YamlSequence([.. s.Items.Where((_, i) => i != (int)last)]) { Tag = s.Tag },
+                        YamlSequence s => new YamlSequence([.. s.Items.Where((_, i) => truncate ? i < (int)last : i != (int)last)]) { Tag = s.Tag },
                         _ => throw new InvalidOperationException(),
                     });
                 }
 
-                return ("remove " + Show(victim), (string)victim[0], false);
+                return ((truncate ? "remove from " : "remove ") + Show(victim), (string)victim[0], false, truncate ? victim : null);
             }
         }
 
@@ -935,15 +1204,23 @@ public class FrontmatterEditTests
         /// <summary>The root keys written as explicit keys (<c>? k</c>): a change under one has no grain but the whole frontmatter.</summary>
         public HashSet<string> ExplicitRootKeys { get; } = [];
 
+        /// <summary>
+        /// Whether the last thing written is a keep-chomped block scalar (<c>|+</c>): a blank line
+        /// after it would be its content, so none is written there.
+        /// </summary>
+        private bool afterKeep;
+
         public string Write(YamlMapping root, string? anchored)
         {
             foreach (var (k, v) in root.Entries)
             {
+                Blank();
                 if (comments && rng.Next(4) == 0)
                 {
                     sb.Append("# note\n");
                 }
 
+                afterKeep = false;
                 var key = ((YamlString)k).Value;
                 if (key == "ref" && anchored is not null)
                 {
@@ -987,11 +1264,37 @@ public class FrontmatterEditTests
             }
         }
 
+        /// <summary>A blank line, one time in five, unless it would be a keep-chomped scalar's content.</summary>
+        private void Blank()
+        {
+            if (!afterKeep && rng.Next(3) == 0)
+            {
+                sb.Append('\n');
+            }
+        }
+
+        /// <summary>Before an entry that is not the first of its collection: a blank line or a comment line, which belong to no entry.</summary>
+        private void Between(int indent)
+        {
+            Blank();
+            if (comments && rng.Next(4) == 0)
+            {
+                sb.Append(' ', indent).Append("# about\n");
+            }
+
+            afterKeep = false;
+        }
+
         private void BlockMapping(YamlMapping m, int indent, bool firstOnLine)
         {
             var first = true;
             foreach (var (k, v) in m.Entries)
             {
+                if (!first)
+                {
+                    Between(indent);
+                }
+
                 if (!(first && firstOnLine))
                 {
                     sb.Append(' ', indent);
@@ -1016,6 +1319,11 @@ public class FrontmatterEditTests
             var first = true;
             foreach (var item in s.Items)
             {
+                if (!first)
+                {
+                    Between(indent);
+                }
+
                 if (!(first && firstOnLine))
                 {
                     sb.Append(' ', indent);
@@ -1074,14 +1382,26 @@ public class FrontmatterEditTests
                 return;
             }
 
-            if (v is YamlString { Value: var s } && BlockScalarHeader(s) is { } header && rng.Next(2) == 0)
+            if (v is YamlString { Value: var s } && BlockScalarHeader(s) is { } header && rng.Next(4) != 0)
             {
+                if (header == "|" && rng.Next(3) != 0)
+                {
+                    header = "|+";
+                }
+
                 sb.Append(p).Append(' ').Append(header);
                 Comment();
                 sb.Append('\n');
                 foreach (var line in s.TrimEnd('\n').Split('\n'))
                 {
                     sb.Append(' ', indent + 2).Append(line).Append('\n');
+                }
+
+                // Keep chomping: each line break after the first is a blank line of the scalar.
+                if (header == "|+")
+                {
+                    sb.Append('\n', s.Length - s.TrimEnd('\n').Length - 1);
+                    afterKeep = true;
                 }
 
                 return;
@@ -1102,10 +1422,13 @@ public class FrontmatterEditTests
             sb.Append('\n');
         }
 
-        /// <summary>`|` or `|-` when <paramref name="s"/> can be written as a literal block scalar with no indentation indicator.</summary>
+        /// <summary>
+        /// `|+` (several final line breaks), `|` (one) or `|-` (none) when <paramref name="s"/> can be
+        /// written as a literal block scalar with no indentation indicator.
+        /// </summary>
         private static string? BlockScalarHeader(string s)
         {
-            if (!s.Contains('\n') || s.EndsWith("\n\n", StringComparison.Ordinal))
+            if (!s.Contains('\n'))
             {
                 return null;
             }
@@ -1116,7 +1439,7 @@ public class FrontmatterEditTests
                 return null;
             }
 
-            return s.EndsWith('\n') ? "|" : "|-";
+            return s.EndsWith("\n\n", StringComparison.Ordinal) ? "|+" : s.EndsWith('\n') ? "|" : "|-";
         }
 
         private string Scalar(YamlValue v, bool flow)

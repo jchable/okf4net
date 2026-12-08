@@ -96,8 +96,12 @@ internal static class FrontmatterEdit
         var read = YamlReader.ReadSingle(existingText, envelope.BlockStart, envelope.BlockEnd);
         var keys = new YamlKeyInterner(int.MaxValue);
         var expected = (YamlMapping)Merge(read.Value, wanted, keys);
-        var expectedBody = OkfDocument.Parse(new OkfDocument(new Frontmatter(), wantedBody).Serialize()).Body;
-        var edit = new Edit(existingText, envelope, read.Root, keys, expected, expectedBody, current.Body);
+
+        // R27: the body read and the body wanted go through the same normalisation; equal, the
+        // body is unchanged and keeps every byte (a final blank line, a CRLF, a content CR).
+        var expectedBody = NormalisedBody(wantedBody);
+        var bodyUnchanged = string.Equals(NormalisedBody(current.Body), expectedBody, StringComparison.Ordinal);
+        var edit = new Edit(existingText, envelope, read.Root, keys, expected, bodyUnchanged ? null : expectedBody, current.Body);
 
         var escalations = 0;
         var first = edit.Plan(wanted, int.MaxValue);
@@ -127,6 +131,10 @@ internal static class FrontmatterEdit
             ? new FrontmatterEditResult(whole, EditGrain.WholeFrontmatter, escalations)
             : throw new DocumentValidationException(CannotEditMessage, []);
     }
+
+    /// <summary>A body as <see cref="OkfDocument.Parse"/> reads it after <see cref="OkfDocument.Serialize"/> (design §6.5, point 2): a final line break does not count.</summary>
+    private static string NormalisedBody(string body) =>
+        OkfDocument.Parse(new OkfDocument(new Frontmatter(), body).Serialize()).Body;
 
     private static EditGrain Coarsest(List<Op> ops) => ops.Count == 0 ? EditGrain.None : ops.Max(o => o.Grain);
 
@@ -449,22 +457,30 @@ internal static class FrontmatterEdit
         private readonly YamlNode? root;
         private readonly YamlKeyInterner keys;
         private readonly YamlMapping expected;
-        private readonly string expectedBody;
+
+        /// <summary>The body to write, in <see cref="OkfDocument.Body"/> form; null when the body is unchanged (R27).</summary>
+        private readonly string? newBody;
         private readonly string currentBody;
         private readonly LineIndex lines;
-        private readonly HashSet<YamlNode> holdsUsedAnchor;
+        private readonly HashSet<YamlNode> holdsUsedAnchor = new(ReferenceEqualityComparer.Instance);
 
-        public Edit(string text, FrontmatterEnvelope envelope, YamlNode? root, YamlKeyInterner keys, YamlMapping expected, string expectedBody, string currentBody)
+        /// <summary>
+        /// The keep-chomped block scalars (<c>|+</c>, <c>&gt;+</c>) by the offset just after them: their
+        /// start, and the indentation from which a comment line after them is their content.
+        /// </summary>
+        private readonly Dictionary<int, (int Start, int Indent)> keepScalars = [];
+
+        public Edit(string text, FrontmatterEnvelope envelope, YamlNode? root, YamlKeyInterner keys, YamlMapping expected, string? newBody, string currentBody)
         {
             this.text = text;
             this.envelope = envelope;
             this.root = root;
             this.keys = keys;
             this.expected = expected;
-            this.expectedBody = expectedBody;
+            this.newBody = newBody;
             this.currentBody = currentBody;
             lines = new LineIndex(text, envelope.BlockStart, envelope.BlockEnd);
-            holdsUsedAnchor = NodesHoldingAUsedAnchor(root);
+            Survey();
         }
 
         // ---- the plan (points 3 and 4) ----
@@ -823,23 +839,26 @@ internal static class FrontmatterEdit
                     return true;
                 }
 
-                var first = n.Items[v.RemovedFrom];
-                if (first.IntroducerEnd < 1 || !edit.StartsItsLine(first.IntroducerEnd - 1))
-                {
-                    v.Escalate = true;
-                    return false;
-                }
-
+                // One zone per item, as for mapping keys: a comment or blank line between two
+                // removed items belongs to neither and stays.
                 for (var i = v.RemovedFrom; i < n.Items.Count; i++)
                 {
-                    if (edit.holdsUsedAnchor.Contains(n.Items[i]))
+                    var item = n.Items[i];
+                    if (item.IntroducerEnd < 1 || !edit.StartsItsLine(item.IntroducerEnd - 1))
+                    {
+                        v.Escalate = true;
+                        return false;
+                    }
+
+                    if (edit.holdsUsedAnchor.Contains(item))
                     {
                         whole = true;
                         return false;
                     }
+
+                    AddRemoval(edit.lines.Start(edit.lines.LineOf(item.IntroducerEnd - 1)), edit.lines.TerminatorEnd(edit.LastLine(item)));
                 }
 
-                AddRemoval(edit.lines.Start(edit.lines.LineOf(first.IntroducerEnd - 1)), edit.lines.TerminatorEnd(edit.LastLine(n.Items[^1])));
                 return true;
             }
 
@@ -975,20 +994,75 @@ internal static class FrontmatterEdit
 
             var sb = new StringBuilder(text.Length + 64);
             var cursor = 0;
-            foreach (var op in sorted)
+
+            // The indentation of the keep-chomped scalar the output ends with, followed only by
+            // removed lines since; -1 when it ends with anything else.
+            var keepIndent = -1;
+            for (var i = 0; i < sorted.Count; i++)
             {
+                var op = sorted[i];
                 if (op.Start < cursor)
                 {
                     return null;
                 }
 
+                if (op.Start > cursor)
+                {
+                    keepIndent = keepScalars.TryGetValue(op.Start, out var keep) && keep.Start >= cursor ? keep.Indent : -1;
+                }
+
                 sb.Append(text, cursor, op.Start - cursor);
-                sb.Append(Replacement(op));
-                cursor = op.End;
+                var next = i + 1 < sorted.Count ? sorted[i + 1].Start : envelope.BlockEnd;
+                var end = op.End;
+                if (op.Grain == EditGrain.EntryRemoved)
+                {
+                    if (keepIndent > 0)
+                    {
+                        end = PastAbsorbedLines(end, next, keepIndent);
+                    }
+
+                    // A line ending with a lone CR, then an empty LF line: they would join into one
+                    // CRLF. The CR stays the previous line's, and the empty line stays one.
+                    if (sb.Length > 0 && sb[^1] == '\r' && end < envelope.BlockEnd && text[end] == '\n' && next != end)
+                    {
+                        sb.Append('\r');
+                    }
+                }
+                else
+                {
+                    sb.Append(Replacement(op));
+                    keepIndent = -1;
+                }
+
+                cursor = end;
             }
 
             sb.Append(text, cursor, envelope.BodyStart - cursor);
             return Checked(sb);
+        }
+
+        /// <summary>
+        /// The end of the lines after a removal (from <paramref name="end"/>, short of
+        /// <paramref name="limit"/>) that a keep-chomped scalar just before the removal would take
+        /// as content once the removed lines are gone: blank lines, and comment lines indented by
+        /// at least <paramref name="indent"/>. They go with the removal, so the scalar keeps its value.
+        /// </summary>
+        private int PastAbsorbedLines(int end, int limit, int indent)
+        {
+            while (end < limit)
+            {
+                var line = lines.LineOf(end);
+                var content = text.AsSpan(end, lines.ContentEnd(line) - end);
+                var first = content.IndexOfAnyExcept(' ', '\t');
+                if (first >= 0 && !(content[first] == '#' && content.IndexOfAnyExcept(' ') >= indent))
+                {
+                    break;
+                }
+
+                end = lines.TerminatorEnd(line);
+            }
+
+            return Math.Min(end, limit);
         }
 
         /// <summary>The whole frontmatter emitted again between the fences, or null when even that does not read back.</summary>
@@ -1009,7 +1083,7 @@ internal static class FrontmatterEdit
             return OkfDocument.TryParse(candidate, out var doc, out _)
                 && doc.HasFrontmatterBlock
                 && YamlValue.EqualsTreatingNaNAsEqual(doc.Frontmatter.AsMapping(), expected)
-                && string.Equals(doc.Body, expectedBody, StringComparison.Ordinal)
+                && string.Equals(doc.Body, newBody ?? currentBody, StringComparison.Ordinal)
                 ? candidate
                 : null;
         }
@@ -1086,39 +1160,51 @@ internal static class FrontmatterEdit
 
         /// <summary>
         /// The body (design §6.5, point 6), compared in the form <see cref="OkfDocument.Body"/>
-        /// gives and written on the original text: unchanged; prolonged, the original text kept
-        /// but for its last line break; or replaced after the closing fence by a blank line and
-        /// the expected body.
+        /// gives and written on the original text: unchanged (R27: equal once both sides are
+        /// normalised alike), every byte kept; prolonged, the original text kept but for its last
+        /// line break; or replaced after the closing fence by a blank line and the expected body.
         /// </summary>
         private void AppendBody(StringBuilder sb)
         {
             var raw = text.AsSpan(envelope.BodyStart);
-            if (string.Equals(currentBody, expectedBody, StringComparison.Ordinal))
+            if (newBody is null)
             {
                 sb.Append(raw);
                 return;
             }
 
-            if (currentBody.Length > 0 && expectedBody.StartsWith(currentBody, StringComparison.Ordinal))
+            if (currentBody.Length > 0 && newBody.StartsWith(currentBody, StringComparison.Ordinal))
             {
                 var kept = raw.Length - FinalTerminatorLength(raw);
-                var last = kept < raw.Length
-                    ? raw[kept..].ToString()
-                    : envelope.CloseTerminator.Length > 0 ? envelope.CloseTerminator : envelope.OpenTerminator;
+                var last = kept < raw.Length ? raw[kept..].ToString() : BodyTerminator();
                 sb.Append(raw[..kept]);
-                AppendBodyText(sb, expectedBody.AsSpan(currentBody.Length), last, kept > 0 ? raw[kept - 1] : '\n');
+                AppendBodyText(sb, newBody.AsSpan(currentBody.Length), last, kept > 0 ? raw[kept - 1] : '\n');
                 return;
             }
 
-            var terminator = envelope.CloseTerminator.Length > 0 ? envelope.CloseTerminator : envelope.OpenTerminator;
-            if (envelope.CloseTerminator.Length == 0)
+            // The closing fence's own line break is rewritten when it is none (the fence ends the
+            // text) or one the body does not read as one (a lone CR after an LF or CRLF opening
+            // fence: written before an LF, it would join it into a CRLF).
+            var terminator = BodyTerminator();
+            if (!string.Equals(terminator, envelope.CloseTerminator, StringComparison.Ordinal))
             {
+                sb.Length -= envelope.CloseTerminator.Length;
                 sb.Append(terminator);
             }
 
             sb.Append(terminator);
-            AppendBodyText(sb, expectedBody, terminator, '\n');
+            AppendBodyText(sb, newBody, terminator, '\n');
         }
+
+        /// <summary>
+        /// The line break the body's lines take: the closing fence's, unless it has none or it is
+        /// a lone CR in a document whose opening fence does not end with one (the body then reads
+        /// a lone CR as content, not as a line break): the opening fence's.
+        /// </summary>
+        private string BodyTerminator() =>
+            envelope.CloseTerminator.Length == 0 || (envelope.CloseTerminator == "\r" && envelope.OpenTerminator != "\r")
+                ? envelope.OpenTerminator
+                : envelope.CloseTerminator;
 
         /// <summary>
         /// The length of the line break that ends <paramref name="raw"/>, by the rule of the body:
@@ -1169,16 +1255,15 @@ internal static class FrontmatterEdit
             sb.Append(terminator == "\n" && previous == '\r' ? "\r\n" : terminator);
 
         /// <summary>
-        /// The nodes whose subtree (keys included, aliases not followed) holds an anchor an alias
-        /// uses: a replaced or removed zone holding one goes to the whole frontmatter (point 4).
-        /// One pass, no recursion.
+        /// One pass over the node tree, no recursion: the nodes whose subtree (keys included,
+        /// aliases not followed) holds an anchor an alias uses, since a replaced or removed zone
+        /// holding one goes to the whole frontmatter (point 4); and the keep-chomped block scalars.
         /// </summary>
-        private static HashSet<YamlNode> NodesHoldingAUsedAnchor(YamlNode? root)
+        private void Survey()
         {
-            var result = new HashSet<YamlNode>(ReferenceEqualityComparer.Instance);
             if (root is null)
             {
-                return result;
+                return;
             }
 
             var order = new List<(YamlNode Node, int Parent)>();
@@ -1190,6 +1275,11 @@ internal static class FrontmatterEdit
                 var index = order.Count;
                 order.Add(item);
                 any |= item.Node.AnchorIsUsed;
+                if (item.Node.Style is YamlScalarStyle.Literal or YamlScalarStyle.Folded && KeepIndent(item.Node) is var indent and > 0)
+                {
+                    keepScalars[item.Node.ContentEnd] = (item.Node.ContentStart, indent);
+                }
+
                 foreach (var child in item.Node.Items)
                 {
                     stack.Push((child, index));
@@ -1204,7 +1294,7 @@ internal static class FrontmatterEdit
 
             if (!any)
             {
-                return result;
+                return;
             }
 
             // Children come after their parent in the pre-order list: a backward pass carries each up.
@@ -1215,15 +1305,50 @@ internal static class FrontmatterEdit
                 holds[i] |= node.AnchorIsUsed;
                 if (holds[i])
                 {
-                    result.Add(node);
+                    holdsUsedAnchor.Add(node);
                     if (parent >= 0)
                     {
                         holds[parent] = true;
                     }
                 }
             }
+        }
 
-            return result;
+        /// <summary>
+        /// For a block scalar with keep chomping (<c>+</c> in its header), the indentation from which
+        /// a comment line after it would be read as its content: that of its first non-blank line,
+        /// or 1 (every indented comment) when its header gives an indentation indicator or it has
+        /// no such line. 0 for any other block scalar.
+        /// </summary>
+        private int KeepIndent(YamlNode scalar)
+        {
+            var keep = false;
+            var indicator = false;
+            for (var i = scalar.ContentStart + 1; i < scalar.ContentEnd && i <= scalar.ContentStart + 2; i++)
+            {
+                keep |= text[i] == '+';
+                indicator |= char.IsAsciiDigit(text[i]);
+            }
+
+            if (!keep)
+            {
+                return 0;
+            }
+
+            if (!indicator)
+            {
+                for (var line = lines.LineOf(scalar.ContentStart) + 1; line <= LastLine(scalar); line++)
+                {
+                    var start = lines.Start(line);
+                    var first = text.AsSpan(start, lines.ContentEnd(line) - start).IndexOfAnyExcept(' ');
+                    if (first >= 0)
+                    {
+                        return Math.Max(first, 1);
+                    }
+                }
+            }
+
+            return 1;
         }
     }
 }
