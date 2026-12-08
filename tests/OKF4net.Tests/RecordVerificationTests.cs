@@ -1129,6 +1129,31 @@ public class RecordVerificationTests
     }
 
     /// <summary>
+    /// Task 8b review: a tagged stamp of ANOTHER actor is neither replaced nor discarded, so it
+    /// blocks nothing: the stamp is recorded beside it, and it keeps its tag and its values.
+    /// </summary>
+    [Fact]
+    public void A_tagged_stamp_of_another_actor_is_kept_and_the_stamp_recorded_beside_it()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", Fm + "verified:\n  - !x { by: human:bob, at: 2025-01-01T00:00:00Z }\nother: kept\n---\n\nbody\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        // The verified block is rewritten (block style), its tagged item included; the rest is untouched.
+        var after = Read(tmp, "metrics/x.md");
+        Assert.StartsWith(Fm + "verified:\n  - !x\n", after, StringComparison.Ordinal);
+        Assert.EndsWith("other: kept\n---\n\nbody\n", after, StringComparison.Ordinal);
+        var verified = Assert.IsType<OKF4net.Yaml.YamlSequence>(OkfDocument.Parse(after).Frontmatter.Get("verified"));
+        Assert.Equal(2, verified.Items.Count);
+        Assert.Equal("!x", verified.Items[0].Tag);
+        Assert.Equal("human:bob", verified.Items[0].AsMapping()!.Get("by")!.AsDisplayString());
+        Assert.Null(verified.Items[1].Tag);
+        Assert.Equal("human:ada", verified.Items[1].AsMapping()!.Get("by")!.AsDisplayString());
+    }
+
+    /// <summary>
     /// What the stamp would replace or discard carries a tag the new <c>{ by, at }</c> cannot
     /// keep (a tag on a new declaration would claim what nothing established): the whole batch
     /// is refused and nothing is written.

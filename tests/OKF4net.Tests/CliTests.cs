@@ -1109,6 +1109,29 @@ public class CliTests
         Assert.Contains("by: human:ada", File.ReadAllText(Path.Combine(bundle, "metrics", "dau.md")));
     }
 
+    /// <summary>
+    /// Task 8b review, end to end: a tagged stamp of another actor in <c>verified</c> does not
+    /// stop <c>okf verify</c>; the new stamp is recorded and the tagged one kept.
+    /// </summary>
+    [Fact]
+    public void Verify_succeeds_beside_a_tagged_stamp_of_another_actor()
+    {
+        using var tmp = new TempDir();
+        tmp.Write(
+            "metrics/dau.md",
+            "---\ntype: Metric\nverified:\n  - !x { by: human:bob, at: 2026-01-01T00:00:00Z }\n---\n\nbody\n");
+
+        var r = Run("verify", tmp.Path, "metrics/dau", "--by", "human:ada", "--at", "2026-08-28T09:14:00Z");
+
+        Assert.Equal(0, r.Code);
+        Assert.Equal("recorded metrics/dau  human:ada  2026-08-28T09:14:00Z\n", r.Out);
+        var verified = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md"))).Frontmatter.Get("verified")!.AsSequence()!;
+        Assert.Equal(2, verified.Count);
+        Assert.Equal("!x", verified[0].Tag);
+        Assert.Equal("human:bob", verified[0].AsMapping()!.Get("by")!.AsDisplayString());
+        Assert.Equal("human:ada", verified[1].AsMapping()!.Get("by")!.AsDisplayString());
+    }
+
     [Fact]
     public void Verify_reports_the_timestamp_it_superseded()
     {

@@ -74,6 +74,30 @@ public class FrontmatterEnvelopeTests
         AssertRoundTripIsStable(doc);
     }
 
+    /// <summary>
+    /// Task 8b review: the opening and the closing fence may end with different line breaks. The
+    /// opening fence's decides the body's form (a lone CR is a line break of the body only after an
+    /// opening fence ending with one); the closing fence's own break is consumed with it. Pinned:
+    /// the body read, what <see cref="OkfDocument.Serialize"/> writes back, and that a second round
+    /// trip changes nothing.
+    /// </summary>
+    [Theory]
+    // LF opening, lone-CR closing: the body keeps its lone CRs, a blank line made of one included.
+    [InlineData("---\ntype: T\n---\rfirst\rsecond\nthird\n", "first\rsecond\nthird", "---\ntype: T\n---\n\nfirst\rsecond\nthird\n")]
+    [InlineData("---\ntype: T\n---\r\rfirst\nsecond\n", "\rfirst\nsecond", "---\ntype: T\n---\n\n\rfirst\nsecond\n")]
+    // Lone-CR opening, LF closing: every line break of the body is one, and becomes LF.
+    [InlineData("---\rtype: T\r---\nfirst\rsecond\r", "first\nsecond", "---\ntype: T\n---\n\nfirst\nsecond\n")]
+    [InlineData("---\rtype: T\r---\n\nfirst\nsecond\rthird\r\n", "first\nsecond\nthird", "---\ntype: T\n---\n\nfirst\nsecond\nthird\n")]
+    public void Fences_ending_with_different_line_breaks_are_pinned(string text, string body, string written)
+    {
+        var doc = OkfDocument.Parse(text);
+
+        Assert.Equal("T", doc.Frontmatter.Type);
+        Assert.Equal(body, doc.Body);
+        Assert.Equal(written, doc.Serialize());
+        AssertRoundTripIsStable(doc);
+    }
+
     private static void AssertRoundTripIsStable(OkfDocument doc)
     {
         var written = doc.Serialize();
