@@ -107,11 +107,12 @@ internal static class FrontmatterEdit
             wantedBody = wantedBody.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         }
 
-        // R27: the body read and the body wanted go through the same normalisation; equal, the
-        // body is unchanged and keeps every byte (a final blank line, a CRLF, a content CR).
+        // R27, R29: a body equal to the one read is unchanged and keeps every byte (a final blank
+        // line, a CRLF, a content CR). The body read is compared as read, never normalised again:
+        // normalising it twice would take a content CR before a line break for part of it.
         var expectedBody = NormalisedBody(wantedBody);
-        var bodyUnchanged = string.Equals(NormalisedBody(current.Body), expectedBody, StringComparison.Ordinal);
-        var edit = new Edit(existingText, envelope, read.Root, keys, expected, bodyUnchanged ? null : expectedBody, current.Body);
+        var bodyUnchanged = BodyMatches(current.Body, wantedBody);
+        var edit = new Edit(existingText, envelope, read.Root, keys, expected, bodyUnchanged ? null : expectedBody, current.Body, wantedBody);
 
         var escalations = 0;
         var first = edit.Plan(wanted, int.MaxValue);
@@ -145,6 +146,16 @@ internal static class FrontmatterEdit
     /// <summary>A body as <see cref="OkfDocument.Parse"/> reads it after <see cref="OkfDocument.Serialize"/> (design §6.5, point 2): a final line break does not count.</summary>
     private static string NormalisedBody(string body) =>
         OkfDocument.Parse(new OkfDocument(new Frontmatter(), body).Serialize()).Body;
+
+    /// <summary>
+    /// Whether a body <paramref name="read"/> in <see cref="OkfDocument.Body"/> form is the body
+    /// <paramref name="wanted"/> (R29): the same string, or the wanted body normalised once, the way
+    /// the reader reads it, equal to the body read but for trailing line breaks. The body read is
+    /// never normalised again.
+    /// </summary>
+    private static bool BodyMatches(string read, string wanted) =>
+        string.Equals(read, wanted, StringComparison.Ordinal)
+        || string.Equals(NormalisedBody(wanted).TrimEnd('\n'), read.TrimEnd('\n'), StringComparison.Ordinal);
 
     private static EditGrain Coarsest(List<Op> ops) => ops.Count == 0 ? EditGrain.None : ops.Max(o => o.Grain);
 
@@ -471,13 +482,16 @@ internal static class FrontmatterEdit
         /// <summary>The body to write, in <see cref="OkfDocument.Body"/> form; null when the body is unchanged (R27).</summary>
         private readonly string? newBody;
         private readonly string currentBody;
+
+        /// <summary>The body the caller wants, as given (after the lone-CR rule, R28): what a candidate's body must match (R29).</summary>
+        private readonly string wantedBody;
         private readonly LineIndex lines;
         private readonly HashSet<YamlNode> holdsUsedAnchor = new(ReferenceEqualityComparer.Instance);
 
         /// <summary>The block scalars (<c>|</c>, <c>&gt;</c>, any chomping) by the offset just after them (a line start): their start.</summary>
         private readonly Dictionary<int, int> blockScalars = [];
 
-        public Edit(string text, FrontmatterEnvelope envelope, YamlNode? root, YamlKeyInterner keys, YamlMapping expected, string? newBody, string currentBody)
+        public Edit(string text, FrontmatterEnvelope envelope, YamlNode? root, YamlKeyInterner keys, YamlMapping expected, string? newBody, string currentBody, string wantedBody)
         {
             this.text = text;
             this.envelope = envelope;
@@ -486,6 +500,7 @@ internal static class FrontmatterEdit
             this.expected = expected;
             this.newBody = newBody;
             this.currentBody = currentBody;
+            this.wantedBody = wantedBody;
             lines = new LineIndex(text, envelope.BlockStart, envelope.BlockEnd);
             Survey();
         }
@@ -1145,6 +1160,7 @@ internal static class FrontmatterEdit
                 && doc.HasFrontmatterBlock
                 && YamlValue.EqualsTreatingNaNAsEqual(doc.Frontmatter.AsMapping(), expected)
                 && string.Equals(doc.Body, newBody ?? currentBody, StringComparison.Ordinal)
+                && BodyMatches(doc.Body, wantedBody)
                 ? candidate
                 : null;
         }
@@ -1221,8 +1237,9 @@ internal static class FrontmatterEdit
 
         /// <summary>
         /// The body (design §6.5, point 6), compared in the form <see cref="OkfDocument.Body"/>
-        /// gives and written on the original text: unchanged (R27: equal once both sides are
-        /// normalised alike), every byte kept; prolonged, the original text kept but for its last
+        /// gives and written on the original text: unchanged (R27, R29: the body read equal to the
+        /// wanted one, or to the wanted one normalised once, but for trailing line breaks), every
+        /// byte kept; prolonged, the original text kept but for its last
         /// line break; or replaced after the closing fence by a blank line and the expected body.
         /// </summary>
         private void AppendBody(StringBuilder sb)

@@ -808,6 +808,34 @@ public class BundleConceptWriterTests
     }
 
     /// <summary>
+    /// R29: the file's body is compared as it was read, never normalised again. A content CR
+    /// before a line break (<c>line0\r\r\n</c> reads as <c>line0\r</c> then a line break) that the
+    /// caller's body no longer has is a different body, which is written; passed back as read,
+    /// it changes no byte.
+    /// </summary>
+    [Theory]
+    [InlineData("\r\n")]
+    [InlineData("\n")]
+    public void A_content_cr_the_caller_removed_from_the_body_is_removed(string eol)
+    {
+        using var tmp = new TempDir();
+        var before = $"---{eol}type: Metric{eol}title: T{eol}description: d{eol}---{eol}{eol}line0\r\r\nline1{eol}";
+        Assert.Equal("line0\r\nline1", OkfDocument.Parse(before).Body);
+
+        var after = Rewrite(tmp, before, w => w.WriteConcept("metrics/dau", "type: Metric\ntitle: U\ndescription: d\n", "line0\nline1\n"));
+
+        Assert.Equal(
+            before
+                .Replace("title: T", "title: U", StringComparison.Ordinal)
+                .Replace("line0\r\r\nline1" + eol, "line0" + eol + "line1" + eol, StringComparison.Ordinal),
+            after);
+        Assert.Equal("line0\nline1", OkfDocument.Parse(after).Body);
+
+        var again = Rewrite(tmp, before, w => w.WriteConcept("metrics/dau", "type: Metric\ntitle: T\ndescription: d\n", "line0\r\nline1"));
+        Assert.Equal(before, again);
+    }
+
+    /// <summary>
     /// A CRLF body that differs from the body of an LF file replaces it: what follows the closing
     /// fence is a blank line and the body as <see cref="OkfDocument.Parse"/> reads it back, in the
     /// closing fence's line break (design §6.5, point 6, third case).

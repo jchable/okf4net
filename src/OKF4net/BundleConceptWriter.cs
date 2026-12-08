@@ -661,7 +661,7 @@ public sealed class BundleConceptWriter
                 // concurrent writers can't interleave the read of the current
                 // file with another writer's write. The committed
                 // callback runs after the lock is released (#152).
-                return await WriteThenNotifyAsync(committed => WriteConceptLockedAsync(target, conceptId, wantedMapping, body, content!, condition, committed, run), run).ConfigureAwait(false);
+                return await WriteThenNotifyAsync(committed => WriteConceptLockedAsync(target, wantedMapping, body, content!, condition, committed, run), run).ConfigureAwait(false);
             },
             () => subject).ConfigureAwait(false);
     }
@@ -763,7 +763,7 @@ public sealed class BundleConceptWriter
                     return buildError;
                 }
 
-                return await WriteThenNotifyAsync(committed => WriteConceptLockedAsync(target, conceptId, mapping, body, content!, condition, committed, run), run).ConfigureAwait(false);
+                return await WriteThenNotifyAsync(committed => WriteConceptLockedAsync(target, mapping, body, content!, condition, committed, run), run).ConfigureAwait(false);
             },
             () => subject).ConfigureAwait(false);
     }
@@ -2560,8 +2560,10 @@ public sealed class BundleConceptWriter
     /// above <see cref="BundleLimits.MaxObjectBytes"/>, an access the provider refuses, an I/O error,
     /// whatever a host's provider throws — is <see cref="CurrentState.Unreadable"/>, so a read never
     /// turns a write that would have succeeded into a failure: the write is attempted and its own
-    /// result returned. Only a cancellation propagates (and an <see cref="OutOfMemoryException"/>,
-    /// as everywhere in the core).
+    /// result returned. Only the caller's cancellation propagates (R30): a cancellation the
+    /// provider raises while the caller's token is not cancelled (a timeout of its own) is a read
+    /// failure like the others. An <see cref="OutOfMemoryException"/> propagates, as everywhere in
+    /// the core.
     /// </summary>
     private async ValueTask<CurrentObject> ReadBaseAsync(BundleKey key, WriteRun run)
     {
@@ -2571,7 +2573,7 @@ public sealed class BundleConceptWriter
                 ? new CurrentObject(CurrentState.Read, current.Text, current.Version)
                 : new CurrentObject(CurrentState.Absent, null, default);
         }
-        catch (Exception e) when (e is not OperationCanceledException and not OutOfMemoryException)
+        catch (Exception e) when (e is not OutOfMemoryException && !(e is OperationCanceledException && run.Ct.IsCancellationRequested))
         {
             return new CurrentObject(CurrentState.Unreadable, null, default);
         }
@@ -2600,14 +2602,13 @@ public sealed class BundleConceptWriter
     /// an error naming the concept. CALLER MUST hold the write lock.
     /// </summary>
     /// <param name="target">The concept being written.</param>
-    /// <param name="conceptId">The id as the caller gave it, for the refusal.</param>
     /// <param name="wanted">The validated frontmatter, stamped; never mutated here.</param>
     /// <param name="body">The caller's body, compared as <see cref="OkfDocument.Parse"/> reads it.</param>
     /// <param name="emitted">The whole document <see cref="OkfDocument.Serialize"/> wrote for <paramref name="wanted"/> and <paramref name="body"/>.</param>
     /// <param name="condition">The caller's condition.</param>
     /// <param name="committed">Called once the provider has committed the write.</param>
     /// <param name="run">How the operation runs (token, synchronous or not).</param>
-    private async ValueTask<string> WriteConceptLockedAsync(ConceptTarget target, string conceptId, YamlMapping wanted, string body, string emitted, BundleWriteCondition condition, Action committed, WriteRun run)
+    private async ValueTask<string> WriteConceptLockedAsync(ConceptTarget target, YamlMapping wanted, string body, string emitted, BundleWriteCondition condition, Action committed, WriteRun run)
     {
         if (condition.Kind == BundleWriteConditionKind.MustNotExist)
         {
@@ -2620,7 +2621,7 @@ public sealed class BundleConceptWriter
             var content = emitted;
             if (current.State == CurrentState.Read && current.Version == condition.Expected)
             {
-                var (edited, error) = EditWrittenContent(conceptId, current.Text!, wanted, body);
+                var (edited, error) = EditWrittenContent(target.Id, current.Text!, wanted, body);
                 if (error is not null)
                 {
                     return error;
@@ -2640,7 +2641,7 @@ public sealed class BundleConceptWriter
                 return await WriteValidatedContentLockedAsync(target, emitted, BundleWriteCondition.None, committed, run, current.Existed).ConfigureAwait(false);
             }
 
-            var (edited, error) = EditWrittenContent(conceptId, current.Text!, wanted, body);
+            var (edited, error) = EditWrittenContent(target.Id, current.Text!, wanted, body);
             if (error is not null)
             {
                 return error;
@@ -2676,7 +2677,7 @@ public sealed class BundleConceptWriter
     /// when the text gives no base (no frontmatter block, or one that does not read), or the refusal
     /// when the engine cannot make the edit. Writes nothing.
     /// </summary>
-    private static (string? Content, string? Error) EditWrittenContent(string conceptId, string text, YamlMapping wanted, string body)
+    private static (string? Content, string? Error) EditWrittenContent(ConceptId id, string text, YamlMapping wanted, string body)
     {
         FrontmatterEditResult edit;
         try
@@ -2688,15 +2689,15 @@ public sealed class BundleConceptWriter
             // Not even the whole frontmatter emitted again reads back as the wanted document
             // (point 8), or what the edit has to emit keeps a key of the file the emitter
             // cannot write: nothing is written.
-            return (null, NotRewritable(conceptId, e.Message));
+            return (null, NotRewritable(id, e.Message));
         }
 
         return edit.Coarsest == EditGrain.NoBase ? (null, null) : (edit.Text, null);
     }
 
-    /// <summary>The refusal of a <see cref="WriteConcept(string, string, string, BundleWriteCondition)"/> the targeted edit cannot make.</summary>
-    private static string NotRewritable(string conceptId, string detail) =>
-        $"Error: concept {DebugQuote.Quote(conceptId)}: the existing file could not be edited into the document written ({detail}).";
+    /// <summary>The refusal of a <see cref="WriteConcept(string, string, string, BundleWriteCondition)"/> the targeted edit cannot make, naming the concept as its sibling refusals do.</summary>
+    private static string NotRewritable(ConceptId id, string detail) =>
+        $"Error: '{id}': the existing file could not be edited into the document written ({detail}); nothing was written.";
 
     /// <summary>
     /// A write under a caller's condition (<see cref="WriteConcept(string, string, string, BundleWriteCondition)"/>):

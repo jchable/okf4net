@@ -308,7 +308,7 @@ public class BundleConceptWriterRetryTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_cancelled_read_stops_the_write(bool asynchronous)
+    public async Task A_cancelled_read_stops_the_write(bool ifMatch)
     {
         var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Hand);
         using var cts = new CancellationTokenSource();
@@ -321,19 +321,41 @@ public class BundleConceptWriterRetryTests
             },
         };
         var writer = new BundleConceptWriter(provider);
+        var condition = ifMatch ? BundleWriteCondition.IfMatch(VersionOf(storage, "metrics/dau.md")) : BundleWriteCondition.None;
         storage.ClearCalls();
 
-        if (asynchronous)
-        {
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await writer.WriteConceptAsync("metrics/dau", FmMau, "mine\n", cts.Token));
-        }
-        else
-        {
-            Assert.ThrowsAny<OperationCanceledException>(() => writer.WriteConcept("metrics/dau", FmMau, "mine\n"));
-        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await writer.WriteConceptAsync("metrics/dau", FmMau, "mine\n", condition, cts.Token));
 
         Assert.Empty(Writes(storage));
         Assert.Equal(Hand, Text(storage, "metrics/dau.md"));
+    }
+
+    /// <summary>
+    /// R30: a cancellation the provider raises on the read while the caller's token is not
+    /// cancelled (a timeout of its own, say) is a read failure like any other: no base, and the
+    /// whole emitted document is written under the caller's condition, sync and async.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_cancellation_the_provider_raises_itself_on_the_read_is_a_read_failure(bool asynchronous, bool ifMatch)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Hand);
+        var provider = new HookedReads(storage) { BeforeRead = _ => throw new OperationCanceledException("the provider's own timeout") };
+        var writer = new BundleConceptWriter(provider);
+        var condition = ifMatch ? BundleWriteCondition.IfMatch(VersionOf(storage, "metrics/dau.md")) : BundleWriteCondition.None;
+        using var notCancelled = new CancellationTokenSource();
+        storage.ClearCalls();
+
+        var result = asynchronous
+            ? await writer.WriteConceptAsync("metrics/dau", FmMau, "mine\n", condition, notCancelled.Token)
+            : writer.WriteConcept("metrics/dau", FmMau, "mine\n", condition);
+
+        Assert.StartsWith("Written metrics/dau (updated,", result, StringComparison.Ordinal);
+        Assert.Equal([ifMatch ? "write metrics/dau.md IfMatch" : "write metrics/dau.md None"], Writes(storage));
+        Assert.Equal(Emitted(FmMau, "mine\n"), Text(storage, "metrics/dau.md"));
     }
 
     /// <summary>A read-only provider and a refused id are refused as before, before anything is read.</summary>

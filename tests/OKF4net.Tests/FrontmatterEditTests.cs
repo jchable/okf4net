@@ -220,6 +220,29 @@ public class FrontmatterEditTests
 
     // ---- other contract points --------------------------------------------------
 
+    /// <summary>
+    /// R29: the body read is compared as read, never normalised again. <c>line0\r\r\n</c> reads
+    /// as a content CR then a line break: a wanted body without that CR is another body and is
+    /// written; the body as read changes nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void A_content_cr_before_a_line_break_is_part_of_the_body_compared(string eol)
+    {
+        var text = $"---{eol}type: T{eol}---{eol}{eol}line0\r\r\nline1{eol}";
+
+        var removed = FrontmatterEdit.Apply(text, Fm(text), "line0\nline1\n");
+        Assert.Equal($"---{eol}type: T{eol}---{eol}{eol}line0{eol}line1{eol}", removed.Text);
+        Assert.Equal(0, removed.UnannouncedEscalations);
+
+        Assert.Equal(text, FrontmatterEdit.Apply(text, Fm(text), "line0\r\nline1").Text);
+
+        // Not the body read once a final line break is added: normalised once, its CRLF is a
+        // line break, so the wanted body is "line0\nline1", which the edit writes.
+        Assert.Equal(removed.Text, FrontmatterEdit.Apply(text, Fm(text), "line0\r\nline1\n").Text);
+    }
+
     [Fact]
     public void A_text_without_a_frontmatter_block_has_no_base()
     {
