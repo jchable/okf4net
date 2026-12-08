@@ -464,11 +464,8 @@ internal static class FrontmatterEdit
         private readonly LineIndex lines;
         private readonly HashSet<YamlNode> holdsUsedAnchor = new(ReferenceEqualityComparer.Instance);
 
-        /// <summary>
-        /// The keep-chomped block scalars (<c>|+</c>, <c>&gt;+</c>) by the offset just after them: their
-        /// start, and the indentation from which a comment line after them is their content.
-        /// </summary>
-        private readonly Dictionary<int, (int Start, int Indent)> keepScalars = [];
+        /// <summary>The block scalars (<c>|</c>, <c>&gt;</c>, any chomping) by the offset just after them (a line start): their start.</summary>
+        private readonly Dictionary<int, int> blockScalars = [];
 
         public Edit(string text, FrontmatterEnvelope envelope, YamlNode? root, YamlKeyInterner keys, YamlMapping expected, string? newBody, string currentBody)
         {
@@ -995,9 +992,9 @@ internal static class FrontmatterEdit
             var sb = new StringBuilder(text.Length + 64);
             var cursor = 0;
 
-            // The indentation of the keep-chomped scalar the output ends with, followed only by
-            // removed lines since; -1 when it ends with anything else.
-            var keepIndent = -1;
+            // Whether the output ends with a block scalar the source wrote, followed only by
+            // whitespace-only lines and removed lines: what follows would be read as its content.
+            var afterScalar = false;
             for (var i = 0; i < sorted.Count; i++)
             {
                 var op = sorted[i];
@@ -1008,7 +1005,7 @@ internal static class FrontmatterEdit
 
                 if (op.Start > cursor)
                 {
-                    keepIndent = keepScalars.TryGetValue(op.Start, out var keep) && keep.Start >= cursor ? keep.Indent : -1;
+                    afterScalar = FollowsBlockScalar(op.Start, cursor);
                 }
 
                 sb.Append(text, cursor, op.Start - cursor);
@@ -1016,9 +1013,9 @@ internal static class FrontmatterEdit
                 var end = op.End;
                 if (op.Grain == EditGrain.EntryRemoved)
                 {
-                    if (keepIndent > 0)
+                    if (afterScalar)
                     {
-                        end = PastAbsorbedLines(end, next, keepIndent);
+                        end = AfterTrailingLines(sb, op.Start, end, next, ref afterScalar);
                     }
 
                     // A line ending with a lone CR, then an empty LF line: they would join into one
@@ -1031,7 +1028,7 @@ internal static class FrontmatterEdit
                 else
                 {
                     sb.Append(Replacement(op));
-                    keepIndent = -1;
+                    afterScalar = false;
                 }
 
                 cursor = end;
@@ -1042,27 +1039,81 @@ internal static class FrontmatterEdit
         }
 
         /// <summary>
-        /// The end of the lines after a removal (from <paramref name="end"/>, short of
-        /// <paramref name="limit"/>) that a keep-chomped scalar just before the removal would take
-        /// as content once the removed lines are gone: blank lines, and comment lines indented by
-        /// at least <paramref name="indent"/>. They go with the removal, so the scalar keeps its value.
+        /// Whether the source text just before <paramref name="pos"/> (a line start) is a block
+        /// scalar, after whitespace-only lines at most, all of it at or after
+        /// <paramref name="cursor"/>, so copied unchanged.
         /// </summary>
-        private int PastAbsorbedLines(int end, int limit, int indent)
+        private bool FollowsBlockScalar(int pos, int cursor)
         {
-            while (end < limit)
+            var p = pos;
+            while (true)
             {
-                var line = lines.LineOf(end);
-                var content = text.AsSpan(end, lines.ContentEnd(line) - end);
-                var first = content.IndexOfAnyExcept(' ', '\t');
-                if (first >= 0 && !(content[first] == '#' && content.IndexOfAnyExcept(' ') >= indent))
+                if (blockScalars.TryGetValue(p, out var start))
                 {
-                    break;
+                    return start >= cursor;
                 }
 
-                end = lines.TerminatorEnd(line);
+                if (p <= cursor || p <= envelope.BlockStart)
+                {
+                    return false;
+                }
+
+                var line = lines.LineOf(p - 1);
+                if (lines.Start(line) < cursor || !IsWhitespaceLine(line))
+                {
+                    return false;
+                }
+
+                p = lines.Start(line);
+            }
+        }
+
+        /// <summary>
+        /// The lines after a removal that directly follows a block scalar (design §6.5, review
+        /// round 2): once the removed lines are gone, the scalar would take in what follows. The
+        /// whitespace-only lines up to the first other line go (for <c>|+</c>, the blank lines that
+        /// already belonged to its value are before the removal and stay). When that line is a
+        /// comment, it is written at the removed entry's column, which is below the scalar's content
+        /// indentation, so it reads as the scalar's trail comment, and every line after it stays as
+        /// it is (YAML reads them as comments too). Returns the new end of the removal.
+        /// </summary>
+        private int AfterTrailingLines(StringBuilder sb, int removedStart, int end, int limit, ref bool afterScalar)
+        {
+            while (end < limit && IsWhitespaceLine(lines.LineOf(end)))
+            {
+                end = lines.TerminatorEnd(lines.LineOf(end));
             }
 
-            return Math.Min(end, limit);
+            if (end >= limit)
+            {
+                return Math.Min(end, limit);
+            }
+
+            var line = lines.LineOf(end);
+            var content = text.AsSpan(end, lines.ContentEnd(line) - end);
+            var first = content.IndexOfAnyExcept(' ', '\t');
+            if (first < 0 || content[first] != '#' || lines.TerminatorEnd(line) > limit)
+            {
+                return end;
+            }
+
+            afterScalar = false;
+            var removedLine = lines.LineOf(removedStart);
+            var column = text.AsSpan(removedStart, lines.ContentEnd(removedLine) - removedStart).IndexOfAnyExcept(' ');
+            if (content[..first].IndexOf('\t') < 0 && first <= column)
+            {
+                // Already below the content indentation: kept as it is.
+                return end;
+            }
+
+            sb.Append(' ', column).Append(text, end + first, lines.TerminatorEnd(line) - end - first);
+            return lines.TerminatorEnd(line);
+        }
+
+        private bool IsWhitespaceLine(int line)
+        {
+            var start = lines.Start(line);
+            return text.AsSpan(start, lines.ContentEnd(line) - start).IndexOfAnyExcept(' ', '\t') < 0;
         }
 
         /// <summary>The whole frontmatter emitted again between the fences, or null when even that does not read back.</summary>
@@ -1257,7 +1308,8 @@ internal static class FrontmatterEdit
         /// <summary>
         /// One pass over the node tree, no recursion: the nodes whose subtree (keys included,
         /// aliases not followed) holds an anchor an alias uses, since a replaced or removed zone
-        /// holding one goes to the whole frontmatter (point 4); and the keep-chomped block scalars.
+        /// holding one goes to the whole frontmatter (point 4); and the block scalars, which take in
+        /// what directly follows them.
         /// </summary>
         private void Survey()
         {
@@ -1275,9 +1327,9 @@ internal static class FrontmatterEdit
                 var index = order.Count;
                 order.Add(item);
                 any |= item.Node.AnchorIsUsed;
-                if (item.Node.Style is YamlScalarStyle.Literal or YamlScalarStyle.Folded && KeepIndent(item.Node) is var indent and > 0)
+                if (item.Node.Kind == YamlNodeKind.Scalar && item.Node.Style is YamlScalarStyle.Literal or YamlScalarStyle.Folded)
                 {
-                    keepScalars[item.Node.ContentEnd] = (item.Node.ContentStart, indent);
+                    blockScalars[item.Node.ContentEnd] = item.Node.ContentStart;
                 }
 
                 foreach (var child in item.Node.Items)
@@ -1312,43 +1364,6 @@ internal static class FrontmatterEdit
                     }
                 }
             }
-        }
-
-        /// <summary>
-        /// For a block scalar with keep chomping (<c>+</c> in its header), the indentation from which
-        /// a comment line after it would be read as its content: that of its first non-blank line,
-        /// or 1 (every indented comment) when its header gives an indentation indicator or it has
-        /// no such line. 0 for any other block scalar.
-        /// </summary>
-        private int KeepIndent(YamlNode scalar)
-        {
-            var keep = false;
-            var indicator = false;
-            for (var i = scalar.ContentStart + 1; i < scalar.ContentEnd && i <= scalar.ContentStart + 2; i++)
-            {
-                keep |= text[i] == '+';
-                indicator |= char.IsAsciiDigit(text[i]);
-            }
-
-            if (!keep)
-            {
-                return 0;
-            }
-
-            if (!indicator)
-            {
-                for (var line = lines.LineOf(scalar.ContentStart) + 1; line <= LastLine(scalar); line++)
-                {
-                    var start = lines.Start(line);
-                    var first = text.AsSpan(start, lines.ContentEnd(line) - start).IndexOfAnyExcept(' ');
-                    if (first >= 0)
-                    {
-                        return Math.Max(first, 1);
-                    }
-                }
-            }
-
-            return 1;
         }
     }
 }

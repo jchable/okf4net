@@ -478,7 +478,7 @@ public class FrontmatterEditTests
         ["---\nm:\n  a: |+\n    x\n\n  b: 1\n\nz: 1\n---\n", "remove m/b", "---\nm:\n  a: |+\n    x\n\nz: 1\n---\n", "EntryRemoved"],
         ["---\nl:\n  - |+\n    x\n\n  - y\n\nz: 1\n---\n", "truncate l", "---\nl:\n  - |+\n    x\n\nz: 1\n---\n", "EntryRemoved"],
         ["---\na: |+\n  x\n\nb: 1\n\nc: 2\n\nd: 3\n---\n", "remove b c", "---\na: |+\n  x\n\nd: 3\n---\n", "EntryRemoved"],
-        ["---\na: |+\n  x\nb: 1\n  # about b\nc: 2\n---\n", "remove b", "---\na: |+\n  x\nc: 2\n---\n", "EntryRemoved"],
+        ["---\na: |+\n  x\nb: 1\n  # about b\nc: 2\n---\n", "remove b", "---\na: |+\n  x\n# about b\nc: 2\n---\n", "EntryRemoved"],
         ["---\na: |+\n  x\nb: 1\n# c\nc: 2\n---\n", "remove b", "---\na: |+\n  x\n# c\nc: 2\n---\n", "EntryRemoved"],
         ["---\na: |+\n  x\n\n---\n", "add b", "---\na: |+\n  x\n\nb: 1\n---\n", "EntryAdded"],
         ["---\nm:\n  a: |+\n    x\n\nz: 1\n---\n", "add m/b", "---\nm:\n  a: |+\n    x\n\n  b: 1\nz: 1\n---\n", "EntryAdded"],
@@ -515,6 +515,9 @@ public class FrontmatterEditTests
             case "replace b":
                 wanted.Insert("b", Map(("p", 1L)));
                 break;
+            case "replace a":
+                wanted.Insert("a", "z");
+                break;
             case "remove b, add d":
                 wanted.Remove("b");
                 wanted.Insert("d", 1L);
@@ -527,6 +530,40 @@ public class FrontmatterEditTests
         Assert.Equal(0, result.UnannouncedEscalations);
         Assert.True(YamlValue.EqualsTreatingNaNAsEqual(wanted, OkfDocument.Parse(result.Text).Frontmatter.AsMapping()));
     }
+
+    /// <summary>
+    /// Round 2: after a removal right after any block scalar (<c>|</c>, <c>|-</c>, <c>&gt;</c>,
+    /// <c>|+</c>, <c>|2+</c>), the whitespace-only lines the scalar would take in go, and the first
+    /// comment line is re-indented to the removed entry's column, below the scalar's content, so it
+    /// reads as the scalar's trail comment; every later line stays. No comment is lost.
+    /// </summary>
+    public static IEnumerable<object[]> BlockScalarNeighbourCases() =>
+    [
+        ["---\ntype: T\na: |\n  x\nb: 1\n  # about b\nc: 2\n---\n", "remove b", "---\ntype: T\na: |\n  x\n# about b\nc: 2\n---\n", "EntryRemoved"],
+        ["---\na: |-\n  x\nb: 1\n  # about b\nc: 2\n---\n", "remove b", "---\na: |-\n  x\n# about b\nc: 2\n---\n", "EntryRemoved"],
+        ["---\na: >\n  x\nb: 1\n  # about b\nc: 2\n---\n", "remove b", "---\na: >\n  x\n# about b\nc: 2\n---\n", "EntryRemoved"],
+        ["---\na: |\n  x\nb: 1\n     \nc: 2\n---\n", "remove b", "---\na: |\n  x\nc: 2\n---\n", "EntryRemoved"],
+        ["---\na: |+\n  x\nb: 1\n\t# c\nc: 2\n---\n", "remove b", "---\na: |+\n  x\n# c\nc: 2\n---\n", "EntryRemoved"],
+        ["---\na: |2+\n   x\nb: 1\n # c1\nc: 2\n---\n", "remove b", "---\na: |2+\n   x\n# c1\nc: 2\n---\n", "EntryRemoved"],
+        ["---\na: |+\n  x\n\nb: 1\n\n  # about\n\n    # more\nc: 2\n---\n", "remove b", "---\na: |+\n  x\n\n# about\n\n    # more\nc: 2\n---\n", "EntryRemoved"],
+        ["---\na: |\n  x\nb: 1\n  # about b\n---\n", "remove b", "---\na: |\n  x\n# about b\n---\n", "EntryRemoved"],
+        ["---\na: |\n  x\n\nb: 1\n  # about b\nc: 2\n---\n", "remove b", "---\na: |\n  x\n\n# about b\nc: 2\n---\n", "EntryRemoved"],
+        ["---\nm:\n  a: |\n    x\n  b: 1\n    # about b\n  c: 2\nz: 1\n---\n", "remove m/b", "---\nm:\n  a: |\n    x\n  # about b\n  c: 2\nz: 1\n---\n", "EntryRemoved"],
+        ["---\nm:\n  a: |\n    x\nb: 1\n    # about b\nz: 1\n---\n", "remove b", "---\nm:\n  a: |\n    x\n# about b\nz: 1\n---\n", "EntryRemoved"],
+        ["---\nl:\n  - |\n    x\n  - y\n    # about y\nz: 1\n---\n", "truncate l", "---\nl:\n  - |\n    x\n  # about y\nz: 1\n---\n", "EntryRemoved"],
+        ["---\na: |\n  x\n # trail\nb: 1\n  # about b\nc: 2\n---\n", "remove b", "---\na: |\n  x\n # trail\n  # about b\nc: 2\n---\n", "EntryRemoved"],
+
+        // An insertion or a replacement next to a block scalar leaves no line after it.
+        ["---\na: |\n  x\n\n # trail\n---\n", "add b", "---\na: |\n  x\nb: 1\n\n # trail\n---\n", "EntryAdded"],
+        ["---\nm:\n  a: |\n    x\n   # trail\nz: 1\n---\n", "add m/b", "---\nm:\n  a: |\n    x\n  b: 1\n   # trail\nz: 1\n---\n", "EntryAdded"],
+        ["---\na: |\n  x\nb: 1\n  # about b\nc: 2\n---\n", "replace b", "---\na: |\n  x\nb:\n  p: 1\n  # about b\nc: 2\n---\n", "EntryValue"],
+        ["---\na: |\n  x\n # trail\nb: 1\n---\n", "replace a", "---\na: z\n # trail\nb: 1\n---\n", "EntryValue"],
+    ];
+
+    [Theory]
+    [MemberData(nameof(BlockScalarNeighbourCases))]
+    public void A_block_scalar_keeps_its_value_and_comments_beside_an_edit(string input, string change, string expectedText, string grain) =>
+        A_keep_chomped_scalar_keeps_its_value_beside_an_edit(input, change, expectedText, grain);
 
     /// <summary>A comment or blank line between sequence items belongs to no item: truncation takes each item's own lines.</summary>
     [Fact]
@@ -633,6 +670,7 @@ public class FrontmatterEditTests
             }
 
             g.AssertOnlyTheZoneChanged(result.Text, context);
+            g.AssertNoCommentLost(result.Text, result.Coarsest, context);
             if (g.TruncatedFrontmatter is { } truncatedText)
             {
                 FrontmatterEnvelope.Find(result.Text, out var resultEnvelope, out _);
@@ -735,7 +773,7 @@ public class FrontmatterEditTests
             // The change, applied to a copy of the value as read; the caller may list keys in any
             // order, and the expected document is the file's order (design §6.5, point 2).
             var changed = (YamlMapping)Clone(parsed.Frontmatter.AsMapping());
-            var (change, rootKey, rootAdd, truncated) = ApplyChange(rng, changed);
+            var (change, rootKey, rootAdd, truncated, removed) = ApplyChange(rng, changed);
             var wanted = rng.Next(3) == 0 ? (YamlMapping)Shuffle(rng, changed) : (YamlMapping)Clone(changed);
             var expected = (YamlMapping)InFileOrder(parsed.Frontmatter.AsMapping(), wanted);
 
@@ -774,11 +812,16 @@ public class FrontmatterEditTests
                 zoneEnd = TerminatorEnd(input, LastChar(entry.Value));
             }
 
-            // A removal right after a keep-chomped scalar also takes the blank lines (and the
-            // comment lines indented into it) the scalar would absorb: the zone may reach past them.
+            // A removal right after a block scalar also takes the whitespace-only lines the scalar
+            // would take in, and may re-indent the comment line after them: the zone reaches past them.
             if (!whole && change.StartsWith("remove", StringComparison.Ordinal))
             {
-                while (zoneEnd < envelope.BlockEnd && IsAbsorbable(input, zoneEnd))
+                while (zoneEnd < envelope.BlockEnd && IsWhitespaceLine(input, zoneEnd))
+                {
+                    zoneEnd = TerminatorEnd(input, zoneEnd);
+                }
+
+                if (zoneEnd < envelope.BlockEnd && IsCommentLine(input, zoneEnd))
                 {
                     zoneEnd = TerminatorEnd(input, zoneEnd);
                 }
@@ -797,7 +840,124 @@ public class FrontmatterEditTests
                 ZoneEnd = zoneEnd,
                 BodyChanged = bodyChanged,
                 TruncatedFrontmatter = whole || truncated is null ? null : TruncationOracle(input, envelope, root, truncated),
+                RemovableComments = whole ? null : removed is null ? [] : RemovedZones(input, root, removed, truncated is not null),
+                CommentCheckGrain = change.StartsWith("set ", StringComparison.Ordinal) ? EditGrain.ScalarInPlace : removed is null ? EditGrain.EntryAdded : EditGrain.EntryRemoved,
+                BlockStart = envelope.BlockStart,
+                BlockEnd = envelope.BlockEnd,
             };
+        }
+
+        /// <summary>
+        /// The zones of the input whose comment lines the edit may drop: those of the removed
+        /// entry or items (for a removal; none for a set or an addition). Null when the removed
+        /// node lies under an alias, a flow collection or an explicit key, where the edit climbs,
+        /// and for one item taken out of a sequence (see <see cref="RemovedZones"/>).
+        /// </summary>
+        public List<(int Start, int End)>? RemovableComments { get; init; }
+
+        /// <summary>
+        /// The grain at which the comment check applies: the one this change makes by itself (in
+        /// place for a set, an insertion for an addition, lines removed for a removal). At another
+        /// grain the edit has rewritten some entry value, which takes its own comments with it.
+        /// </summary>
+        private EditGrain CommentCheckGrain { get; init; }
+
+        private int BlockStart { get; init; }
+
+        private int BlockEnd { get; init; }
+
+        private static List<(int Start, int End)>? RemovedZones(string input, YamlNode root, List<object> removed, bool truncate)
+        {
+            var node = root;
+            foreach (var step in removed.Take(removed.Count - 1))
+            {
+                if (node.Kind == YamlNodeKind.Alias || node.Flow)
+                {
+                    return null;
+                }
+
+                if (step is string key)
+                {
+                    var entry = node.Entries.Single(e => e.Key.Value is YamlString { Value: var k } && k == key);
+                    if (entry.ExplicitKey)
+                    {
+                        return null;
+                    }
+
+                    node = entry.Value;
+                }
+                else
+                {
+                    node = node.Items[(int)step];
+                }
+            }
+
+            if (node.Kind == YamlNodeKind.Alias || node.Flow)
+            {
+                return null;
+            }
+
+            if (removed[^1] is string removedKey)
+            {
+                var entry = node.Entries.Single(e => e.Key.Value is YamlString { Value: var k } && k == removedKey);
+                return entry.ExplicitKey
+                    ? null
+                    : [(LineStart(input, entry.Key.PropertiesStart), TerminatorEnd(input, Math.Max(LastChar(entry.Key), LastChar(entry.Value))))];
+            }
+
+            // One item taken out of a sequence: the items after it move up (items pair by
+            // position), so the edit may rewrite some of them as entry values, which take their
+            // own comments; the grain then shows only the coarsest, EntryRemoved. Not checked.
+            if (!truncate)
+            {
+                return null;
+            }
+
+            return [.. node.Items.Skip((int)removed[^1]).Select(item => (LineStart(input, item.IntroducerEnd - 1), TerminatorEnd(input, LastChar(item))))];
+        }
+
+        /// <summary>
+        /// Every comment line of the input's frontmatter outside the removed zones is still a
+        /// comment line of the result (by its text, its indentation aside): an edit that only
+        /// replaces scalars in place, adds or removes entries loses no comment it does not remove.
+        /// </summary>
+        public void AssertNoCommentLost(string result, EditGrain grain, string context)
+        {
+            if (RemovableComments is not { } removable || grain != CommentCheckGrain)
+            {
+                return;
+            }
+
+            FrontmatterEnvelope.Find(result, out var after, out _);
+            var kept = CommentLines(result, after.BlockStart, after.BlockEnd).Select(c => c.Text).ToList();
+            foreach (var (offset, comment) in CommentLines(Input, BlockStart, BlockEnd))
+            {
+                if (removable.Any(z => offset >= z.Start && offset < z.End))
+                {
+                    continue;
+                }
+
+                Assert.True(kept.Remove(comment), $"{context}\nthe comment line `{comment}` at offset {offset} was lost");
+            }
+        }
+
+        private static List<(int Offset, string Text)> CommentLines(string text, int start, int end)
+        {
+            var result = new List<(int, string)>();
+            var p = start;
+            while (p < end)
+            {
+                var next = TerminatorEnd(text, p);
+                var line = text[p..next].Trim(' ', '\t', '\r', '\n');
+                if (line.StartsWith('#'))
+                {
+                    result.Add((p, line));
+                }
+
+                p = next;
+            }
+
+            return result;
         }
 
         /// <summary>
@@ -840,15 +1000,15 @@ public class FrontmatterEditTests
                 return null;
             }
 
-            // Right after a keep-chomped scalar, the removal also takes the blank lines it would
-            // absorb (the keep-chomping cases test that): no exact text here.
-            var keepEnds = new HashSet<int>();
+            // Right after a block scalar (whitespace-only lines aside), the removal also handles
+            // the lines the scalar would take in (the block-scalar cases test that): no exact text here.
+            var scalarEnds = new HashSet<int>();
             var stack = new Stack<YamlNode>([root]);
             while (stack.TryPop(out var n))
             {
-                if (n.Style is YamlScalarStyle.Literal or YamlScalarStyle.Folded && input.AsSpan(n.ContentStart, Math.Min(3, n.ContentEnd - n.ContentStart)).Contains('+'))
+                if (n.Kind == YamlNodeKind.Scalar && n.Style is YamlScalarStyle.Literal or YamlScalarStyle.Folded)
                 {
-                    keepEnds.Add(n.ContentEnd);
+                    scalarEnds.Add(n.ContentEnd);
                 }
 
                 foreach (var child in n.Items.Concat(n.Entries.SelectMany(e => new[] { e.Key, e.Value })))
@@ -862,7 +1022,13 @@ public class FrontmatterEditTests
             for (var i = from; i < node.Items.Count; i++)
             {
                 var start = LineStart(input, node.Items[i].IntroducerEnd - 1);
-                if (keepEnds.Contains(start))
+                var back = start;
+                while (back > envelope.BlockStart && !scalarEnds.Contains(back) && IsWhitespaceLine(input, LineStart(input, back - 1)))
+                {
+                    back = LineStart(input, back - 1);
+                }
+
+                if (scalarEnds.Contains(back))
                 {
                     return null;
                 }
@@ -875,8 +1041,8 @@ public class FrontmatterEditTests
             return sb.ToString();
         }
 
-        /// <summary>Whether the line at <paramref name="start"/> is blank, or a comment line indented by at least one space.</summary>
-        private static bool IsAbsorbable(string text, int start)
+        /// <summary>Whether the line at <paramref name="start"/> holds only spaces and tabs.</summary>
+        private static bool IsWhitespaceLine(string text, int start)
         {
             var i = start;
             while (i < text.Length && text[i] is ' ' or '\t')
@@ -884,7 +1050,19 @@ public class FrontmatterEditTests
                 i++;
             }
 
-            return i >= text.Length || text[i] is '\n' or '\r' || (text[i] == '#' && i > start);
+            return i >= text.Length || text[i] is '\n' or '\r';
+        }
+
+        /// <summary>Whether the line at <paramref name="start"/> is a comment line (blanks, then <c>#</c>).</summary>
+        private static bool IsCommentLine(string text, int start)
+        {
+            var i = start;
+            while (i < text.Length && text[i] is ' ' or '\t')
+            {
+                i++;
+            }
+
+            return i < text.Length && text[i] == '#';
         }
 
         /// <summary>
@@ -1038,7 +1216,7 @@ public class FrontmatterEditTests
         /// item, or remove a key or an item, at a random path. Returns its description, the root
         /// key it lies under, and whether it adds a key to the root itself.
         /// </summary>
-        private static (string Change, string RootKey, bool RootAdd, List<object>? Truncated) ApplyChange(Random rng, YamlMapping root)
+        private static (string Change, string RootKey, bool RootAdd, List<object>? Truncated, List<object>? Removed) ApplyChange(Random rng, YamlMapping root)
         {
             while (true)
             {
@@ -1058,7 +1236,7 @@ public class FrontmatterEditTests
                     while (YamlValue.EqualsTreatingNaNAsEqual(fresh, old));
 
                     Replace(root, path, _ => fresh);
-                    return ("set " + Show(path), (string)path[0], false, null);
+                    return ("set " + Show(path), (string)path[0], false, null, null);
                 }
 
                 if (kind < 7)
@@ -1074,7 +1252,7 @@ public class FrontmatterEditTests
                         if (path.Count == 0)
                         {
                             root.Insert(key, item);
-                            return ($"add {key} to the root", key, true, null);
+                            return ($"add {key} to the root", key, true, null, null);
                         }
 
                         Replace(root, path, v =>
@@ -1083,11 +1261,11 @@ public class FrontmatterEditTests
                             copy.Insert(key, item);
                             return copy;
                         });
-                        return ($"add {key} to {Show(path)}", (string)path[0], false, null);
+                        return ($"add {key} to {Show(path)}", (string)path[0], false, null, null);
                     }
 
                     Replace(root, path, v => new YamlSequence([.. ((YamlSequence)v).Items, item]) { Tag = v.Tag });
-                    return ($"append to {Show(path)}", (string)path[0], false, null);
+                    return ($"append to {Show(path)}", (string)path[0], false, null, null);
                 }
 
                 // Remove a key or an item (items after it move up: sequences pair by position). One
@@ -1119,7 +1297,7 @@ public class FrontmatterEditTests
                     });
                 }
 
-                return ((truncate ? "remove from " : "remove ") + Show(victim), (string)victim[0], false, truncate ? victim : null);
+                return ((truncate ? "remove from " : "remove ") + Show(victim), (string)victim[0], false, truncate ? victim : null, victim);
             }
         }
 
@@ -1384,21 +1562,28 @@ public class FrontmatterEditTests
 
             if (v is YamlString { Value: var s } && BlockScalarHeader(s) is { } header && rng.Next(4) != 0)
             {
-                if (header == "|" && rng.Next(3) != 0)
+                if (header == "|" && rng.Next(2) == 0)
                 {
                     header = "|+";
+                }
+
+                // One content line folds to itself: `>`, `>-`, `>+` read as `|`, `|-`, `|+`.
+                var contentLines = s.TrimEnd('\n').Split('\n');
+                if (contentLines.Length == 1 && rng.Next(3) == 0)
+                {
+                    header = ">" + header[1..];
                 }
 
                 sb.Append(p).Append(' ').Append(header);
                 Comment();
                 sb.Append('\n');
-                foreach (var line in s.TrimEnd('\n').Split('\n'))
+                foreach (var line in contentLines)
                 {
                     sb.Append(' ', indent + 2).Append(line).Append('\n');
                 }
 
                 // Keep chomping: each line break after the first is a blank line of the scalar.
-                if (header == "|+")
+                if (header[1..] == "+")
                 {
                     sb.Append('\n', s.Length - s.TrimEnd('\n').Length - 1);
                     afterKeep = true;
@@ -1414,12 +1599,32 @@ public class FrontmatterEditTests
                 sb.Append('\n').Append(' ', indent + 2).Append(text);
                 Comment();
                 sb.Append('\n');
+                AfterEntry(indent);
                 return;
             }
 
             sb.Append(p).Append(' ').Append(text);
             Comment();
             sb.Append('\n');
+            AfterEntry(indent);
+        }
+
+        /// <summary>
+        /// After an entry written on one line (never after a block scalar, whose content it would
+        /// be): sometimes a comment line indented past the entry, or a whitespace-only line indented
+        /// further still. Neither belongs to an entry; next to a block scalar, after a removal, both
+        /// would be taken in by it.
+        /// </summary>
+        private void AfterEntry(int indent)
+        {
+            if (comments && rng.Next(4) == 0)
+            {
+                sb.Append(' ', indent + 2).Append("# after\n");
+            }
+            else if (rng.Next(10) == 0)
+            {
+                sb.Append(' ', indent + 6).Append('\n');
+            }
         }
 
         /// <summary>
