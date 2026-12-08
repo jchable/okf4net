@@ -350,6 +350,46 @@ public class ObservationTests
         Assert.Equal(AIFunctionFactory.Create(tools.GetComputationAsync, "okf_get_computation").Description, functions["okf_get_computation"].Description);
     }
 
+    /// <summary>
+    /// Frontmatters <c>okf_read_concept</c> cannot show in full, each holding a key the model would
+    /// never see: past the 4 MiB display limit (a value nested 990 deep; a 5 MB description), and a
+    /// tag only a <c>%TAG</c> directive can write.
+    /// </summary>
+    public static TheoryData<string, string> UnshownFrontmatters => new()
+    {
+        { "nested past the display limit", "---\ntype: Note\ntitle: A\ndescription: a.\nkeep: SECRET-UNSEEN-VALUE\ndeep: " + OKF4net.Tests.Viewer.SiteModelTests.NestedAround(990, 3_000) + "\n---\n\nA.\n" },
+        { "a 5 MB description", "---\ntype: Note\ntitle: A\ndescription: " + new string('d', 5_000_000) + "\nkeep: SECRET-UNSEEN-VALUE\n---\n\nA.\n" },
+        { "a tag only %TAG can write", "---\n%TAG !e! foo\n--- # tags\ntype: Note\ntitle: A\ndescription: a.\nkeep: SECRET-UNSEEN-VALUE\nx: !e!bar v\n---\n\nA.\n" },
+    };
+
+    /// <summary>
+    /// Ruling R35: a read whose frontmatter was not shown records no observation, says the concept
+    /// cannot be rewritten through this tool, and the write that follows is refused, writing nothing,
+    /// so a key the model never saw cannot be dropped by a rewrite. Through the functions
+    /// <see cref="OkfBundleTools.GetTools()"/> binds.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(UnshownFrontmatters))]
+    public async Task A_read_that_could_not_show_the_frontmatter_authorises_no_rewrite(string shape, string text)
+    {
+        var (storage, tools) = ToolsOver(("notes/a.md", text));
+        var functions = tools.GetTools().Cast<AIFunction>().ToDictionary(f => f.Name, StringComparer.Ordinal);
+
+        var read = (await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "notes/a" }))!.ToString()!;
+        var written = (await functions["okf_write_concept"].InvokeAsync(new AIFunctionArguments
+        {
+            ["conceptId"] = "notes/a",
+            ["frontmatterYaml"] = Fm,
+            ["body"] = "Changed.\n",
+        }))!.ToString();
+
+        Assert.Contains("(frontmatter not shown: ", read, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET-UNSEEN-VALUE", read, StringComparison.Ordinal);
+        Assert.Contains("It cannot be rewritten through this tool", read, StringComparison.Ordinal);
+        Assert.True(Refusal == written, shape + ": " + written);
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+    }
+
     private static AIContextProvider.InvokingContext InvokingContext(string userMessageText)
     {
         var agent = new ScriptedChatClient([]).AsAIAgent();

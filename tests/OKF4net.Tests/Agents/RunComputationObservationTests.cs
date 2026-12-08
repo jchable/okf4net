@@ -96,6 +96,34 @@ public class RunComputationObservationTests
         Assert.Equal(2, otherRuns.Stages);
     }
 
+    /// <summary>
+    /// Ruling R35: an <c>okf_read_concept</c> that could not show the frontmatter (past the display
+    /// limit, or a tag only <c>%TAG</c> can write) is a partial rendering and authorises no run; the
+    /// code observation of <c>okf_get_computation</c>, which shows the contract and the code in full,
+    /// still does. Through the functions <see cref="OkfBundleTools.GetTools()"/> binds.
+    /// </summary>
+    [Theory]
+    [InlineData("deep: ")]
+    [InlineData("%TAG")]
+    public async Task A_read_that_could_not_show_the_frontmatter_authorises_no_run(string shape)
+    {
+        var concept = shape == "%TAG"
+            ? Inline.Replace("---\ntype:", "---\n%TAG !e! foo\n--- # tags\ntype:", StringComparison.Ordinal).Replace("runtime: bigquery\n", "runtime: bigquery\nx: !e!bar v\n", StringComparison.Ordinal)
+            : Inline.Replace("runtime: bigquery\n", "runtime: bigquery\ndeep: " + OKF4net.Tests.Viewer.SiteModelTests.NestedAround(990, 3_000) + "\n", StringComparison.Ordinal);
+        var (_, tools, runs) = ToolsOver(concept);
+        var functions = tools.GetTools().Cast<AIFunction>().ToDictionary(f => f.Name, StringComparer.Ordinal);
+        var run = new AIFunctionArguments { ["conceptId"] = "c/rev", ["parameterValues"] = new Dictionary<string, object?>() };
+
+        var read = (await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "c/rev" }))!.ToString()!;
+        Assert.Contains("(frontmatter not shown: ", read, StringComparison.Ordinal);
+        Assert.Equal("Error: 'c/rev' has not been shown to this session; read it first with okf_get_computation, then run it.", (await functions["okf_run_computation"].InvokeAsync(run))!.ToString());
+        Assert.Equal(0, runs.Stages);
+
+        Assert.Contains("SELECT 1", (await functions["okf_get_computation"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "c/rev" }))!.ToString(), StringComparison.Ordinal);
+        Assert.Contains("displayable: yes", (await functions["okf_run_computation"].InvokeAsync(run))!.ToString(), StringComparison.Ordinal);
+        Assert.Equal(2, runs.Stages);
+    }
+
     [Fact]
     public async Task The_public_method_needs_no_observation_but_authorises_none()
     {

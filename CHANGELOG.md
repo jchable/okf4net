@@ -232,6 +232,13 @@ and this project adheres to
   its structured values under one 4 MiB budget, the value that would pass it shown as
   `(not shown: this value cannot be written as YAML)`. Reading such a file is unchanged, and a
   write keeps the file's own text (#324).
+- **Security:** an `okf_read_concept` whose frontmatter it could not show (`(frontmatter not
+  shown: …)`: past the 4 MiB display limit, or holding a tag only a `%TAG` directive can write)
+  still recorded a full-concept observation, so `okf_write_concept` could then rewrite the
+  concept and drop keys the model never saw. Such a read now records no observation, says the
+  concept cannot be rewritten through this tool, and authorises neither a rewrite nor a run;
+  `okf_get_computation`, which shows the contract and the code in full, still authorises a run
+  (#324).
 - `okf_read_concept`'s frontmatter block, which writes every invisible, bidi or control
   character of a key or value as an escape, left the tag characters U+E0000–U+E007F raw
   (invisible to a reader, read by a model as the ASCII they mirror): they are now quoted and

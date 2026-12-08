@@ -493,7 +493,9 @@ public sealed class OkfBundleTools
     /// <c>okf_read_concept</c>: <see cref="ReadConcept"/>, then the observation (spec §5.4):
     /// the whole concept shown at its version, or the key shown absent. Recorded here, at the
     /// presentation boundary, never in the public method a host or an <c>OkfContextProvider</c>
-    /// calls (D5). Internal so that tests reach the exposed function without the AI plumbing.
+    /// calls (D5). A rendering whose frontmatter could not be shown (<see cref="AppendFrontmatterBlock"/>)
+    /// is partial and records nothing (ruling R35). Internal so that tests reach the exposed function
+    /// without the AI plumbing.
     /// </summary>
     [Description(ReadConceptDescription)]
     internal async Task<string> ReadConceptTool([Description(ConceptIdDescription)] string conceptId, CancellationToken ct = default)
@@ -593,7 +595,14 @@ public sealed class OkfBundleTools
                 text.Line($"> status: {AuditVocabulary.Name(lc.Status)} | trust: {AuditVocabulary.Name(trust)} | stale: {(stale ? "yes" : "no")}").Line();
             }
 
-            AppendFrontmatterBlock(text, concept.Document.Frontmatter);
+            // A frontmatter not shown (past the display limit, or a tag only %TAG can write) leaves
+            // the rendering partial: nothing is recorded, so no rewrite can drop what the model
+            // never saw (ruling R35), and the tool says so, as for an oversized object.
+            var frontmatterShown = AppendFrontmatterBlock(text, concept.Document.Frontmatter);
+            if (!frontmatterShown && describeUnreadable)
+            {
+                text.Line($"It cannot be rewritten through this tool: its frontmatter was not shown.").Line();
+            }
 
             // The body is the one multi-line value here: fenced, so that a body line reading
             // "## Backlinks" cannot pass for the real section below (#122).
@@ -617,7 +626,7 @@ public sealed class OkfBundleTools
             }
 
             // Recorded only now, after a complete rendering (an exception above shows nothing).
-            if (bundle.ObjectVersions.TryGetValue(conceptKey, out var objectVersion))
+            if (frontmatterShown && bundle.ObjectVersions.TryGetValue(conceptKey, out var objectVersion))
             {
                 shownKey = conceptKey;
                 shownVersion = objectVersion;
@@ -2445,15 +2454,17 @@ public sealed class OkfBundleTools
     /// can be), holding a tag only a <c>%TAG</c> directive could write, or whose
     /// text would pass <see cref="YamlEmitter.MaxDisplayChars"/> (a mapping read
     /// from a file can be either: a value nested deep is written with twice its
-    /// depth in indentation per scalar, ruling R31). Internal as a test seam for
-    /// that line.
+    /// depth in indentation per scalar, ruling R31). Returns whether the block was
+    /// shown (an empty frontmatter has nothing to show and counts as shown): a
+    /// rendering without it is partial, and records no observation (ruling R35).
+    /// Internal as a test seam for that line.
     /// </summary>
-    internal static void AppendFrontmatterBlock(ModelTextBuilder text, Frontmatter frontmatter)
+    internal static bool AppendFrontmatterBlock(ModelTextBuilder text, Frontmatter frontmatter)
     {
         var map = frontmatter.AsMapping();
         if (map.IsEmpty)
         {
-            return;
+            return true;
         }
 
         string yaml;
@@ -2464,10 +2475,11 @@ public sealed class OkfBundleTools
         catch (YamlEmitException ex)
         {
             text.Line($"(frontmatter not shown: {ex.Message})").Line();
-            return;
+            return false;
         }
 
         text.Block(BlockKind.Frontmatter, yaml).Line();
+        return true;
     }
 
     /// <summary>
