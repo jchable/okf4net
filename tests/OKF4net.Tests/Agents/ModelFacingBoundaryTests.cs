@@ -420,7 +420,7 @@ public class ModelFacingBoundaryTests
     }
 
     /// <summary>
-    /// The escaped form of an index is bounded as the stored text of <c>okf_read_concept</c> is: past
+    /// The escaped form of an index is bounded: past
     /// the larger of twice the file's own length and the display limit, it is not built and a line says so,
     /// so a control-filled index cannot be shown eight times its size.
     /// </summary>

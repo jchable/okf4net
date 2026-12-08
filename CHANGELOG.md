@@ -220,7 +220,8 @@ and this project adheres to
   before them. The whole frontmatter is emitted again, every value kept but its comments,
   quoting and layout lost, when an anchor that an alias uses ties the change to nodes that
   do not change, when the change sits under a root key written with `? `, when the root
-  mapping is written in flow, or when the root mapping's tag changes. The body is compared as `OkfDocument.Parse` reads it (CRLF as LF,
+  mapping is written in flow, or when the root mapping's tag changes. The body is compared
+  as `OkfDocument.Parse` reads it (CRLF as LF,
   trailing line breaks not counted): an equal body keeps every byte, a body that continues
   the old one keeps its bytes and gets the new lines in the file's line break, any other
   replaces everything after the closing fence. So **a write can no longer add or remove
@@ -232,11 +233,13 @@ and this project adheres to
   **Migration:** a caller that relied on a rewrite to reorder keys, drop comments or
   normalise line breaks gets the file's own back: use `okf fmt` for that. A snapshot of a
   written file (a test expectation) now keeps the source's text around the change.
-  **Memory:** a write over a very large concept (`WriteConcept`, an append, a stamp) now
-  holds the file's text, its parse with node positions, the edited text and its read-back
-  at once, and takes two to three times the memory of 0.8.0: measured on Windows x64, an
-  append to a 55 MB concept peaked at about 3.3 GB of working set where 0.8.0 took about
-  1.4 GB, a stamp at 3.4 GB where it took 1.7 GB.
+  **Memory:** a write over a very large concept now holds the file's text, its parse with
+  node positions, the edited text and its read-back at once. An append or a stamp takes two
+  to three times the memory of 0.8.0: measured on Windows x64, an append to a 55 MB concept
+  peaked at about 3.3 GB of working set where 0.8.0 took about 1.4 GB, a stamp at 3.4 GB
+  where it took 1.7 GB. `WriteConcept` now also pays for the size of the file it replaces,
+  which 0.8.0 never read: rewriting that concept costs several times what it did, even to
+  replace it with a few lines.
   - **`WriteConcept` and `okf_write_concept`** read the present file for a base, and the
     caller's condition is still the condition of the write. With `None`, over a readable
     file, the edit is written under the version read; a conflict is read and edited again,
@@ -300,7 +303,7 @@ and this project adheres to
     left as they are. Where the other keys cannot be removed alone (a flow root, a key written
     with `? `, a removed entry holding an anchor that an alias uses) the whole frontmatter is
     emitted again with the same value. A root whose frontmatter cannot be edited that way (a
-    whole re-emission under a root tag the emitter cannot write) is left as it is and
+    whole re-emission under a tag the emitter cannot write, on the root or on `okf_version`) is left as it is and
     reported as not written, naming `index.md` and the exception type; `okf index` and
     `okf_regenerate_indexes` skip it and say why when they wrote nothing, as for a root
     whose first line only looks like a fence. A root without `okf_version` is the listing
@@ -346,14 +349,15 @@ and this project adheres to
   heavy against its text rises several times (about 3.8 times for concepts holding 50
   `verified` stamps each). A bundle of tiny concepts with short names can estimate lower,
   since the per-object constant fell: ten concepts `a0.md`…`a9.md` holding only
-  `type: N`, loaded from `b`, estimate 14 900 bytes where 0.8.0 gave 23 320. **Migration:** a host that set `MemoryCeilingBytes` from an
+  `type: N`, loaded from `b`, estimate 14 900 bytes where 0.8.0 gave 23 320.
+  **Migration:** a host that set `MemoryCeilingBytes` from an
   earlier estimate must check it again, and raise it where a bundle it accepted is now
   refused. The reader also
   sizes the list of a mapping it builds to its entries, so a copied mapping no longer holds
   unused room. The refusal before any read and the stop of the parallel reads still use the
   byte and name terms only.
-- The `okf` Native AOT binary grows by 211 456 bytes (+3.99 %) with the new reader and the
-  targeted edit (win-x64: 5 295 616 to 5 507 072 bytes).
+- The `okf` Native AOT binary grows by 214 528 bytes (+4.05 %) with the new reader and the
+  targeted edit (win-x64: 5 295 616 to 5 510 144 bytes).
 
 ### Fixed
 

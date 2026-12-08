@@ -584,8 +584,8 @@ a comment line before or after it stays. Where the other keys cannot be
 removed alone (a root mapping written in flow, a key written with `? `, a
 removed entry holding an anchor that an alias uses) the whole frontmatter is
 emitted again, `okf_version`'s value kept. A root whose frontmatter cannot be
-edited that way (a whole re-emission under a root tag the emitter cannot
-write) is left as it is: the report names `index.md` with the exception type,
+edited that way (a whole re-emission under a tag the emitter cannot write, on
+the root or on `okf_version`) is left as it is: the report names `index.md` with the exception type,
 and `okf index` and `okf_regenerate_indexes` skip it and say why when they
 wrote nothing. Every other `index.md`, and a root without `okf_version`, is the
 listing alone.
