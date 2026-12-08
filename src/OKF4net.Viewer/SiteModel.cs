@@ -159,7 +159,9 @@ public static class SiteModel
     /// <summary>
     /// What a page shows in place of a frontmatter key or value the emitter refuses to write
     /// (a <see cref="YamlEmitException"/>: past its output limits, too deep), so one such
-    /// value never stops the site from being built (ruling R21 d).
+    /// value never stops the site from being built (ruling R21 d), and in place of one whose
+    /// text would take the page's structured values past <see cref="YamlEmitter.MaxDisplayChars"/>
+    /// (ruling R31).
     /// </summary>
     internal const string UnwritableValueNote = "(not shown: this value cannot be written as YAML)";
 
@@ -171,9 +173,10 @@ public static class SiteModel
     /// emission, line breaks kept (the cell shows it as pre-formatted text) --
     /// dropping it would silently hide <c>sources</c> and every structured
     /// producer key -- and is never truncated. A value the emitter refuses to
-    /// write is shown as <see cref="UnwritableValueNote"/>.
+    /// write, or whose emission would pass what is left of the page's
+    /// <paramref name="budget"/>, is shown as <see cref="UnwritableValueNote"/>.
     /// </summary>
-    private static (string Text, bool Structured) DisplayValue(YamlValue value)
+    private static (string Text, bool Structured) DisplayValue(YamlValue value, ref int budget)
     {
         if (value.AsDisplayString() is { } scalar)
         {
@@ -200,17 +203,25 @@ public static class SiteModel
             }
         }
 
-        return Emitted(value) is { } text
+        return Emitted(value, ref budget) is { } text
             ? (text, value is YamlSequence or YamlMapping)
             : (UnwritableValueNote, false);
     }
 
-    /// <summary>A value's compact YAML emission without its final line break, or null when the emitter refuses it.</summary>
-    private static string? Emitted(YamlValue value)
+    /// <summary>
+    /// A value's compact YAML emission without its final line break, taken from what is left of
+    /// the page's <paramref name="budget"/> (ruling R31: a value nested deep is written with twice
+    /// its depth in indentation per scalar, so a few kilobytes of YAML can take megabytes of
+    /// text, and a page has as many values as its frontmatter); null when the emitter refuses it
+    /// or the budget cannot hold it.
+    /// </summary>
+    private static string? Emitted(YamlValue value, ref int budget)
     {
         try
         {
-            return value.ToYamlString().TrimEnd('\n');
+            var text = YamlEmitter.EmitForDisplay(value, budget);
+            budget -= text.Length;
+            return text.TrimEnd('\n');
         }
         catch (YamlEmitException)
         {
@@ -228,10 +239,11 @@ public static class SiteModel
     {
         var entries = new List<ViewerFrontmatterEntry>();
         var unfolded = 0;
+        var budget = YamlEmitter.MaxDisplayChars;
         foreach (var e in frontmatter.AsMapping().Entries)
         {
-            var key = e.Key.AsDisplayString() ?? Emitted(e.Key) ?? UnwritableValueNote;
-            var (text, structured) = DisplayValue(e.Value);
+            var key = e.Key.AsDisplayString() ?? Emitted(e.Key, ref budget) ?? UnwritableValueNote;
+            var (text, structured) = DisplayValue(e.Value, ref budget);
             var extra = true;
             // Matched as YamlMapping.Get matches: an untagged string key only (`!x title` is not
             // the title), whatever the display text of the key.

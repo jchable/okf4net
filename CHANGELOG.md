@@ -225,6 +225,13 @@ and this project adheres to
 - `okf-render` no longer stops on a frontmatter key or value the YAML emitter refuses to write:
   the page shows `(not shown: this value cannot be written as YAML)`, and any other refusal of
   the library is `error: …` with exit code 1 instead of an unhandled exception (#324).
+- A frontmatter value nested deep is written with twice its depth in indentation for each of its
+  scalars, so 8 KB of valid YAML (990 levels around 3 000 scalars) made 6.9 MB of text in an
+  `okf-render` page or an `okf_read_concept` result. Both now show at most 4 MiB of emitted
+  frontmatter: `okf_read_concept` reports `(frontmatter not shown: …)` past it, and a page shows
+  its structured values under one 4 MiB budget, the value that would pass it shown as
+  `(not shown: this value cannot be written as YAML)`. Reading such a file is unchanged, and a
+  write keeps the file's own text (#324).
 - `okf_write_concept`'s model-facing description of its `frontmatter` parameter says YAML 1.2
   instead of a YAML subset (#324); a host that caches tool schemas sees the new text.
 - Index regeneration (`okf index`, every `IndexGenerator` method, `okf_regenerate_indexes`) no longer enters files and directories whose names start with a dot. On a git working tree it wrote `index.md` files inside `.git/`, and one beside a branch whose name ends in `.md` made `git fsck` fail; it also wrote `.github/index.md` and listed `.github` in the root index. Such names below the bundle root are now neither listed, read nor indexed, and a bundle whose own root is a dot directory is indexed as before. Loading and `okf validate` are unchanged and still read the `.md` files there. An `index.md` an earlier version wrote under such a name is left in place: delete it by hand (under `.git/refs`, until you do, `git fsck` keeps failing). A subdirectory's index also stops listing its dot entries at the next regeneration.

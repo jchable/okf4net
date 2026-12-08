@@ -196,6 +196,22 @@ public static class YamlEmitter
         "output size limit exceeded: the text would be longer than 268435456 characters";
 
     /// <summary>
+    /// The output limit of a text shown rather than written (ruling R31), in characters: 4 MiB.
+    /// A value nested deep around many scalars is written with twice its depth in indentation
+    /// for each of them, so about 50 KB of valid YAML, within every bound of the reader, takes
+    /// some 50 MB of text. Nothing refuses it on read (no refusal of valid YAML is added for
+    /// it), and a write keeps the file's own text (the targeted edit), so what shows it bounds
+    /// it: <c>okf_read_concept</c>'s frontmatter block (<see cref="EmitEscapingInvisible"/>) and
+    /// <c>okf-render</c>'s structured frontmatter values, one budget per page
+    /// (<see cref="EmitForDisplay"/>), each showing its "not shown" note past it.
+    /// </summary>
+    internal const int MaxDisplayChars = 4 * 1024 * 1024;
+
+    /// <summary>The message of the refusal of <see cref="MaxDisplayChars"/>, stating its constant.</summary>
+    internal const string DisplaySizeExceededMessage =
+        "display size limit exceeded: the text shown would be longer than 4194304 characters";
+
+    /// <summary>
     /// One emit's output and its bookkeeping for the sharing rule
     /// (<see cref="MaxRepeatedOutputChars"/>) and the output rule
     /// (<see cref="MaxOutputChars"/>). Every line goes through
@@ -361,9 +377,34 @@ public static class YamlEmitter
     /// holds no such character. <see cref="Emit(YamlValue)"/>, what every writer
     /// to disk uses, does not take this option.
     /// </summary>
-    /// <exception cref="YamlEmitException">As for <see cref="Emit(YamlValue)"/>.</exception>
+    /// <exception cref="YamlEmitException">
+    /// As for <see cref="Emit(YamlValue)"/>, but the whole text is limited to
+    /// <see cref="MaxDisplayChars"/> (<see cref="DisplaySizeExceededMessage"/>).
+    /// </exception>
     internal static string EmitEscapingInvisible(YamlValue value) =>
-        EmitWithLimits(value, MaxRepeatedOutputChars, MaxOutputChars, escapeInvisible: true);
+        EmitForDisplay(value, MaxDisplayChars, escapeInvisible: true);
+
+    /// <summary>
+    /// <see cref="Emit(YamlValue)"/> for a text shown, whose length is limited to
+    /// <paramref name="maxChars"/>, at most <see cref="MaxDisplayChars"/> (a caller showing
+    /// several values passes what is left of that budget). A text past it is refused with
+    /// <see cref="DisplaySizeExceededMessage"/>; every other refusal is <see cref="Emit(YamlValue)"/>'s.
+    /// </summary>
+    /// <exception cref="YamlEmitException">As described.</exception>
+    internal static string EmitForDisplay(YamlValue value, int maxChars, bool escapeInvisible = false)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxChars);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxChars, MaxDisplayChars);
+        try
+        {
+            return EmitWithLimits(value, MaxRepeatedOutputChars, maxChars, escapeInvisible);
+        }
+        catch (YamlEmitException e) when (e.Message.EndsWith(OutputSizeExceededMessage, StringComparison.Ordinal))
+        {
+            // The output rule under the display limit: say which limit it was.
+            throw new YamlEmitException(DisplaySizeExceededMessage);
+        }
+    }
 
     /// <summary>
     /// Whether <paramref name="c"/> is a BMP character <see cref="EmitEscapingInvisible"/>

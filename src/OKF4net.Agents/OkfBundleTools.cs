@@ -2441,9 +2441,12 @@ public sealed class OkfBundleTools
     /// tag characters excepted: the option reads one UTF-16 unit and leaves
     /// them raw). The round trip stays exact. What is written to disk does not
     /// take the option. A mapping the emitter refuses is reported on one line
-    /// instead: past its nesting or size bounds (only a mapping built in code
-    /// can be), or holding a tag only a <c>%TAG</c> directive could write (a
-    /// mapping read from a file can). Internal as a test seam for that line.
+    /// instead: past its nesting or sharing bounds (only a mapping built in code
+    /// can be), holding a tag only a <c>%TAG</c> directive could write, or whose
+    /// text would pass <see cref="YamlEmitter.MaxDisplayChars"/> (a mapping read
+    /// from a file can be either: a value nested deep is written with twice its
+    /// depth in indentation per scalar, ruling R31). Internal as a test seam for
+    /// that line.
     /// </summary>
     internal static void AppendFrontmatterBlock(ModelTextBuilder text, Frontmatter frontmatter)
     {

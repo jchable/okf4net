@@ -462,6 +462,25 @@ public class ModelFacingBoundaryTests
     }
 
     /// <summary>
+    /// Ruling R31: a frontmatter read from a file, valid YAML within every bound of the reader, whose value
+    /// nested 990 deep around 3 000 scalars (8 KB) would be written as 6.9 MB, mostly indentation, is
+    /// reported on one line past <see cref="YamlEmitter.MaxDisplayChars"/>, naming that limit.
+    /// </summary>
+    [Fact]
+    public void A_frontmatter_whose_text_passes_the_display_limit_is_reported_on_one_line()
+    {
+        var document = OkfDocument.Parse(
+            $"---\ntype: note\ntitle: T\ndeep: {OKF4net.Tests.Viewer.SiteModelTests.NestedAround(990, 3_000)}\n---\nBody.\n");
+        Assert.InRange(YamlEmitter.Emit(document.Frontmatter.AsMapping()).Length, YamlEmitter.MaxDisplayChars + 1, 16 * 1024 * 1024); // not vacuous
+
+        var text = new ModelTextBuilder();
+        OkfBundleTools.AppendFrontmatterBlock(text, document.Frontmatter);
+        var output = text.ToString();
+
+        Assert.Equal($"(frontmatter not shown: YAML emit error: {YamlEmitter.DisplaySizeExceededMessage})\n\n", output);
+    }
+
+    /// <summary>
     /// A truncated element still closes everything it opened: with a budget
     /// that cuts the hostile concept's fenced body, every tag line stays
     /// outside a fence and every element is one closed fenced block (#122, M3).

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using OKF4net.Viewer;
+using OKF4net.Yaml;
 
 namespace OKF4net.Tests.Viewer;
 
@@ -180,6 +181,54 @@ public class SiteModelTests
         return "---\ntype: note\ntitle: T\ndescription: D\ns: &s \"" + string.Concat(Enumerable.Repeat(control, 1_024)) + "\"\n"
             + "y: [[" + copies + "]]\n? [[" + copies + "]]\n: k\n---\nBody.\n";
     }
+
+    /// <summary>
+    /// Ruling R31: a value nested 990 deep around 3 000 scalars, 8 KB of valid YAML, is written with
+    /// about 2 000 characters of indentation per scalar, 6.9 MB. A page shows its structured values under
+    /// one budget of <see cref="YamlEmitter.MaxDisplayChars"/>: this one passes it alone and is shown as the
+    /// note, while the concept's other values stay shown.
+    /// </summary>
+    [Fact]
+    public void Build_shows_the_note_for_a_value_whose_text_passes_the_display_limit()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        tmp.Write("c.md", $"---\ntype: note\ntitle: T\ndescription: D\nsmall: {{a: [1, 2]}}\ndeep: {NestedAround(990, 3_000)}\n---\nBody.\n");
+        var bundle = Bundle.Load(tmp.Path);
+        var deep = bundle.Concepts.Single().Document.Frontmatter.AsMapping().Get("deep")!;
+        Assert.InRange(YamlEmitter.Emit(deep).Length, YamlEmitter.MaxDisplayChars + 1, 16 * 1024 * 1024); // not vacuous
+
+        var entries = SiteModel.Build(bundle).Pages.Single(p => p.Title == "T").Frontmatter;
+
+        Assert.Equal(SiteModel.UnwritableValueNote, entries.Single(e => e.Key == "deep").Value);
+        Assert.Equal("a:\n  - 1\n  - 2", entries.Single(e => e.Key == "small").Value);
+    }
+
+    /// <summary>
+    /// The budget is the page's, not each value's: three values of about 3 MB each, 4 KB of text each, would
+    /// otherwise make a page of 9 MB (and a thousand of them one of 3 GB). The first values that fit are shown,
+    /// the rest are the note, and the page's emitted text stays within the budget.
+    /// </summary>
+    [Fact]
+    public void Build_shows_a_page_s_structured_values_under_one_budget()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        var values = string.Concat(Enumerable.Range(1, 3).Select(i => $"deep{i}: {NestedAround(990, 1_000)}\n"));
+        tmp.Write("c.md", $"---\ntype: note\ntitle: T\ndescription: D\n{values}---\nBody.\n");
+
+        var entries = SiteModel.Build(Bundle.Load(tmp.Path)).Pages.Single(p => p.Title == "T").Frontmatter;
+
+        var shown = entries.Where(e => e.Key.StartsWith("deep", StringComparison.Ordinal) && e.Value != SiteModel.UnwritableValueNote).ToList();
+        Assert.Equal(["deep1"], shown.Select(e => e.Key));
+        Assert.Equal(SiteModel.UnwritableValueNote, entries.Single(e => e.Key == "deep2").Value);
+        Assert.Equal(SiteModel.UnwritableValueNote, entries.Single(e => e.Key == "deep3").Value);
+        Assert.True(entries.Sum(e => (long)e.Key.Length + e.Value.Length) <= YamlEmitter.MaxDisplayChars);
+    }
+
+    /// <summary>A flow value: <paramref name="depth"/> nested sequences around <paramref name="scalars"/> scalars.</summary>
+    internal static string NestedAround(int depth, int scalars) =>
+        new string('[', depth) + string.Join(",", Enumerable.Repeat("a", scalars)) + new string(']', depth);
 
     [Fact]
     public void Build_records_the_bundle_root()
