@@ -120,16 +120,54 @@ public class YamlEmitterEscapeInvisibleTests
         Assert.True(map.Equals(YamlValue.Parse(disk)), category);
     }
 
+    /// <summary>
+    /// Ruling R32: a tag character U+E0000–U+E007F (a surrogate pair, invisible, read by a model as the ASCII it
+    /// mirrors) is written as a <c>\UXXXXXXXX</c> escape in a double-quoted key or value, never raw, and the text
+    /// reads back equal.
+    /// </summary>
     [Fact]
-    public void An_astral_tag_character_cannot_be_escaped_and_stays_raw()
+    public void Every_astral_tag_character_is_quoted_and_escaped()
     {
+        for (var code = 0xE0000; code <= 0xE007F; code++)
+        {
+            var tag = char.ConvertFromUtf32(code);
+            var map = new YamlMapping();
+            map.Insert("v", new YamlString("a" + tag + "b"));
+            map.Insert("k" + tag, new YamlString(tag));
+            map.Insert("list", new YamlSequence([new YamlString(tag + tag)]));
+
+            var shown = YamlEmitter.EmitEscapingInvisible(map);
+
+            var escape = "\\U" + code.ToString("X8", CultureInfo.InvariantCulture);
+            Assert.DoesNotContain(tag, shown, StringComparison.Ordinal);
+            Assert.DoesNotContain(shown, char.IsSurrogate);
+            Assert.Contains("v: \"a" + escape + "b\"", shown, StringComparison.Ordinal);
+            Assert.Contains("\"k" + escape + "\": \"" + escape + "\"", shown, StringComparison.Ordinal);
+            Assert.Contains("- \"" + escape + escape + "\"", shown, StringComparison.Ordinal);
+            Assert.True(map.Equals(YamlValue.Parse(shown)), "U+" + code.ToString("X5", CultureInfo.InvariantCulture) + ":\n" + shown);
+        }
+    }
+
+    /// <summary>
+    /// Only the tag block is escaped: other astral characters (an emoji, the first and last code points around
+    /// the block) and a lone surrogate the emitter has no escape for keep their form, and the disk emit leaves
+    /// a tag character raw (the option is for shown text only).
+    /// </summary>
+    [Fact]
+    public void Other_astral_characters_and_the_disk_emit_are_unchanged()
+    {
+        foreach (var code in new[] { 0x1F600, 0xDFFFF, 0xE0080, 0x10FFFF })
+        {
+            var other = char.ConvertFromUtf32(code);
+            var map = new YamlMapping();
+            map.Insert("v", new YamlString("a" + other + "b"));
+
+            Assert.Equal(YamlEmitter.Emit(map), YamlEmitter.EmitEscapingInvisible(map));
+        }
+
         var tag = char.ConvertFromUtf32(0xE0041); // TAG LATIN CAPITAL LETTER A
-        var map = new YamlMapping();
-        map.Insert("v", new YamlString("a" + tag + "b"));
-
-        var shown = YamlEmitter.EmitEscapingInvisible(map);
-
-        Assert.Contains(tag, shown, StringComparison.Ordinal);
-        Assert.True(map.Equals(YamlValue.Parse(shown)));
+        var disk = new YamlMapping();
+        disk.Insert("v", new YamlString("a" + tag + "b"));
+        Assert.Equal("v: a" + tag + "b\n", YamlEmitter.Emit(disk));
     }
 }

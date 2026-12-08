@@ -2,6 +2,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
+using OKF4net.Internal;
 
 namespace OKF4net.Yaml;
 
@@ -367,15 +368,15 @@ public static class YamlEmitter
     /// holding a character <see cref="IsInvisibleOrBreaking"/> accepts is
     /// double-quoted, never plain, with each such character written as a
     /// <c>\uXXXX</c> escape, so nothing invisible, reordering or line-breaking
-    /// is left raw in the text. The parser decodes those escapes, so the
-    /// round trip stays exact (<c>parse(emit(v)) == v</c>). The predicate reads
-    /// one UTF-16 unit, so characters outside the BMP (the tag characters of
-    /// the U+E0000 block, say) are left raw: the reader now reads the
-    /// <c>\UXXXXXXXX</c> escape that could write them, but escaping them would
-    /// change the text <c>okf_read_concept</c> shows, which this option has not
-    /// been asked to do. A written tag is ASCII (<see cref="FormatTag"/>), so it
-    /// holds no such character. <see cref="Emit(YamlValue)"/>, what every writer
-    /// to disk uses, does not take this option.
+    /// is left raw in the text. The tag characters U+E0000–U+E007F, outside the
+    /// BMP (a surrogate pair, <see cref="ModelText.IsTagPair"/>: invisible, and
+    /// read by a model as the ASCII they mirror), are quoted the same way and
+    /// written as a <c>\UXXXXXXXX</c> escape (ruling R32); no other character
+    /// outside the BMP is escaped. The reader decodes those escapes, so the
+    /// round trip stays exact (<c>parse(emit(v)) == v</c>). A written tag is
+    /// ASCII (<see cref="FormatTag"/>), so it holds no such character.
+    /// <see cref="Emit(YamlValue)"/>, what every writer to disk uses, does not
+    /// take this option.
     /// </summary>
     /// <exception cref="YamlEmitException">
     /// As for <see cref="Emit(YamlValue)"/>, but the whole text is limited to
@@ -1079,7 +1080,8 @@ public static class YamlEmitter
     /// for a multi-line one (the parser keeps an entry per line and copies
     /// them), enough to run a legal value out of memory. Under
     /// <paramref name="escapeInvisible"/>, a string holding any
-    /// <see cref="IsInvisibleOrBreaking"/> character is never plain, so that
+    /// <see cref="IsInvisibleOrBreaking"/> character, or a tag character
+    /// (<see cref="ModelText.IsTagPair"/>), is never plain, so that
     /// <see cref="DoubleQuote"/> escapes it.
     /// </summary>
     private static bool IsSafePlain(string s, bool escapeInvisible)
@@ -1103,7 +1105,7 @@ public static class YamlEmitter
         for (var i = 0; i < s.Length; i++)
         {
             var c = s[i];
-            if (escapeInvisible && IsInvisibleOrBreaking(c))
+            if (escapeInvisible && (IsInvisibleOrBreaking(c) || ModelText.IsTagPair(s, i)))
             {
                 return false;
             }
@@ -1144,17 +1146,27 @@ public static class YamlEmitter
     /// A C0 control without a named escape, and every character
     /// <see cref="IsNotPrintable"/> accepts, is written <c>\uXXXX</c>; under
     /// <paramref name="escapeInvisible"/>, every <see cref="IsInvisibleOrBreaking"/>
-    /// character without a named escape is too.
+    /// character without a named escape is too, and every tag character
+    /// U+E0000–U+E007F (a surrogate pair, <see cref="ModelText.IsTagPair"/>) is
+    /// written <c>\UXXXXXXXX</c> (ruling R32).
     /// </summary>
     private static string DoubleQuote(string s, int maxOutputChars, bool escapeInvisible)
     {
         var outSb = new StringBuilder(Math.Min(s.Length, maxOutputChars) + 2);
         outSb.Append('"');
-        foreach (var c in s)
+        for (var i = 0; i < s.Length; i++)
         {
             if (outSb.Length > maxOutputChars)
             {
                 throw new YamlEmitException(OutputSizeExceededMessage);
+            }
+
+            var c = s[i];
+            if (escapeInvisible && ModelText.IsTagPair(s, i))
+            {
+                outSb.Append("\\U").Append(char.ConvertToUtf32(c, s[i + 1]).ToString("X8", CultureInfo.InvariantCulture));
+                i++;
+                continue;
             }
 
             switch (c)

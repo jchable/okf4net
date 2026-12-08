@@ -2437,9 +2437,9 @@ public sealed class OkfBundleTools
     /// It is written by <see cref="YamlEmitter.EmitEscapingInvisible"/>, the
     /// same emitter with one reader-facing option: a key or value holding an
     /// invisible, bidi, line-separator or control character is quoted with
-    /// that character as a <c>\uXXXX</c> escape, so none is shown raw (astral
-    /// tag characters excepted: the option reads one UTF-16 unit and leaves
-    /// them raw). The round trip stays exact. What is written to disk does not
+    /// that character as a <c>\uXXXX</c> escape, and a tag character
+    /// U+E0000–U+E007F as a <c>\UXXXXXXXX</c> escape (ruling R32), so none is
+    /// shown raw. The round trip stays exact. What is written to disk does not
     /// take the option. A mapping the emitter refuses is reported on one line
     /// instead: past its nesting or sharing bounds (only a mapping built in code
     /// can be), holding a tag only a <c>%TAG</c> directive could write, or whose

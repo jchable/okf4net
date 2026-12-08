@@ -428,10 +428,14 @@ public class ModelFacingBoundaryTests
         // Nothing invisible, reordering or line-breaking is shown raw: each is a \u escape (#256 hardening).
         var raw = shown.Where(ch => ch != '\n' && YamlEmitter.IsInvisibleOrBreaking(ch)).Select(ch => $"U+{(int)ch:X4}").Distinct().ToList();
         Assert.True(raw.Count == 0, "raw in the shown yaml block: " + string.Join(", ", raw));
+
+        // Nor a tag character U+E0000–U+E007F: each is a \U escape (ruling R32).
+        Assert.False(HasTagCharacter(shown), "a tag character raw in the shown yaml block:\n" + shown);
         if (conceptId == "h/hostile")
         {
             // Not vacuous: this frontmatter does carry such characters, which the disk emit leaves raw.
             Assert.Contains(YamlEmitter.Emit(stored), ch => ch != '\n' && YamlEmitter.IsInvisibleOrBreaking(ch));
+            Assert.True(HasTagCharacter(YamlEmitter.Emit(stored)));
         }
     }
 
