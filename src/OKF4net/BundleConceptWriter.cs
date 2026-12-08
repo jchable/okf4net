@@ -1530,7 +1530,12 @@ public sealed class BundleConceptWriter
     /// mapping. It is not part of the §9 log, is parsed only to recognise it, and
     /// is written back byte for byte, its fences and line ends included, followed
     /// by a blank line in its closing fence's line end and the re-rendered log, in
-    /// LF (so a CRLF block is followed by LF lines). Any other leading fenced region
+    /// LF (so a CRLF block is followed by LF lines). Such a block is refused instead
+    /// (ruling R26: an <c>Error:</c> text, nothing written) when it holds a CR not followed
+    /// by LF (<see cref="ChangeLog.BlockHoldsLoneCr"/>), or a line the log would read as a
+    /// day while the text after it has an entry before its first day
+    /// (<see cref="ChangeLog.BlockDayStrandsEntries"/>): kept as bytes, it would strand log
+    /// lines a reader without the block read. Any other leading fenced region
     /// (one the reader does not take for a frontmatter: invalid YAML 1.2, no mapping, or
     /// a first line that only looks like a fence, such as <c>---</c> followed by blanks)
     /// is read and rewritten as the log, its fences dropped, only when every line of it is
@@ -1575,6 +1580,16 @@ public sealed class BundleConceptWriter
     private const string UnreadableLogBlockRefusal =
         "Error: log.md opens with a fenced block that cannot be read as frontmatter, so nothing was written; "
         + "fix the block so that it reads as a YAML mapping, or remove it, then append again.";
+
+    /// <summary>The result of an append to a <c>log.md</c> whose frontmatter block holds a lone CR (<see cref="ChangeLog.BlockHoldsLoneCr"/>): nothing is written. It names no content of the file.</summary>
+    private const string LoneCrLogBlockRefusal =
+        "Error: the frontmatter block log.md opens with has a line break that is a lone CR, so nothing was written; "
+        + "use LF or CRLF line breaks in the block, then append again.";
+
+    /// <summary>The result of an append to a <c>log.md</c> whose frontmatter block holds a day line while entries come before the first day after it (<see cref="ChangeLog.BlockDayStrandsEntries"/>): nothing is written. It names no content of the file.</summary>
+    private const string DayInLogBlockRefusal =
+        "Error: the frontmatter block log.md opens with has a line that reads as a log day, and entries come before the first day after the block, so nothing was written; "
+        + "put those entries under a day heading, or remove the day line from the block, then append again.";
 
     private async ValueTask<string> AppendLogCoreAsync(string kind, string text, DateOnly? date, WriteRun run)
     {
@@ -1627,6 +1642,18 @@ public sealed class BundleConceptWriter
                         // Re-rendered from its days, the log would lose the block's lines
                         // while the append reported success (final review, I-2).
                         return UnreadableLogBlockRefusal;
+                    }
+
+                    // A block kept as its bytes, with the log re-rendered after it, must not
+                    // strand log lines a reader without the block read (ruling R26).
+                    if (blockLength > 0 && ChangeLog.BlockHoldsLoneCr(currentText, blockLength))
+                    {
+                        return LoneCrLogBlockRefusal;
+                    }
+
+                    if (blockLength > 0 && ChangeLog.BlockDayStrandsEntries(currentText, blockLength))
+                    {
+                        return DayInLogBlockRefusal;
                     }
 
                     var frontmatter = currentText[..blockLength];

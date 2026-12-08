@@ -141,7 +141,13 @@ and this project adheres to
   may be YAML. As anywhere in `log.md`, the rewrite keeps the first `# ` title before any day,
   the days and their entries, and drops blank lines and other `#` lines (a second title,
   `### x`, `#c`). **Migration:** fix the block so that it reads as a YAML mapping, or remove
-  it, then append again.
+  it, then append again. A block that does read as frontmatter is kept byte for byte, but
+  the append is refused too when the block holds a CR not followed by LF (**Migration:** use
+  LF or CRLF line breaks in it), or a line the log would read as a day (`## ` and text) while
+  the text after the block has an entry before its first day (**Migration:** put those
+  entries under a day heading, or remove the day line from the block): kept as bytes, the
+  block would strand log lines. This refuses any `log.md` frontmatter whose fences end with
+  a lone CR.
 - **A lone CR ends a line** in the frontmatter and its fences, as YAML 1.2 §5.4 says, so a file
   whose line breaks are all lone CRs has a frontmatter, where it had none. Its `Body` has LF
   line breaks like every other body (a lone CR inside an LF or CRLF body is kept, as before),

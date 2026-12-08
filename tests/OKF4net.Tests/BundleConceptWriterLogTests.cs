@@ -93,25 +93,74 @@ public class BundleConceptWriterLogTests
         Assert.Equal(Block + "\r\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n", Text(storage, "log.md"));
     }
 
-    /// <summary>
-    /// A block whose fences end with a lone CR is found where <see cref="OkfDocument.Parse"/>
-    /// finds it, kept byte for byte, and followed by one blank line in the closing fence's own
-    /// line end, a lone CR: not two blank lines.
-    /// </summary>
-    [Fact]
-    public void A_log_frontmatter_with_lone_cr_fences_is_kept_and_followed_by_one_blank_line()
-    {
-        const string Block = "---\rtype: Log\r---\r";
-        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", Block + "\r## 2026-07-21\n* First.\n");
-        WriterOver(storage).Writer.AppendLog("Update", "Second.");
-        Assert.Equal(Block + "\r## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n", Text(storage, "log.md"));
+    /// <summary>The refusal of an append to a log whose frontmatter block holds a lone CR.</summary>
+    private const string LoneCrBlockRefusal =
+        "Error: the frontmatter block log.md opens with has a line break that is a lone CR, so nothing was written; "
+        + "use LF or CRLF line breaks in the block, then append again.";
 
-        // The adversarial review's input: the day after the lone CR is appended to, not hidden.
-        var review = new InMemoryBundleProvider(canWrite: true).Add("log.md", "---\ntitle: x\r---\r\n# Log\n\n## 2026-07-22\n- hidden entry\n\n---\n\n## 2026-01-01\n- visible\n");
-        WriterOver(review).Writer.AppendLog("Update", "Second.");
-        Assert.Equal(
-            "---\ntitle: x\r---\r\n\r\n# Log\n\n## 2026-07-22\n* hidden entry\n* **Update**: Second.\n\n## 2026-01-01\n* visible\n",
-            Text(review, "log.md"));
+    /// <summary>The refusal of an append to a log whose frontmatter block holds a day line while entries come before the first day after it.</summary>
+    private const string DayInBlockRefusal =
+        "Error: the frontmatter block log.md opens with has a line that reads as a log day, and entries come before the first day after the block, so nothing was written; "
+        + "put those entries under a day heading, or remove the day line from the block, then append again.";
+
+    /// <summary>
+    /// Ruling R26, 1: a frontmatter block holding a lone CR (a CR not followed by LF) is found where
+    /// <see cref="OkfDocument.Parse"/> finds it, but the log is read on LF alone, so what a lone CR
+    /// separates can be split differently on either side of the block, and lines between were lost
+    /// (<c>owner: me</c> below). The append is refused, nothing is written: blocks whose fences end
+    /// with a lone CR, kept before this ruling, are refused too.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntitle: T\r---\nowner: me\n---\n## 2026-01-01\n* x\n")]
+    [InlineData("---\rtype: Log\r---\r\r## 2026-07-21\n* First.\n")]
+    [InlineData("---\ntitle: x\r---\r\n# Log\n\n## 2026-07-22\n- hidden entry\n\n---\n\n## 2026-01-01\n- visible\n")]
+    public void A_log_frontmatter_holding_a_lone_cr_is_refused_and_left_as_it_was(string log) =>
+        AssertRefused(log, LoneCrBlockRefusal);
+
+    /// <summary>
+    /// Ruling R26, 2: a frontmatter block holding a line <see cref="ChangeLog.Parse"/> would read as
+    /// a day, while the text after the block has an entry before its first day: a reader that did
+    /// not take the block for frontmatter put that entry under the block's day; the re-render,
+    /// which starts after the block, drops it. The append is refused, nothing is written.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntitle: Log\ntags: !!seq [a]\n## 2026-01-01\n---\n* **Creation**: started\n")]
+    [InlineData("---\n## 2026-01-01\ntitle: &a T\n---\n* **Update**: x\n")]
+    public void A_log_frontmatter_holding_a_day_line_before_orphan_entries_is_refused(string log) =>
+        AssertRefused(log, DayInBlockRefusal);
+
+    /// <summary>
+    /// What ruling R26 leaves alone: a frontmatter with a <c>## </c> comment whose following text
+    /// starts with a day, or has no entry, and a CRLF frontmatter, still append, the block kept
+    /// byte for byte.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntype: Log\n## 2026-01-01\n---\n\n## 2026-07-21\n* First.\n", "---\ntype: Log\n## 2026-01-01\n---\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("---\ntype: Log\n## 2026-01-01\n---\n# Log\nprose\n", "---\ntype: Log\n## 2026-01-01\n---\n\n# Log\n\n## 2026-07-22\n* **Update**: Second.\n")]
+    [InlineData("---\r\ntype: Log\r\n---\r\n\r\n## 2026-07-21\r\n* First.\r\n", "---\r\ntype: Log\r\n---\r\n\r\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    public void A_log_frontmatter_r26_leaves_alone_still_appends(string log, string expected)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);
+
+        Assert.Equal("Appended a 'Update' entry under 2026-07-22 in log.md.", WriterOver(storage).Writer.AppendLog("Update", "Second."));
+
+        Assert.Equal(expected, Text(storage, "log.md"));
+    }
+
+    private static void AssertRefused(string log, string refusal)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);
+
+        Assert.Equal(refusal, WriterOver(storage).Writer.AppendLog("Update", "Second."));
+
+        using (var stored = storage.Read(K("log.md")))
+        using (var bytes = new MemoryStream())
+        {
+            stored.Content.CopyTo(bytes);
+            Assert.Equal(Encoding.UTF8.GetBytes(log), bytes.ToArray());
+        }
+
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
     }
 
     /// <summary>

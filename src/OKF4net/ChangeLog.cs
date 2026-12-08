@@ -206,6 +206,46 @@ public sealed class ChangeLog
         return false;
     }
 
+    /// <summary>
+    /// Ruling R26, 1: whether the frontmatter block <paramref name="text"/> opens with (its first
+    /// <paramref name="blockLength"/> characters, <see cref="FrontmatterBlockLength"/>) holds a CR
+    /// not followed by LF. The block is found where YAML ends lines, the log is read on LF alone,
+    /// so lines around such a CR may belong to neither: <see cref="BundleConceptWriter.AppendLog"/>
+    /// refuses rather than lose them.
+    /// </summary>
+    internal static bool BlockHoldsLoneCr(string text, int blockLength) => HasLoneCr(text, blockLength);
+
+    /// <summary>
+    /// Ruling R26, 2: whether the frontmatter block <paramref name="text"/> opens with holds a line
+    /// <see cref="Parse"/> would read as a day (split on LF, <c>## </c> and text once trimmed)
+    /// while the text after it has an entry (<c>* </c> or <c>- </c> and text once trimmed) before
+    /// its first day. Read without the block, that entry belongs to the block's day; the
+    /// re-render, which starts after the block, would drop it.
+    /// </summary>
+    internal static bool BlockDayStrandsEntries(string text, int blockLength)
+    {
+        if (!LfLines.Split(text[..blockLength]).Any(line => line.Trim().StartsWith("## ", StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        foreach (var line in LfLines.Split(text[blockLength..]))
+        {
+            var t = line.Trim();
+            if (t.StartsWith("## ", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (BulletBody(t) is not null)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>Whether the first <paramref name="length"/> characters of <paramref name="text"/> hold a CR not followed by LF.</summary>
     private static bool HasLoneCr(string text, int length)
     {
