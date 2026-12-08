@@ -343,10 +343,10 @@ public class IndexGeneratorProviderTests
     /// left as it is, the message naming the line and why, never the content.
     /// </summary>
     [Theory]
-    [InlineData("\n---\n", "line 2 is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first")]
-    [InlineData(" \t\r\n\r\n---\r\n", "line 3 is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first")]
-    [InlineData("\uFEFF\n---\n", "line 2 is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first")]
-    [InlineData("\n  --- \n", "line 2 is not at column 0 and comes after blank lines only, so it opens no frontmatter; fix line 2 and remove the lines before it first")]
+    [InlineData("\n---\n", "line 2 is `---` after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`")]
+    [InlineData(" \t\r\n\r\n---\r\n", "line 3 is `---` after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`")]
+    [InlineData("\uFEFF\n---\n", "line 2 is `---` after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`")]
+    [InlineData("\n  --- \n", "line 2 is not at column 0 and comes after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`")]
     [InlineData("---\u00A0\n", "line 1 has blank characters other than spaces or tabs after `---`, so it opens no frontmatter; fix line 1 first")]
     [InlineData("--- \u00A0\n", "line 1 has blank characters other than spaces or tabs after `---`, so it opens no frontmatter; fix line 1 first")]
     [InlineData("\u00A0---\n", "line 1 is not at column 0, so it opens no frontmatter; fix line 1 first")]
@@ -373,11 +373,34 @@ public class IndexGeneratorProviderTests
     }
 
     /// <summary>
-    /// Ruling R33, the other side: a root without frontmatter whose first non-blank line looks like
-    /// no fence keeps today's behaviour, blank lines before it or not, and so does a <c>---</c>
-    /// glued to text (no YAML comment).
+    /// Ruling R39: after blank lines, a <c>---</c> never closed whose lines to the end hold an
+    /// <c>okf_version</c> key, quoted or not, is left as it is too.
     /// </summary>
     [Theory]
+    [InlineData("\n---\n# meta\n'okf_version' : 1\n# Knowledge\n")]
+    [InlineData("\n\n---\n\"okf_version\": 1\n")]
+    [InlineData("\n---\nokf_version:\n  0.2\n")]
+    public void A_root_index_with_an_okf_version_after_a_rule_after_blank_lines_is_left_as_it_is(string root)
+    {
+        var storage = Storage(("index.md", root), ("a/x.md", Doc("Note", "X", "x.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        Assert.StartsWith("the existing index.md was left as it is: line ", Assert.Single(report.Failed).Reason, StringComparison.Ordinal);
+        Assert.Equal(root, RawText(storage, "index.md"));
+    }
+
+    /// <summary>
+    /// Ruling R33, the other side: a root without frontmatter whose first non-blank line looks like
+    /// no fence keeps today's behaviour, blank lines before it or not, and so does a <c>---</c>
+    /// glued to text (no YAML comment). Ruling R39: so does a <c>---</c> after blank lines whose
+    /// lines, up to the next fence-like line or the end, hold no <c>okf_version</c> key (a
+    /// thematic break before text, a block of other keys, an <c>okf_version</c> past the next rule).
+    /// </summary>
+    [Theory]
+    [InlineData("\n---\n\nSome text\n")]
+    [InlineData("\n---\ntitle: x\n---\n# Knowledge\n")]
+    [InlineData("\n---\n# Knowledge\n---\nokf_version: 1\n")]
     [InlineData("\n# Knowledge\n---\n")]
     [InlineData("\uFEFF# Knowledge\n")]
     [InlineData("---#c\n# Knowledge\n")]

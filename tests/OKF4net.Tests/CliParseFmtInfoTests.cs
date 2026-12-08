@@ -169,7 +169,7 @@ public class CliParseFmtInfoTests
         var result = Run("index", tmp.Path);
 
         Assert.Equal(0, result.Code);
-        Assert.Equal("no index files written: the existing index.md was left as it is: line 2 is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first\n", result.Out);
+        Assert.Equal("no index files written: the existing index.md was left as it is: line 2 is `---` after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`\n", result.Out);
         Assert.Equal(Root, File.ReadAllText(rootPath));
     }
 
@@ -305,16 +305,17 @@ public class CliParseFmtInfoTests
     }
 
     /// <summary>
-    /// Ruling R34: the lookalike is the first non-blank line, so a frontmatter demoted by a leading
+    /// Rulings R34 and R39: the lookalike is the first non-blank line, so a frontmatter demoted by a leading
     /// blank line, by a line holding only a byte-order mark, by a YAML comment after <c>---</c> or
-    /// by a non-breaking space is refused too, rather than put under an added <c>{}</c> block.
+    /// by a non-breaking space is refused too, rather than put under an added <c>{}</c> block: after
+    /// blank lines, when a closing fence follows and a line between is shaped like a YAML key.
     /// </summary>
     [Theory]
-    [InlineData("blank line", "line 2 is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first")]
-    [InlineData("lone bom line", "line 2 is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first")]
+    [InlineData("blank line", "line 2 is `---` after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`")]
+    [InlineData("lone bom line", "line 2 is `---` after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`")]
     [InlineData("comment", "line 1 has a comment after `---`, so it opens no frontmatter; fix line 1 first")]
     [InlineData("nbsp", "line 1 has blank characters other than spaces or tabs after `---`, so it opens no frontmatter; fix line 1 first")]
-    [InlineData("blank lines and indented, CRLF", "line 3 is not at column 0 and comes after blank lines only, so it opens no frontmatter; fix line 3 and remove the lines before it first")]
+    [InlineData("blank lines and indented, CRLF", "line 3 is not at column 0 and comes after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`")]
     public void Fmt_refuses_a_file_whose_first_non_blank_line_only_looks_like_a_fence(string shape, string problem)
     {
         var first = shape switch
@@ -338,6 +339,54 @@ public class CliParseFmtInfoTests
             Assert.Equal(string.Empty, result.Out);
             Assert.Equal(before, File.ReadAllBytes(file));
         }
+    }
+
+    /// <summary>
+    /// Ruling R39 (task 20B review): after blank lines, a <c>---</c> is a Markdown thematic break
+    /// unless a closing fence follows with a YAML-key-shaped line between. Such files are formatted
+    /// like any file without frontmatter, every line of text kept (two horizontal rules around
+    /// prose above all, which "removing the lines before it" would have turned into a frontmatter
+    /// and lost); an opening never closed, or prose without a key shape between two rules, too.
+    /// </summary>
+    [Theory]
+    [InlineData("\n---\nfoo\n")]
+    [InlineData("\n---\n")]
+    [InlineData("\t\n---\n\ntext\n")]
+    [InlineData("\n\n---\n\ntext\n\n---\n\nmore\n")]
+    [InlineData("\n---\ntype: T\n")]
+    [InlineData("\n---\nfoo\n---\nbar\n")]
+    [InlineData("\n---\n- item: one\n---\n")]
+    public void Fmt_formats_markdown_whose_rule_after_blank_lines_opens_no_demoted_frontmatter(string original)
+    {
+        using var tmp = new TempDir();
+        var file = tmp.Write("doc.md", original);
+
+        var result = Run("fmt", file);
+
+        Assert.Equal(string.Empty, result.Err);
+        Assert.Equal(0, result.Code);
+        Assert.Equal("---\n{}\n---\n\n" + original, result.Out);
+        Assert.Equal(original, File.ReadAllText(file));
+    }
+
+    /// <summary>
+    /// Ruling R39: what is still refused after blank lines, a demoted frontmatter: a closing fence
+    /// (or a line that only looks like one) with a YAML-key-shaped line between.
+    /// </summary>
+    [Theory]
+    [InlineData("\n---\ntype: T\n---\n", 2)]
+    [InlineData("\n\n---\ntitle: T\n\"q\": v\n--- \nBody.\n", 3)]
+    [InlineData("\n---\n# comment\nlast key:\n---\n", 2)]
+    public void Fmt_refuses_a_frontmatter_demoted_by_blank_lines(string original, int line)
+    {
+        using var tmp = new TempDir();
+        var file = tmp.Write("doc.md", original);
+
+        var result = Run("fmt", "-w", file);
+
+        Assert.Equal(1, result.Code);
+        Assert.Equal($"error: line {line} is `---` after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---` (nothing was written)\n", result.Err);
+        Assert.Equal(original, File.ReadAllText(file));
     }
 
     /// <summary>
@@ -400,7 +449,7 @@ public class CliParseFmtInfoTests
         {
             "comments", "aliases", "line endings", "number spellings", "%YAML and %TAG directives",
             "digits a double cannot hold", "one trailing blank line per run", "an empty {} frontmatter",
-            "a leading byte-order mark", "first non-blank line",
+            "a leading byte-order mark", "after blank lines",
         })
         {
             Assert.Contains(lost, result.Out, StringComparison.Ordinal);

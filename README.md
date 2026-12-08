@@ -817,10 +817,13 @@ encoding mark, like line endings). It never changes a value or a tag: it
 reads its own output back and compares, and if anything else differs (a lone
 CR just before a CRLF in the body, for instance) it writes nothing and fails
 with `fmt would change a value; nothing was written`. It also refuses, before
-anything, a file whose first non-blank line only looks like a fence (a
-byte-order mark, an indented `---`, `---` followed by blanks or a `# comment`,
-or a `---` after blank lines): that frontmatter would otherwise become body
-text under an added `{}` block, so fix that line first. A
+anything, a file whose first line only looks like a fence (a byte-order mark,
+an indented `---`, `---` followed by blanks or a `# comment`), or whose `---`
+after blank lines is closed by another one with a line shaped like a YAML key
+(`type: T`) between them: that frontmatter would otherwise become body text
+under an added `{}` block, so fix it first (a frontmatter starts the file, as
+exactly `---`). A `---` after blank lines around prose is a Markdown thematic
+break and is formatted like any other text. A
 value the emitter refuses to write (see "YAML 1.2, core schema" above) is an
 error too, with nothing written.
 

@@ -143,7 +143,7 @@ public class OkfToolRefusalTests
         var result = await tools.RegenerateIndexesAsync(CancellationToken.None);
 
         Assert.Equal(
-            "No index.md files were regenerated: the existing index.md was left as it is: line 3 has a comment after `---` and comes after blank lines only, so it opens no frontmatter; fix line 3 and remove the lines before it first.\n",
+            "No index.md files were regenerated: the existing index.md was left as it is: line 3 has a comment after `---` and comes after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`.\n",
             result);
         Assert.Equal(Root, File.ReadAllText(rootPath));
     }

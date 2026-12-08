@@ -118,15 +118,17 @@ and this project adheres to
   `okf validate` reads it as log text, and `AppendLog` refuses it (see below).
 - **Index regeneration leaves a root `index.md` without frontmatter whose first non-blank line
   only looks like a fence** (`---` followed by blanks, a non-breaking space or a `# comment`,
-  an indented `---`, a byte-order mark before it, or a `---` after blank lines, a line holding
-  only a byte-order mark among them), since rewriting it would drop its block, `okf_version`
-  included: the provider overloads of `IndexGenerator` report it as a failure naming that line
+  an indented `---`, a byte-order mark before it, or, after blank lines (a line holding only a
+  byte-order mark among them), such a line or a `---` whose lines, up to the next fence-like
+  line or the end, hold an `okf_version` key), since rewriting it would drop its block,
+  `okf_version` included: the provider overloads of `IndexGenerator` report it as a failure naming that line
   and the cause, while the string overloads skip it silently, as they skip an unreadable root;
   `okf index` and `okf_regenerate_indexes` skip it too and, when they wrote no other index, give
   that reason instead of `(empty bundle?)` (`no index files written:` and the reason, exit code
   0 as before; `No index.md files were regenerated:` and the reason). A root without
-  frontmatter and without such a line is regenerated as before.
-  **Migration:** make line 1 exactly `---`, then regenerate.
+  frontmatter and without such a line is regenerated as before, a thematic break after blank
+  lines included.
+  **Migration:** make the file start with exactly `---`, then regenerate.
 - **`AppendLog` and `okf_append_log` refuse a `log.md` whose leading fenced block a rewrite
   would delete.** The block is the region between a first line that is `---` or only looks
   like it (blanks after it, indented, after a byte-order mark) and the next `---` line, when
@@ -149,8 +151,8 @@ and this project adheres to
   the text after the block has an entry before its first day (**Migration:** put those
   entries under a day heading, or remove the day line from the block): kept as bytes, the
   block would strand log lines. This refuses any `log.md` frontmatter whose fences end with
-  a lone CR. The opening line is the first non-blank one, by the rule `okf fmt` and index
-  regeneration use: a `---` after blank lines (a line holding only a byte-order mark among
+  a lone CR. The opening line is the first non-blank one, found as `okf fmt` and index
+  regeneration find it: a `---` after blank lines (a line holding only a byte-order mark among
   them), or followed by a no-break space or a `# comment`, opens such a block too. An opening
   `---` never closed is held to the same test for the lines between it and the first day,
   which a rewrite used to delete (`---`, `title: x`, then the days): the append is refused
@@ -205,11 +207,13 @@ and this project adheres to
   gets an empty `{}` block in front of it and loses a leading byte-order mark, which used to
   end up after that block, in the middle of the file. If the output read back differs in
   anything else (a lone CR just before a CRLF in the body, for instance), it fails with `fmt
-  would change a value; nothing was written`. It also refuses, before anything, a file whose
-  first non-blank line only looks like a fence (a byte-order mark, an indented `---`, `---`
-  followed by blanks or a `# comment`, a `---` after blank lines or after a line holding only
-  a byte-order mark), which it used to demote to body text under an added `{}` block. `okf
-  fmt --help` lists these losses and the added `{}` block.
+  would change a value; nothing was written`. It also refuses, before anything, a frontmatter
+  it used to demote to body text under an added `{}` block: a first line that only looks like
+  a fence (a byte-order mark, an indented `---`, `---` followed by blanks, a non-breaking space
+  or a `# comment`), or a `---` after blank lines (a line holding only a byte-order mark among
+  them) closed by another fence-like line with a line shaped like a YAML key between them. A
+  `---` after blank lines around prose is a thematic break, formatted as before. `okf fmt
+  --help` lists these losses and the added `{}` block.
 - **`Bundle.EstimatedMemoryBytes` counts what a frontmatter builds beyond its bytes (#151,
   #324):** the nodes its text writes out, the collections and mapping entries among them, the
   nodes its aliases copy and the collections among those, and the tags its values keep (their

@@ -390,14 +390,6 @@ public class ModelFacingBoundaryTests
     }
 
     /// <summary>
-    /// #256 over the hostile fixture: for every concept whose frontmatter is
-    /// built to forge (every terminator, block markers, bidi controls and fence
-    /// runs, in keys and values), the read shows exactly one <c>yaml</c> block,
-    /// and that block parses back to the stored frontmatter with the same
-    /// number of top-level entries: no value forged an entry, and none was
-    /// lost or reshaped.
-    /// </summary>
-    /// <summary>
     /// Task 20B (carried from 20A): <c>okf_browse</c> shows an <c>index.md</c> as <c>okf_read_concept</c>
     /// shows stored text (ruling R37): a CRLF as a line feed, every other character
     /// <see cref="ModelText.Fold"/> would change — a tag character above all, invisible to a reader
@@ -445,6 +437,14 @@ public class ModelFacingBoundaryTests
         Assert.Equal("index.md of the bundle root cannot be shown: with its invisible, bidi or control characters written as \\u{XXXX}, it would be too long.\n", output);
     }
 
+    /// <summary>
+    /// #256 over the hostile fixture: for every concept whose frontmatter is
+    /// built to forge (every terminator, block markers, bidi controls and fence
+    /// runs, in keys and values), the read shows exactly one <c>yaml</c> block,
+    /// and that block parses back to the stored frontmatter with the same
+    /// number of top-level entries: no value forged an entry, and none was
+    /// lost or reshaped.
+    /// </summary>
     [Theory]
     [InlineData("h/hostile")]
     [InlineData("h/keys")]

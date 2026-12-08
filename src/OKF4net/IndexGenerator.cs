@@ -172,9 +172,10 @@ public static class IndexGenerator
     /// </para>
     /// <para>
     /// <b>Failures.</b> A root <c>index.md</c> that cannot be read or parsed, or that has no
-    /// frontmatter block while its first non-blank line only looks like a fence (blank lines
-    /// before a <c>---</c>, a <c>---</c> followed by blanks or a comment, indented, or after a
-    /// byte-order mark), is left untouched and skipped. Any other failure — an I/O error, a name the storage
+    /// frontmatter block while its first non-blank line only looks like a fence (line 1 a
+    /// <c>---</c> followed by blanks or a comment, indented, or after a byte-order mark; or, after
+    /// blank lines, such a line or a <c>---</c> opening lines that hold an <c>okf_version</c> key),
+    /// is left untouched and skipped. Any other failure — an I/O error, a name the storage
     /// cannot hold, a write that kept conflicting — propagates and ends the run, as
     /// an I/O error did before the provider: the <c>index.md</c> files written
     /// until then stay written. A name the storage cannot hold ends the run with a
@@ -580,11 +581,12 @@ public static class IndexGenerator
     /// document (strict UTF-8, the core's one bounded reader). <c>Unreadable</c> is the reason a root
     /// <c>index.md</c> that exists is left as it is: it cannot be read, decoded or parsed, or
     /// it has no frontmatter block while its first non-blank line only looks like a fence
-    /// (<see cref="OkfDocument.FindFenceLookalike"/>: blank lines before <c>---</c>, <c>---</c>
-    /// followed by blanks or a comment, indented, or after a byte-order mark; OKF v0.3 §4, rulings
-    /// R20 and R33), which a rewrite would turn into body text, <c>okf_version</c> included. The
-    /// reason names that line and its cause, never the file's content; <c>FenceLookalike</c> is
-    /// set for that last case only.
+    /// (<see cref="OkfDocument.DemotedOkfVersionProblem"/>: line 1 <c>---</c> followed by blanks or
+    /// a comment, indented, or after a byte-order mark; or a later such line, after blank lines,
+    /// opening lines that hold an <c>okf_version</c> key; OKF v0.3 §4, rulings R20, R33 and R39),
+    /// which a rewrite would turn into body text, <c>okf_version</c> included. The reason names
+    /// that line and its cause, never the file's content; <c>FenceLookalike</c> is set for that
+    /// last case only.
     /// </summary>
     private static async ValueTask<((BundleObjectVersion Version, (string Text, OkfDocument Document)? Root)? Current, string? Unreadable, bool FenceLookalike)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
     {
@@ -605,7 +607,7 @@ public static class IndexGenerator
 
             var read = await Bundle.ReadTextAtAsync(provider, key, limits, new byte[Bundle.ReadChunkBytes], null, ct).ConfigureAwait(false);
             var document = OkfDocument.Parse(read.Text);
-            if (document.FenceLookalikeProblem() is { } lookalike)
+            if (document.DemotedOkfVersionProblem() is { } lookalike)
             {
                 return (null, "the existing index.md was left as it is: " + lookalike, true);
             }

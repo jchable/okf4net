@@ -198,7 +198,8 @@ public static class OkfCli
                 + "gets an empty {} frontmatter in front of it and loses a leading byte-order mark.\n"
                 + "No value or tag changes: the output is read back first, and if it differs in\n"
                 + "anything else, nothing is written and the command fails. So does a file whose\n"
-                + "first non-blank line only looks like a `---` fence.",
+                + "first line only looks like a `---` fence, or whose `---` after blank lines\n"
+                + "opens, up to a closing `---`, lines shaped like YAML keys.",
             [], ["-w", "--write"],
             ["    -w, --write      Rewrite the file in place instead of printing to stdout"],
             CmdFmt),
@@ -1081,10 +1082,11 @@ public static class OkfCli
             throw new CliOperationException(e.Message);
         }
 
-        // A first non-blank line that only looks like a fence: formatting would put an empty
+        // A frontmatter demoted by a first line that only looks like a fence, or by blank lines
+        // before a fenced block of YAML-key-shaped lines (ruling R39): formatting would put an empty
         // frontmatter in front of the file and turn the author's own into body text, which the
         // re-read below cannot see, the library reading that file as all body already.
-        if (doc.FenceLookalikeProblem() is { } lookalike)
+        if (doc.DemotedFrontmatterProblem() is { } lookalike)
         {
             throw new CliOperationException(lookalike + " (nothing was written)");
         }

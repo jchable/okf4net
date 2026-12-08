@@ -181,37 +181,93 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     }
 
     /// <summary>
-    /// For a document <see cref="Parse"/> read as having no frontmatter block, what is wrong
-    /// when its first non-blank line only looks like a fence (<see cref="FindFenceLookalike"/>),
-    /// as one sentence naming the line and why, never quoting the text; <see langword="null"/>
-    /// when it has a block or no such line. A writer that would re-emit such a document refuses
-    /// it on this (<c>okf fmt</c>, the root <c>index.md</c> of <see cref="IndexGenerator"/>): its
-    /// author's block would become body text.
+    /// For <c>okf fmt</c>: when this document, which <see cref="Parse"/> read as having no
+    /// frontmatter block, holds a frontmatter its author meant that a rewrite would demote to body
+    /// text, what is wrong, as one sentence naming the line and why, never quoting the text;
+    /// <see langword="null"/> otherwise. That is its first non-blank line (<see cref="FindFenceLikeLine"/>)
+    /// when it is line 1 and only looks like a fence (ruling R20); or, when it is a later line, only
+    /// when a later fence-like line closes it and a line between them is shaped like a mapping key
+    /// at column 0 (ruling R39: two horizontal rules around prose after a blank line are Markdown,
+    /// and are formatted with their text kept).
     /// </summary>
-    internal string? FenceLookalikeProblem() =>
-        HasFrontmatterBlock ? null : FindFenceLookalike(Body)?.Problem;
+    internal string? DemotedFrontmatterProblem()
+    {
+        if (HasFrontmatterBlock || FindFenceLikeLine(Body) is not { Problem: { } problem } line)
+        {
+            return null;
+        }
+
+        if (line.Number == 1)
+        {
+            return problem;
+        }
+
+        for (var start = line.Line.TerminatorEnd; start < Body.Length;)
+        {
+            var next = TextLines.Next(Body, start);
+            var content = Body.AsSpan(next.Start, next.ContentEnd - next.Start);
+            if (IsFenceLike(content, out _, out _, out _))
+            {
+                return HoldsKeyShapedLine(Body, line.Line.TerminatorEnd, next.Start) ? problem : null;
+            }
+
+            start = next.TerminatorEnd;
+        }
+
+        return null;
+    }
 
     /// <summary>
-    /// <see cref="FindFenceLikeLine"/>'s line when it only looks like a fence: <see langword="null"/>
-    /// when there is none, or when it is line 1 exactly <c>---</c> (a fence: the text then has a
-    /// block, or an unterminated one, which <see cref="Parse"/> reports itself). For a text that
-    /// opens no frontmatter block.
+    /// For the root <c>index.md</c> of <see cref="IndexGenerator"/>: when this document, which
+    /// <see cref="Parse"/> read as having no frontmatter block, holds an <c>okf_version</c> a
+    /// regeneration would drop, what is wrong, as <see cref="DemotedFrontmatterProblem"/> words it;
+    /// <see langword="null"/> otherwise. That is its first non-blank line when it is line 1 and only
+    /// looks like a fence (ruling R20); or, when it is a later line, only when the lines it opens, up
+    /// to the next fence-like line or the end, hold an <c>okf_version</c> key (ruling R39).
     /// </summary>
-    /// <param name="text">The whole text.</param>
-    internal static FenceLikeLine? FindFenceLookalike(string text) =>
-        FindFenceLikeLine(text) is { Problem: not null } line ? line : null;
+    internal string? DemotedOkfVersionProblem()
+    {
+        if (HasFrontmatterBlock || FindFenceLikeLine(Body) is not { Problem: { } problem } line)
+        {
+            return null;
+        }
+
+        if (line.Number == 1)
+        {
+            return problem;
+        }
+
+        for (var start = line.Line.TerminatorEnd; start < Body.Length;)
+        {
+            var next = TextLines.Next(Body, start);
+            var content = Body.AsSpan(next.Start, next.ContentEnd - next.Start);
+            if (IsFenceLike(content, out _, out _, out _))
+            {
+                return null;
+            }
+
+            if (IsOkfVersionKey(content))
+            {
+                return problem;
+            }
+
+            start = next.TerminatorEnd;
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// The one predicate for "the first non-blank line looks like a fence" (rulings R20, R33,
-    /// R34): <c>okf fmt</c>, the root <c>index.md</c> of <see cref="IndexGenerator"/> (through
-    /// <see cref="FindFenceLookalike"/>) and the leading block of a <c>log.md</c>
-    /// (<see cref="ChangeLog"/>) all ask it. Lines end at LF, CRLF or a lone CR
-    /// (<see cref="TextLines"/>). A line is blank when nothing is left of it once every U+FEFF
-    /// and every white-space character (<see cref="char.IsWhiteSpace(char)"/>, a no-break space
-    /// included) is removed: a line holding only a byte-order mark is blank. The first line that
-    /// is not blank is or looks like a fence when, once a leading U+FEFF and leading and trailing
-    /// white space are removed, it is <c>---</c>, or <c>---</c> then white space and a YAML
-    /// comment (<c>--- # c</c>); <see langword="null"/> when there is no such line.
+    /// R34, R39): <c>okf fmt</c> (<see cref="DemotedFrontmatterProblem"/>), the root <c>index.md</c>
+    /// of <see cref="IndexGenerator"/> (<see cref="DemotedOkfVersionProblem"/>) and the leading
+    /// block of a <c>log.md</c> (<see cref="ChangeLog"/>) all ask it. Lines end at LF, CRLF or a
+    /// lone CR (<see cref="TextLines"/>). A line is blank when nothing is left of it once every
+    /// U+FEFF and every white-space character (<see cref="char.IsWhiteSpace(char)"/>, a no-break
+    /// space included) is removed: a line holding only a byte-order mark is blank. The first line
+    /// that is not blank is or looks like a fence when, once a leading U+FEFF and leading and
+    /// trailing white space are removed, it is <c>---</c>, or <c>---</c> then white space and a
+    /// YAML comment (<c>--- # c</c>); <see langword="null"/> when there is no such line.
     /// <para>The cause (<see cref="FenceLikeLine.Cause"/>) is <see cref="DisplacedFirstLineFenceCause"/>'s
     /// for a byte-order mark or indentation, else <c>has a comment after `---`</c>,
     /// <c>has spaces or tabs after `---`</c>, or <c>has blank characters other than spaces or
@@ -231,22 +287,12 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
                 continue;
             }
 
-            var bom = content[0] == ByteOrderMark;
+            if (!IsFenceLike(content, out var bom, out var indented, out var comment))
+            {
+                return null;
+            }
+
             var rest = bom ? content[1..] : content;
-            var indented = rest.Length > 0 && char.IsWhiteSpace(rest[0]);
-            var core = rest.Trim();
-            if (!core.StartsWith(FrontmatterDelim, StringComparison.Ordinal))
-            {
-                return null;
-            }
-
-            var after = core[FrontmatterDelim.Length..];
-            var comment = after.Length > 0 && char.IsWhiteSpace(after[0]) && after.TrimStart().StartsWith('#');
-            if (after.Length > 0 && !comment)
-            {
-                return null;
-            }
-
             var trailing = rest.TrimStart()[FrontmatterDelim.Length..];
             string? cause = (bom, indented) switch
             {
@@ -276,6 +322,95 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
             return true;
         }
+    }
+
+    /// <summary>
+    /// Whether the line <paramref name="content"/> is or looks like a fence: once a leading U+FEFF
+    /// and leading and trailing white space are removed, it is <c>---</c>, or <c>---</c> then white
+    /// space and a YAML comment.
+    /// </summary>
+    private static bool IsFenceLike(ReadOnlySpan<char> content, out bool bom, out bool indented, out bool comment)
+    {
+        bom = content.Length > 0 && content[0] == ByteOrderMark;
+        var rest = bom ? content[1..] : content;
+        indented = rest.Length > 0 && char.IsWhiteSpace(rest[0]);
+        var core = rest.Trim();
+        comment = false;
+        if (!core.StartsWith(FrontmatterDelim, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var after = core[FrontmatterDelim.Length..];
+        comment = after.Length > 0 && char.IsWhiteSpace(after[0]) && after.TrimStart().StartsWith('#');
+        return after.IsEmpty || comment;
+    }
+
+    /// <summary>
+    /// Whether a line of <paramref name="text"/> from <paramref name="start"/> to <paramref name="end"/>
+    /// is shaped like a mapping key at column 0: it starts with neither white space nor <c>#</c>,
+    /// nor a list or quote marker followed by a blank (<c>- </c>, <c>* </c>, <c>+ </c>, <c>&gt;</c>),
+    /// and holds a <c>:</c> after its first character followed by a space, a tab or the line's end
+    /// (<c>title: T</c>, <c>"q": v</c>, <c>key:</c>). Prose such as <c>Note: text</c> has the shape too.
+    /// </summary>
+    private static bool HoldsKeyShapedLine(string text, int start, int end)
+    {
+        while (start < end)
+        {
+            var line = TextLines.Next(text, start);
+            start = line.TerminatorEnd;
+            var content = text.AsSpan(line.Start, Math.Min(line.ContentEnd, end) - line.Start);
+            if (content.IsEmpty || char.IsWhiteSpace(content[0]) || content[0] is '#' or '>'
+                || (content[0] is '-' or '*' or '+' && (content.Length == 1 || char.IsWhiteSpace(content[1]))))
+            {
+                continue;
+            }
+
+            for (var i = 1; i < content.Length; i++)
+            {
+                if (content[i] == ':' && (i + 1 == content.Length || content[i + 1] is ' ' or '\t'))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the line <paramref name="content"/> is an <c>okf_version</c> key: after optional
+    /// blanks, <c>okf_version</c>, bare or in single or double quotes, then optional blanks and a
+    /// <c>:</c>.
+    /// </summary>
+    private static bool IsOkfVersionKey(ReadOnlySpan<char> content)
+    {
+        var s = content.TrimStart();
+        var quote = s.Length > 0 && s[0] is '"' or '\'' ? s[0] : '\0';
+        if (quote != '\0')
+        {
+            s = s[1..];
+        }
+
+        const string Key = "okf_version";
+        if (!s.StartsWith(Key, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        s = s[Key.Length..];
+        if (quote != '\0')
+        {
+            if (s.IsEmpty || s[0] != quote)
+            {
+                return false;
+            }
+
+            s = s[1..];
+        }
+
+        s = s.TrimStart(" \t");
+        return !s.IsEmpty && s[0] == ':';
     }
 
     /// <summary>U+FEFF, which a UTF-8 file may open with.</summary>
@@ -605,15 +740,17 @@ internal readonly record struct FenceLikeLine(int Number, LineSpan Line, string?
     /// <summary>
     /// What is wrong, as one sentence naming the line, never quoting it: for line 1,
     /// <c>line 1 {cause}, so it opens no frontmatter; fix line 1 first</c>; for a later line,
-    /// <c>line N {cause} and comes after blank lines only, …; fix line N and remove the lines
-    /// before it first</c>, or <c>line N is `---` after blank lines only, …; remove the lines
-    /// before it first</c>. <see langword="null"/> for line 1 exactly <c>---</c>, a fence.
+    /// <c>line N is `---` after blank lines only</c> or <c>line N {cause} and comes after blank
+    /// lines only</c>, then <c>, so it opens no frontmatter; if it is meant to open one, make the
+    /// file start with it, as exactly `---`</c> (ruling R39: the lines before it may be Markdown
+    /// on purpose, so removing them is not advised blindly). <see langword="null"/> for line 1
+    /// exactly <c>---</c>, a fence.
     /// </summary>
     public string? Problem => (Number, Cause) switch
     {
         (1, null) => null,
         (1, _) => $"line 1 {Cause}, so it opens no frontmatter; fix line 1 first",
-        (_, null) => $"line {Number} is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first",
-        _ => $"line {Number} {Cause} and comes after blank lines only, so it opens no frontmatter; fix line {Number} and remove the lines before it first",
+        (_, null) => $"line {Number} is `---` after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`",
+        _ => $"line {Number} {Cause} and comes after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`",
     };
 }
