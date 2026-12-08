@@ -130,6 +130,24 @@ public class OkfToolRefusalTests
         Assert.Equal(new System.Text.UTF8Encoding(false).GetBytes(root), File.ReadAllBytes(rootPath));
     }
 
+    /// <summary>Ruling R33: a root whose first non-blank line is a <c>---</c> after blank lines is left and reported the same way.</summary>
+    [Fact]
+    public async Task Regenerating_the_indexes_says_why_a_root_whose_first_non_blank_line_only_looks_like_a_fence_was_left()
+    {
+        using var tmp = new TempDir();
+        const string Root = " \n\n--- # meta\nokf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var rootPath = tmp.Write("index.md", Root);
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nBody.\n");
+        var tools = new OkfBundleTools(tmp.Path);
+
+        var result = await tools.RegenerateIndexesAsync(CancellationToken.None);
+
+        Assert.Equal(
+            "No index.md files were regenerated: the existing index.md was left as it is: line 3 has a comment after `---` and comes after blank lines only, so it opens no frontmatter; fix line 3 and remove the lines before it first.\n",
+            result);
+        Assert.Equal(Root, File.ReadAllText(rootPath));
+    }
+
     private static OkfBundleTools Wired(TempDir tmp, FakeRuntime runtime) =>
         new(tmp.Path, new AttestationOrchestrator(
             new AttestationRuntimeRegistry(new Dictionary<string, IAttestationRuntime> { ["bigquery"] = runtime })));

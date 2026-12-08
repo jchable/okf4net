@@ -170,8 +170,10 @@ public static class IndexGenerator
     /// overwritten (issue #178).
     /// </para>
     /// <para>
-    /// <b>Failures.</b> A root <c>index.md</c> that cannot be read or parsed, or whose line 1
-    /// only looks like a fence, is left untouched and skipped. Any other failure — an I/O error, a name the storage
+    /// <b>Failures.</b> A root <c>index.md</c> that cannot be read or parsed, or that has no
+    /// frontmatter block while its first non-blank line only looks like a fence (blank lines
+    /// before a <c>---</c>, a <c>---</c> followed by blanks or a comment, indented, or after a
+    /// byte-order mark), is left untouched and skipped. Any other failure — an I/O error, a name the storage
     /// cannot hold, a write that kept conflicting — propagates and ends the run, as
     /// an I/O error did before the provider: the <c>index.md</c> files written
     /// until then stay written. A name the storage cannot hold ends the run with a
@@ -197,9 +199,9 @@ public static class IndexGenerator
 
     /// <summary>
     /// <see cref="RegenerateIndexesWith(string, Synthesize)"/>, also giving the reason a root
-    /// <c>index.md</c> whose line 1 only looks like a fence was left as it is, or
+    /// <c>index.md</c> whose first non-blank line only looks like a fence was left as it is, or
     /// <see langword="null"/> when none was: the <c>string</c> overloads skip it silently, and
-    /// <c>okf index</c> says why when it wrote nothing. The reason names line 1 and its cause,
+    /// <c>okf index</c> says why when it wrote nothing. The reason names that line and its cause,
     /// never the file's content.
     /// </summary>
     internal static IReadOnlyList<string> RegenerateIndexesWith(string bundleRoot, Synthesize synthesize, out string? rootLeftForFence)
@@ -280,7 +282,7 @@ public static class IndexGenerator
     /// separator. Otherwise every per-directory failure becomes a <see cref="BundleWriteFailure"/>
     /// and the run goes on; <c>relativeDir</c> uses <c>/</c>. In <paramref name="legacy"/> mode,
     /// <paramref name="onRootLeftForFence"/> receives the reason a root <c>index.md</c> whose
-    /// line 1 only looks like a fence was skipped (the report does not carry it).
+    /// first non-blank line only looks like a fence was skipped (the report does not carry it).
     /// </summary>
     internal static BundleWriteReport Regenerate(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, Action<string>? onRootLeftForFence = null)
     {
@@ -327,7 +329,7 @@ public static class IndexGenerator
     /// <summary>
     /// The regeneration, as <see cref="Regenerate"/> describes it. In <paramref name="legacy"/>
     /// mode, <paramref name="onRootLeftForFence"/> receives the reason a root <c>index.md</c>
-    /// whose line 1 only looks like a fence was skipped (the report does not carry it).
+    /// whose first non-blank line only looks like a fence was skipped (the report does not carry it).
     /// </summary>
     internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct, Action<string>? onRootLeftForFence = null)
     {
@@ -487,7 +489,7 @@ public static class IndexGenerator
     /// <see langword="null"/> once written; otherwise the reason it was not, or an empty
     /// string for a silent skip (<paramref name="legacy"/>: a key the policy refuses, a provider
     /// refusal, an unreadable root). In <paramref name="legacy"/> mode every other failure is thrown,
-    /// and the reason a root whose line 1 only looks like a fence is skipped goes to
+    /// and the reason a root whose first non-blank line only looks like a fence is skipped goes to
     /// <paramref name="onRootLeftForFence"/>.
     /// </summary>
     private static async ValueTask<string?> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, string body, bool legacy, bool synchronous, Action<string>? onRootLeftForFence, CancellationToken ct)
@@ -508,8 +510,8 @@ public static class IndexGenerator
                 if (unreadable is not null)
                 {
                     // A pre-existing root index.md that fails to read or parse (locked by
-                    // another process, malformed YAML, bad encoding), or whose first line only
-                    // looks like a fence, is left untouched rather than silently overwritten
+                    // another process, malformed YAML, bad encoding), or whose first non-blank
+                    // line only looks like a fence, is left untouched rather than silently overwritten
                     // frontmatter-free, so a transient read failure or a stray blank can never
                     // drop the okf_version marker okf-mcp's discovery relies on.
                     if (legacy && fenceLookalike)
@@ -576,10 +578,12 @@ public static class IndexGenerator
     /// when there is none; otherwise its version and, for the root, its text and parsed
     /// document (strict UTF-8, the core's one bounded reader). <c>Unreadable</c> is the reason a root
     /// <c>index.md</c> that exists is left as it is: it cannot be read, decoded or parsed, or
-    /// it has no frontmatter block while its first line only looks like a fence (<c>---</c>
-    /// followed by blanks, indented, or after a byte-order mark; OKF v0.3 §4), which a rewrite
-    /// would turn into body text, <c>okf_version</c> included. The reason names line 1 and its
-    /// cause, never the file's content; <c>FenceLookalike</c> is set for that last case only.
+    /// it has no frontmatter block while its first non-blank line only looks like a fence
+    /// (<see cref="OkfDocument.FindFenceLookalike"/>: blank lines before <c>---</c>, <c>---</c>
+    /// followed by blanks or a comment, indented, or after a byte-order mark; OKF v0.3 §4, rulings
+    /// R20 and R33), which a rewrite would turn into body text, <c>okf_version</c> included. The
+    /// reason names that line and its cause, never the file's content; <c>FenceLookalike</c> is
+    /// set for that last case only.
     /// </summary>
     private static async ValueTask<((BundleObjectVersion Version, (string Text, OkfDocument Document)? Root)? Current, string? Unreadable, bool FenceLookalike)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
     {
@@ -600,9 +604,9 @@ public static class IndexGenerator
 
             var read = await Bundle.ReadTextAtAsync(provider, key, limits, new byte[Bundle.ReadChunkBytes], null, ct).ConfigureAwait(false);
             var document = OkfDocument.Parse(read.Text);
-            if (document.FirstLineFenceLookalikeCause() is { } displaced)
+            if (document.FenceLookalikeProblem() is { } lookalike)
             {
-                return (null, $"the existing index.md was left as it is: line 1 {displaced}, so it opens no frontmatter; fix line 1 first", true);
+                return (null, "the existing index.md was left as it is: " + lookalike, true);
             }
 
             return ((read.Version, (read.Text, document)), null, false);

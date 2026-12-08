@@ -336,6 +336,63 @@ public class IndexGeneratorProviderTests
         Assert.Equal(root, RawText(legacyStorage, "index.md"));
     }
 
+    /// <summary>
+    /// Ruling R33: the lookalike is the first line that is not blank, not only line 1. Blank lines
+    /// (a line of a lone byte-order mark among them) before a <c>---</c>, a non-breaking space
+    /// around it, or a YAML comment after it, also demote the block to body text; the root is
+    /// left as it is, the message naming the line and why, never the content.
+    /// </summary>
+    [Theory]
+    [InlineData("\n---\n", "line 2 is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first")]
+    [InlineData(" \t\r\n\r\n---\r\n", "line 3 is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first")]
+    [InlineData("\uFEFF\n---\n", "line 2 is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first")]
+    [InlineData("\n  --- \n", "line 2 is not at column 0 and comes after blank lines only, so it opens no frontmatter; fix line 2 and remove the lines before it first")]
+    [InlineData("---\u00A0\n", "line 1 has blank characters other than spaces or tabs after `---`, so it opens no frontmatter; fix line 1 first")]
+    [InlineData("--- \u00A0\n", "line 1 has blank characters other than spaces or tabs after `---`, so it opens no frontmatter; fix line 1 first")]
+    [InlineData("\u00A0---\n", "line 1 is not at column 0, so it opens no frontmatter; fix line 1 first")]
+    [InlineData("--- # c\n", "line 1 has a comment after `---`, so it opens no frontmatter; fix line 1 first")]
+    [InlineData("---\t#c\r\n", "line 1 has a comment after `---`, so it opens no frontmatter; fix line 1 first")]
+    public void A_root_index_whose_first_non_blank_line_only_looks_like_a_fence_is_left_as_it_is_and_reported(string opening, string problem)
+    {
+        var root = opening + "okf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var storage = Storage(("index.md", root), ("a/x.md", Doc("Note", "X", "x.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        var failure = Assert.Single(report.Failed);
+        Assert.Equal(K("index.md"), failure.Key);
+        Assert.Equal("the existing index.md was left as it is: " + problem, failure.Reason);
+        Assert.Equal([K("a/index.md")], report.Written);
+        Assert.Equal(root, RawText(storage, "index.md"));
+
+        var legacyStorage = Storage(("index.md", root), ("a.md", Doc("Note", "A", "a.")));
+        var legacy = IndexGenerator.Regenerate(legacyStorage, IndexGenerator.DefaultSynthesize, BundleLoadOptions.Default, legacy: true);
+        Assert.Empty(legacy.Written);
+        Assert.Empty(legacy.Failed);
+        Assert.Equal(root, RawText(legacyStorage, "index.md"));
+    }
+
+    /// <summary>
+    /// Ruling R33, the other side: a root without frontmatter whose first non-blank line looks like
+    /// no fence keeps today's behaviour, blank lines before it or not, and so does a <c>---</c>
+    /// glued to text (no YAML comment).
+    /// </summary>
+    [Theory]
+    [InlineData("\n# Knowledge\n---\n")]
+    [InlineData("\uFEFF# Knowledge\n")]
+    [InlineData("---#c\n# Knowledge\n")]
+    [InlineData("----\n# Knowledge\n")]
+    public void A_root_index_whose_first_non_blank_line_is_no_fence_lookalike_is_regenerated_as_before(string root)
+    {
+        var storage = Storage(("index.md", root), ("a.md", Doc("Note", "A", "a.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        Assert.True(report.Succeeded);
+        Assert.Equal([K("index.md")], report.Written);
+        Assert.Equal("# Note\n\n* [A](a.md) - a.\n", Text(storage, "index.md"));
+    }
+
     /// <summary>A root <c>index.md</c> without frontmatter whose first line is no fence of any kind is regenerated as before.</summary>
     [Fact]
     public void A_root_index_without_frontmatter_or_fence_is_regenerated_as_before()

@@ -181,16 +181,105 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     }
 
     /// <summary>
-    /// For a document <see cref="Parse"/> read as having no frontmatter block, why its first
-    /// line only looks like a fence: <see cref="DisplacedFirstLineFenceCause"/>'s cause, or
-    /// <c>"has spaces or tabs after `---`"</c> when <see cref="FirstLineIsFenceWithTrailingBlanks"/>;
-    /// <see langword="null"/> otherwise. The cause completes <c>line 1 …</c> and never quotes
-    /// the text. A writer that would re-emit such a document refuses it on this (<c>okf fmt</c>,
-    /// the root <c>index.md</c> of <see cref="IndexGenerator"/>): its author's block would
-    /// become body text.
+    /// For a document <see cref="Parse"/> read as having no frontmatter block, what is wrong
+    /// when its first non-blank line only looks like a fence (<see cref="FindFenceLookalike"/>),
+    /// as one sentence naming the line and why, never quoting the text; <see langword="null"/>
+    /// when it has a block or no such line. A writer that would re-emit such a document refuses
+    /// it on this (<c>okf fmt</c>, the root <c>index.md</c> of <see cref="IndexGenerator"/>): its
+    /// author's block would become body text.
     /// </summary>
-    internal string? FirstLineFenceLookalikeCause() =>
-        DisplacedFirstLineFenceCause() ?? (FirstLineIsFenceWithTrailingBlanks() ? "has spaces or tabs after `---`" : null);
+    internal string? FenceLookalikeProblem() =>
+        HasFrontmatterBlock ? null : FindFenceLookalike(Body)?.Problem;
+
+    /// <summary>
+    /// <see cref="FindFenceLikeLine"/>'s line when it only looks like a fence: <see langword="null"/>
+    /// when there is none, or when it is line 1 exactly <c>---</c> (a fence: the text then has a
+    /// block, or an unterminated one, which <see cref="Parse"/> reports itself). For a text that
+    /// opens no frontmatter block.
+    /// </summary>
+    /// <param name="text">The whole text.</param>
+    internal static FenceLikeLine? FindFenceLookalike(string text) =>
+        FindFenceLikeLine(text) is { Problem: not null } line ? line : null;
+
+    /// <summary>
+    /// The one predicate for "the first non-blank line looks like a fence" (rulings R20, R33,
+    /// R34): <c>okf fmt</c>, the root <c>index.md</c> of <see cref="IndexGenerator"/> (through
+    /// <see cref="FindFenceLookalike"/>) and the leading block of a <c>log.md</c>
+    /// (<see cref="ChangeLog"/>) all ask it. Lines end at LF, CRLF or a lone CR
+    /// (<see cref="TextLines"/>). A line is blank when nothing is left of it once every U+FEFF
+    /// and every white-space character (<see cref="char.IsWhiteSpace(char)"/>, a no-break space
+    /// included) is removed: a line holding only a byte-order mark is blank. The first line that
+    /// is not blank is or looks like a fence when, once a leading U+FEFF and leading and trailing
+    /// white space are removed, it is <c>---</c>, or <c>---</c> then white space and a YAML
+    /// comment (<c>--- # c</c>); <see langword="null"/> when there is no such line.
+    /// <para>The cause (<see cref="FenceLikeLine.Cause"/>) is <see cref="DisplacedFirstLineFenceCause"/>'s
+    /// for a byte-order mark or indentation, else <c>has a comment after `---`</c>,
+    /// <c>has spaces or tabs after `---`</c>, or <c>has blank characters other than spaces or
+    /// tabs after `---`</c>; <see langword="null"/> for a line exactly <c>---</c>.</para>
+    /// </summary>
+    /// <param name="text">The whole text.</param>
+    internal static FenceLikeLine? FindFenceLikeLine(string text)
+    {
+        var number = 1;
+        for (var start = 0; start < text.Length; number++)
+        {
+            var line = TextLines.Next(text, start);
+            start = line.TerminatorEnd;
+            var content = text.AsSpan(line.Start, line.ContentEnd - line.Start);
+            if (IsBlankLine(content))
+            {
+                continue;
+            }
+
+            var bom = content[0] == ByteOrderMark;
+            var rest = bom ? content[1..] : content;
+            var indented = rest.Length > 0 && char.IsWhiteSpace(rest[0]);
+            var core = rest.Trim();
+            if (!core.StartsWith(FrontmatterDelim, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            var after = core[FrontmatterDelim.Length..];
+            var comment = after.Length > 0 && char.IsWhiteSpace(after[0]) && after.TrimStart().StartsWith('#');
+            if (after.Length > 0 && !comment)
+            {
+                return null;
+            }
+
+            var trailing = rest.TrimStart()[FrontmatterDelim.Length..];
+            string? cause = (bom, indented) switch
+            {
+                (true, true) => "starts with a byte-order mark and is not at column 0",
+                (true, false) => "starts with a byte-order mark",
+                (false, true) => "is not at column 0",
+                _ when comment => "has a comment after `---`",
+                _ when trailing.IsEmpty => null,
+                _ when trailing.TrimStart(" \t").IsEmpty => "has spaces or tabs after `---`",
+                _ => "has blank characters other than spaces or tabs after `---`",
+            };
+
+            return new FenceLikeLine(number, line, cause);
+        }
+
+        return null;
+
+        static bool IsBlankLine(ReadOnlySpan<char> content)
+        {
+            foreach (var c in content)
+            {
+                if (c != ByteOrderMark && !char.IsWhiteSpace(c))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>U+FEFF, which a UTF-8 file may open with.</summary>
+    private const char ByteOrderMark = (char)0xFEFF;
 
     /// <summary>Creates a document from frontmatter and a body.</summary>
     public OkfDocument(Frontmatter frontmatter, string body)
@@ -502,4 +591,29 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     /// <inheritdoc/>
     public override int GetHashCode() => HashCode.Combine(Frontmatter.GetHashCode(), Body);
+}
+
+/// <summary>
+/// The first non-blank line of a text when it is or looks like a fence
+/// (<see cref="OkfDocument.FindFenceLikeLine"/>).
+/// </summary>
+/// <param name="Number">Its line number, from 1.</param>
+/// <param name="Line">Its span in the text.</param>
+/// <param name="Cause">Why it only looks like a fence, completing <c>line N …</c>; <see langword="null"/> when it is exactly <c>---</c>.</param>
+internal readonly record struct FenceLikeLine(int Number, LineSpan Line, string? Cause)
+{
+    /// <summary>
+    /// What is wrong, as one sentence naming the line, never quoting it: for line 1,
+    /// <c>line 1 {cause}, so it opens no frontmatter; fix line 1 first</c>; for a later line,
+    /// <c>line N {cause} and comes after blank lines only, …; fix line N and remove the lines
+    /// before it first</c>, or <c>line N is `---` after blank lines only, …; remove the lines
+    /// before it first</c>. <see langword="null"/> for line 1 exactly <c>---</c>, a fence.
+    /// </summary>
+    public string? Problem => (Number, Cause) switch
+    {
+        (1, null) => null,
+        (1, _) => $"line 1 {Cause}, so it opens no frontmatter; fix line 1 first",
+        (_, null) => $"line {Number} is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first",
+        _ => $"line {Number} {Cause} and comes after blank lines only, so it opens no frontmatter; fix line {Number} and remove the lines before it first",
+    };
 }

@@ -162,7 +162,7 @@ public sealed class ChangeLog
     /// <list type="bullet">
     /// <item>a first line that is <c>---</c> once a leading U+FEFF and leading and trailing
     /// spaces or tabs are removed (a fence, or a line that only looks like one: see
-    /// <see cref="OkfDocument.FirstLineFenceLookalikeCause"/>);</item>
+    /// <see cref="OkfDocument.DisplacedFirstLineFenceCause"/>);</item>
     /// <item>a later line that is <c>---</c> once trailing spaces or tabs are removed, the
     /// first such line, closing the region (an opening fence never closed makes no region:
     /// the text is the log, as before);</item>

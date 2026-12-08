@@ -157,6 +157,22 @@ public class CliParseFmtInfoTests
         Assert.Equal(new System.Text.UTF8Encoding(false).GetBytes(root), File.ReadAllBytes(rootPath));
     }
 
+    /// <summary>Ruling R33: a <c>---</c> after a blank line is reported the same way, naming its line.</summary>
+    [Fact]
+    public void Index_that_leaves_a_root_whose_first_non_blank_line_only_looks_like_a_fence_says_why()
+    {
+        using var tmp = new TempDir();
+        const string Root = "\n---\nokf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var rootPath = tmp.Write("index.md", Root);
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nBody.\n");
+
+        var result = Run("index", tmp.Path);
+
+        Assert.Equal(0, result.Code);
+        Assert.Equal("no index files written: the existing index.md was left as it is: line 2 is `---` after blank lines only, so it opens no frontmatter; remove the lines before it first\n", result.Out);
+        Assert.Equal(Root, File.ReadAllText(rootPath));
+    }
+
     [Fact]
     public void Fmt_normalises_spelling_and_keeps_values()
     {

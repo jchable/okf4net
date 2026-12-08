@@ -116,14 +116,16 @@ and this project adheres to
   ` ---` reads `T ---`). **Migration:** delete the blanks after `---`. `log.md` finds its
   leading block by the same rule, so a `log.md` block fenced by `--- ` is no longer a block:
   `okf validate` reads it as log text, and `AppendLog` refuses it (see below).
-- **Index regeneration leaves a root `index.md` whose line 1 only looks like a fence**
-  (`---` followed by blanks, an indented `---`, a byte-order mark before it), since rewriting it
-  would drop its block, `okf_version` included: the provider overloads of `IndexGenerator`
-  report it as a failure naming line 1 and the cause, while the string overloads skip it
-  silently, as they skip an unreadable root; `okf index` and `okf_regenerate_indexes` skip it
-  too and, when they wrote no other index, give that reason instead of `(empty bundle?)`
-  (`no index files written:` and the reason, exit code 0 as before; `No index.md files were
-  regenerated:` and the reason).
+- **Index regeneration leaves a root `index.md` without frontmatter whose first non-blank line
+  only looks like a fence** (`---` followed by blanks, a non-breaking space or a `# comment`,
+  an indented `---`, a byte-order mark before it, or a `---` after blank lines, a line holding
+  only a byte-order mark among them), since rewriting it would drop its block, `okf_version`
+  included: the provider overloads of `IndexGenerator` report it as a failure naming that line
+  and the cause, while the string overloads skip it silently, as they skip an unreadable root;
+  `okf index` and `okf_regenerate_indexes` skip it too and, when they wrote no other index, give
+  that reason instead of `(empty bundle?)` (`no index files written:` and the reason, exit code
+  0 as before; `No index.md files were regenerated:` and the reason). A root without
+  frontmatter and without such a line is regenerated as before.
   **Migration:** make line 1 exactly `---`, then regenerate.
 - **`AppendLog` and `okf_append_log` refuse a `log.md` whose leading fenced block a rewrite
   would delete.** The block is the region between a first line that is `---` or only looks

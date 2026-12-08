@@ -1420,8 +1420,9 @@ public sealed class OkfBundleTools
 
             if (written.Count == 0 && rootLeftForFence is not null)
             {
-                // The only index left as it is, not an empty bundle: the reason names line 1
-                // and its cause, never the file's content, and is a folded value on one line.
+                // The only index left as it is, not an empty bundle: the reason names the line
+                // that looks like a fence and its cause, never the file's content, and is a
+                // folded value on one line.
                 var left = new ModelTextBuilder();
                 left.Line($"No index.md files were regenerated: {rootLeftForFence}.");
                 return left.ToString();

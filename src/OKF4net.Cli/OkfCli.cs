@@ -1081,13 +1081,12 @@ public static class OkfCli
             throw new CliOperationException(e.Message);
         }
 
-        // A first line that only looks like a fence: formatting would put an empty frontmatter
-        // in front of the file and turn the author's own into body text, which the re-read
-        // below cannot see, the library reading that file as all body already.
-        if (doc.FirstLineFenceLookalikeCause() is { } displaced)
+        // A first non-blank line that only looks like a fence: formatting would put an empty
+        // frontmatter in front of the file and turn the author's own into body text, which the
+        // re-read below cannot see, the library reading that file as all body already.
+        if (doc.FenceLookalikeProblem() is { } lookalike)
         {
-            throw new CliOperationException(
-                $"line 1 {displaced}, so it opens no frontmatter; fix line 1 first (nothing was written)");
+            throw new CliOperationException(lookalike + " (nothing was written)");
         }
 
         // Checked before either mode: nothing is written, to the file or to stdout, on a refusal.
