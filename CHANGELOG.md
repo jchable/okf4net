@@ -149,7 +149,15 @@ and this project adheres to
   the text after the block has an entry before its first day (**Migration:** put those
   entries under a day heading, or remove the day line from the block): kept as bytes, the
   block would strand log lines. This refuses any `log.md` frontmatter whose fences end with
-  a lone CR.
+  a lone CR. The opening line is the first non-blank one, by the rule `okf fmt` and index
+  regeneration use: a `---` after blank lines (a line holding only a byte-order mark among
+  them), or followed by a no-break space or a `# comment`, opens such a block too. An opening
+  `---` never closed is held to the same test for the lines between it and the first day,
+  which a rewrite used to delete (`---`, `title: x`, then the days): the append is refused
+  with ``log.md opens with a `---` line that is never closed``, nothing written
+  (**Migration:** close the block with a `---` line, or remove those lines). A byte-order mark
+  opening `log.md` no longer hides its first line from `ChangeLog.Parse`, so a `# ` title or a
+  day there is kept by the append instead of deleted; the mark itself is not written back.
 - **A lone CR ends a line** in the frontmatter and its fences, as YAML 1.2 §5.4 says, so a file
   whose line breaks are all lone CRs has a frontmatter, where it had none. Its `Body` has LF
   line breaks like every other body (a lone CR inside an LF or CRLF body is kept, as before),

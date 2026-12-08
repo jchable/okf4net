@@ -1573,13 +1573,17 @@ public sealed class BundleConceptWriter
     /// (<see cref="ChangeLog.BlockDayStrandsEntries"/>): kept as bytes, it would strand log
     /// lines a reader without the block read. Any other leading fenced region
     /// (one the reader does not take for a frontmatter: invalid YAML 1.2, no mapping, or
-    /// a first line that only looks like a fence, such as <c>---</c> followed by blanks)
-    /// is read and rewritten as the log, its fences dropped, only when every line of it is
+    /// a first non-blank line that only looks like a fence, such as <c>---</c> followed by
+    /// blanks or a comment, or after blank lines) is read and rewritten as the log, its
+    /// fences dropped, only when every line of it is
     /// blank, starts with <c>#</c> at column 0, or is a <c>* </c> or <c>- </c> entry with
     /// text at column 0 after a <c>## </c> day with text, and no lone CR is in the fences
     /// or the region. Otherwise it is refused (<see cref="ChangeLog.OpensWithUnreadableBlock"/>,
     /// ruling R25): the append returns an <c>Error:</c> text and writes nothing, since
-    /// re-rendering the log would delete the region. A log without a
+    /// re-rendering the log would delete the region. An opening fence never closed is held to
+    /// the same test for the lines between it and the first day (ruling R33). A leading
+    /// byte-order mark is not written back, and no longer hides the title or day on the
+    /// first line. A log without a
     /// block, or created by this call, is written with none. Never throws for expected errors (a <paramref name="kind"/> or
     /// <paramref name="text"/> that <see cref="GuardLogField"/> refuses — empty,
     /// or carrying a line break, a control character or a bidirectional control
@@ -1616,6 +1620,16 @@ public sealed class BundleConceptWriter
     private const string UnreadableLogBlockRefusal =
         "Error: log.md opens with a fenced block that cannot be read as frontmatter, so nothing was written; "
         + "fix the block so that it reads as a YAML mapping, or remove it, then append again.";
+
+    /// <summary>
+    /// The result of an append to a <c>log.md</c> that opens with a <c>---</c> line (or one that only
+    /// looks like it) never closed, while a line before the first day is one the re-render would
+    /// delete (<see cref="LogOpening.UnclosedBlock"/>, ruling R33): nothing is written. It names no
+    /// content of the file.
+    /// </summary>
+    private const string UnclosedLogBlockRefusal =
+        "Error: log.md opens with a `---` line that is never closed, and lines between it and the first day would be lost, so nothing was written; "
+        + "close the block with a `---` line, or remove those lines, then append again.";
 
     /// <summary>The result of an append to a <c>log.md</c> whose frontmatter block holds a lone CR (<see cref="ChangeLog.BlockHoldsLoneCr"/>): nothing is written. It names no content of the file.</summary>
     private const string LoneCrLogBlockRefusal =
@@ -1673,11 +1687,13 @@ public sealed class BundleConceptWriter
                     // over below as the bytes it was (#258).
                     var currentText = current?.Text ?? string.Empty;
                     var blockLength = ChangeLog.FrontmatterBlockLength(currentText, out var blockLineEnd);
-                    if (blockLength == 0 && ChangeLog.OpensWithUnreadableBlock(currentText))
+                    var opening = blockLength == 0 ? ChangeLog.OpensWithUnreadableBlock(currentText) : LogOpening.None;
+                    if (opening != LogOpening.None)
                     {
                         // Re-rendered from its days, the log would lose the block's lines
-                        // while the append reported success (final review, I-2).
-                        return UnreadableLogBlockRefusal;
+                        // while the append reported success (final review, I-2; ruling R33
+                        // for a fence never closed).
+                        return opening == LogOpening.UnclosedBlock ? UnclosedLogBlockRefusal : UnreadableLogBlockRefusal;
                     }
 
                     // A block kept as its bytes, with the log re-rendered after it, must not

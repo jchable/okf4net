@@ -8,6 +8,20 @@ namespace OKF4net.Tests;
 /// </summary>
 public class ChangeLogTests
 {
+    /// <summary>Ruling R33: a byte-order mark opening the text hides neither the title nor a day on line 1.</summary>
+    [Fact]
+    public void Parse_reads_the_first_line_after_a_byte_order_mark()
+    {
+        var bom = ((char)0xFEFF).ToString();
+
+        var titled = ChangeLog.Parse(bom + "# Log\n\n## 2026-01-01\n* a\n");
+        var dayFirst = ChangeLog.Parse(bom + "## 2026-01-01\n* a\n");
+
+        Assert.Equal("Log", titled.Title);
+        Assert.Equal("2026-01-01", Assert.Single(titled.Days).Date);
+        Assert.Equal("a", Assert.Single(Assert.Single(dayFirst.Days).Entries).Text);
+    }
+
     [Fact]
     public void Parse_roundtrips_wellformed_log()
     {

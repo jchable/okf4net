@@ -4,6 +4,19 @@ using OKF4net.Internal;
 
 namespace OKF4net;
 
+/// <summary>What a <c>log.md</c> without a frontmatter block opens with, as <see cref="ChangeLog.OpensWithUnreadableBlock"/> classifies it.</summary>
+internal enum LogOpening
+{
+    /// <summary>Nothing a re-render of the log would delete.</summary>
+    None,
+
+    /// <summary>A fenced region, closed, that holds a line the log cannot take, or a lone CR.</summary>
+    UnreadableBlock,
+
+    /// <summary>An opening fence never closed, followed before the first day by a line the log cannot take, or a lone CR (ruling R33).</summary>
+    UnclosedBlock,
+}
+
 /// <summary>A single log bullet. Kind is the leading bold marker (`Update`, `Creation`, …), if present.</summary>
 public sealed record LogEntry(string? Kind, string Text);
 
@@ -72,6 +85,13 @@ public sealed class ChangeLog
         var days = new List<LogDay>();
         string? currentDate = null;
         List<LogEntry>? currentEntries = null;
+
+        // A byte-order mark opening the text is the file's encoding mark, not part of its first
+        // line: kept, it hid a title or a day there, which a re-render then lost (ruling R33).
+        if (start == 0 && text.StartsWith(ByteOrderMark))
+        {
+            start = 1;
+        }
 
         foreach (var line in LfLines.Split(text[start..]))
         {
@@ -155,41 +175,39 @@ public sealed class ChangeLog
     }
 
     /// <summary>
-    /// Whether <paramref name="text"/>, which opens with no frontmatter block
-    /// (<see cref="FrontmatterBlockLength"/> gave 0), opens instead with a fenced region that a
-    /// re-rendering of the log would delete: a frontmatter its author meant, which the reader
-    /// does not take for one. That is
+    /// What <paramref name="text"/>, which opens with no frontmatter block
+    /// (<see cref="FrontmatterBlockLength"/> gave 0), opens with instead when a re-rendering of
+    /// the log would delete some of it: a frontmatter its author meant, which the reader does
+    /// not take for one. The opening is the first non-blank line when it is <c>---</c> or only
+    /// looks like it (<see cref="OkfDocument.FindFenceLikeLine"/>, the predicate <c>okf fmt</c>
+    /// and index regeneration share: blank lines before it, a byte-order mark, indentation,
+    /// blanks or a comment after it). Then
     /// <list type="bullet">
-    /// <item>a first line that is <c>---</c> once a leading U+FEFF and leading and trailing
-    /// spaces or tabs are removed (a fence, or a line that only looks like one: see
-    /// <see cref="OkfDocument.DisplacedFirstLineFenceCause"/>);</item>
     /// <item>a later line that is <c>---</c> once trailing spaces or tabs are removed, the
-    /// first such line, closing the region (an opening fence never closed makes no region:
-    /// the text is the log, as before);</item>
-    /// <item>and a region holding a line the log cannot take (<see cref="IsLogRegion"/>, ruling
-    /// R25: only what a re-render keeps, or drops anywhere in a log, is allowed, so any other
-    /// line, a YAML key above all, refuses rather than be deleted), or fences and region holding
-    /// a lone CR (<see cref="Parse"/> splits on LF only, so the re-render would drop the lines a
-    /// lone CR joins).</item>
+    /// first such line, closes the region, which is <see cref="LogOpening.UnreadableBlock"/>
+    /// when it holds a line the log cannot take (<see cref="IsLogRegion"/>, ruling R25: only
+    /// what a re-render keeps, or drops anywhere in a log, is allowed, so any other line, a
+    /// YAML key above all, refuses rather than be deleted), or when the fences and the region
+    /// hold a lone CR (<see cref="Parse"/> splits on LF only, so the re-render would drop the
+    /// lines a lone CR joins);</item>
+    /// <item>with no such line, the opening fence is never closed, and the text is
+    /// <see cref="LogOpening.UnclosedBlock"/> (ruling R33) when the lines between it and the
+    /// first day <see cref="Parse"/> reads (or the end of the text) fail the same test, or a
+    /// lone CR comes before that day: the re-render keeps nothing before the first day but
+    /// the title.</item>
     /// </list>
-    /// <see cref="BundleConceptWriter.AppendLog"/> refuses such a log rather than delete the
-    /// region; <see cref="Parse"/> and the validator read it as they did.
+    /// <see cref="LogOpening.None"/> otherwise. <see cref="BundleConceptWriter.AppendLog"/>
+    /// refuses such a log rather than delete those lines; <see cref="Parse"/> and the validator
+    /// read it as they did.
     /// </summary>
-    internal static bool OpensWithUnreadableBlock(string text)
+    internal static LogOpening OpensWithUnreadableBlock(string text)
     {
-        if (text.Length == 0)
+        if (OkfDocument.FindFenceLikeLine(text) is not { } opening)
         {
-            return false;
+            return LogOpening.None;
         }
 
-        var first = TextLines.Next(text, 0);
-        var opening = text[first.Start..first.ContentEnd];
-        if (!OkfDocument.IsFenceLine((opening.StartsWith(ByteOrderMark) ? opening[1..] : opening).Trim(' ', '\t')))
-        {
-            return false;
-        }
-
-        var regionStart = first.TerminatorEnd;
+        var regionStart = opening.Line.TerminatorEnd;
         for (var start = regionStart; start < text.Length;)
         {
             var line = TextLines.Next(text, start);
@@ -197,13 +215,41 @@ public sealed class ChangeLog
             {
                 // Parse splits the log on LF only: a lone CR in the fences or the region would
                 // join lines the re-render then drops, so the block is not taken for the log.
-                return HasLoneCr(text, line.TerminatorEnd) || !IsLogRegion(text[regionStart..line.Start]);
+                return HasLoneCr(text, line.TerminatorEnd) || !IsLogRegion(text[regionStart..line.Start])
+                    ? LogOpening.UnreadableBlock
+                    : LogOpening.None;
             }
 
             start = line.TerminatorEnd;
         }
 
-        return false;
+        // Never closed: the text is the log, read from its start, and the re-render keeps nothing
+        // before the first day but the title. The lines before that day must be ones it may drop.
+        var firstDay = Math.Max(regionStart, FirstDayStart(text));
+        return HasLoneCr(text, firstDay) || !IsLogRegion(text[regionStart..firstDay])
+            ? LogOpening.UnclosedBlock
+            : LogOpening.None;
+    }
+
+    /// <summary>
+    /// Where the first line <see cref="Parse"/> reads as a day starts (a line split on LF, which
+    /// starts with <c>## </c> once trimmed), or the text's length when there is none.
+    /// </summary>
+    private static int FirstDayStart(string text)
+    {
+        for (var start = 0; start < text.Length;)
+        {
+            var end = text.IndexOf('\n', start);
+            var lineEnd = end < 0 ? text.Length : end;
+            if (text.AsSpan(start, lineEnd - start).Trim().StartsWith("## ", StringComparison.Ordinal))
+            {
+                return start;
+            }
+
+            start = lineEnd + 1;
+        }
+
+        return text.Length;
     }
 
     /// <summary>

@@ -176,6 +176,68 @@ public class BundleConceptWriterLogTests
         Assert.Equal("## 2026-07-22\n* First.\n* **Update**: Second.\n\n## 2026-07-21\n* Before.\n", Text(storage, "log.md"));
     }
 
+    /// <summary>The refusal of an append to a log whose opening fence is never closed while the lines before its first day would be lost.</summary>
+    private const string UnclosedBlockRefusal =
+        "Error: log.md opens with a `---` line that is never closed, and lines between it and the first day would be lost, so nothing was written; "
+        + "close the block with a `---` line, or remove those lines, then append again.";
+
+    /// <summary>A byte-order mark and a no-break space, spelled in the data so the source shows them.</summary>
+    private static string Decode(string s) =>
+        s.Replace("<BOM>", ((char)0xFEFF).ToString(), StringComparison.Ordinal).Replace("<NBSP>", ((char)0xA0).ToString(), StringComparison.Ordinal);
+
+    /// <summary>
+    /// Ruling R33: a log whose first non-blank line is or looks like a fence that is never closed
+    /// is no block, so the re-render keeps only the title and the days: a line between that fence
+    /// and the first day the log reads that is not blank, a <c>#</c> line or an entry of a day (a
+    /// key above all), or a lone CR there, would be deleted. The append is refused, nothing written.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntitle: x\n\n## 2026-01-01\n* a\n")]
+    [InlineData("--- \ntitle: x\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("---\ndescription: |\n  text\n")]
+    [InlineData("  ---\n# Log\nowner: me\n## 2026-01-01\n* a\n")]
+    [InlineData("<BOM>---\ntitle: x\n")]
+    [InlineData("\n---\ntitle: x\n## 2026-01-01\n* a\n")]
+    [InlineData("--- # meta\nowner: me\n")]
+    [InlineData("---\r# Log\n## 2026-01-01\n* a\n")]
+    [InlineData("---\n* orphan\n## 2026-01-01\n* a\n")]
+    public void A_log_whose_opening_fence_is_never_closed_is_refused_when_lines_before_its_first_day_would_be_lost(string log) =>
+        AssertRefused(Decode(log), UnclosedBlockRefusal);
+
+    /// <summary>
+    /// Ruling R33, with the predicate <c>okf fmt</c> and index regeneration share: a block opened
+    /// by a first non-blank line that only looks like a fence (after a blank line or a line holding
+    /// only a byte-order mark, with a no-break space or a comment after <c>---</c>) is refused like
+    /// the others, where its lines used to be deleted.
+    /// </summary>
+    [Theory]
+    [InlineData("\n---\ntitle: T\n---\n# Log\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("<BOM>\n---\ntitle: T\n---\n")]
+    [InlineData("--- # c\ntitle: T\n---\n")]
+    [InlineData("---<NBSP>\ntitle: T\n---\n")]
+    public void A_log_whose_first_non_blank_line_only_looks_like_a_fence_is_refused(string log) =>
+        AssertRefused(Decode(log), UnreadableBlockRefusal);
+
+    /// <summary>
+    /// Ruling R33: a byte-order mark before the first line no longer hides that line from the log
+    /// (a <c># </c> title, a day): it is kept. The mark itself is not: <c>log.md</c> is written
+    /// without one, as every write of the bundle is.
+    /// </summary>
+    [Theory]
+    [InlineData("<BOM># Log\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("<BOM>## 2026-07-21\n* First.\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    public void A_byte_order_mark_before_the_title_keeps_the_title(string log, string expected)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", Decode(log));
+
+        Assert.Equal("Appended a 'Update' entry under 2026-07-22 in log.md.", WriterOver(storage).Writer.AppendLog("Update", "Second."));
+
+        using var stored = storage.Read(K("log.md"));
+        using var bytes = new MemoryStream();
+        stored.Content.CopyTo(bytes);
+        Assert.Equal(new UTF8Encoding(false).GetBytes(expected), bytes.ToArray());
+    }
+
     /// <summary>The refusal of an append to a log whose leading fenced block cannot be read as frontmatter.</summary>
     private const string UnreadableBlockRefusal =
         "Error: log.md opens with a fenced block that cannot be read as frontmatter, so nothing was written; "
@@ -288,14 +350,16 @@ public class BundleConceptWriterLogTests
     /// date included — is a thematic break around the log (#258), whatever its opening fence
     /// looks like; a region the reader takes
     /// for an empty mapping (blank lines, YAML comments such as a <c># Log</c> title) loses
-    /// nothing but its fences; an opening fence never closed is no block. Each is rewritten as
-    /// it was before.
+    /// nothing but its fences; an opening fence never closed is no block, and when only lines the
+    /// log keeps or drops anywhere come before its first day (ruling R33) the log loses nothing
+    /// but that fence. Each is rewritten as it was before.
     /// </summary>
     [Theory]
     [InlineData("--- \n## 2026-07-21\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
     [InlineData("---\n# Log\n---\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
     [InlineData("--- \n# Log\n---\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
-    [InlineData("--- \ntitle: x\n\n## 2026-07-21\n* First.\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("---\n# Log\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("--- \n\n## 2026-07-21\n* First.\nprose after a day\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
     [InlineData("---\n## Unreleased\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## Unreleased\n* First.\n")]
     [InlineData("--- \n## 2026-01-01 (v1)\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-01-01 (v1)\n* First.\n")]
     [InlineData("---\n## 2026-1-1\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-1-1\n* First.\n")]
