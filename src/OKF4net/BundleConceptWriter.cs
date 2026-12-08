@@ -958,23 +958,20 @@ public sealed class BundleConceptWriter
     /// adds — or replaces, at its position — the <c>{ by, at }</c> entry of
     /// <paramref name="by"/> in each concept's §5.2 <c>verified</c> list.
     ///
-    /// <b>Byte-preservation guarantee.</b> Every other frontmatter key and the
-    /// body are preserved byte for byte: the <c>verified:</c> block is edited
-    /// IN PLACE in the raw text (<see cref="FrontmatterBlockEdit"/>), never by
-    /// re-emitting the whole document, so CRLF line endings, YAML comments,
-    /// and flow/folded scalar spellings elsewhere all survive untouched — a
-    /// property this method's own re-parse-and-compare check enforces (full
-    /// structural <see cref="OkfDocument.Equals(OkfDocument?)"/> against the
-    /// intended result, not merely a stamp count), refusing the write rather
-    /// than risk a silently wrong file if the edit ever disagrees. A YAML tag
-    /// is never dropped: the <c>verified</c> list keeps its own, and a stamp
-    /// that would replace or discard a tagged value is refused. The ONE
-    /// exception to the byte preservation: a column-0 comment sitting INSIDE the <c>verified:</c>
-    /// block (between the <c>verified:</c> line and the next top-level key),
-    /// and any blank line immediately before it there, is replaced along with
-    /// the block — there is no way to know which of the stamp's lines such a
-    /// comment was meant to annotate, so it cannot be preserved separately
-    /// from the value it comments on.
+    /// <b>Byte-preservation guarantee.</b> Only the stamp recorded changes in
+    /// the file: the targeted edit (design §6.5, <see cref="FrontmatterEdit"/>)
+    /// rewrites the <c>at</c> of a replaced stamp in place, or inserts the new
+    /// stamp after the last one (a flow list that gains an item is written
+    /// again in block form), and keeps every other byte — line endings,
+    /// comments (inside the <c>verified</c> list too), quotes, scalar
+    /// spellings, key order and the body. The one exception: when an anchor an
+    /// alias uses ties the stamps to other nodes, the frontmatter is emitted
+    /// again whole, every value kept. The edited text is read back and compared
+    /// with the WHOLE intended document (frontmatter, key order included, NaN
+    /// equal to NaN, and body), not merely a stamp count; a text that does not
+    /// match is never written. A concept with no frontmatter block is refused.
+    /// A YAML tag is never dropped: the <c>verified</c> list keeps its own, and
+    /// a stamp that would replace or discard a tagged value is refused.
     ///
     /// Fully validated before the first write: inside one hold of the bundle
     /// lock, every concept id is checked and resolved to its bundle key, then
@@ -1370,89 +1367,62 @@ public sealed class BundleConceptWriter
 
         var text = current.Text;
         var document = OkfDocument.Parse(text);
-        var map = document.Frontmatter.AsMapping();
 
-        var upserted = UpsertStamp(map.Get("verified"), by, stampedAt, out var replacedAt);
+        // A stamp edits a frontmatter; it never writes a whole new document over a
+        // file that has none (the engine's "no base", design §6.5: only WriteConcept
+        // may). Same refusal, same message, as before the targeted edit.
+        if (!document.HasFrontmatterBlock)
+        {
+            return NoFrontmatterToEdit;
+        }
+
+        var wanted = document.Frontmatter.AsMapping();
+        var upserted = UpsertStamp(wanted.Get("verified"), by, stampedAt, out var replacedAt);
         if (upserted is null)
         {
             return NotEditableInPlace(conceptId, "the value the stamp would replace carries a YAML tag, which the new stamp would drop");
         }
 
-        // LOAD-BEARING, not just "kept for replacedAt" (replacedAt
-        // is UpsertStamp's own out-parameter, unaffected by this
-        // call): `map` is the LIVE mapping `document.Frontmatter`
-        // wraps (Frontmatter.AsMapping returns the instance
-        // itself, no defensive copy -- see its own doc comment),
-        // so this mutates `document` in place into exactly the
-        // structure the edit below is SUPPOSED to produce. The
-        // equality check further down compares the edit's actual
-        // re-parsed result against THIS object -- without this
-        // call, `document` would still hold the OLD `verified`
-        // value and the equality check would fail on every
-        // legitimate stamp.
-        map.Insert("verified", upserted);
+        // The wanted document is the file's own, with only `verified` upserted:
+        // Frontmatter.AsMapping returns the live mapping the document just read,
+        // so every other key keeps its value, its tag and its place. Deliberately
+        // does NOT go through MaybeStampGenerated: this path stamps `verified`
+        // only, never `generated`.
+        wanted.Insert("verified", upserted);
 
-        // Surgical, not a re-emit: only the `verified:` block is
-        // touched in the RAW text, so every other frontmatter key
-        // -- comments, CRLF endings, folded/flow scalar spellings,
-        // key order -- survives byte for byte. This is what
-        // RecordVerifications's own doc comment already promises
-        // ("preserving every other frontmatter key and the body")
-        // and a full-frontmatter re-emit through YamlEmitter did
-        // not deliver: YamlEmitter normalizes CRLF to LF, drops
-        // comments, and reflows folded/flow scalars (see
-        // FrontmatterBlockEdit's own doc comment). Deliberately
-        // does NOT go through MaybeStampGenerated: this path
-        // stamps `verified` only, never `generated`.
-        var one = new YamlMapping();
-        one.Insert("verified", upserted);
-        string stampBlock;
+        // The targeted edit (design §6.5) writes only what changed -- the `at` of
+        // a replaced stamp in place, a new stamp inserted after the last one -- and
+        // keeps every other byte, unless an alias ties the stamps to other nodes,
+        // where the frontmatter is emitted again whole. It reads its candidate back
+        // and compares it with the WHOLE expected document, frontmatter (key order
+        // included, NaN equal to NaN) and body (point 7), so no stamp count stands
+        // in for that check. The body handed back is the one read: it keeps its bytes.
+        FrontmatterEditResult edit;
         try
         {
-            stampBlock = YamlEmitter.Emit(one);
+            edit = FrontmatterEdit.Apply(text, wanted, document.Body);
         }
         catch (YamlEmitException e)
         {
-            // The list and its items keep their tags, and a tag only a %TAG
+            // What the edit has to emit keeps its tags, and a tag only a %TAG
             // directive can write has no form the emitter could give it back in
             // (design §6.4, point 2). Its other refusals are the output bounds.
             // Its messages show stored text escaped, on one line.
             return NotEditableInPlace(conceptId, e.Message);
         }
-
-        var content = FrontmatterBlockEdit.ReplaceTopLevelKey(text, "verified", stampBlock);
-
-        // The edit is textual (FrontmatterBlockEdit does not
-        // itself validate YAML), so re-parsing and checking FULL
-        // STRUCTURAL EQUALITY against `document` -- which already
-        // holds the exact intended result, per the load-bearing
-        // `map.Insert` above -- is the proof that nothing else
-        // moved: same frontmatter (key set, order, and every
-        // OTHER value) and the same body, ordinally
-        // (OkfDocument.Equals). A weaker check (e.g. only
-        // counting `verified` entries) can pass on a genuinely
-        // corrupted edit -- a mis-located key spelling that
-        // inserted a shadowed duplicate elsewhere still re-parses
-        // to the same COUNT while leaving a stale value in the
-        // file (finding #C7-1). ValidateConformance (§11) runs
-        // first since equality alone would not refuse a document
-        // that was already missing `type` before this edit ran.
-        //
-        // The edited text may not read back at all, though the file did: the
-        // interim textual edit inserts before the closing fence, after a YAML
-        // `...` end marker (a second document), and replaces an anchored value an
-        // alias elsewhere uses (an alias left without its anchor). Refused with
-        // the same located message as a divergence below, naming the concept and
-        // no line, since the line would be one of a text that is not in the file;
-        // the targeted-edit engine (design §6.5) stamps these shapes.
-        OkfDocument reparsed;
-        try
+        catch (DocumentValidationException e)
         {
-            reparsed = OkfDocument.Parse(content);
+            // Not even the whole frontmatter emitted again reads back as the
+            // expected document: nothing is written.
+            return NotEditableInPlace(conceptId, e.Message);
         }
-        catch (DocumentParseException)
+
+        if (edit.Coarsest == EditGrain.NoBase)
         {
-            return NotEditableInPlace(conceptId, "the edited text would not read back as a valid OKF document");
+            // Unreachable while the check above holds (the engine finds no base
+            // only where Parse finds no block), kept so a stamp can never write a
+            // re-serialized document over the file.
+            return NoFrontmatterToEdit;
         }
 
         // Attributed here, at the SAME point this check has
@@ -1464,7 +1434,7 @@ public sealed class BundleConceptWriter
         // around with a pre-loop of their own.
         try
         {
-            reparsed.ValidateConformance();
+            OkfDocument.Parse(edit.Text).ValidateConformance();
         }
         catch (DocumentValidationException)
         {
@@ -1472,36 +1442,12 @@ public sealed class BundleConceptWriter
                 new VerificationTargetProblem(VerificationTargetProblemKind.NotConformant, conceptId));
         }
 
-        if (!reparsed.Equals(document))
-        {
-            // Diagnosable, not just "no": a bare "could not be
-            // edited in place" gives a reader no way to tell a
-            // real corruption apart from the one KNOWN false
-            // positive this check has -- a NaN float anywhere in
-            // the frontmatter never compares equal to itself
-            // (YamlValue's float equality is IEEE-754 `==`), so a
-            // concept with, say, `threshold: .nan` fails this
-            // check on every verify, even a perfectly clean edit.
-            // Not fixed here (changing YamlValue's equality is out
-            // of scope for this method); named explicitly instead,
-            // alongside the other diagnosable cases below. The
-            // body case is checked first since this edit never
-            // touches the body on purpose, so a body difference
-            // is worth calling out distinctly from any
-            // frontmatter-shaped explanation.
-            var detail = !string.Equals(reparsed.Body, document.Body, StringComparison.Ordinal)
-                ? "the body changed, which this edit never does on purpose"
-                : ContainsNaN(document.Frontmatter.AsMapping())
-                    ? "the frontmatter contains a NaN value, which never compares equal to "
-                        + "itself, so this check cannot confirm the edit either way -- inspect "
-                        + "the file by hand"
-                    : DescribeFrontmatterDivergence(document.Frontmatter.AsMapping(), reparsed.Frontmatter.AsMapping());
-            return NotEditableInPlace(conceptId, detail);
-        }
-
-        prepared = new PreparedStamp(target, conceptId, content, current.Version, replacedAt);
+        prepared = new PreparedStamp(target, conceptId, edit.Text, current.Version, replacedAt);
         return null;
     }
+
+    /// <summary>The refusal of a stamp on a concept with no frontmatter block, worded as before the targeted edit.</summary>
+    private const string NoFrontmatterToEdit = "Error: document has no frontmatter fence to edit";
 
     /// <summary>The refusal of a stamp <see cref="PrepareStampFrom"/> cannot write into the file as it is.</summary>
     private static string NotEditableInPlace(string conceptId, string detail) =>
@@ -1990,17 +1936,13 @@ public sealed class BundleConceptWriter
 
     /// <summary>
     /// Whether <paramref name="value"/> contains a NaN <see cref="YamlFloat"/>
-    /// anywhere in its tree, mapping keys included. Exists
-    /// solely to make the equality-refusal message in
-    /// <see cref="RecordVerifications"/> diagnosable: <see cref="YamlValue"/>'s
-    /// structural equality compares floats with IEEE-754 <c>==</c>, under
-    /// which NaN never equals itself, so a frontmatter containing one (e.g.
-    /// <c>threshold: .nan</c>) makes <c>reparsed.Equals(document)</c> return
-    /// <see langword="false"/> on every verify attempt regardless of whether
-    /// the edit itself was correct. Not a fix for that comparison (out of
-    /// scope for this method) -- just enough to tell a caller WHY the check
-    /// could not confirm the edit, instead of the generic message implying a
-    /// real corruption.
+    /// anywhere in its tree, mapping keys included. It used to name the cause
+    /// of <see cref="RecordVerifications"/>' refusal of every concept holding a
+    /// NaN (its result check compared with <see cref="YamlValue.Equals(object?)"/>,
+    /// under which NaN never equals itself). Since the targeted edit compares
+    /// with NaN equal to NaN (<see cref="YamlValue.EqualsTreatingNaNAsEqual"/>,
+    /// design §6.5 point 7), that refusal is gone and no writer calls this; it
+    /// stays as the tested witness of the property below.
     /// </summary>
     /// <remarks>
     /// A value is unequal to itself exactly when it holds a NaN somewhere:
@@ -2013,83 +1955,6 @@ public sealed class BundleConceptWriter
     /// the shortcut this relies on.
     /// </remarks>
     internal static bool ContainsNaN(YamlValue value) => !value.Equals(value);
-
-    /// <summary>
-    /// Names WHICH part of the frontmatter actually diverged, for the
-    /// equality-refusal message in <see cref="RecordVerifications"/> --
-    /// cheaply, from the two already-parsed mappings, rather than asserting a
-    /// fixed "some OTHER key changed" that is simply wrong whenever the
-    /// divergence is inside <c>verified</c> itself (the common case: an edit
-    /// that mis-located the block's own boundary re-parses to a `verified`
-    /// value that does not match the one <see cref="UpsertStamp"/> computed,
-    /// while every other key is untouched). Checks <c>verified</c> FIRST for
-    /// exactly that reason. If neither `verified` nor any single OTHER
-    /// top-level key can be pinned as the sole difference (e.g. the key SETS
-    /// themselves differ), this returns an honest, unlocated description
-    /// rather than guessing which key -- per the rule that a message should
-    /// name a cause it actually checked, not one it merely suspects.
-    /// </summary>
-    internal static string DescribeFrontmatterDivergence(YamlMapping expected, YamlMapping actual)
-    {
-        // The reader refuses duplicate keys, but a YamlMapping assembled in
-        // code through the internal raw-entry path can still hold two, and
-        // Get returns only the first, so compare EVERY verified entry, in
-        // order and with multiplicity: an edit that adds, drops or alters a
-        // second `verified` is a divergence of the verified block itself.
-        var expectedVerified = expected.Entries.Where(IsVerified).Select(e => e.Value).ToList();
-        var actualVerified = actual.Entries.Where(IsVerified).Select(e => e.Value).ToList();
-        if (expectedVerified.Count != actualVerified.Count
-            || !expectedVerified.SequenceEqual(actualVerified))
-        {
-            return "the verified block itself did not round-trip";
-        }
-
-        // Name a key only when exactly one position differs and both sides hold
-        // the same key there (a value change). Anything else -- a changed count,
-        // two or more differing positions, a key that moved or was inserted and
-        // so shifted its neighbours -- cannot be pinned to one key, and naming
-        // the first mismatch would name an unchanged or the wrong key.
-        var expectedOthers = expected.Entries.Where(e => !IsVerified(e)).ToList();
-        var actualOthers = actual.Entries.Where(e => !IsVerified(e)).ToList();
-        if (expectedOthers.Count == actualOthers.Count)
-        {
-            var differing = new List<int>();
-            for (var i = 0; i < expectedOthers.Count; i++)
-            {
-                if (!expectedOthers[i].Key.Equals(actualOthers[i].Key)
-                    || !expectedOthers[i].Value.Equals(actualOthers[i].Value))
-                {
-                    differing.Add(i);
-                }
-            }
-
-            if (differing.Count == 1 && expectedOthers[differing[0]].Key.Equals(actualOthers[differing[0]].Key))
-            {
-                var key = expectedOthers[differing[0]].Key;
-                var name = key.AsDisplayString() ?? key.AsString() ?? "<non-string key>";
-                if (key.Tag is { } tag)
-                {
-                    name = $"{tag} {name}";
-                }
-
-                // The key is stored text (a quoted YAML key can hold any
-                // character), and this detail lands inside the one-line
-                // refusal `okf verify` prints and `okf_verify` returns. A
-                // name the shared predicate flags is quoted by the shared
-                // quoter instead of echoed raw (#123); every other name keeps
-                // its 'name' form.
-                return LineSafeText.ContainsControlCharacter(name)
-                    ? $"the frontmatter key {DebugQuote.Quote(name)} changed"
-                    : $"the frontmatter key '{name}' changed";
-            }
-        }
-
-        return "the frontmatter changed outside the verified block";
-
-        // As YamlMapping.Get matches: a tagged key is another key (design §6.2).
-        static bool IsVerified((YamlValue Key, YamlValue Value) entry) =>
-            entry.Key is YamlString { Tag: null } name && string.Equals(name.Value, "verified", StringComparison.Ordinal);
-    }
 
     /// <summary>A validated concept id and the bundle key of its document, produced by <see cref="ValidateConceptTarget"/>.</summary>
     private readonly record struct ConceptTarget(ConceptId Id, BundleKey Key);

@@ -89,9 +89,9 @@ public class OkfVerifyToolTests
     /// <c>AIFunction</c> and landed in the MCP host. A tool must always answer
     /// with a string.
     ///
-    /// The deep nesting must live IN <c>verified</c> itself: since C7
-    /// (<c>FrontmatterBlockEdit</c>), <c>RecordVerifications</c> re-emits only
-    /// the <c>verified</c> block, so nesting depth anywhere else in the
+    /// The deep nesting must live IN <c>verified</c> itself: since C7, and
+    /// with the targeted edit (<c>FrontmatterEdit</c>), <c>RecordVerifications</c>
+    /// emits only what the stamp changes, so nesting depth anywhere else in the
     /// frontmatter is carried through as untouched raw text and never reaches
     /// <c>YamlEmitter</c> at all.
     /// </summary>

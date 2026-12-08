@@ -43,9 +43,9 @@ internal static class DeepYamlDocument
     /// <param name="key">
     /// The frontmatter key to nest under. Defaults to <c>deep</c>, an
     /// otherwise-inert key. Pass <c>"verified"</c> for a caller exercising
-    /// <c>BundleConceptWriter.RecordVerifications</c>: since C7
-    /// (<c>FrontmatterBlockEdit</c>), that method's surgical edit only ever
-    /// re-emits the <c>verified</c> block through <c>YamlEmitter</c> — every
+    /// <c>BundleConceptWriter.RecordVerifications</c>: since C7, and with the
+    /// targeted edit (<c>FrontmatterEdit</c>), that method only ever emits
+    /// what the stamp changes through <c>YamlEmitter</c> — every
     /// OTHER key's value, however deep, is carried as untouched raw text and
     /// never reaches the emitter at all, so nesting depth under <c>deep</c>
     /// (or any key but <c>verified</c>) no longer reaches the emitter's guard

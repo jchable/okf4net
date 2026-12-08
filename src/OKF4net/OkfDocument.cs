@@ -29,8 +29,9 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// (<see cref="Parse"/> reads a BOM-prefixed file as having no frontmatter).
     ///
     /// The single shared predicate <see cref="Parse"/> (through
-    /// <see cref="FrontmatterEnvelope"/>), <see cref="FrontmatterBlockEdit"/> and
-    /// <see cref="ChangeLog"/> call, so they cannot disagree about where the
+    /// <see cref="FrontmatterEnvelope"/>, which the targeted edit
+    /// <see cref="FrontmatterEdit"/> reads with) and <see cref="ChangeLog"/>
+    /// call, so they cannot disagree about where the
     /// frontmatter/body boundary sits (finding #C7-2: they used to, which silently
     /// moved body content into the edited frontmatter).
     /// </summary>

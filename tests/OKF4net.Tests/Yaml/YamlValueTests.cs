@@ -252,6 +252,22 @@ public class YamlValueTests
     }
 
     /// <summary>
+    /// <see cref="BundleConceptWriter.ContainsNaN"/> on values the reader built: a NaN key, a NaN
+    /// nested in a value, and none. Moved from <c>BundleConceptWriterDivergenceTests</c>, whose
+    /// other cases went with the divergence message they tested.
+    /// </summary>
+    [Fact]
+    public void ContainsNaN_sees_a_NaN_key_or_value_and_nothing_else()
+    {
+        static YamlMapping Map(string yaml) => YamlValue.Parse(yaml).AsMapping()!;
+
+        Assert.True(BundleConceptWriter.ContainsNaN(Map(".nan: x\n")));
+        Assert.True(BundleConceptWriter.ContainsNaN(Map("threshold: .nan\n")));
+        Assert.True(BundleConceptWriter.ContainsNaN(Map("a: [1, {b: .nan}]\n")));
+        Assert.False(BundleConceptWriter.ContainsNaN(Map("type: table\nratio: 1.5\n")));
+    }
+
+    /// <summary>
     /// Alias copies share their tag's string, so a value read twice holds one tag string per
     /// read, shared by every copy. Comparing the two reads must read each tag text a bounded
     /// number of times, not once per copy: the work is independent of (tag length x copies).

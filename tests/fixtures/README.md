@@ -500,3 +500,9 @@ Arbitration: the maintainer, 2026-11-16 — #156 compares the latest review with
 Arbitration: `docs/superpowers/specs/2026-11-30-okf-v0.3-lot2-yaml-design.md`, §8, row 1, approved by the maintainer — a presentation diff, recorded here by caution because the line number may move with the new reader.
 
 - **`golden/validate-reserved.out`, line 1**: the frontmatter of `okf_v02_reserved/broken/index.md` (`title: [unterminated`) is now read by the YAML 1.2 reader, which reports the open flow sequence where it finds it unterminated, at the end of the block: `YAML error at line 1: expected ',' or ']' in flow sequence` becomes `YAML error at line 2: a flow collection is not closed: its ']' or '}' is missing`. The line stays an error on `broken/index.md`, with the same code (`UnparseableIndex`) and the same `unparseable index.md: Invalid YAML in frontmatter:` prefix; lines 2 and after, the counts and the verdict (exit code 1) are unchanged. No input bundle changed.
+
+## Targeted edit: `verify-dau.md` (2026-12-08, lot 2 of OKF v0.3)
+
+Arbitration: `docs/superpowers/specs/2026-11-30-okf-v0.3-lot2-yaml-design.md`, §8, row 2, approved by the maintainer. Semantic (a document a verb writes), hence recorded here.
+
+- **`golden/verify-dau.md`**: `okf verify` now writes through the targeted edit (design §6.5) and touches only the stamp it records, where it used to emit the whole `verified` list again. The `process:nightly` stamp keeps the source file's form, `  - { by: process:nightly, at: 2026-07-02T00:00:00Z }`, as in `okf_v02/metrics/dau.md`, and the replaced `human:ada` stamp keeps its flow form with only its date rewritten in place, `  - { by: human:ada, at: 2026-08-28T09:14:00Z }`. The values, the order of the stamps and every other line are unchanged; the file now differs from its source by that one date. `verify.out` is unchanged. No input bundle changed.
