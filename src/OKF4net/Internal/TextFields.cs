@@ -26,7 +26,9 @@ internal static class TextFields
     /// Every value of a concept's frontmatter that is read as text and is a
     /// <see cref="YamlInt"/>, a <see cref="YamlFloat"/> or a
     /// <see cref="YamlBool"/>, with the dotted name of its field (no list
-    /// index), in the order of the table.
+    /// index), in the order the walk below visits the fields (<c>type</c>,
+    /// <c>title</c>, <c>description</c>, <c>resource</c>, the <c>tags</c> items,
+    /// … the <c>attester.resource</c> last), a list's items in their own order.
     /// </summary>
     internal static IEnumerable<(string Field, YamlValue Value)> NonTextScalars(YamlMapping frontmatter) =>
         Concept(frontmatter).Where(f => IsNonText(f.Value));

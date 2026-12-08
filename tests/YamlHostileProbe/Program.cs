@@ -27,7 +27,7 @@ using OKF4net.Yaml;
 // The "emit-*" cases build values in code that reuse one object in several
 // places (a collection: YamlMapping is mutable, YamlSequence is immutable and
 // meant to be shared; or a long string, as a value or a key) and print what
-// YamlValue.ToYamlString did with them (issue #189). The OKF YAML subset has
+// YamlValue.ToYamlString did with them (issue #189). The emitter writes
 // no anchors or aliases, so every reuse is written in full: reuse that
 // multiplies the output (a diamond chain doubles it per level, one collection
 // or string held by many slots multiplies it by their count) must be refused

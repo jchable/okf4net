@@ -7,8 +7,8 @@ namespace OKF4net.Tests.Yaml;
 /// <summary>
 /// The emitter's two output rules (#189). The sharing rule
 /// (<c>YamlEmitter.MaxRepeatedOutputChars</c>): a value built in code may hold
-/// one collection, or one long string, in several places; the OKF YAML subset
-/// has no anchors or aliases, so each reuse is written in full, and the
+/// one collection, or one long string, in several places; the emitter writes
+/// no anchors or aliases, so each reuse is written in full, and the
 /// characters written for reuses are capped. The output rule
 /// (<c>YamlEmitter.MaxOutputChars</c>): no text is longer than a fixed bound.
 /// Ordinary reuse stays writable and round-trips; both limits are exact, and a

@@ -11,7 +11,7 @@ public class BundleProviderLoadTests
     // 79 UTF-8 bytes; the "big" fixtures below are 115 and 227 — the bound used with them is 100.
     private const string Orders = "---\ntype: Table\ntitle: Orders\ndescription: One row per order.\n---\n\nSee [customers](/tables/customers.md).\n";
     private const string Customers = "---\ntype: Table\ntitle: Customers\ndescription: One row per customer.\n---\n\nBody.\n";
-    private const string Broken = "---\ntype: Note\nk: *a\n---\nbody\n"; // a YAML alias: the subset rejects it → ParseErrors
+    private const string Broken = "---\ntype: Note\nk: *a\n---\nbody\n"; // an alias with no anchor: the reader rejects it → ParseErrors
 
     private static string Sha(string s) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
     private static readonly BundleLoadOptions StrictOptions = new() { KeyPolicy = BundleKeyPolicy.Strict };

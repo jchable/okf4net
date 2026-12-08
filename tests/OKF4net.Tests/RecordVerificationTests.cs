@@ -890,7 +890,7 @@ public class RecordVerificationTests
 
     /// <summary>
     /// Minor finding #9: a pathologically deep value under an UNRELATED key
-    /// (<see cref="DeepYamlDocument"/>, nested at the YAML subset's limit) is
+    /// (<see cref="DeepYamlDocument"/>, nested at the YAML reader's limit) is
     /// stampable -- <c>RecordVerifications</c> never hands it to the emitter
     /// -- and survives completely byte-identical.
     /// </summary>

@@ -11,11 +11,17 @@ namespace OKF4net.Yaml;
 ///
 /// The emitter targets one property: re-parsing its output reproduces the
 /// input value (<c>parse(emit(v)) == v</c>), with mapping key order and tags
-/// preserved. It can write every value the reader builds: a tag in a form that
+/// preserved. It writes the values the reader builds, a tag in a form that
 /// needs no directive (<see cref="FormatTag"/>), a collection key or an
-/// over-long key as an explicit <c>? </c> key. A value built in code that no
-/// reader would give back is refused with a <see cref="YamlEmitException"/>: two
-/// keys of one mapping that YAML holds equal, or a tag the reader would not keep.
+/// over-long key as an explicit <c>? </c> key, with two exceptions, each refused
+/// with a <see cref="YamlEmitException"/>: a tag that is neither a local tag nor a
+/// URI with a scheme, which only a <c>%TAG</c> directive can express (the reader
+/// keeps <c>!e!x</c> under <c>%TAG !e! x</c> as <c>x</c>); and a value whose text
+/// would pass an output bound (<see cref="MaxRepeatedOutputChars"/> for what is
+/// written again of one object, a long string an alias shares included;
+/// <see cref="MaxOutputChars"/> for the whole text).
+/// A value built in code that no reader would give back is refused the same way:
+/// two keys of one mapping that YAML holds equal, or a tag the reader would not keep.
 /// It writes no anchors or aliases. It is not intended to be byte-identical to
 /// any other YAML writer.
 ///
@@ -103,8 +109,9 @@ public static class YamlEmitter
     /// What the rule does not count stays small: the first write of anything,
     /// and strings shorter than <see cref="LongStringChars"/>, which cost at
     /// most that much (plus indentation) per slot the value itself holds.
-    /// Values the parser returns share nothing, so the rule never counts
-    /// anything for them; reuse that stays small (one list under two keys) is
+    /// Values the parser returns share only the scalars an alias copies (each
+    /// copied collection is a new one), so the rule counts for them only a long
+    /// string an alias repeats; reuse that stays small (one list under two keys) is
     /// written as before. A limit, rather than a refusal of every reuse, keeps
     /// that ordinary case working. Whatever the rule lets through, the text is
     /// still bounded by <see cref="MaxOutputChars"/>. A collection that holds

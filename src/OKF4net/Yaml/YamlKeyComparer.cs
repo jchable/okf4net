@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 
 namespace OKF4net.Yaml;
@@ -446,7 +447,7 @@ internal sealed class YamlKeyInterner
     /// </summary>
     public YamlKeyInterner(int maxNodes) => this.maxNodes = maxNodes;
 
-    /// <summary>Characters of identifying text built, hashed and compared so far: the counted work.</summary>
+    /// <summary>Characters of identifying text built, hashed and compared so far, plus the comparisons of each mapping's sort of its entries: the counted work.</summary>
     public long Work { get; private set; }
 
     /// <summary>Adds work done on behalf of the interner's user (a string key compared without interning).</summary>
@@ -567,7 +568,8 @@ internal sealed class YamlKeyInterner
                 form.Append(pair >> 32).Append('=').Append((int)pair).Append(',');
             }
 
-            Work += pairs.Length;
+            // The sort: n (1 + floor(log2 n)) comparisons at most, counted as such (n for one entry).
+            Work += (long)pairs.Length * (1 + BitOperations.Log2((uint)pairs.Length));
         }
 
         return TryIntern(value, out id);

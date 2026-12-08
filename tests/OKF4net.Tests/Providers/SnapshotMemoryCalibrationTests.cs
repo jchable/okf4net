@@ -74,8 +74,12 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
         SkipOnMacOS();
         var provider = BuildAliasedItems(count: 100, item, items: 100, aliases: 40);
 
-        var collections = Total(provider, d => d.AliasCopiedCollections);
-        var term = ("copied collection", collections, (Func<long, long>)(n => SnapshotMemory.OfAliasCopiedCollections((int)n)));
+        // Over scalars the only copied collections are the anchored sequences themselves, so what is left per
+        // collection once the other terms are taken out is the node term's error, not a collection's cost (it
+        // reads negative): no per-collection figure is written for that shape.
+        (string, long, Func<long, long>)? term = item[0] is '[' or '{'
+            ? ("copied collection", Total(provider, d => d.AliasCopiedCollections), n => SnapshotMemory.OfAliasCopiedCollections((int)n))
+            : null;
         var ratio = Ratio(shape, provider, term);
 
         Assert.InRange(ratio, 1 / Tolerance, AliasOverEstimate);
@@ -84,14 +88,15 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     /// <summary>
     /// A mapping's entry list doubles its room, so a mapping one entry past a power of two holds the most unused
     /// room, and a copied node of it retains more than one of a fuller mapping (the 50 entries of
-    /// <see cref="The_estimate_counts_the_nodes_aliases_copy"/>). The node constant sits between the two figures the
-    /// tests report, so that both ends stay within the tolerance.
+    /// <see cref="The_estimate_counts_the_nodes_aliases_copy"/>). Its estimate is below its measure (about 0.86 on
+    /// Windows), within the tolerance: the node constant sits between the two figures the tests report, so that both
+    /// ends stay within it (<see cref="SnapshotMemory.PerAliasCopiedNodeBytes"/> says how it was set).
     /// </summary>
     [SkippableTheory]
     [InlineData(17)]
     [InlineData(65)]
     [InlineData(129)]
-    public void A_mapping_just_past_a_doubling_is_not_under_estimated(int entries)
+    public void A_mapping_just_past_a_doubling_stays_within_the_tolerance(int entries)
     {
         SkipOnMacOS();
 

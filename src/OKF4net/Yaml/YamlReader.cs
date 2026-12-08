@@ -26,7 +26,7 @@ internal sealed class YamlReadCounters
     /// <summary>The event reader's <see cref="YamlEventReader.WorkCount"/> when the read ended or failed.</summary>
     public long EventWork { get; set; }
 
-    /// <summary>The key comparator's work: characters of identifying text built, hashed and compared.</summary>
+    /// <summary>The key comparator's work: characters of identifying text built, hashed and compared, and the comparisons of each mapping key's sort of its entries.</summary>
     public long KeyWork { get; set; }
 
     /// <summary>Values the constructor built or shared, alias copies included.</summary>
@@ -208,6 +208,11 @@ internal static class YamlReader
             {
                 if (!interner.TryGetId(key, out var id))
                 {
+                    // Cannot happen on a value the reader builds, kept as a guard: the interner
+                    // here has no node budget (int.MaxValue), every value is nested at most
+                    // YamlLimits.MaxNestingDepth deep (aliases included, ruling R13), holds no
+                    // cycle (an alias copies its collection) and only the types the reader
+                    // builds. Those are the only reasons TryGetId gives up.
                     throw new YamlParseException(entry.Key.Line, "mapping key too large to compare");
                 }
 

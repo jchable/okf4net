@@ -42,10 +42,20 @@ internal static class SnapshotMemory
 
     /// <summary>
     /// The cost of one node an alias copied, descendants and mapping keys included: its slot in the collection that
-    /// holds it. Between the 12 bytes measured per node of a copied 50-entry mapping and the 17.7 of a mapping just
-    /// past a doubling of its entry list.
+    /// holds it. Not one reading but the value two calibration shapes admit together (measured on Windows x64).
+    /// <c>SnapshotMemoryCalibrationTests</c> reports, per copied node, 12.15 bytes for a copied 50-entry mapping and
+    /// 17.70 for a mapping just past a doubling of its entry list (17, 65, 129 entries), whose list has the most unused
+    /// room. Each figure is what the shape retains once the other terms are taken out, so it also carries what those
+    /// terms miss for its concepts (the root mapping, the anchored original) spread over its nodes: a reading of the
+    /// whole shape, not of a slot alone. The estimate of the first shape must stay at most 1.25 times its measure (a
+    /// constant above 15.83 takes it past), that of the second at least 0.8 times (a constant below 13.92 takes the
+    /// 129-entry mapping under), so only 14 and 15 satisfy both. 15 is taken: it
+    /// reads 1.19 and 0.86, a margin on both sides, where 14 would read 0.80 on the 129-entry mapping, no margin at all.
     /// </summary>
     internal const long PerAliasCopiedNodeBytes = 15;
+
+    /// <summary>The estimate for the nodes one concept's aliases copied.</summary>
+    internal static long OfAliasCopies(int nodes) => PerAliasCopiedNodeBytes * nodes;
 
     /// <summary>
     /// What a copied sequence or mapping costs besides <see cref="PerAliasCopiedNodeBytes"/>: a new object and its
@@ -58,9 +68,6 @@ internal static class SnapshotMemory
 
     /// <summary>The cost per character of a tag a value keeps (a UTF-16 string).</summary>
     internal const long PerRetainedTagCharBytes = 2;
-
-    /// <summary>The estimate for the nodes one concept's aliases copied.</summary>
-    internal static long OfAliasCopies(int nodes) => PerAliasCopiedNodeBytes * nodes;
 
     /// <summary>The estimate for the tags one concept's frontmatter keeps, of <paramref name="chars"/> characters together.</summary>
     internal static long OfRetainedTags(long chars) => PerRetainedTagCharBytes * chars;

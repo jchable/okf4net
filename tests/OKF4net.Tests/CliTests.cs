@@ -1338,8 +1338,8 @@ public class CliTests
     }
 
     /// <summary>
-    /// A concept that EXISTS but no longer parses (here a YAML anchor, which
-    /// the §4 subset rejects) must not be reported as missing. Before
+    /// A concept that EXISTS but no longer parses (here an alias to an anchor
+    /// the document does not define) must not be reported as missing. Before
     /// <c>CmdVerify</c>'s switch grew a <c>ParseFailure</c> arm it fell through
     /// to the catch-all and printed <c>unknown concept "metrics/dau"</c>,
     /// sending the caller to look for a file that was sitting right there
@@ -1468,7 +1468,7 @@ public class CliTests
     /// (I1): `CheckVerificationTargets` reads the file directly (no
     /// `Bundle.Load`) and knows perfectly well the file is there, so the verb
     /// now says so. The parser's message is library-authored — a fixed
-    /// sentence from the §4 YAML subset — not bundle text quoted back.
+    /// sentence of the YAML 1.2 reader — not bundle text quoted back.
     /// </summary>
     [Fact]
     public void Verify_reports_an_unparseable_concept_as_a_parse_failure_not_as_unknown()

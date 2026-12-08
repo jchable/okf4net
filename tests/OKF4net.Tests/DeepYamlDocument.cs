@@ -4,9 +4,9 @@ using System.Text;
 namespace OKF4net.Tests;
 
 /// <summary>
-/// Builds a concept document nested EXACTLY at the YAML subset's limit: 1000
+/// Builds a concept document nested EXACTLY at the YAML reader's limit: 1000
 /// collections deep, the most the parser reads and the emitter writes (the
-/// one nesting rule, <c>YamlParser.MaxNestingDepth</c>). Under the defaults:
+/// one nesting rule, <c>YamlLimits.MaxNestingDepth</c>). Under the defaults:
 /// the frontmatter's root mapping (1), then <c>blockLevels</c> block
 /// mappings (450), then <c>flowLevels</c> flow mappings (549) — 1000.
 ///

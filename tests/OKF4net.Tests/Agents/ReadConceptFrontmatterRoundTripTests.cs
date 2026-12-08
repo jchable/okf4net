@@ -7,8 +7,8 @@ using OKF4net.Yaml;
 namespace OKF4net.Tests.Agents;
 
 /// <summary>
-/// #256: the frontmatter <c>okf_read_concept</c> shows is valid YAML of the
-/// subset that parses back to the stored mapping, so a read-modify-write
+/// #256: the frontmatter <c>okf_read_concept</c> shows is valid YAML
+/// that parses back to the stored mapping, so a read-modify-write
 /// through <c>okf_write_concept</c> (the flow the observation gate requires)
 /// keeps nested values -- the §5.2 <c>generated</c> map, a <c>verified</c>
 /// list of maps, <c>sources</c> -- instead of storing them as flattened strings.

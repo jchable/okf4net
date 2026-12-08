@@ -123,8 +123,8 @@ public class OkfVerifyToolTests
     }
 
     /// <summary>
-    /// A concept that EXISTS but no longer parses (here a YAML anchor, which
-    /// the §4 subset rejects) must not be reported as missing. Before the
+    /// A concept that EXISTS but no longer parses (here an alias to an anchor
+    /// the document does not define) must not be reported as missing. Before the
     /// tool's switch grew a <c>ParseFailure</c> arm it fell through to the
     /// catch-all and answered <c>concept "metrics/dau" does not exist.</c> —
     /// telling the model to create a concept that is already on disk and
@@ -200,8 +200,8 @@ public class OkfVerifyToolTests
     [Theory]
     // An IOException's message: already ends in a period, so nothing is added.
     [InlineData("The process cannot access the file.", "The process cannot access the file.")]
-    // A library-authored parser message: ends in no period, so one is added.
-    [InlineData("anchors are not supported by the OKF YAML subset", "anchors are not supported by the OKF YAML subset.")]
+    // A library-authored reader message: ends in no period, so one is added.
+    [InlineData("YAML error at line 1: alias *t has no anchor", "YAML error at line 1: alias *t has no anchor.")]
     // An ellipsis already ends in a period; appending one would doubt it.
     [InlineData("the detail trails off...", "the detail trails off...")]
     [InlineData("", "")]
