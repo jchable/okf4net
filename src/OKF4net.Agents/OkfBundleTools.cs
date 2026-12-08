@@ -1348,6 +1348,7 @@ public sealed class OkfBundleTools
         return await RunToolAsync(async () =>
         {
             IReadOnlyList<BundleKey> written;
+            string? rootLeftForFence = null;
             var lease = await _writer.EnterWriteLockAsync(ct).ConfigureAwait(false);
             try
             {
@@ -1358,7 +1359,7 @@ public sealed class OkfBundleTools
                     // second provider built from the root: the output of this tool does
                     // not change, and a confinement boundary the host gave the provider
                     // still applies.
-                    written = (await IndexGenerator.RegenerateAsync(_handle.Provider, IndexGenerator.DefaultSynthesize, _handle.Options, legacy: true, synchronous: false, ct).ConfigureAwait(false)).Written;
+                    written = (await IndexGenerator.RegenerateAsync(_handle.Provider, IndexGenerator.DefaultSynthesize, _handle.Options, legacy: true, synchronous: false, ct, reason => rootLeftForFence = reason).ConfigureAwait(false)).Written;
                 }
                 finally
                 {
@@ -1370,6 +1371,15 @@ public sealed class OkfBundleTools
             finally
             {
                 lease.Dispose();
+            }
+
+            if (written.Count == 0 && rootLeftForFence is not null)
+            {
+                // The only index left as it is, not an empty bundle: the reason names line 1
+                // and its cause, never the file's content, and is a folded value on one line.
+                var left = new ModelTextBuilder();
+                left.Line($"No index.md files were regenerated: {rootLeftForFence}.");
+                return left.ToString();
             }
 
             if (written.Count == 0)
