@@ -166,9 +166,10 @@ public sealed class ChangeLog
     /// <item>a later line that is <c>---</c> once trailing spaces or tabs are removed, the
     /// first such line, closing the region (an opening fence never closed makes no region:
     /// the text is the log, as before);</item>
-    /// <item>no day heading (<c>## YYYY-MM-DD</c>, <see cref="IsIsoDate"/>) in the region: a
-    /// region holding one is a thematic break around the log (#258), whose days are read as
-    /// the log they are;</item>
+    /// <item>no day heading in the region — a line that is <c>## </c> and text once trimmed, which
+    /// <see cref="Parse"/> reads as a day whatever the text (<c>## Unreleased</c>, a malformed
+    /// date): a region holding one is a thematic break around the log (#258), whose days are
+    /// read as the log they are;</item>
     /// <item>and a region that, read as a frontmatter block between two exact fences, is not
     /// valid YAML 1.2, is not a mapping, or is a non-empty mapping (which, the text opening
     /// with no block, only a fence that merely looks like one can surround). A region read as
@@ -218,13 +219,12 @@ public sealed class ChangeLog
     /// <summary>U+FEFF, which a UTF-8 file may open with.</summary>
     private const char ByteOrderMark = (char)0xFEFF;
 
-    /// <summary>Whether a line of <paramref name="region"/> is a <c>## YYYY-MM-DD</c> day heading, as <see cref="Parse"/> reads one.</summary>
+    /// <summary>Whether a line of <paramref name="region"/> is a day heading as <see cref="Parse"/> reads one: <c>## </c> once trimmed, whatever follows (not only a <c>YYYY-MM-DD</c> date).</summary>
     private static bool HoldsDayHeading(string region)
     {
         foreach (var line in LfLines.Split(region))
         {
-            var t = line.Trim();
-            if (t.StartsWith("## ", StringComparison.Ordinal) && IsIsoDate(t[3..].Trim()))
+            if (line.Trim().StartsWith("## ", StringComparison.Ordinal))
             {
                 return true;
             }

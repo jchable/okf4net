@@ -98,7 +98,8 @@ internal static class YamlCoreSchema
             YamlNodeKind.Mapping => "a mapping",
             _ => "an alias",
         };
-        throw new YamlParseException(node.Line, $"the tag !!{name} cannot read {kind}; fix the value or remove the tag");
+        // On the tag's line: a block collection, or a scalar on the next line, starts below it.
+        throw new YamlParseException(node.PropertiesLine, $"the tag !!{name} cannot read {kind}; fix the value or remove the tag");
     }
 
     /// <summary>

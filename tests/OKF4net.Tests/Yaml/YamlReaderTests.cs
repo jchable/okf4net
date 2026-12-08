@@ -46,6 +46,23 @@ public class YamlReaderTests
     public void A_core_tag_that_cannot_read_its_content_is_refused(string text) =>
         Assert.Throws<YamlParseException>(() => Value(text));
 
+    /// <summary>
+    /// T5 review: a core tag refused on content that starts on a later line (a block collection,
+    /// a scalar on the next line) is reported on the tag's line, not the content's.
+    /// </summary>
+    [Theory]
+    [InlineData("k: !!int\n  - a\n", 1, "the tag !!int cannot read a sequence; fix the value or remove the tag")]
+    [InlineData("type: T\nk: !!seq\n  a: b\n", 2, "the tag !!seq cannot read a mapping; fix the value or remove the tag")]
+    [InlineData("k: &x !!map\n\n  - a\n", 1, "the tag !!map cannot read a sequence; fix the value or remove the tag")]
+    [InlineData("k: !!bool\n  maybe\n", 1, "the tag !!bool cannot read this scalar; fix the value or remove the tag")]
+    [InlineData("k: !!int [a]\n", 1, "the tag !!int cannot read a sequence; fix the value or remove the tag")]
+    public void A_refused_core_tag_is_reported_on_its_own_line(string text, int line, string message)
+    {
+        var ex = Assert.Throws<YamlParseException>(() => Value(text));
+        Assert.Equal(line, ex.Line);
+        Assert.Equal($"YAML error at line {line}: {message}", ex.Message);
+    }
+
     [Fact]
     public void The_non_specific_tag_follows_the_kind_of_the_node()
     {

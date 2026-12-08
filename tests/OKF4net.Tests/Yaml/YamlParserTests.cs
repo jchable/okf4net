@@ -597,6 +597,29 @@ public class YamlParserTests
     }
 
     /// <summary>
+    /// T3 and T7 reviews: each message says what the input holds. A quoted key spread over
+    /// lines is not told to be put in quotes; a <c>:</c> that starts a line after a single value
+    /// is not called content after the end of the document; a value ending with <c>:</c> is not
+    /// said to hold <c>': '</c>. The messages never quote the input. A <c>:</c> followed by a
+    /// space in a value keeps its message (pinned above).
+    /// </summary>
+    [Theory]
+    [InlineData("\"multi\n line\": x\n", 2, "an implicit mapping key must be on a single line; write it as an explicit key after '? ', or write the key on one line")]
+    [InlineData("multi\n line: x\n", 2, "an implicit mapping key must be on a single line; write it as an explicit key after '? ', or write the key on one line")]
+    [InlineData("SECRET\n: x\n", 2, "a ':' cannot start a line after the single value of a document; put a mapping key and its ':' on the same line")]
+    [InlineData("\"SECRET\"\n\n  : x\n", 3, "a ':' cannot start a line after the single value of a document; put a mapping key and its ':' on the same line")]
+    [InlineData("title: A:\n", 1, "a mapping value is not allowed here; if the value ends with ':', put the value in quotes")]
+    [InlineData("title: A:", 1, "a mapping value is not allowed here; if the value ends with ':', put the value in quotes")]
+    [InlineData("title: A:\tb\n", 1, "a mapping value is not allowed here; if the value holds ':' followed by a tab, put the value in quotes")]
+    [InlineData("title: A: b\n", 1, "a mapping value is not allowed here; if the value holds ': ', put the value in quotes")]
+    public void Messages_say_what_the_input_holds(string src, int line, string message)
+    {
+        var ex = Assert.Throws<YamlParseException>(() => YamlValue.Parse(src));
+        Assert.Equal($"YAML error at line {line}: {message}", ex.Message);
+        Assert.DoesNotContain("SECRET", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Porting rule (iii). The old subset did not parse these structures (compact
     /// nested sequences, flow-collection keys, <c>?</c> complex keys) and read them as
     /// plain strings, so the alias inside went undetected (a documented gap). The

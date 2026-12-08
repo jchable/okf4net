@@ -59,6 +59,9 @@ internal sealed class YamlNode
     /// <summary>The offset of the node's first anchor or tag; <see cref="ContentStart"/> without either.</summary>
     public int PropertiesStart { get; init; }
 
+    /// <summary>The 1-based line of <see cref="PropertiesStart"/>, relative to the start of the range read: where a tag refused on the node is reported.</summary>
+    public int PropertiesLine { get; init; }
+
     /// <summary>
     /// The offset of the node's content: a scalar's first character (its quote or block indicator
     /// included), a flow collection's bracket, a block mapping's first key (its properties

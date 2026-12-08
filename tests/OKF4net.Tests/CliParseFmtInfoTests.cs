@@ -132,6 +132,31 @@ public class CliParseFmtInfoTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(tmp.Path));
     }
 
+    /// <summary>
+    /// Final review: when the only index is a root <c>index.md</c> left as it is because its line 1
+    /// only looks like a fence, <c>okf index</c> says so and names the cause on one line, never
+    /// the file's content, rather than suggesting an empty bundle; the exit code is unchanged.
+    /// </summary>
+    [Theory]
+    [InlineData("--- \n", "has spaces or tabs after `---`")]
+    [InlineData("  ---\n", "is not at column 0")]
+    [InlineData("﻿---\n", "starts with a byte-order mark")]
+    public void Index_that_leaves_a_root_whose_line_1_only_looks_like_a_fence_says_why_it_wrote_nothing(string firstLine, string cause)
+    {
+        using var tmp = new TempDir();
+        var root = firstLine + "okf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var rootPath = tmp.Write("index.md", root);
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nBody.\n");
+
+        var result = Run("index", tmp.Path);
+
+        Assert.Equal(0, result.Code);
+        Assert.Equal($"no index files written: the existing index.md was left as it is: line 1 {cause}, so it opens no frontmatter; fix line 1 first\n", result.Out);
+        Assert.DoesNotContain("okf_version", result.Out, StringComparison.Ordinal);
+        // The bytes, a leading byte-order mark included (ReadAllText drops one).
+        Assert.Equal(new System.Text.UTF8Encoding(false).GetBytes(root), File.ReadAllBytes(rootPath));
+    }
+
     [Fact]
     public void Fmt_normalises_spelling_and_keeps_values()
     {

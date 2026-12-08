@@ -90,6 +90,9 @@ internal readonly record struct YamlEvent
     /// <summary>The offset of the node's first anchor or tag; <see cref="Start"/> without either.</summary>
     public int PropertiesStart { get; init; }
 
+    /// <summary>The 1-based line of <see cref="PropertiesStart"/>, relative to the start of the range read.</summary>
+    public int PropertiesLine { get; init; }
+
     /// <summary>
     /// The offset just after the <c>:</c>, <c>-</c> or <c>?</c> indicator that introduces the
     /// node, or -1 when none does (an implicit key, a flow sequence entry, a document's root).

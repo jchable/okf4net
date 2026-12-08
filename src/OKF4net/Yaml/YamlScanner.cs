@@ -182,6 +182,18 @@ internal sealed class YamlScanner
         return head;
     }
 
+    /// <summary>
+    /// Whether the next token opens a block mapping whose first entry has no key: a <c>:</c>
+    /// with no implicit key before it on its line. Its block-mapping start and its value
+    /// indicator are queued together, by the same fetch.
+    /// </summary>
+    internal bool NextOpensMappingWithoutKey()
+    {
+        var next = Peek();
+        return next.Kind == YamlTokenKind.BlockMappingStart && !At(0).MappingStartBefore
+            && queueCount > 1 && At(1).Kind == YamlTokenKind.Value;
+    }
+
     /// <summary>Consumes the token <see cref="Peek"/> returned.</summary>
     internal void Skip()
     {
@@ -840,11 +852,18 @@ internal sealed class YamlScanner
             {
                 if (!simpleKeyAllowed)
                 {
+                    // Each message says what the input holds without quoting it: the key may
+                    // already be quoted, and a value may end with ':' rather than hold ': '.
                     throw Error(key.Stale switch
                     {
                         StaleReason.Length => LongKeyMessage,
-                        StaleReason.Line => "an implicit mapping key must be on a single line; write it as an explicit key after '? ', or put it in quotes on one line",
-                        _ => "a mapping value is not allowed here; if the value holds ': ', put the value in quotes",
+                        StaleReason.Line => "an implicit mapping key must be on a single line; write it as an explicit key after '? ', or write the key on one line",
+                        _ => Ch(1) switch
+                        {
+                            ' ' => "a mapping value is not allowed here; if the value holds ': ', put the value in quotes",
+                            '\t' => "a mapping value is not allowed here; if the value holds ':' followed by a tab, put the value in quotes",
+                            _ => "a mapping value is not allowed here; if the value ends with ':', put the value in quotes",
+                        },
                     });
                 }
 

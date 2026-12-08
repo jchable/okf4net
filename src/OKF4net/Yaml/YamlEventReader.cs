@@ -204,7 +204,11 @@ internal sealed class YamlEventReader
 
         if (!mayStart)
         {
-            throw Error(token, "unexpected content after the end of the document; start a new document with '---'");
+            // A ':' that starts a line after a root scalar (`SECRET` then `: x`) is a key
+            // and its ':' split over two lines, more likely than a second document.
+            throw Error(token, scanner.NextOpensMappingWithoutKey()
+                ? "a ':' cannot start a line after the single value of a document; put a mapping key and its ':' on the same line"
+                : "unexpected content after the end of the document; start a new document with '---'");
         }
 
         states.Push(State.DocumentEnd);
@@ -367,6 +371,7 @@ internal sealed class YamlEventReader
         return Event(kind, start, end) with
         {
             PropertiesStart = propertiesStart?.Offset ?? start.Offset,
+            PropertiesLine = (propertiesStart?.Line ?? start.Line) + 1,
             IntroducerEnd = introduced?.Offset ?? -1,
         };
     }
@@ -378,6 +383,7 @@ internal sealed class YamlEventReader
         End = end.Offset,
         Line = start.Line + 1,
         PropertiesStart = start.Offset,
+        PropertiesLine = start.Line + 1,
         IntroducerEnd = -1,
     };
 

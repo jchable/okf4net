@@ -187,8 +187,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// has a root that is not a mapping (a null root included), or is not valid
     /// YAML 1.2 or passes a bound of the reader (duplicate key, nesting depth,
     /// alias expansion, integer range, among others). When a line of the block
-    /// is <c>---</c> followed by spaces or tabs, the unterminated and invalid-YAML
-    /// messages name it.
+    /// is <c>---</c> followed by spaces or tabs, the unterminated, invalid-YAML and
+    /// not-a-mapping messages name it.
     /// </exception>
     public static OkfDocument Parse(string text)
     {
@@ -199,7 +199,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         }
 
         // Names a `---` line followed by blanks, a fence until this lot: the likely
-        // cause of an unterminated block, or of a YAML error (a document marker there).
+        // cause of an unterminated block, of a YAML error, or of a root that is no mapping
+        // (a document marker there: a second document, or an empty one).
         var blankFence = blankFenceLine > 0
             ? $" (file line {blankFenceLine} is `---` followed by spaces or tabs, which does not close the frontmatter)"
             : string.Empty;
@@ -225,7 +226,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         {
             { Root: null } => new Frontmatter(),
             { Value: YamlMapping m } => Frontmatter.FromMapping(m),
-            _ => throw new DocumentParseException("Frontmatter must be a YAML mapping"),
+            _ => throw new DocumentParseException("Frontmatter must be a YAML mapping" + blankFence),
         };
 
         var body = JoinBodyLines(text[envelope.BodyStart..], envelope.OpenTerminator);

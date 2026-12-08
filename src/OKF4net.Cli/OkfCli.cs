@@ -351,7 +351,7 @@ public static class OkfCli
     /// <c>index</c> and <c>verify</c> need this explicitly; every other bundle
     /// verb goes through <see cref="Load"/> and so inherits the identical
     /// check <see cref="Bundle.Load(string)"/> performs. <c>index</c> hands its path
-    /// straight to <see cref="IndexGenerator.RegenerateIndexes"/>, whose
+    /// straight to <see cref="IndexGenerator.RegenerateIndexesWith(string, IndexGenerator.Synthesize)"/>, whose
     /// documented contract is to return an empty list rather than throw —
     /// which the CLI used to render as "no index files written (empty
     /// bundle?)" and exit 0, making <c>index</c> the one verb that reported
@@ -908,16 +908,23 @@ public static class OkfCli
         RequireBundleRoot(path);
 
         IReadOnlyList<string> written;
+        string? rootLeftForFence;
         try
         {
-            written = IndexGenerator.RegenerateIndexes(path);
+            written = IndexGenerator.RegenerateIndexesWith(path, IndexGenerator.DefaultSynthesize, out rootLeftForFence);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             throw new CliOperationException(e.Message);
         }
 
-        if (written.Count == 0)
+        if (written.Count == 0 && rootLeftForFence is not null)
+        {
+            // The only index left as it is, rather than an empty bundle: the reason names
+            // line 1 and its cause, never the file's content.
+            stdout.Write($"no index files written: {rootLeftForFence}\n");
+        }
+        else if (written.Count == 0)
         {
             stdout.Write("no index files written (empty bundle?)\n");
         }

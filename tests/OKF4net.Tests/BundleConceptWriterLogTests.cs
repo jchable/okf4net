@@ -174,8 +174,10 @@ public class BundleConceptWriterLogTests
     }
 
     /// <summary>
-    /// What the refusal leaves alone: a fenced region holding a day heading is a thematic break
-    /// around the log (#258), whatever its opening fence looks like; a region the reader takes
+    /// What the refusal leaves alone: a fenced region holding a day heading — any <c>## </c>
+    /// heading, as <see cref="ChangeLog.Parse"/> reads one, <c>## Unreleased</c> or a malformed
+    /// date included — is a thematic break around the log (#258), whatever its opening fence
+    /// looks like; a region the reader takes
     /// for an empty mapping (blank lines, YAML comments such as a <c># Log</c> title) loses
     /// nothing but its fences; an opening fence never closed is no block. Each is rewritten as
     /// it was before.
@@ -185,6 +187,9 @@ public class BundleConceptWriterLogTests
     [InlineData("---\n# Log\n---\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
     [InlineData("--- \n# Log\n---\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
     [InlineData("--- \ntitle: x\n\n## 2026-07-21\n* First.\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("---\n## Unreleased\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## Unreleased\n* First.\n")]
+    [InlineData("--- \n## 2026-01-01 (v1)\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-01-01 (v1)\n* First.\n")]
+    [InlineData("---\n## 2026-1-1\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-1-1\n* First.\n")]
     public void A_log_whose_fenced_region_is_a_break_around_days_or_holds_no_yaml_value_is_rewritten_as_before(string log, string expected)
     {
         var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);

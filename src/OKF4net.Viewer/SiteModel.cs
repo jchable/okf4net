@@ -233,7 +233,10 @@ public static class SiteModel
             var key = e.Key.AsDisplayString() ?? Emitted(e.Key) ?? UnwritableValueNote;
             var (text, structured) = DisplayValue(e.Value);
             var extra = true;
-            if (!ShownAbove.Contains(key) && unfolded < FoldedEntries)
+            // Matched as YamlMapping.Get matches: an untagged string key only (`!x title` is not
+            // the title), whatever the display text of the key.
+            var shownAbove = e.Key is YamlString { Tag: null } plain && ShownAbove.Contains(plain.Value);
+            if (!shownAbove && unfolded < FoldedEntries)
             {
                 unfolded++;
                 extra = false;

@@ -196,6 +196,27 @@ public class FrontmatterEnvelopeTests
         Assert.DoesNotContain("file line", ex.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Final review, M-2: a blank fence that makes the root no mapping (here an empty document
+    /// opened by <c>--- </c>, so a null root) is named like the two other errors name it; the
+    /// message is unchanged without such a line.
+    /// </summary>
+    [Fact]
+    public void A_root_that_is_no_mapping_names_a_blank_fence_inside_the_block()
+    {
+        var ex = Assert.Throws<DocumentParseException>(() => OkfDocument.Parse("---\n--- \n---\n"));
+        Assert.Equal(
+            "Frontmatter must be a YAML mapping (file line 2 is `---` followed by spaces or tabs, which does not close the frontmatter)",
+            ex.Message);
+
+        var crlf = Assert.Throws<DocumentParseException>(() => OkfDocument.Parse("---\r\n# c\r\n---\t\r\n---\r\nbody\r\n"));
+        Assert.Equal(
+            "Frontmatter must be a YAML mapping (file line 3 is `---` followed by spaces or tabs, which does not close the frontmatter)",
+            crlf.Message);
+
+        Assert.Equal("Frontmatter must be a YAML mapping", Assert.Throws<DocumentParseException>(() => OkfDocument.Parse("---\n- a\n---\n--- \n")).Message);
+    }
+
     [Fact]
     public void A_mapping_root_is_the_frontmatter_and_its_alias_copies_are_counted()
     {

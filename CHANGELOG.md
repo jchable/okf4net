@@ -119,16 +119,20 @@ and this project adheres to
 - **Index regeneration leaves a root `index.md` whose line 1 only looks like a fence**
   (`---` followed by blanks, an indented `---`, a byte-order mark before it), since rewriting it
   would drop its block, `okf_version` included: the provider overloads of `IndexGenerator`
-  report it as a failure naming line 1 and the cause, while `okf index`, the string overloads
-  and `okf_regenerate_indexes` skip it silently, as they skip an unreadable root.
+  report it as a failure naming line 1 and the cause, while the string overloads and
+  `okf_regenerate_indexes` skip it silently, as they skip an unreadable root; `okf index` skips
+  it too and, when it wrote no other index, prints `no index files written:` followed by that
+  reason instead of `(empty bundle?)` (exit code 0, as before).
   **Migration:** make line 1 exactly `---`, then regenerate.
 - **`AppendLog` and `okf_append_log` refuse a `log.md` that opens with a fenced block that
   cannot be read as frontmatter** (invalid YAML 1.2 such as `description: Note: text`, a
-  duplicate key, no mapping, or an opening fence that only looks like one) and holds no
-  `## YYYY-MM-DD` day, since re-rendering the log would delete the block: nothing is written
-  and the result is an `Error:` text. **Migration:** fix the block so that it reads as a YAML
-  mapping, or remove it, then append again. A `---` thematic break around days is read as the
-  log, as before.
+  duplicate key, a value that is no mapping, or a non-empty mapping behind an opening fence
+  that only looks like one) and holds no `## ` heading, which the log reads as a day whatever
+  follows it, since re-rendering the log would delete the block: nothing is written and the
+  result is an `Error:` text. **Migration:** fix the block so that it reads as a YAML mapping,
+  or remove it, then append again. A `---` thematic break around days (any `## ` heading,
+  `## Unreleased` included) or around blank and comment lines only is read as the log, as
+  before.
 - **A lone CR ends a line** in the frontmatter and its fences, as YAML 1.2 §5.4 says, so a file
   whose line breaks are all lone CRs has a frontmatter, where it had none. Its `Body` has LF
   line breaks like every other body (a lone CR inside an LF or CRLF body is kept, as before),

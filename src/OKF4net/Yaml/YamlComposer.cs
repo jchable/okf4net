@@ -93,6 +93,7 @@ internal sealed class YamlComposer
                         Anchor = e.Anchor,
                         Tag = e.Tag,
                         PropertiesStart = e.PropertiesStart,
+                        PropertiesLine = e.PropertiesLine,
                         ContentStart = e.Start,
                         ContentEnd = e.End,
                         IntroducerEnd = e.IntroducerEnd,
@@ -139,6 +140,7 @@ internal sealed class YamlComposer
                     {
                         Kind = YamlNodeKind.Alias,
                         PropertiesStart = e.PropertiesStart,
+                        PropertiesLine = e.PropertiesLine,
                         ContentStart = e.Start,
                         ContentEnd = e.End,
                         IntroducerEnd = e.IntroducerEnd,
@@ -158,6 +160,7 @@ internal sealed class YamlComposer
                         Anchor = e.Anchor,
                         Tag = e.Tag,
                         PropertiesStart = e.PropertiesStart,
+                        PropertiesLine = e.PropertiesLine,
                         ContentStart = e.Start,
                         ContentEnd = e.End,
                         IntroducerEnd = e.IntroducerEnd,
