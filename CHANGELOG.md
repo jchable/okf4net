@@ -205,14 +205,17 @@ and this project adheres to
   Before, a node written out was counted by its bytes only: 3 000 `{}` in a list retained about
   fifteen times their estimate, so a ceiling could be passed that many times over without any
   alias. A load under `BundleLoadOptions.MemoryCeilingBytes` can now be refused for a small
-  file that writes out or copies many nodes. The per-object constant drops from 2 300 to 1 330,
-  since the frontmatter is now counted apart, so an ordinary bundle's estimate rises with its
-  frontmatter, towards what it retains: `bundles/acme_retail` from 71 074 to 97 444 bytes
-  (it retains about 100 900), `bundles/ga4` from 77 614 to 92 116 (about 92 100). **Migration:**
+  file that writes out or copies many nodes. The per-object constant drops from 2 300 to 1 170,
+  since the frontmatter and the name are now counted apart (8 bytes per key character and 2 per
+  character of the provider's location, known from the listing, so the refusal before any read counts
+  them too: before, file names of a few hundred characters read 0.31 of what they retain), so an
+  ordinary bundle's estimate rises with its frontmatter, towards what it retains:
+  `bundles/acme_retail` from 71 074 to 98 082 bytes
+  (it retains about 100 900), `bundles/ga4` from 77 614 to 93 674 (about 92 100). **Migration:**
   a host that set a ceiling close to an earlier estimate may need to raise it. The reader also
   sizes the list of a mapping it builds to its entries, so a copied mapping no longer holds
   unused room. The refusal before any read and the stop of the parallel reads still use the
-  byte terms only.
+  byte and name terms only.
 - The `okf` Native AOT binary grows by 155 136 bytes (+2.93 %) with the new reader (win-x64:
   5 295 616 to 5 450 752 bytes).
 

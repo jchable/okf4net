@@ -345,7 +345,7 @@ refused before any I/O starts. `LoadAsync` reads the concepts with at most
 `BundleLimits.MaxConcurrentRequests` reads in flight, and reports the failing key
 of the smallest rank whatever finished first. Every image reports the memory it
 takes as an estimate, `Bundle.EstimatedMemoryBytes`: a linear model over the size
-of the concept objects read and the links they hold, plus terms for what a
+of the concept objects read, their names (key and location) and the links they hold, plus terms for what a
 frontmatter builds beyond its own bytes (the nodes its text writes out, their
 collections and mapping entries, the nodes its aliases copy and the collections
 among those, and the tags its values keep: `[{},{},…]` takes about thirty times

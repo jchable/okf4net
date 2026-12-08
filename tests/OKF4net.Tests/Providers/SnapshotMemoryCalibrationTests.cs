@@ -65,6 +65,39 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
         AssertWithinTolerance("no frontmatter", provider, ("concept", 5_000, n => n * SnapshotMemory.PerObjectBytes));
     }
 
+    /// <summary>
+    /// What a concept's name costs (ruling R38): its key is held in several forms (the key, the concept id's
+    /// segments, the display path, the image's indexes) and its display path also holds the provider's location.
+    /// Two shapes against a reference with short names: keys of 205 characters, and a location of 209. Each constant
+    /// is set from the difference between its shape's measure and the reference's, per extra character (8.00 bytes
+    /// per key character, 2.02 per location character on Windows); the per-unit figure the output gives is lower,
+    /// since it also carries the reference's own over-estimate (1.07).
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("short names", 6, 6, null)]
+    [InlineData("long keys", 190, 6, "key character")]
+    [InlineData("long location", 6, 200, "location character")]
+    public void The_estimate_counts_what_names_hold(string shape, int keyFiller, int idChars, string? unit)
+    {
+        SkipOnMacOS();
+
+        var provider = new InMemoryBundleProvider(id: new string('i', idChars));
+        var filler = new string('k', keyFiller);
+        for (var i = 0; i < 2_000; i++)
+        {
+            provider.Add($"area{i % 20:D2}/{filler}{i:D5}.md", $"---\ntype: Metric\ntitle: Concept {i}\ndescription: D.\n---\n\nBody.\n");
+        }
+
+        (string, long, Func<long, long>)? term = unit switch
+        {
+            "key character" => (unit, Bundle.Load(provider).Concepts.Sum(c => (long)c.Key!.ToString().Length), n => n * SnapshotMemory.PerKeyCharBytes),
+            "location character" => (unit, 2_000L * provider.Location.Length, n => n * SnapshotMemory.PerLocationCharBytes),
+            _ => null,
+        };
+
+        AssertWithinTolerance(shape, provider, term);
+    }
+
     /// <summary>Concepts whose frontmatter anchors a mapping and aliases it: a small text, a large tree.</summary>
     [SkippableFact]
     public void The_estimate_counts_the_nodes_aliases_copy()
@@ -205,7 +238,8 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     /// <summary>
     /// The upstream sample bundles, read whole: ordinary frontmatter, many keys and lists per concept. Before the nodes
     /// written out were counted their estimates read 0.70 and 0.84 of what they retain (on Windows), the frontmatter
-    /// beyond the calibration shapes' own being uncounted.
+    /// beyond the calibration shapes' own being uncounted. Each is loaded 100 times over, under <c>copyNN/</c>, so that
+    /// the measure (a few megabytes) is not at the mercy of a stray allocation, as one copy (about 100 KB) was.
     /// </summary>
     [SkippableTheory]
     [InlineData("acme_retail")]
@@ -216,9 +250,12 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
 
         var directory = Path.Combine(RepositoryRoot(), "bundles", name);
         var provider = new InMemoryBundleProvider();
-        foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+        foreach (var copy in Enumerable.Range(0, 100))
         {
-            provider.Add(Path.GetRelativePath(directory, file).Replace('\\', '/'), File.ReadAllBytes(file));
+            foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+            {
+                provider.Add($"copy{copy:D2}/" + Path.GetRelativePath(directory, file).Replace('\\', '/'), File.ReadAllBytes(file));
+            }
         }
 
         AssertWithinTolerance(name, provider);

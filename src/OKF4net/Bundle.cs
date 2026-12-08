@@ -348,7 +348,7 @@ public sealed class Bundle
                 // estimate, so it is not charged here either: the preflight stays a lower bound of what the load adds.
                 if (declaredLengths.TryGetValue(key.ToString(), out var length) && length <= limits.MaxObjectBytes)
                 {
-                    declared += SnapshotMemory.OfObject(length);
+                    declared += SnapshotMemory.OfObject(length) + SnapshotMemory.OfName(key, provider.Location);
                 }
             }
 
@@ -437,7 +437,7 @@ public sealed class Bundle
 
                         // Then as the reads go, in key order: the load stops at the first object that takes the
                         // running estimate over the ceiling, never after reading everything.
-                        estimate += SnapshotMemory.OfText(text);
+                        estimate += SnapshotMemory.OfText(text) + SnapshotMemory.OfName(key, provider.Location);
                         if (ceiling is { } during && estimate > during)
                         {
                             throw Translate(new BundleMemoryCeilingExceededException(during, estimate), null);
@@ -596,7 +596,7 @@ public sealed class Bundle
                 var read = await ReadTextAtAsync(provider, key, limits, buffer, null, ct).ConfigureAwait(false);
                 if (ceiling is not null)
                 {
-                    Interlocked.Add(ref readEstimate, SnapshotMemory.OfText(read.Text));
+                    Interlocked.Add(ref readEstimate, SnapshotMemory.OfText(read.Text) + SnapshotMemory.OfName(key, provider.Location));
                 }
 
                 return new PrefetchedRead(read.Text, read.Version, null);

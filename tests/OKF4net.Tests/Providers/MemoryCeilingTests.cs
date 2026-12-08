@@ -31,7 +31,12 @@ public class MemoryCeilingTests
     private static long OneObject(int bodyChars = 1_000) => OneText(bodyChars) + DocFrontmatter;
 
     /// <summary>The byte terms of one of <see cref="Store"/>'s objects, the part of its estimate known before its parse.</summary>
-    private static long OneText(int bodyChars = 1_000) => SnapshotMemory.OfText(string.Format(null, Doc, new string('x', bodyChars)));
+    private static long OneText(int bodyChars = 1_000) =>
+        SnapshotMemory.OfText(string.Format(null, Doc, new string('x', bodyChars))) + SnapshotMemory.OfName(BundleKey.Parse("n000.md"), new InMemoryBundleProvider().Location);
+
+    /// <summary>The byte terms of <paramref name="key"/> in <paramref name="store"/>: its text and its name (ruling R38), known before its parse.</summary>
+    private static long Bytes(InMemoryBundleProvider store, string key) =>
+        SnapshotMemory.OfText(ReadText(store, key)) + SnapshotMemory.OfName(BundleKey.Parse(key), store.Location);
 
     /// <summary>
     /// The frontmatter terms of <see cref="Doc"/> (and of any <c>type</c>/<c>title</c>/<c>description</c> block): the
@@ -107,6 +112,34 @@ public class MemoryCeilingTests
         Assert.True(Reads(store) < 200, $"the parallel load read {Reads(store)} of 200 objects");
     }
 
+    /// <summary>
+    /// Ruling R38: a concept's name costs memory besides its text (about 8 bytes per key character, 2 per character
+    /// of the provider's location). The listing declares the keys, so the refusal before any read counts the names
+    /// too, and stays a lower bound: the load adds exactly the same term for each object it reads.
+    /// </summary>
+    [Fact]
+    public void Long_names_count_toward_the_ceiling_before_any_read()
+    {
+        var store = new InMemoryBundleProvider(id: new string('i', 200));
+        var keys = Enumerable.Range(0, 10).Select(i => new string('k', 200) + $"{i:D3}.md").ToList();
+        foreach (var key in keys)
+        {
+            store.Add(key, string.Format(null, Doc, "x"));
+        }
+
+        var textOnly = keys.Sum(k => SnapshotMemory.OfText(ReadText(store, k)));
+        var withNames = keys.Sum(k => Bytes(store, k));
+        Assert.Equal(withNames + (10 * DocFrontmatter), Bundle.Load(store).EstimatedMemoryBytes);
+        Assert.True(withNames - textOnly == 10 * ((8 * 206) + (2 * store.Location.Length)), "8 bytes per key character, 2 per location character");
+
+        store.ClearCalls();
+        var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(store, new BundleLoadOptions { MemoryCeilingBytes = withNames - 1 }));
+
+        var refusal = Assert.IsType<BundleMemoryCeilingExceededException>(failure.InnerException);
+        Assert.Equal(withNames, refusal.EstimatedBytes);
+        Assert.Equal(0, Reads(store));
+    }
+
     [Fact]
     public void Links_count_toward_the_ceiling_after_the_parse()
     {
@@ -118,7 +151,7 @@ public class MemoryCeilingTests
         var bundle = Bundle.Load(store);
 
         // The estimate is the bytes and the frontmatter of the three objects plus a.md's two links.
-        var withoutLinks = new[] { "a.md", "b.md", "c.md" }.Sum(k => SnapshotMemory.OfText(ReadText(store, k))) + (3 * DocFrontmatter);
+        var withoutLinks = new[] { "a.md", "b.md", "c.md" }.Sum(k => Bytes(store, k)) + (3 * DocFrontmatter);
         Assert.Equal(withoutLinks + SnapshotMemory.OfLinks(2), bundle.EstimatedMemoryBytes);
 
         // A ceiling the load fits under without the links is crossed by them.
@@ -136,7 +169,7 @@ public class MemoryCeilingTests
 
         var bundle = Bundle.Load(store);
 
-        var bytesOnly = new[] { "a.md", "b.md" }.Sum(k => SnapshotMemory.OfText(ReadText(store, k)));
+        var bytesOnly = new[] { "a.md", "b.md" }.Sum(k => Bytes(store, k));
 
         // Written out in a.md: the root, the keys type a b c, Note, the sequence and its 1 and 2, the tagged v (10 nodes,
         // 2 collections, 4 entries, 1 tag string); the alias is not one of them.
@@ -145,8 +178,8 @@ public class MemoryCeilingTests
         Assert.Equal(bytesOnly + writtenOut + parsed + DocFrontmatter, bundle.EstimatedMemoryBytes);
 
         // a.md's bytes fit the ceiling and its parsed terms cross it: the load ends there, before b.md is read.
-        var first = SnapshotMemory.OfText(ReadText(store, "a.md"));
-        var second = SnapshotMemory.OfText(ReadText(store, "b.md")) + DocFrontmatter;
+        var first = Bytes(store, "a.md");
+        var second = Bytes(store, "b.md") + DocFrontmatter;
         store.ClearCalls();
         var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(new UndeclaredSizes(store), new BundleLoadOptions { MemoryCeilingBytes = first + 1 }));
         var refusal = Assert.IsType<BundleMemoryCeilingExceededException>(failure.InnerException);
@@ -168,9 +201,9 @@ public class MemoryCeilingTests
 
         // The root, its keys type title base, Note and A, the sequence and its 3,000 mappings: 3,007 nodes, 3,002
         // collections, 3 entries.
-        var first = SnapshotMemory.OfText(ReadText(store, "a.md"));
+        var first = Bytes(store, "a.md");
         var writtenOut = SnapshotMemory.OfParsedNodes(3_007) + SnapshotMemory.OfParsedCollections(3_002) + SnapshotMemory.OfParsedMappingEntries(3);
-        var second = SnapshotMemory.OfText(ReadText(store, "b.md")) + DocFrontmatter;
+        var second = Bytes(store, "b.md") + DocFrontmatter;
         Assert.Equal(first + writtenOut + second, bundle.EstimatedMemoryBytes);
 
         // A ceiling twice a.md's bytes: they fit, its nodes cross it, and the load ends there, before b.md is read.
@@ -216,7 +249,7 @@ public class MemoryCeilingTests
             store.Add($"n{i:D3}.md", string.Format(null, Doc, new string('x', 1_000)));
         }
 
-        var withoutLinks = (30 * OneObject()) + SnapshotMemory.OfText(ReadText(store, "a.md")) + DocFrontmatter;
+        var withoutLinks = (30 * OneObject()) + Bytes(store, "a.md") + DocFrontmatter;
         store.ClearCalls();
         var options = new BundleLoadOptions { MemoryCeilingBytes = withoutLinks + 1, Limits = new BundleLimits { MaxConcurrentRequests = 4 } };
 

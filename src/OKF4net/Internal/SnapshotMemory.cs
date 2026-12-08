@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using OKF4net.Providers;
+
 namespace OKF4net.Internal;
 
 /// <summary>
 /// The estimate behind <see cref="Bundle.EstimatedMemoryBytes"/> and the memory ceiling (#151). The managed
 /// size of an image is not cheaply measurable in .NET, so this is a linear model over what the load reads:
 /// each concept object costs <see cref="PerObjectBytes"/> plus <see cref="PerUtf8Byte"/> times its size in
-/// UTF-8 bytes (its text held as UTF-16 strings), and each link its body holds <see cref="PerLinkBytes"/> (the
-/// scanned link, its resolved form, its backlink entry: a link-heavy bundle costs several times its text).
+/// UTF-8 bytes (its text held as UTF-16 strings), plus its name (<see cref="OfName"/>: <see cref="PerKeyCharBytes"/>
+/// per character of its key, <see cref="PerLocationCharBytes"/> per character of the provider's location), and each
+/// link its body holds <see cref="PerLinkBytes"/> (the scanned link, its resolved form, its backlink entry: a
+/// link-heavy bundle costs several times its text).
 /// <para>
 /// The other terms count what a frontmatter's values hold that its bytes do not (design 6.1), all known once it is
 /// parsed (<see cref="OfFrontmatter"/>). Each node written out in the text, keys and empty values included, costs
@@ -31,25 +35,25 @@ namespace OKF4net.Internal;
 /// and the tiny ordinary shape, each with a margin.
 /// </para>
 /// <para>
-/// The byte terms are known before a concept is parsed and the other terms after, so the byte terms alone are a
-/// lower bound of the whole: the refusal before any read (from the sizes the listing declares) and the stop of
-/// the parallel reads use them, and never refuse what the load would have accepted (beyond a byte-order mark,
-/// which a declared size counts and the decoded text does not).
+/// The byte terms and the name terms are known before a concept is parsed (the name from the listing) and the
+/// other terms after, so they alone are a lower bound of the whole: the refusal before any read (from the sizes and
+/// the keys the listing declares) and the stop of the parallel reads use them, and never refuse what the load would
+/// have accepted (beyond a byte-order mark, which a declared size counts and the decoded text does not).
 /// </para>
 /// </summary>
 internal static class SnapshotMemory
 {
     /// <summary>
     /// The fixed cost of one concept object: the <c>Concept</c>, its document, its index entries. Set from two
-    /// calibration shapes that bracket it (Windows x64, once the frontmatter terms of <see cref="OfFrontmatter"/> are
-    /// counted apart): 5,000 concepts without frontmatter retain 1,221 bytes each besides their text, and estimate at
-    /// most 1.25 times that below 1,531; the ordinary shape of 2,000 tiny concepts (11 nodes written out, 2
-    /// collections, 4 entries each, whose frontmatter terms are set from dearer shapes) estimates at least 0.8 times its
-    /// measure above 800. 1,330 sits where both keep a margin of 13 % or more (1.09 and 0.96), and the other
-    /// ordinary shapes read 0.97 to 1.00. It was 2,300 while the frontmatter's values were in it, then 1,430, which
-    /// kept the ordinary shapes exact but read the shape without frontmatter at 1.17.
+    /// calibration shapes that bracket it (Windows x64, once the frontmatter terms of <see cref="OfFrontmatter"/> and the
+    /// name terms of <see cref="OfName"/> are counted apart): 5,000 concepts without frontmatter retain 1,063 bytes each
+    /// besides their text and names, and estimate at most 1.25 times that below 1,373; the ordinary shape of 2,000 tiny
+    /// concepts (11 nodes written out, 2 collections, 4 entries each, whose frontmatter terms are set from dearer shapes)
+    /// estimates at least 0.8 times its measure above 642. 1,170 keeps a margin of 13 % or more on both (1.09 and 0.96),
+    /// and the other ordinary shapes read 0.97 to 1.00. It was 2,300 while the frontmatter's values were in it, 1,430
+    /// and 1,330 while the names were.
     /// </summary>
-    internal const long PerObjectBytes = 1_330;
+    internal const long PerObjectBytes = 1_170;
 
     /// <summary>The cost per UTF-8 byte of the object's content (UTF-16 strings: about two).</summary>
     internal const long PerUtf8Byte = 2;
@@ -138,6 +142,30 @@ internal static class SnapshotMemory
         + OfAliasCopiedCollections(document.AliasCopiedCollections)
         + OfRetainedTagStrings(document.RetainedTags)
         + OfRetainedTags(document.RetainedTagChars);
+
+    /// <summary>
+    /// The cost of one character of a concept's key (ruling R38): the image holds the key in several forms (the key,
+    /// the concept id, the display path <c>Concept.Path</c>, the image's version index). Set from the calibration's
+    /// long-key shape against its short-name reference (2,000 concepts, keys of 205 characters against 21): 8.00 bytes
+    /// per key character. Before it was counted, file names of a few hundred characters took the ratio to 0.31.
+    /// </summary>
+    internal const long PerKeyCharBytes = 8;
+
+    /// <summary>
+    /// The cost of one character of the provider's <see cref="IBundleProvider.Location"/>, per concept (ruling R38): its
+    /// display path holds it, in UTF-16. Set from the calibration's long-location shape against its short-name
+    /// reference (a location of 209 characters against 15): 2.02 bytes per character, so 2.
+    /// </summary>
+    internal const long PerLocationCharBytes = 2;
+
+    /// <summary>
+    /// The estimate for one object's name: its key and the provider's location. Known from the listing, before any
+    /// read, and added with the object's byte terms wherever those are (the refusal before any read, the stop of the
+    /// parallel reads, the load loop), for exactly the objects whose bytes are counted: the byte terms with this one stay
+    /// a lower bound of the whole.
+    /// </summary>
+    internal static long OfName(BundleKey key, string location) =>
+        (PerKeyCharBytes * key.ToString().Length) + (PerLocationCharBytes * location.Length);
 
     /// <summary>The estimate for the links of one concept.</summary>
     internal static long OfLinks(int count) => PerLinkBytes * count;
