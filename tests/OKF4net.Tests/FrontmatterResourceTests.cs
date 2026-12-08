@@ -85,7 +85,7 @@ public class FrontmatterResourceTests
     {
         using var tmp = new TempDir();
         // The YAML `\0` escape inside a double-quoted scalar yields a literal
-        // NUL character in the parsed string (YamlParser.cs), which
+        // NUL character in the parsed string (YamlScanner.cs), which
         // Path.GetFullPath/Path.Combine reject with an ArgumentException.
         tmp.Write("c/comp.md", "---\ntype: Attested Computation\ncomputation: \"a\\0b\"\n---\n");
         var bundle = Bundle.Load(tmp.Path);

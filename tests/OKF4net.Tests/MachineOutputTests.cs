@@ -242,7 +242,7 @@ public class MachineOutputTests
         AssertRawBundle(tmp.Path, r.Out);
 
         // The parse error's message is DERIVED: aliases are YAML now (they used to
-        // be refused as unsupported, YamlParser.AliasMessage), and `*a` is refused
+        // be refused as unsupported by the old subset parser), and `*a` is refused
         // because the document defines no anchor `a` (YAML 1.2.2 §3.2.2.2): the
         // composer's "alias *a has no anchor", wrapped by
         // YamlParseException.FormatMessage with the frontmatter line (the alias is

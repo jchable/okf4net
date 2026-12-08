@@ -112,7 +112,7 @@ internal static class FrontmatterEdit
         // normalising it twice would take a content CR before a line break for part of it.
         var expectedBody = NormalisedBody(wantedBody);
         var bodyUnchanged = BodyMatches(current.Body, wantedBody);
-        var edit = new Edit(existingText, envelope, read.Root, keys, expected, bodyUnchanged ? null : expectedBody, current.Body, wantedBody);
+        var edit = new Edit(existingText, envelope, read.Root, keys, expected, bodyUnchanged ? null : expectedBody, current.Body);
 
         var escalations = 0;
         var first = edit.Plan(wanted, int.MaxValue);
@@ -482,16 +482,13 @@ internal static class FrontmatterEdit
         /// <summary>The body to write, in <see cref="OkfDocument.Body"/> form; null when the body is unchanged (R27).</summary>
         private readonly string? newBody;
         private readonly string currentBody;
-
-        /// <summary>The body the caller wants, as given (after the lone-CR rule, R28): what a candidate's body must match (R29).</summary>
-        private readonly string wantedBody;
         private readonly LineIndex lines;
         private readonly HashSet<YamlNode> holdsUsedAnchor = new(ReferenceEqualityComparer.Instance);
 
         /// <summary>The block scalars (<c>|</c>, <c>&gt;</c>, any chomping) by the offset just after them (a line start): their start.</summary>
         private readonly Dictionary<int, int> blockScalars = [];
 
-        public Edit(string text, FrontmatterEnvelope envelope, YamlNode? root, YamlKeyInterner keys, YamlMapping expected, string? newBody, string currentBody, string wantedBody)
+        public Edit(string text, FrontmatterEnvelope envelope, YamlNode? root, YamlKeyInterner keys, YamlMapping expected, string? newBody, string currentBody)
         {
             this.text = text;
             this.envelope = envelope;
@@ -500,7 +497,6 @@ internal static class FrontmatterEdit
             this.expected = expected;
             this.newBody = newBody;
             this.currentBody = currentBody;
-            this.wantedBody = wantedBody;
             lines = new LineIndex(text, envelope.BlockStart, envelope.BlockEnd);
             Survey();
         }
@@ -1151,7 +1147,12 @@ internal static class FrontmatterEdit
             return Checked(sb);
         }
 
-        /// <summary>The frontmatter written in <paramref name="sb"/>, the body appended, then read back.</summary>
+        /// <summary>
+        /// The frontmatter written in <paramref name="sb"/>, the body appended, then read back. The body
+        /// read back must be exactly the one expected: the body read when it matched the wanted one
+        /// (R29), else the wanted one normalised; either matches the wanted body, so no second check
+        /// is needed.
+        /// </summary>
         private string? Checked(StringBuilder sb)
         {
             AppendBody(sb);
@@ -1160,7 +1161,6 @@ internal static class FrontmatterEdit
                 && doc.HasFrontmatterBlock
                 && YamlValue.EqualsTreatingNaNAsEqual(doc.Frontmatter.AsMapping(), expected)
                 && string.Equals(doc.Body, newBody ?? currentBody, StringComparison.Ordinal)
-                && BodyMatches(doc.Body, wantedBody)
                 ? candidate
                 : null;
         }

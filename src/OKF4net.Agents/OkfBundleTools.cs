@@ -570,7 +570,8 @@ public sealed class OkfBundleTools
                     try
                     {
                         // A shown character takes at most three UTF-8 bytes (a CRLF two, for its one line feed), so
-                        // an object over three times the limit can never fit: the read stops there.
+                        // an object over three times the limit can never fit: the core stops copying and decoding
+                        // there (the provider may still have read the whole object; the filesystem one does).
                         stored = (await bundle.ReadResourceTextBoundedAsync(missingKey, existingVersion, 3L * YamlEmitter.MaxDisplayChars, ct).ConfigureAwait(false)).Text;
                     }
                     catch (BundleObjectTooLargeException)
@@ -588,8 +589,8 @@ public sealed class OkfBundleTools
                         return ModelTextBuilder.Message($"Concept '{id}' exists but could not be read as a concept: {reason}Its text cannot be shown: {why}. It cannot be rewritten through this tool.");
                     }
 
-                    // Counted, not built: building the escaped text of a control-filled file before comparing took
-                    // twelve bytes per stored byte.
+                    // Counted, not built: building the escaped text of a control-filled file before comparing
+                    // allocated about 67 bytes per stored byte (8 MiB of NUL bytes: 563 MB).
                     if (ModelTextBuilder.ShownStoredTextLength(stored, YamlEmitter.MaxDisplayChars) > YamlEmitter.MaxDisplayChars)
                     {
                         return tooLong;

@@ -1468,8 +1468,10 @@ public sealed class Bundle
     /// <summary>
     /// <see cref="ReadResourceTextAsync(BundleKey, BundleObjectVersion?, CancellationToken)"/> under a byte bound of
     /// its own, at most the image's <see cref="BundleLimits.MaxObjectBytes"/>: a caller that can use only so much of
-    /// the text (<c>okf_read_concept</c>'s stored-text display) stops the read there, with
-    /// <see cref="BundleObjectTooLargeException"/>, instead of reading and decoding the whole object.
+    /// the text (<c>okf_read_concept</c>'s stored-text display) gets <see cref="BundleObjectTooLargeException"/>
+    /// once the bytes copied from the provider's stream pass that bound, and nothing is decoded. Only the core's
+    /// copy and its decoding are saved: the provider still reads what it reads, and the filesystem provider reads
+    /// and hashes the whole object (up to its own bound) before the core sees a byte.
     /// </summary>
     internal async ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextBoundedAsync(BundleKey key, BundleObjectVersion? expected, long maxBytes, CancellationToken ct)
     {

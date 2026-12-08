@@ -11,9 +11,10 @@ namespace OKF4net.Tests.Agents;
 /// <summary>
 /// Ruling R37, review round 3: the stored text of an object that is no concept is shown only within the 4 MiB
 /// display limit, and deciding that it is not costs little. Every control character is shown as a six-character
-/// escape or more, so building the shown text before comparing its length allocated about twelve bytes per stored
-/// byte (64 MiB of NUL bytes: 4.3 GiB). The length is counted without building the text, stopping past the limit,
-/// and an object larger than any text that could fit is not read whole. Measured in allocated bytes, never in time;
+/// escape or more, so building the shown text before comparing its length allocated about 67 bytes per stored
+/// byte (8 MiB of NUL bytes: 563 MB; 64 MiB: 4.3 GiB). The length is counted without building the text, stopping
+/// past the limit, and the core stops copying an object larger than any text that could fit (its provider may
+/// still read it whole: the in-memory one here holds it already). Measured in allocated bytes, never in time;
 /// alone, since the count is the whole process's.
 /// </summary>
 [Collection(nameof(AllocationMeasureCollection))]
@@ -21,7 +22,7 @@ public class StoredTextAllocationTests
 {
     [Theory]
     [InlineData(8)] // read whole (under three times the limit in bytes), counted only until past the limit
-    [InlineData(40)] // larger than any text that could fit: its read stops at three times the limit
+    [InlineData(40)] // larger than any text that could fit: the core's copy stops at three times the limit
     public async Task A_control_filled_file_too_long_to_show_costs_a_bounded_allocation(int mebibytes)
     {
         var bytes = new byte[mebibytes * 1024 * 1024];

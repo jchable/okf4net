@@ -6,6 +6,7 @@ using OKF4net.Agents;
 using OKF4net.Agents.Internal;
 using OKF4net.Providers;
 using OKF4net.Tests.Providers;
+using OKF4net.Yaml;
 
 namespace OKF4net.Tests.Agents;
 
@@ -340,6 +341,29 @@ public class ObservationTests
         Assert.Equal(0, tools.Observations.Count);
         Assert.Equal(Refusal.Replace("notes/a", "notes/broken", StringComparison.Ordinal), written);
         Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The read of a stored text is cut at three times the display limit in bytes because a shown character takes
+    /// at most three UTF-8 bytes: a text of exactly 4 MiB characters, nearly all euro signs (three bytes each, about
+    /// 12 MiB), is shown whole and recorded. A smaller factor would refuse it as too long.
+    /// </summary>
+    [Fact]
+    public async Task A_stored_text_of_three_byte_characters_up_to_the_limit_is_shown_and_recorded()
+    {
+        const string head = "---\ntype: Note\nkeep: SECRET-UNSEEN-VALUE\n\n";
+        var text = head + new string('€', YamlEmitter.MaxDisplayChars - head.Length);
+        Assert.Equal(YamlEmitter.MaxDisplayChars, text.Length);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(text) > 2L * YamlEmitter.MaxDisplayChars);
+        var (_, tools) = ToolsOver(("notes/broken.md", text));
+        var functions = tools.GetTools().Cast<AIFunction>().ToDictionary(f => f.Name, StringComparer.Ordinal);
+
+        var read = (await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "notes/broken" }))!.ToString()!;
+
+        Assert.Contains("It can be rewritten with okf_write_concept.", read, StringComparison.Ordinal);
+        Assert.Contains("SECRET-UNSEEN-VALUE", read, StringComparison.Ordinal);
+        Assert.EndsWith(new string('€', 64) + "\n```\n", read, StringComparison.Ordinal);
+        Assert.True(tools.Observations.TryGetFullConcept(K("notes/broken.md"), out _));
     }
 
     /// <summary>

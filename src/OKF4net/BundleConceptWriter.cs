@@ -840,10 +840,12 @@ public sealed class BundleConceptWriter
     /// again: its comments, quoting, layout, line breaks and tags keep their bytes. A body
     /// handed back as received (a final line break does not count) keeps every byte. A body
     /// that continues the received one keeps the existing body but for its final line break,
-    /// then takes the appended lines, each with that line break (the closing fence's when the
-    /// file has no final one). Any other body replaces everything after the closing fence.
-    /// In a file whose line break is a lone CR, every CR or CRLF of the new body is a line
-    /// break; elsewhere a lone CR stays a character of the body.
+    /// then takes the appended lines, each with that line break; when the body has none, the
+    /// closing fence's, or the opening fence's when the closing fence has none or ends with a
+    /// lone CR after an opening fence that does not. Any other body replaces everything after
+    /// the closing fence. The rule for a lone CR follows the opening fence: in a file whose
+    /// opening fence ends with a lone CR, every CR or CRLF of the new body is a line break;
+    /// in any other file a lone CR stays a character of the body.
     /// A file with no frontmatter block, or one that does not read, is refused and left as it
     /// is.
     /// </summary>

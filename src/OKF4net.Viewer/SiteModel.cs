@@ -162,9 +162,11 @@ public static class SiteModel
 
     /// <summary>
     /// What a page shows in place of a frontmatter key or value the emitter refuses to write
-    /// (a <see cref="YamlEmitException"/>: nested too deep, holding a tag only a <c>%TAG</c>
-    /// directive can write), so one such value never stops the site from being built
-    /// (ruling R21 d).
+    /// (a <see cref="YamlEmitException"/>), so one such value never stops the site from being
+    /// built (ruling R21 d). A value read from a file reaches it through a tag only a
+    /// <c>%TAG</c> directive can write: the reader already refuses what is nested too deep, and
+    /// an emit that would pass the emitter's output bounds passes the display limit first
+    /// (<see cref="PageLimitNote"/>).
     /// </summary>
     internal const string UnwritableValueNote = "(not shown: this value cannot be written as YAML)";
 
