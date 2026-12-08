@@ -130,17 +130,18 @@ and this project adheres to
   like it (blanks after it, indented, after a byte-order mark) and the next `---` line, when
   it does not read as frontmatter: invalid YAML 1.2 such as `description: Note: text`, a
   duplicate key, a value that is no mapping, or a non-empty mapping behind a first line that
-  only looks like a fence. The append is refused (nothing is written, the result is an
-  `Error:` text) when the block holds a line shaped like a mapping key at column 0 (`key: v`,
-  `key:`, `"quoted key": v`, `{a: 1}`; a line starting with `#`, `*`, `-` or a blank is not
-  one), whatever `## ` headings it also holds, since such a heading may be YAML; or when it
-  holds no such line and no `## ` heading, unless it is blank and comment lines only. A block
-  with no key-shaped line and at least one `## ` heading (any text after it: `## 2026-01-01`,
-  `## Unreleased`, a malformed date) is a thematic break around the log, and a block of blank
-  and comment lines only is read as the log too: their lines are rewritten as the log and
-  their fences dropped. A block with a key-shaped line is refused even when it also holds
-  `## 2026-01-01` days. **Migration:** fix the block so that it reads as a YAML mapping, or remove it, then append
-  again.
+  only looks like a fence. Such a block is read as the log (a thematic break around it: its
+  lines are rewritten as the log and its fences dropped) only when every line of it, split at
+  LF, CRLF or a lone CR, is blank (spaces or tabs only), starts with `#` at column 0, or
+  starts with `* ` or `- ` at column 0 and has text, after a line that starts with `## ` and
+  has text (a day: `## 2026-01-01`, `## Unreleased`, a malformed date), and when neither the
+  fences nor the block hold a lone CR. Otherwise the append is refused (nothing is written,
+  the result is an `Error:` text): an indented line, a key (`title: T`, `-flag: on`), a
+  bullet before any day, whatever `## ` headings the block also holds, since such a heading
+  may be YAML. As anywhere in `log.md`, the rewrite keeps the first `# ` title before any day,
+  the days and their entries, and drops blank lines and other `#` lines (a second title,
+  `### x`, `#c`). **Migration:** fix the block so that it reads as a YAML mapping, or remove
+  it, then append again.
 - **A lone CR ends a line** in the frontmatter and its fences, as YAML 1.2 §5.4 says, so a file
   whose line breaks are all lone CRs has a frontmatter, where it had none. Its `Body` has LF
   line breaks like every other body (a lone CR inside an LF or CRLF body is kept, as before),

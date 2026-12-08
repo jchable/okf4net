@@ -586,7 +586,7 @@ public class YamlParserTests
     [InlineData("\"a\" b", 1, "unexpected content after the end of the document; start a new document with '---'")]
     [InlineData("type: T\n\"k\" x: v\n", 2, "expected a mapping key")]
     [InlineData("k:\n  \"a\" b\n", 2, "expected a mapping key")]
-    [InlineData("k: \"a\": b", 1, "a mapping value is not allowed here; if the value holds ': ', put the value in quotes")]
+    [InlineData("k: \"a\": b", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
     [InlineData("\"k\":v", 1, "unexpected content after the end of the document; start a new document with '---'")]
     [InlineData("- \"k\":v", 1, "expected '-' to start the next entry of a block sequence")]
     public void Content_after_a_quoted_scalar_is_rejected(string src, int line, string message)
@@ -600,8 +600,8 @@ public class YamlParserTests
     /// T3 and T7 reviews: each message says what the input holds. A quoted key spread over
     /// lines is not told to be put in quotes; a <c>:</c> that starts a line after a single value
     /// is not called content after the end of the document; a value ending with <c>:</c> is not
-    /// said to hold <c>': '</c>. The messages never quote the input. A <c>:</c> followed by a
-    /// space in a value keeps its message (pinned above).
+    /// said to hold <c>': '</c>; after a quoted value, a flow collection or an alias, a <c>:</c> is
+    /// never answered with "put the value in quotes". The messages never quote the input.
     /// </summary>
     [Theory]
     [InlineData("\"multi\n line\": x\n", 2, "an implicit mapping key must be on a single line; write it as an explicit key after '? ', or write the key on one line")]
@@ -614,6 +614,8 @@ public class YamlParserTests
     [InlineData("title: A: b\n", 1, "a mapping value is not allowed here; if the value holds ': ', put the value in quotes")]
     [InlineData("k: \"a\":\n", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
     [InlineData("k: [a]:\n", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
+    [InlineData("k: [a]: b\n", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
+    [InlineData("k: &x a\nl: *x : b\n", 2, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
     [InlineData("k: 'a':\tb\n", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
     public void Messages_say_what_the_input_holds(string src, int line, string message)
     {

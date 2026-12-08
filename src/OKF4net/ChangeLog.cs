@@ -166,17 +166,11 @@ public sealed class ChangeLog
     /// <item>a later line that is <c>---</c> once trailing spaces or tabs are removed, the
     /// first such line, closing the region (an opening fence never closed makes no region:
     /// the text is the log, as before);</item>
-    /// <item>and then, failing closed (ruling R24), either a line of the region shaped like a
-    /// mapping key (<see cref="LooksLikeMappingKey"/>), whatever headings the region also holds,
-    /// since a <c>## </c> line beside such a key may be YAML (a comment, a block-scalar line, a
-    /// quoted scalar's continuation) that re-rendering would delete; or, without such a line, no
-    /// day heading (a line that is <c>## </c> and text once trimmed, which <see cref="Parse"/>
-    /// reads as a day whatever the text: <c>## Unreleased</c>, a malformed date) and a region
-    /// that, read as a frontmatter block between two exact fences, is not valid YAML 1.2, is not
-    /// a mapping, or is a non-empty mapping. A region with no key line and a day heading is a
-    /// thematic break around the log (#258), whose days are read as the log they are; one read as
-    /// an empty mapping (blank lines, YAML comments such as a <c># Log</c> title) is not this
-    /// case either: its lines are read as the log, and only its fences go.</item>
+    /// <item>and a region holding a line the log cannot take (<see cref="IsLogRegion"/>, ruling
+    /// R25: only what a re-render keeps, or drops anywhere in a log, is allowed, so any other
+    /// line, a YAML key above all, refuses rather than be deleted), or fences and region holding
+    /// a lone CR (<see cref="Parse"/> splits on LF only, so the re-render would drop the lines a
+    /// lone CR joins).</item>
     /// </list>
     /// <see cref="BundleConceptWriter.AppendLog"/> refuses such a log rather than delete the
     /// region; <see cref="Parse"/> and the validator read it as they did.
@@ -201,20 +195,9 @@ public sealed class ChangeLog
             var line = TextLines.Next(text, start);
             if (OkfDocument.IsFenceLine(text[line.Start..line.ContentEnd].TrimEnd(' ', '\t')))
             {
-                var region = text[regionStart..line.Start];
-                if (HoldsMappingKeyLine(region))
-                {
-                    return true;
-                }
-
-                if (HoldsDayHeading(region))
-                {
-                    return false;
-                }
-
-                // The region ends with its last line's own line break (or is empty).
-                return !OkfDocument.TryParse("---\n" + region + "---\n", out var document, out _)
-                    || !document.Frontmatter.IsEmpty;
+                // Parse splits the log on LF only: a lone CR in the fences or the region would
+                // join lines the re-render then drops, so the block is not taken for the log.
+                return HasLoneCr(text, line.TerminatorEnd) || !IsLogRegion(text[regionStart..line.Start]);
             }
 
             start = line.TerminatorEnd;
@@ -223,65 +206,63 @@ public sealed class ChangeLog
         return false;
     }
 
-    /// <summary>U+FEFF, which a UTF-8 file may open with.</summary>
-    private const char ByteOrderMark = (char)0xFEFF;
-
-    /// <summary>Whether a line of <paramref name="region"/>, its lines ended by LF, CRLF or a lone CR as YAML ends them, <see cref="LooksLikeMappingKey"/>.</summary>
-    private static bool HoldsMappingKeyLine(string region)
+    /// <summary>Whether the first <paramref name="length"/> characters of <paramref name="text"/> hold a CR not followed by LF.</summary>
+    private static bool HasLoneCr(string text, int length)
     {
-        for (var start = 0; start < region.Length;)
+        for (var i = 0; i < length; i++)
         {
-            var line = TextLines.Next(region, start);
-            if (LooksLikeMappingKey(region.AsSpan(line.Start, line.ContentEnd - line.Start)))
+            if (text[i] == '\r' && (i + 1 >= text.Length || text[i + 1] != '\n'))
             {
                 return true;
             }
-
-            start = line.TerminatorEnd;
         }
 
         return false;
     }
 
     /// <summary>
-    /// Whether <paramref name="line"/> is shaped like a block mapping key at column 0: it does not
-    /// start with a space, a tab, <c>#</c> (a comment, a heading), <c>*</c> or <c>-</c> (a log
-    /// entry, a sequence item), and holds a <c>:</c> followed by a space, a tab or the end of the
-    /// line — a plain key (<c>title: T</c>, <c>my key: v</c>, <c>tags:</c>), a quoted one
-    /// (<c>"quoted key": v</c>), or a flow mapping (<c>{a: 1}</c>). A shape, not a parse: a prose
-    /// line such as <c>Note: see below</c> matches too, which refuses rather than deletes.
+    /// Whether every line of <paramref name="region"/> (ended by LF, CRLF or a lone CR, as YAML
+    /// ends them) is one the log can take (ruling R25): blank (spaces or tabs only); starting with
+    /// <c>#</c> at column 0 (a title, a <c>## </c> day, a heading or comment the re-render drops
+    /// as it drops it anywhere in the log); or starting with <c>* </c> or <c>- </c> at column 0
+    /// after a line starting with <c>## </c> (an entry of that day). An empty region is one. No
+    /// YAML is guessed at: an indented line, a key, a bullet before any day, anything else is not.
     /// </summary>
-    private static bool LooksLikeMappingKey(ReadOnlySpan<char> line)
+    private static bool IsLogRegion(string region)
     {
-        if (line.IsEmpty || line[0] is ' ' or '\t' or '#' or '*' or '-')
+        var daySeen = false;
+        for (var start = 0; start < region.Length;)
         {
+            var line = TextLines.Next(region, start);
+            var content = region.AsSpan(line.Start, line.ContentEnd - line.Start);
+            start = line.TerminatorEnd;
+            if (content.TrimStart(" \t").IsEmpty)
+            {
+                continue;
+            }
+
+            // Trimmed as Parse trims a line: a `## ` with no text after it is no day, a `* ` with
+            // no text no entry, and both would be dropped.
+            var trimmed = content.Trim();
+            if (content[0] == '#')
+            {
+                daySeen |= trimmed.StartsWith("## ", StringComparison.Ordinal);
+                continue;
+            }
+
+            if (daySeen && (content[0] is '*' or '-') && BulletBody(trimmed.ToString()) is not null)
+            {
+                continue;
+            }
+
             return false;
         }
 
-        for (var i = 0; i < line.Length; i++)
-        {
-            if (line[i] == ':' && (i + 1 == line.Length || line[i + 1] is ' ' or '\t'))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return true;
     }
 
-    /// <summary>Whether a line of <paramref name="region"/> is a day heading as <see cref="Parse"/> reads one: <c>## </c> once trimmed, whatever follows (not only a <c>YYYY-MM-DD</c> date).</summary>
-    private static bool HoldsDayHeading(string region)
-    {
-        foreach (var line in LfLines.Split(region))
-        {
-            if (line.Trim().StartsWith("## ", StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    /// <summary>U+FEFF, which a UTF-8 file may open with.</summary>
+    private const char ByteOrderMark = (char)0xFEFF;
 
     /// <summary>Renders the log back to markdown (the §9 log only: a frontmatter block <see cref="Parse"/> skipped is not part of it).</summary>
     public string ToMarkdown()

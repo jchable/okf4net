@@ -174,11 +174,13 @@ public class BundleConceptWriterLogTests
     }
 
     /// <summary>
-    /// Ruling R24 (fail closed): a leading fenced region that does not read as frontmatter and
-    /// holds a column-0 line shaped like a mapping key is refused whatever headings it holds, since
-    /// a <c>## </c> line there may be YAML (a comment, a block-scalar line, a quoted scalar's
-    /// continuation) and re-rendering the log would delete the block. Each log is left byte for
-    /// byte and the append refused. The ISO-date row was deleted on append before this lot too.
+    /// Rulings R24 and R25 (fail closed): a leading fenced region that does not read as
+    /// frontmatter is the log only if every line is blank, starts with <c>#</c> at column 0, or
+    /// is a <c>* </c> / <c>- </c> entry after a <c>## </c> day. Any other line (a key, indented or
+    /// not, a key starting with <c>-</c>, a bullet before any day) refuses the append whatever
+    /// headings the region holds, since a <c>## </c> line there may be YAML (a comment, a
+    /// block-scalar line, a quoted scalar's continuation) and re-rendering the log would delete
+    /// the block. Each log is left byte for byte.
     /// </summary>
     [Theory]
     [InlineData("--- \nokf_version: \"0.3\"\ntitle: T\ndescription: |\n  ## Overview\n  text\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
@@ -194,7 +196,27 @@ public class BundleConceptWriterLogTests
     [InlineData("--- \nmy key:\tv\n## 2026-01-01\n---\n")]
     [InlineData("--- \nlast key:\n## 2026-01-01\n---\n")]
     [InlineData("--- \rtitle: T\r## 2026-01-01\r---\r")]
-    public void A_fenced_region_with_a_mapping_key_line_is_refused_whatever_headings_it_holds(string log)
+    // Ruling R25 (round 3): indented keys and keys starting with `-`, which no key-shape test caught.
+    [InlineData("--- \n  title: T\n  owner: a\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\n  title: T\n  description: Note: text\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\n  title: a\n  title: b\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("--- \n  description: |\n    ## Overview\n    text\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("--- \n  tags:\n    - a\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("--- \r\n  title: T\r\n## Notes\r\n---\r\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\t\n  title: T\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("--- \n-flag: on\n-owner: a\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\n-flag: on\n-flag: off\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    // A bullet before any `## ` heading is no entry, a `## ` with no text no day: the re-render
+    // would drop them.
+    [InlineData("---\n* orphan\n## 2026-01-01\n* x\n---\n")]
+    [InlineData("---\n## \n* x\n---\n")]
+    // A lone CR in the fences or the region: the log is read line by line on LF only, so the
+    // re-render would drop the lines it joins.
+    [InlineData("--- \r# Log\r## 2026-01-01\r* x\r---\r")]
+    [InlineData("---\r## 2026-01-01\n* x\n---\n")]
+    [InlineData("---\n## 2026-01-01\n* x\n---\r# Log\n")]
+    [InlineData("---\n## 2026-01-01\r* x\n---\n")]
+    public void A_fenced_region_with_a_line_the_log_cannot_take_is_refused_whatever_headings_it_holds(string log)
     {
         var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);
 

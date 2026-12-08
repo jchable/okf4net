@@ -863,11 +863,10 @@ internal sealed class YamlScanner
                         StaleReason.Length => LongKeyMessage,
                         StaleReason.Line => "an implicit mapping key must be on a single line; write it as an explicit key after '? ', or write the key on one line",
                         // After a quoted value, a flow collection or an alias, quoting cannot help.
-                        // The ': ' arm keeps its message whatever precedes (pinned by the tests).
                         _ => Ch(1) switch
                         {
-                            ' ' => "a mapping value is not allowed here; if the value holds ': ', put the value in quotes",
                             _ when !lastTokenIsPlainScalar => "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line",
+                            ' ' => "a mapping value is not allowed here; if the value holds ': ', put the value in quotes",
                             '\t' => "a mapping value is not allowed here; if the value holds ':' followed by a tab, put the value in quotes",
                             _ => "a mapping value is not allowed here; if the value ends with ':', put the value in quotes",
                         },
