@@ -658,4 +658,218 @@ public class BundleConceptWriterTests
         Assert.Equal(before + "a\rb\r", after);
         Assert.Equal("body\na\nb", OkfDocument.Parse(after).Body);
     }
+
+    // ---- WriteConcept edits an existing concept (design §6.5) ----
+
+    /// <summary>Document A of the targeted-edit corpus (<c>FrontmatterEditTests</c>), with the <c>description</c> a write needs.</summary>
+    private const string DocumentA =
+        "---\n"
+        + "# header\n"
+        + "type: Metric   # kind\n"
+        + "title: 'DAU'\n"
+        + "description: Daily active users.  # what\n"
+        + "tags: [a, b]\n"
+        + "verified:\n"
+        + "  - { by: process:nightly, at: 2026-07-02T00:00:00Z }\n"
+        + "  - { by: human:ada, at: 2026-07-01T00:00:00Z }\n"
+        + "---\n"
+        + "\n"
+        + "Body.\n";
+
+    private static YamlMapping FrontmatterOf(string text) => OkfDocument.Parse(text).Frontmatter.AsMapping();
+
+    private static YamlMapping Reversed(YamlMapping map)
+    {
+        var reversed = new YamlMapping();
+        foreach (var (k, v) in map.Entries.Reverse())
+        {
+            reversed.PushRaw(k, v);
+        }
+
+        return reversed;
+    }
+
+    private static string Rewrite(TempDir tmp, string before, Func<BundleConceptWriter, string> write, BundleConceptWriter? writer = null)
+    {
+        tmp.Write("metrics/dau.md", before);
+
+        var result = write(writer ?? new BundleConceptWriter(tmp.Path));
+
+        Assert.StartsWith("Written metrics/dau (updated,", result, StringComparison.Ordinal);
+        return File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md"));
+    }
+
+    /// <summary>
+    /// A rewrite that changes one value rewrites that scalar only, whichever overload and whatever
+    /// order the caller gives the keys in: the header comment, the end-of-line comments, the
+    /// quotes, the flow collections and the body keep their bytes (case 2 of the corpus).
+    /// </summary>
+    [Theory]
+    [InlineData("yaml")]
+    [InlineData("yaml-reversed")]
+    [InlineData("frontmatter")]
+    [InlineData("frontmatter-reversed")]
+    public void A_rewrite_with_one_changed_value_touches_one_scalar(string overload)
+    {
+        using var tmp = new TempDir();
+        var wanted = FrontmatterOf(DocumentA);
+        wanted.Insert("title", "MAU");
+        var wantedText = wanted.ToYamlString();
+
+        var after = Rewrite(tmp, DocumentA, w => overload switch
+        {
+            "yaml" => w.WriteConcept("metrics/dau", wanted.ToYamlString(), "Body.\n"),
+            "yaml-reversed" => w.WriteConcept("metrics/dau", Reversed(wanted).ToYamlString(), "Body.\n"),
+            "frontmatter" => w.WriteConcept("metrics/dau", Frontmatter.FromMapping(wanted), "Body.\n"),
+            _ => w.WriteConcept("metrics/dau", Frontmatter.FromMapping(Reversed(wanted)), "Body.\n"),
+        });
+
+        Assert.Equal(DocumentA.Replace("title: 'DAU'", "title: MAU", StringComparison.Ordinal), after);
+        Assert.Equal(wantedText, wanted.ToYamlString()); // the caller's frontmatter is not mutated
+    }
+
+    /// <summary>The same in a CRLF file: the rewritten scalar's line keeps its CRLF.</summary>
+    [Fact]
+    public void A_rewrite_of_a_crlf_concept_keeps_its_line_endings()
+    {
+        using var tmp = new TempDir();
+        var before = WithEol(DocumentA, "\r\n");
+        var wanted = FrontmatterOf(DocumentA);
+        wanted.Insert("title", "MAU");
+
+        var after = Rewrite(tmp, before, w => w.WriteConcept("metrics/dau", wanted.ToYamlString(), "Body.\n"));
+
+        Assert.Equal(before.Replace("title: 'DAU'", "title: MAU", StringComparison.Ordinal), after);
+    }
+
+    /// <summary>
+    /// <see cref="BundleConceptWriter.AutoStampGenerated"/> on, the caller's frontmatter without
+    /// <c>generated</c>: the stamp is one inserted key at the end of the root mapping, every other
+    /// byte the file's own.
+    /// </summary>
+    [Theory]
+    [InlineData("yaml")]
+    [InlineData("frontmatter")]
+    public void A_missing_generated_stamp_is_inserted_as_one_key(string overload)
+    {
+        using var tmp = new TempDir();
+        var writer = new BundleConceptWriter(tmp.Path)
+        {
+            AutoStampGenerated = true,
+            UtcNow = () => new DateTime(2026, 7, 31, 0, 0, 0, DateTimeKind.Utc),
+        };
+        var wanted = FrontmatterOf(DocumentA);
+
+        var after = Rewrite(
+            tmp,
+            DocumentA,
+            w => overload == "yaml"
+                ? w.WriteConcept("metrics/dau", wanted.ToYamlString(), "Body.\n")
+                : w.WriteConcept("metrics/dau", Frontmatter.FromMapping(wanted), "Body.\n"),
+            writer);
+
+        var split = DocumentA.IndexOf("---\n\nBody.", StringComparison.Ordinal);
+        Assert.StartsWith(DocumentA[..split], after, StringComparison.Ordinal);
+        Assert.EndsWith(DocumentA[split..], after, StringComparison.Ordinal);
+        var inserted = after[split..^(DocumentA.Length - split)];
+        Assert.Equal($"generated:\n  by: {writer.ProducerActor}\n  at: 2026-07-31T00:00:00Z\n", inserted);
+    }
+
+    /// <summary>
+    /// The caller's body is the logical body (design §6.5, point 6): a body that differs from the
+    /// file's only by its final line break, or by CRLF where the file has LF, leaves every byte
+    /// after the frontmatter as it is.
+    /// </summary>
+    [Theory]
+    [InlineData("Body.")]
+    [InlineData("Body.\n")]
+    [InlineData("Body.\r\n")]
+    public void A_rewrite_whose_body_differs_only_by_its_line_breaks_keeps_the_file(string body)
+    {
+        using var tmp = new TempDir();
+
+        var after = Rewrite(tmp, DocumentA, w => w.WriteConcept("metrics/dau", FrontmatterOf(DocumentA).ToYamlString(), body));
+
+        Assert.Equal(DocumentA, after);
+    }
+
+    [Theory]
+    [InlineData("one\ntwo", "one\r\ntwo")]
+    [InlineData("one\ntwo", "one\r\ntwo\r\n")]
+    [InlineData("one\r\ntwo", "one\ntwo")]
+    public void A_body_equal_to_the_files_but_for_crlf_keeps_the_file(string fileBody, string body)
+    {
+        using var tmp = new TempDir();
+        var before = DocumentA.Replace("Body.\n", fileBody + "\n", StringComparison.Ordinal);
+
+        var after = Rewrite(tmp, before, w => w.WriteConcept("metrics/dau", FrontmatterOf(DocumentA).ToYamlString(), body));
+
+        Assert.Equal(before, after);
+    }
+
+    /// <summary>
+    /// A CRLF body that differs from the body of an LF file replaces it: what follows the closing
+    /// fence is a blank line and the body as <see cref="OkfDocument.Parse"/> reads it back, in the
+    /// closing fence's line break (design §6.5, point 6, third case).
+    /// </summary>
+    [Fact]
+    public void A_crlf_body_written_over_an_lf_body_is_written_with_lf()
+    {
+        using var tmp = new TempDir();
+
+        var after = Rewrite(tmp, DocumentA, w => w.WriteConcept("metrics/dau", FrontmatterOf(DocumentA).ToYamlString(), "one\r\ntwo\r\n"));
+
+        Assert.Equal(DocumentA.Replace("Body.\n", "one\ntwo\n", StringComparison.Ordinal), after);
+    }
+
+    /// <summary>
+    /// A write whose values and body are the file's changes no byte, yet it is still a write: the
+    /// provider is asked to write (the same bytes, so the same version), the result says
+    /// "updated" with the size, and the write notification runs once, as before the targeted edit.
+    /// </summary>
+    [Fact]
+    public void A_write_equal_to_the_file_changes_no_byte_and_is_still_a_write()
+    {
+        using var tmp = new TempDir();
+        var notifications = 0;
+        var writer = new BundleConceptWriter(tmp.Path, onWriteCommitted: () => notifications++);
+        tmp.Write("metrics/dau.md", DocumentA);
+
+        var result = writer.WriteConcept("metrics/dau", FrontmatterOf(DocumentA).ToYamlString(), "Body.\n");
+
+        Assert.Equal($"Written metrics/dau (updated, {System.Text.Encoding.UTF8.GetByteCount(DocumentA)} bytes). Remember to run okf_regenerate_indexes.", result);
+        Assert.Equal(DocumentA, File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md")));
+        Assert.Equal(1, notifications);
+    }
+
+    /// <summary>A key the caller leaves out is removed with its line; one the caller adds goes last.</summary>
+    [Fact]
+    public void A_rewrite_removes_the_keys_left_out_and_appends_the_new_ones()
+    {
+        using var tmp = new TempDir();
+        var wanted = FrontmatterOf(DocumentA);
+        wanted.Remove("tags");
+        wanted.Insert("owner", "data-team");
+
+        var after = Rewrite(tmp, DocumentA, w => w.WriteConcept("metrics/dau", Frontmatter.FromMapping(wanted), "Body.\n"));
+
+        Assert.Equal(
+            DocumentA
+                .Replace("tags: [a, b]\n", string.Empty, StringComparison.Ordinal)
+                .Replace("---\n\nBody.", "owner: data-team\n---\n\nBody.", StringComparison.Ordinal),
+            after);
+    }
+
+    /// <summary>Design §6.2: the root tag the caller gives reaches an existing file too.</summary>
+    [Fact]
+    public void A_tagged_root_survives_a_rewrite_through_the_frontmatter_overload()
+    {
+        using var tmp = new TempDir();
+        var wanted = (YamlMapping)YamlValue.Parse("--- !root\n" + FrontmatterOf(DocumentA).ToYamlString());
+
+        var after = Rewrite(tmp, DocumentA, w => w.WriteConcept("metrics/dau", Frontmatter.FromMapping(wanted), "Body.\n"));
+
+        Assert.Equal("!root", FrontmatterOf(after).Tag);
+        Assert.True(YamlValue.EqualsTreatingNaNAsEqual(wanted, FrontmatterOf(after)));
+    }
 }

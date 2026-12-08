@@ -534,6 +534,21 @@ public sealed class BundleConceptWriter
     /// untouched. Never throws for expected errors (a null/blank/malformed
     /// concept id, a reserved id, invalid frontmatter YAML, or a failed
     /// validation) — those are reported as a plain-text message instead.
+    ///
+    /// <b>What an existing file keeps.</b> A concept that already exists is read and edited, not
+    /// written again (design §6.5, <see cref="FrontmatterEdit"/>): only the values that differ are
+    /// rewritten, at the smallest grain that holds each change, and every other byte stays —
+    /// comments, quoting, layout, line breaks and key order. The file's key order wins over the
+    /// caller's: a key the caller leaves out is removed, a new one goes last. The body is
+    /// compared as <see cref="OkfDocument.Parse"/> reads it (a final line break, and CRLF for LF,
+    /// do not count): an equal body keeps its bytes, a body that continues it keeps them and adds
+    /// the new lines in the file's line break, any other replaces everything after the closing
+    /// fence. A write equal to the file changes no byte and is still a write (provider, result,
+    /// notification). The whole emitted document is written instead to a file that gives no base
+    /// (no frontmatter block, a frontmatter that does not read, a file that cannot be read), and
+    /// by an unconditional write over a file that kept changing for <see cref="MaxAttempts"/>
+    /// attempts. An edit that cannot be made without changing a value writes nothing and returns
+    /// an error.
     /// </summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>tables/refunds</c>.</param>
     /// <param name="frontmatterYaml">Frontmatter as YAML 1.2 (as inside a document's frontmatter block, without the <c>---</c> delimiters; nested maps and lists keep their structure).</param>
@@ -550,6 +565,12 @@ public sealed class BundleConceptWriter
     /// <see cref="BundleWriteCondition.None"/> is the unconditional write of the three-argument overload.
     /// A condition that does not hold writes nothing and returns an <c>Error: …</c> that tells the caller
     /// to read the concept (again). Never retried: a retry would overwrite what the caller has not seen.
+    /// The caller's condition is the condition of the write: under <see cref="BundleWriteCondition.IfMatch"/>
+    /// the targeted edit is made only when the file is read at that version (otherwise the write is
+    /// attempted as is and refused); <see cref="BundleWriteCondition.MustNotExist"/> reads nothing;
+    /// <see cref="BundleWriteCondition.None"/> writes the edit under the version it read and, on a
+    /// conflict, reads and edits again (<see cref="MaxAttempts"/> attempts in all), then writes the whole
+    /// document with no condition, so an unconditional write never fails on a conflict.
     /// </summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>tables/refunds</c>.</param>
     /// <param name="frontmatterYaml">Frontmatter as YAML 1.2 (as inside a document's frontmatter block, without the <c>---</c> delimiters; nested maps and lists keep their structure).</param>
@@ -622,21 +643,25 @@ public sealed class BundleConceptWriter
                 }
 
                 subject = $"'{target.Id}'";
-                var (content, buildError) = BuildValidatedContent(ParseFrontmatterAndMaybeStamp(frontmatterYaml), body);
+                var wanted = ParseFrontmatterAndMaybeStamp(frontmatterYaml);
+                var (content, buildError) = BuildValidatedContent(wanted, body);
                 if (buildError is not null)
                 {
                     return buildError;
                 }
+
+                // Validated, so a mapping: a null frontmatter has no `type` and was refused.
+                var wantedMapping = wanted as YamlMapping ?? new YamlMapping();
 
                 // Serialized under the bundle's write lock (shared with
                 // AppendToConceptAtomic and, since EnterWriteLock takes it from
                 // the process-wide BundleLocks registry under the root's resolved
                 // key, with every OTHER BundleConceptWriter instance whose root
                 // resolves to this same directory, not just this instance) so
-                // concurrent writers can't interleave an
-                // existence check with another writer's write. The committed
+                // concurrent writers can't interleave the read of the current
+                // file with another writer's write. The committed
                 // callback runs after the lock is released (#152).
-                return await WriteThenNotifyAsync(committed => WriteConditionedLockedAsync(target, content!, condition, committed, run), run).ConfigureAwait(false);
+                return await WriteThenNotifyAsync(committed => WriteConceptLockedAsync(target, conceptId, wantedMapping, body, content!, condition, committed, run), run).ConfigureAwait(false);
             },
             () => subject).ConfigureAwait(false);
     }
@@ -645,9 +670,9 @@ public sealed class BundleConceptWriter
     /// Like <see cref="WriteConcept(string, string, string)"/>, but takes an already-built
     /// <see cref="Frontmatter"/> instead of pre-serialized YAML text — skips the serialize/re-parse
     /// round trip for a programmatic caller (e.g. the forthcoming <c>OkfDocumentBuilder</c>). Same
-    /// producer-grade validation, per-bundle lock, and reparse-point guards as the string overload
-    /// (both share <see cref="ValidateConceptTarget"/>, <see cref="BuildValidatedContent(YamlValue, string)"/>,
-    /// and <see cref="WriteValidatedContentLockedAsync"/>).
+    /// producer-grade validation, per-bundle lock, reparse-point guards and targeted edit of an
+    /// existing file as the string overload (both share <see cref="ValidateConceptTarget"/>,
+    /// <see cref="BuildValidatedContent(YamlValue, string)"/>, and <see cref="WriteConceptLockedAsync"/>).
     ///
     /// Operates on a shallow copy of <paramref name="frontmatter"/>'s underlying mapping, never the
     /// caller's own <see cref="YamlMapping"/> instance — <see cref="Frontmatter.AsMapping"/> returns
@@ -738,7 +763,7 @@ public sealed class BundleConceptWriter
                     return buildError;
                 }
 
-                return await WriteThenNotifyAsync(committed => WriteConditionedLockedAsync(target, content!, condition, committed, run), run).ConfigureAwait(false);
+                return await WriteThenNotifyAsync(committed => WriteConceptLockedAsync(target, conceptId, mapping, body, content!, condition, committed, run), run).ConfigureAwait(false);
             },
             () => subject).ConfigureAwait(false);
     }
@@ -748,7 +773,7 @@ public sealed class BundleConceptWriter
     /// its <see cref="YamlValue.Tag"/> (design §6.2), order and every entry verbatim (including a
     /// duplicate or non-string key, via <see cref="YamlMapping.PushRaw"/>) — a shallow copy, sufficient because
     /// <see cref="WriteConcept(string, Frontmatter, string)"/> only ever inserts a new top-level key
-    /// into the copy, never mutates a nested value.
+    /// into the copy, never mutates a nested value; the targeted edit only reads it.
     /// </summary>
     private static YamlMapping ShallowCopy(YamlMapping map)
     {
@@ -2504,6 +2529,175 @@ public sealed class BundleConceptWriter
     private static BundleWriteCondition ConditionFor((string Text, BundleObjectVersion Version)? current) =>
         current is { } c ? BundleWriteCondition.IfMatch(c.Version) : BundleWriteCondition.MustNotExist;
 
+    /// <summary>What <see cref="ReadBaseAsync"/> found under a concept's key.</summary>
+    private enum CurrentState
+    {
+        /// <summary>No object.</summary>
+        Absent,
+
+        /// <summary>An object whose text was read; whether it reads as a concept is the edit's question.</summary>
+        Read,
+
+        /// <summary>An object, or something, that could not be read: no base.</summary>
+        Unreadable,
+    }
+
+    /// <summary>The current object of a <see cref="WriteConcept(string, string, string, BundleWriteCondition)"/>.</summary>
+    private readonly record struct CurrentObject(CurrentState State, string? Text, BundleObjectVersion Version)
+    {
+        /// <summary>Whether the object existed, as <see cref="WriteValidatedContentLockedAsync"/> takes it: unknown after a failed read, so the provider is asked.</summary>
+        public bool? Existed => State switch
+        {
+            CurrentState.Absent => false,
+            CurrentState.Read => true,
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// The current text of <paramref name="key"/> as a base for <see cref="WriteConcept(string, string, string, BundleWriteCondition)"/>
+    /// (design §6.5, "Conditions d'écriture"): every failure of the read — a decode error, an object
+    /// above <see cref="BundleLimits.MaxObjectBytes"/>, an access the provider refuses, an I/O error,
+    /// whatever a host's provider throws — is <see cref="CurrentState.Unreadable"/>, so a read never
+    /// turns a write that would have succeeded into a failure: the write is attempted and its own
+    /// result returned. Only a cancellation propagates (and an <see cref="OutOfMemoryException"/>,
+    /// as everywhere in the core).
+    /// </summary>
+    private async ValueTask<CurrentObject> ReadBaseAsync(BundleKey key, WriteRun run)
+    {
+        try
+        {
+            return await ReadCurrentAsync(key, run).ConfigureAwait(false) is { } current
+                ? new CurrentObject(CurrentState.Read, current.Text, current.Version)
+                : new CurrentObject(CurrentState.Absent, null, default);
+        }
+        catch (Exception e) when (e is not OperationCanceledException and not OutOfMemoryException)
+        {
+            return new CurrentObject(CurrentState.Unreadable, null, default);
+        }
+    }
+
+    /// <summary>
+    /// The write of every <see cref="WriteConcept(string, string, string, BundleWriteCondition)"/> overload
+    /// (design §6.5, "Conditions d'écriture"). The current object is read for a base; the caller's
+    /// condition is always the condition of the write that answers the caller.
+    /// <list type="bullet">
+    /// <item><see cref="BundleWriteCondition.MustNotExist"/>: nothing is read. <paramref name="emitted"/> is
+    /// written under that condition: a creation, or the condition fails as before.</item>
+    /// <item><see cref="BundleWriteCondition.IfMatch"/> of <c>v</c>: a file read at version <c>v</c> gets the
+    /// targeted edit, written under <c>IfMatch(v)</c>. Absent, at another version, or without a base,
+    /// <paramref name="emitted"/> is written under <c>IfMatch(v)</c> and the provider decides, with the
+    /// message of before. Never retried.</item>
+    /// <item><see cref="BundleWriteCondition.None"/>: absent, <paramref name="emitted"/> is created; without a
+    /// base, it is written with no condition, as before; read, the targeted edit is written under the
+    /// version read, and a conflict reads again and edits again, <see cref="MaxAttempts"/> attempts in
+    /// all, after which <paramref name="emitted"/> is written with no condition. An unconditional write
+    /// therefore never fails on a conflict.</item>
+    /// </list>
+    /// An edit equal to the file is still written (the same bytes, the same version), reported
+    /// "updated" and notified, as a write always was. An edit the engine cannot make — nothing it
+    /// writes reads back as the wanted document (design §6.5, point 8) — writes nothing and returns
+    /// an error naming the concept. CALLER MUST hold the write lock.
+    /// </summary>
+    /// <param name="target">The concept being written.</param>
+    /// <param name="conceptId">The id as the caller gave it, for the refusal.</param>
+    /// <param name="wanted">The validated frontmatter, stamped; never mutated here.</param>
+    /// <param name="body">The caller's body, compared as <see cref="OkfDocument.Parse"/> reads it.</param>
+    /// <param name="emitted">The whole document <see cref="OkfDocument.Serialize"/> wrote for <paramref name="wanted"/> and <paramref name="body"/>.</param>
+    /// <param name="condition">The caller's condition.</param>
+    /// <param name="committed">Called once the provider has committed the write.</param>
+    /// <param name="run">How the operation runs (token, synchronous or not).</param>
+    private async ValueTask<string> WriteConceptLockedAsync(ConceptTarget target, string conceptId, YamlMapping wanted, string body, string emitted, BundleWriteCondition condition, Action committed, WriteRun run)
+    {
+        if (condition.Kind == BundleWriteConditionKind.MustNotExist)
+        {
+            return await WriteConditionedLockedAsync(target, emitted, condition, committed, run).ConfigureAwait(false);
+        }
+
+        if (condition.Kind == BundleWriteConditionKind.IfMatch)
+        {
+            var current = await ReadBaseAsync(target.Key, run).ConfigureAwait(false);
+            var content = emitted;
+            if (current.State == CurrentState.Read && current.Version == condition.Expected)
+            {
+                var (edited, error) = EditWrittenContent(conceptId, current.Text!, wanted, body);
+                if (error is not null)
+                {
+                    return error;
+                }
+
+                content = edited ?? emitted;
+            }
+
+            return await WriteConditionedLockedAsync(target, content, condition, committed, run, current.Existed).ConfigureAwait(false);
+        }
+
+        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            var current = await ReadBaseAsync(target.Key, run).ConfigureAwait(false);
+            if (current.State != CurrentState.Read)
+            {
+                return await WriteValidatedContentLockedAsync(target, emitted, BundleWriteCondition.None, committed, run, current.Existed).ConfigureAwait(false);
+            }
+
+            var (edited, error) = EditWrittenContent(conceptId, current.Text!, wanted, body);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            if (edited is null)
+            {
+                return await WriteValidatedContentLockedAsync(target, emitted, BundleWriteCondition.None, committed, run, existedBefore: true).ConfigureAwait(false);
+            }
+
+            try
+            {
+                return await WriteValidatedContentLockedAsync(target, edited, BundleWriteCondition.IfMatch(current.Version), committed, run, existedBefore: true).ConfigureAwait(false);
+            }
+            catch (BundleWriteConflictException e) when (e.Reason == BundleWriteConflictReason.ConditionFailed)
+            {
+                // Another writer outside this lock changed the file since it was read: read it
+                // again and edit what it holds now.
+                if (attempt < MaxAttempts)
+                {
+                    await WaitBeforeRetryAsync(RetryDelay(attempt), run).ConfigureAwait(false);
+                }
+            }
+        }
+
+        // The file kept changing: the whole document, with no condition, as before the edit.
+        return await WriteValidatedContentLockedAsync(target, emitted, BundleWriteCondition.None, committed, run).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The targeted edit of <paramref name="text"/> into the document of <paramref name="wanted"/> and
+    /// <paramref name="body"/> (<see cref="FrontmatterEdit"/>): the edited text, <see langword="null"/>
+    /// when the text gives no base (no frontmatter block, or one that does not read), or the refusal
+    /// when the engine cannot make the edit. Writes nothing.
+    /// </summary>
+    private static (string? Content, string? Error) EditWrittenContent(string conceptId, string text, YamlMapping wanted, string body)
+    {
+        FrontmatterEditResult edit;
+        try
+        {
+            edit = FrontmatterEdit.Apply(text, wanted, body);
+        }
+        catch (Exception e) when (e is DocumentValidationException or YamlEmitException)
+        {
+            // Not even the whole frontmatter emitted again reads back as the wanted document
+            // (point 8), or what the edit has to emit keeps a key of the file the emitter
+            // cannot write: nothing is written.
+            return (null, NotRewritable(conceptId, e.Message));
+        }
+
+        return edit.Coarsest == EditGrain.NoBase ? (null, null) : (edit.Text, null);
+    }
+
+    /// <summary>The refusal of a <see cref="WriteConcept(string, string, string, BundleWriteCondition)"/> the targeted edit cannot make.</summary>
+    private static string NotRewritable(string conceptId, string detail) =>
+        $"Error: concept {DebugQuote.Quote(conceptId)}: the existing file could not be edited into the document written ({detail}).";
+
     /// <summary>
     /// A write under a caller's condition (<see cref="WriteConcept(string, string, string, BundleWriteCondition)"/>):
     /// never retried, and a condition that does not hold becomes the writer's own message. CALLER
@@ -2511,11 +2705,11 @@ public sealed class BundleConceptWriter
     /// write: the notification runs after this method has returned (<see cref="WriteThenNotifyAsync"/>,
     /// decision B48).
     /// </summary>
-    private async ValueTask<string> WriteConditionedLockedAsync(ConceptTarget target, string content, BundleWriteCondition condition, Action committed, WriteRun run)
+    private async ValueTask<string> WriteConditionedLockedAsync(ConceptTarget target, string content, BundleWriteCondition condition, Action committed, WriteRun run, bool? existedBefore = null)
     {
         try
         {
-            return await WriteValidatedContentLockedAsync(target, content, condition, committed, run).ConfigureAwait(false);
+            return await WriteValidatedContentLockedAsync(target, content, condition, committed, run, existedBefore).ConfigureAwait(false);
         }
         catch (BundleWriteConflictException e) when (e.Reason == BundleWriteConflictReason.ConditionFailed && condition.Kind != BundleWriteConditionKind.None)
         {

@@ -90,6 +90,32 @@ public class ObservationTests
         Assert.StartsWith("Written", tools.WriteConceptTool("notes/a", Fm, "Changed twice.\n").Sync(), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// <c>okf_write_concept</c> over a concept the session read edits it (design §6.5): the model
+    /// sends plain values, the file keeps its comments, quotes and line breaks, and only the
+    /// changed scalar is rewritten, under the version the gate saw. The tools stamp
+    /// <c>generated</c>, which goes in as one key at the end, in the file's line break.
+    /// </summary>
+    [Fact]
+    public void A_rewrite_through_the_tool_changes_only_what_differs()
+    {
+        const string Hand = "---\r\n# kept\r\ntype: Note   # kind\r\ntitle: 'A'\r\ndescription: a.\r\n---\r\n\r\nA.\r\n";
+        var (storage, tools) = ToolsOver(("notes/a.md", Hand));
+
+        tools.ReadConceptTool("notes/a").Sync();
+        var written = tools.WriteConceptTool("notes/a", "type: Note\ntitle: B\ndescription: a.\n", "A.").Sync();
+
+        Assert.StartsWith("Written", written, StringComparison.Ordinal);
+        Assert.Contains(storage.Calls, c => c == "write notes/a.md IfMatch");
+        using var obj = storage.Read(K("notes/a.md"));
+        var text = new StreamReader(obj.Content).ReadToEnd();
+        var stampStart = text.IndexOf("generated:\r\n", StringComparison.Ordinal);
+        var stampEnd = text.IndexOf("---\r\n\r\nA.", StringComparison.Ordinal);
+        Assert.True(stampStart > 0 && stampEnd > stampStart, text);
+        Assert.Equal(Hand.Replace("title: 'A'", "title: B", StringComparison.Ordinal), text.Remove(stampStart, stampEnd - stampStart));
+        Assert.Matches(@"^generated:\r\n  by: \S+\r\n  at: \S+\r\n$", text[stampStart..stampEnd]);
+    }
+
     [Fact]
     public void A_concept_changed_since_it_was_read_is_a_conflict_and_the_image_is_refreshed()
     {

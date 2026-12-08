@@ -139,6 +139,218 @@ public class BundleConceptWriterRetryTests
         Assert.Equal(Changed, Text(storage, "metrics/dau.md"));
     }
 
+    // ---- WriteConcept over the concept it reads first (design §6.5, "Conditions d'écriture") ----
+
+    /// <summary>A hand-written concept a re-serialization would change (comment, quotes, CRLF).</summary>
+    private const string Hand = "---\r\ntype: Metric  # kind\r\ntitle: 'DAU'\r\ndescription: Daily active users.\r\n---\r\n\r\nbody\r\n";
+
+    private const string FmMau = "type: Metric\ntitle: MAU\ndescription: Daily active users.\n";
+
+    private static IEnumerable<string> Writes(InMemoryBundleProvider p) => p.Calls.Where(c => c.StartsWith("write ", StringComparison.Ordinal));
+
+    /// <summary>What <see cref="OkfDocument.Serialize"/> writes for <paramref name="fm"/> and <paramref name="body"/>: the whole emitted document.</summary>
+    private static string Emitted(string fm, string body) => new OkfDocument(Frontmatter.FromMapping((YamlMapping)YamlValue.Parse(fm)), body).Serialize();
+
+    private static BundleObjectVersion VersionOfBytes(byte[] bytes) => new(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)));
+
+    /// <summary>
+    /// An unconditional write over a concept that keeps changing: each attempt reads, edits and
+    /// writes under the version read; after three conflicts the whole emitted document is written
+    /// with no condition, so the call succeeds. Two delays, between the three attempts.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_unconditional_write_retries_then_overwrites(bool asynchronous)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Hand);
+        var provider = new HookedReads(storage) { AfterRead = n => storage.Add("metrics/dau.md", Hand.Replace("body", $"changed {n}", StringComparison.Ordinal)) };
+        var delays = new List<TimeSpan>();
+        var writer = new BundleConceptWriter(provider)
+        {
+            Sleep = delays.Add,
+            DelayAsync = (d, _) =>
+            {
+                delays.Add(d);
+                return Task.CompletedTask;
+            },
+        };
+
+        var result = asynchronous
+            ? await writer.WriteConceptAsync("metrics/dau", FmMau, "mine\n")
+            : writer.WriteConcept("metrics/dau", FmMau, "mine\n");
+
+        Assert.StartsWith("Written metrics/dau (updated,", result, StringComparison.Ordinal);
+        Assert.Equal(
+            ["write metrics/dau.md IfMatch", "write metrics/dau.md IfMatch", "write metrics/dau.md IfMatch", "write metrics/dau.md None"],
+            Writes(storage));
+        Assert.Equal(3, provider.Reads);
+        Assert.Equal(2, delays.Count);
+        Assert.Equal(Emitted(FmMau, "mine\n"), Text(storage, "metrics/dau.md"));
+    }
+
+    /// <summary>A conflict on the first attempt only: the second attempt edits the text it read then.</summary>
+    [Fact]
+    public void An_unconditional_write_that_meets_a_change_edits_the_new_text()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Doc);
+        var (writer, delays) = WriterOver(storage);
+        storage.BeforeNextWrite(p => p.Add("metrics/dau.md", Hand));
+
+        Assert.StartsWith("Written metrics/dau (updated,", writer.WriteConcept("metrics/dau", FmMau, "body\n"), StringComparison.Ordinal);
+
+        Assert.Equal(["write metrics/dau.md IfMatch", "write metrics/dau.md IfMatch"], Writes(storage));
+        Assert.Single(delays);
+        Assert.Equal(Hand.Replace("'DAU'", "MAU", StringComparison.Ordinal), Text(storage, "metrics/dau.md"));
+    }
+
+    /// <summary>
+    /// <c>IfMatch(v)</c>: at version <c>v</c> the write is the targeted edit, under <c>IfMatch(v)</c>;
+    /// at another version it is attempted as is, refused with the message of before, never retried.
+    /// </summary>
+    [Fact]
+    public void An_if_match_write_edits_only_at_that_version()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Hand);
+        var (writer, delays) = WriterOver(storage);
+        var v = VersionOf(storage, "metrics/dau.md");
+        storage.ClearCalls();
+
+        Assert.StartsWith("Written metrics/dau (updated,", writer.WriteConcept("metrics/dau", FmMau, "body\n", BundleWriteCondition.IfMatch(v)), StringComparison.Ordinal);
+        Assert.Equal(Hand.Replace("'DAU'", "MAU", StringComparison.Ordinal), Text(storage, "metrics/dau.md"));
+        Assert.Equal(["write metrics/dau.md IfMatch"], Writes(storage));
+
+        storage.ClearCalls();
+        Assert.Equal(
+            "Error: 'metrics/dau' changed since it was read, or no longer exists; the write was refused. Read it again before writing it.",
+            writer.WriteConcept("metrics/dau", Fm.Replace("DAU", "WAU", StringComparison.Ordinal), "body\n", BundleWriteCondition.IfMatch(v)));
+        Assert.Equal(["write metrics/dau.md IfMatch"], Writes(storage));
+        Assert.Empty(delays);
+        Assert.Equal(Hand.Replace("'DAU'", "MAU", StringComparison.Ordinal), Text(storage, "metrics/dau.md"));
+    }
+
+    /// <summary><c>MustNotExist</c> over a file: refused with the message of before, and the file is not even read.</summary>
+    [Theory]
+    [InlineData("yaml")]
+    [InlineData("frontmatter")]
+    public void A_must_not_exist_write_over_a_file_is_refused(string overload)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Hand);
+        var (writer, _) = WriterOver(storage);
+        storage.ClearCalls();
+
+        var result = overload == "yaml"
+            ? writer.WriteConcept("metrics/dau", FmMau, "x\n", BundleWriteCondition.MustNotExist)
+            : writer.WriteConcept("metrics/dau", Frontmatter.FromMapping((YamlMapping)YamlValue.Parse(FmMau)), "x\n", BundleWriteCondition.MustNotExist);
+
+        Assert.Equal("Error: 'metrics/dau' already exists; the write was refused. Read it before writing it.", result);
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("read ", StringComparison.Ordinal));
+        Assert.Equal(Hand, Text(storage, "metrics/dau.md"));
+    }
+
+    /// <summary>
+    /// A file that gives no base — it does not read as a concept, or reading it fails — never turns
+    /// a write that would have succeeded into a failure (design §6.5): the whole emitted document
+    /// is written under the caller's condition, none or <c>IfMatch</c> of the file's version.
+    /// </summary>
+    [Theory]
+    [InlineData("duplicate-key", false)]
+    [InlineData("invalid-yaml", false)]
+    [InlineData("invalid-utf8", false)]
+    [InlineData("too-large", false)]
+    [InlineData("read-throws", false)]
+    [InlineData("read-refused", false)]
+    [InlineData("provider-bug", false)]
+    [InlineData("duplicate-key", true)]
+    [InlineData("invalid-yaml", true)]
+    [InlineData("invalid-utf8", true)]
+    [InlineData("too-large", true)]
+    [InlineData("read-throws", true)]
+    [InlineData("read-refused", true)]
+    [InlineData("provider-bug", true)]
+    [InlineData("too-deep", false)]
+    [InlineData("too-deep", true)]
+    [InlineData("no-frontmatter", false)]
+    [InlineData("no-frontmatter", true)]
+    public void A_write_over_a_file_without_a_base_writes_the_whole_document(string kind, bool ifMatch)
+    {
+        var bytes = kind switch
+        {
+            "too-deep" => Encoding.UTF8.GetBytes("---\ntype: " + new string('[', 1100) + new string(']', 1100) + "\ntitle: DAU\ndescription: d\n---\n\nbody\n"),
+            "no-frontmatter" => Encoding.UTF8.GetBytes("# just a body\n"),
+            "duplicate-key" => Encoding.UTF8.GetBytes("---\ntype: Metric\ntype: Other\ntitle: DAU\ndescription: d\n---\n\nbody\n"),
+            "invalid-yaml" => Encoding.UTF8.GetBytes("---\ntype: [Metric\ntitle: DAU\n---\n\nbody\n"),
+            "invalid-utf8" => [.. Encoding.UTF8.GetBytes("---\ntype: Metric\ntitle: D"), 0xFF, .. Encoding.UTF8.GetBytes("\ndescription: d\n---\n\nbody\n")],
+            "too-large" => Encoding.UTF8.GetBytes(Doc + new string('x', 600) + "\n"),
+            _ => Encoding.UTF8.GetBytes(Hand),
+        };
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", bytes);
+        Exception? readFailure = kind switch
+        {
+            "read-throws" => new IOException("disk"),
+            "read-refused" => new BundleAccessRefusedException(K("metrics/dau.md"), "a link"),
+            "provider-bug" => new InvalidOperationException("a host provider's own failure"),
+            _ => null,
+        };
+        IBundleProvider target = readFailure is null ? storage : new HookedReads(storage) { BeforeRead = _ => throw readFailure };
+        var writer = new BundleConceptWriter(target, options: new BundleLoadOptions { Limits = new BundleLimits { MaxObjectBytes = 300 } });
+        var condition = ifMatch ? BundleWriteCondition.IfMatch(VersionOfBytes(bytes)) : BundleWriteCondition.None;
+        storage.ClearCalls();
+
+        var result = writer.WriteConcept("metrics/dau", FmMau, "mine\n", condition);
+
+        Assert.StartsWith("Written metrics/dau (updated,", result, StringComparison.Ordinal);
+        Assert.Equal([ifMatch ? "write metrics/dau.md IfMatch" : "write metrics/dau.md None"], Writes(storage));
+        Assert.Equal(Emitted(FmMau, "mine\n"), Text(storage, "metrics/dau.md"));
+    }
+
+    /// <summary>A cancellation while the current file is read stops the write: nothing is written, the cancellation propagates.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_cancelled_read_stops_the_write(bool asynchronous)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Hand);
+        using var cts = new CancellationTokenSource();
+        var provider = new HookedReads(storage)
+        {
+            BeforeRead = _ =>
+            {
+                cts.Cancel();
+                throw new OperationCanceledException(cts.Token);
+            },
+        };
+        var writer = new BundleConceptWriter(provider);
+        storage.ClearCalls();
+
+        if (asynchronous)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await writer.WriteConceptAsync("metrics/dau", FmMau, "mine\n", cts.Token));
+        }
+        else
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() => writer.WriteConcept("metrics/dau", FmMau, "mine\n"));
+        }
+
+        Assert.Empty(Writes(storage));
+        Assert.Equal(Hand, Text(storage, "metrics/dau.md"));
+    }
+
+    /// <summary>A read-only provider and a refused id are refused as before, before anything is read.</summary>
+    [Fact]
+    public void A_refused_write_reads_nothing()
+    {
+        var readOnly = new InMemoryBundleProvider().Add("metrics/dau.md", Hand);
+        Assert.Throws<BundleReadOnlyException>(() => new BundleConceptWriter(readOnly).WriteConcept("metrics/dau", FmMau, "x\n"));
+        Assert.Empty(readOnly.Calls);
+
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("index.md", Hand);
+        var (writer, _) = WriterOver(storage);
+        storage.ClearCalls();
+        Assert.StartsWith("Error:", writer.WriteConcept("index", FmMau, "x\n"), StringComparison.Ordinal);
+        Assert.Empty(storage.Calls);
+    }
+
     [Fact]
     public void An_append_that_meets_a_change_reads_again_and_builds_on_it()
     {
@@ -441,6 +653,46 @@ public class BundleConceptWriterRetryTests
         protected override IEnumerable<BundleListing> EnumerateSync(BundleKey? prefix, BundleLimits limits) => inner.Enumerate(prefix, limits);
 
         protected override BundleObject ReadSync(BundleKey key, BundleObjectVersion? expected) => inner.Read(key, expected);
+
+        protected override bool ExistsSync(BundleKey key) => inner.Exists(key);
+
+        protected override BundleObjectVersion WriteSync(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition) => inner.Write(key, content, condition);
+
+        protected override void DeleteSync(BundleKey key, BundleWriteCondition condition) => inner.Delete(key, condition);
+    }
+
+    /// <summary>
+    /// The same storage, with a hook before and after each read (numbered from 1): a read that
+    /// fails, or another writer landing right after a read.
+    /// </summary>
+    private sealed class HookedReads(InMemoryBundleProvider inner) : SyncTestProvider
+    {
+        public Action<int>? BeforeRead { get; init; }
+
+        public Action<int>? AfterRead { get; init; }
+
+        public int Reads { get; private set; }
+
+        public override string Id => inner.Id;
+
+        public override string Location => inner.Location;
+
+        public override BundleProviderCapabilities Capabilities => inner.Capabilities;
+
+        public override BundleKeyConstraints NativeConstraints => inner.NativeConstraints;
+
+        protected override BundleVersion GetVersionSync(BundleLimits limits) => inner.GetVersion(limits);
+
+        protected override IEnumerable<BundleListing> EnumerateSync(BundleKey? prefix, BundleLimits limits) => inner.Enumerate(prefix, limits);
+
+        protected override BundleObject ReadSync(BundleKey key, BundleObjectVersion? expected)
+        {
+            var n = ++Reads;
+            BeforeRead?.Invoke(n);
+            var read = inner.Read(key, expected);
+            AfterRead?.Invoke(n);
+            return read;
+        }
 
         protected override bool ExistsSync(BundleKey key) => inner.Exists(key);
 
