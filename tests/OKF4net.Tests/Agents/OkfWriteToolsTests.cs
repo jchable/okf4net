@@ -176,7 +176,29 @@ public class OkfWriteToolsTests
 
         var result = tools.WriteConcept("tables/refunds", badYaml, "Body.\n");
 
-        Assert.Contains("line 2", result);
+        // Porting rule (ii): the YAML 1.2 reader finds the open flow sequence
+        // unterminated at the end of the text, line 3 (the old parser said line 2).
+        Assert.Contains("line 3", result);
+        Assert.Contains("a flow collection is not closed", result);
+        Assert.False(File.Exists(Path.Combine(tmp.Path, "tables", "refunds.md")));
+    }
+
+    /// <summary>
+    /// v0.3 §4: producers MUST NOT write duplicate keys. Frontmatter YAML handed to the
+    /// writer with two equal keys is refused by the reader, naming the key and both lines,
+    /// and nothing is written (row 4-5 of the 2026-11-30 gap report, whose evidence wrote
+    /// both <c>title</c> lines to disk).
+    /// </summary>
+    [Fact]
+    public void WriteConcept_frontmatter_with_a_duplicate_key_is_refused_and_writes_nothing()
+    {
+        using var tmp = new TempDir();
+        var tools = NewToolsOverFixtureCopy(tmp);
+        var duplicated = "type: BigQuery Table\ntitle: a\ntitle: b\ndescription: d\n";
+
+        var result = tools.WriteConcept("tables/refunds", duplicated, "Body.\n");
+
+        Assert.Contains("line 3: duplicate mapping key \"title\" (first at line 2)", result, StringComparison.Ordinal);
         Assert.False(File.Exists(Path.Combine(tmp.Path, "tables", "refunds.md")));
     }
 
@@ -489,6 +511,29 @@ public class OkfWriteToolsTests
         Assert.Equal("2026-07-22", changeLog.Days[0].Date);
         Assert.Equal("2026-05-28", changeLog.Days[1].Date);
         Assert.Equal("Directory Update Log", changeLog.Title);
+    }
+
+    /// <summary>
+    /// Final review, I-2, through <c>okf_append_log</c>: a log opening with a fenced block that
+    /// cannot be read as frontmatter is refused by the writer, and the tool surfaces that as its
+    /// usual <c>Error:</c> text, one folded line, the file left byte for byte.
+    /// </summary>
+    [Fact]
+    public async Task AppendLogAsync_surfaces_the_refusal_of_a_log_whose_leading_block_cannot_be_read()
+    {
+        using var tmp = new TempDir();
+        const string Log = "---\ntitle: Change log\ndescription: Note: something\n---\n\n# Log\n\n## 2026-07-21\n* First.\n";
+        var logPath = tmp.Write("log.md", Log);
+        var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 7, 22, 0, 0, 0, DateTimeKind.Utc) };
+
+        var result = await tools.AppendLogAsync("Update", "Second.");
+
+        Assert.Equal(
+            "Error: log.md opens with a fenced block that cannot be read as frontmatter, so nothing was written; "
+            + "fix the block so that it reads as a YAML mapping, or remove it, then append again.",
+            result);
+        Assert.Single(result.Split(EveryLineTerminator));
+        Assert.Equal(Log, File.ReadAllText(logPath));
     }
 
     [Fact]
@@ -1002,6 +1047,28 @@ public class OkfWriteToolsTests
 
         Assert.Contains("Regenerated 2 index file(s):", result, StringComparison.Ordinal);
         Assert.Equal(2, result.Split(EveryLineTerminator).Count(l => l.StartsWith("- ", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// Final review, I-1, through <c>okf_regenerate_indexes</c>: a root <c>index.md</c> whose first
+    /// line is <c>---</c> followed by a blank opens no frontmatter, and is skipped as an unreadable
+    /// root is (the tool runs the generator's silent-skip mode): the other indexes are written,
+    /// the root keeps its bytes, <c>okf_version</c> included.
+    /// </summary>
+    [Fact]
+    public async Task RegenerateIndexesAsync_leaves_a_root_index_whose_first_line_only_looks_like_a_fence_as_it_is()
+    {
+        using var tmp = new TempDir();
+        const string Root = "--- \nokf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var rootPath = tmp.Write("index.md", Root);
+        tmp.Write("a/x.md", "---\ntype: Note\ntitle: X\ndescription: x.\n---\n\nbody\n");
+        var tools = new OkfBundleTools(tmp.Path);
+
+        var result = await tools.RegenerateIndexesAsync();
+
+        Assert.Contains("Regenerated 1 index file(s):", result, StringComparison.Ordinal);
+        Assert.Contains("a/index.md", result, StringComparison.Ordinal);
+        Assert.Equal(Root, File.ReadAllText(rootPath));
     }
 
     [Fact]

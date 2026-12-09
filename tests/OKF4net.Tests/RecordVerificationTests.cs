@@ -350,12 +350,14 @@ public class RecordVerificationTests
     /// The throw lands in the PREPARE loop, before any write, so batch
     /// atomicity holds: nothing is written and <c>Records</c> is empty.
     ///
-    /// Since C7 (<see cref="FrontmatterBlockEdit"/>), this method only ever
-    /// re-emits the <c>verified</c> block itself through <c>YamlEmitter</c> —
+    /// Since C7, and still with the targeted edit (<c>FrontmatterEdit</c>), this
+    /// method emits only what the stamp changes through <c>YamlEmitter</c> —
     /// every other key survives as untouched raw text, so the deep nesting
     /// has to live IN the pre-existing <c>verified</c> value for this
-    /// scenario to still be reachable (<c>DeepYamlDocument.Text(key: "verified")</c>);
-    /// nesting it under an unrelated key, as this test did before C7, would
+    /// scenario to still be reachable (<c>DeepYamlDocument.Text(key: "verified")</c>):
+    /// the bare mapping becomes the first item of a list, which the edit
+    /// writes as the entry's new value, one level deeper than it was read.
+    /// Nesting it under an unrelated key, as this test did before C7, would
     /// now be silently carried through untouched and never reach the emitter
     /// at all — the surgical edit's whole point.
     /// </summary>
@@ -490,8 +492,8 @@ public class RecordVerificationTests
     }
 
     /// <summary>
-    /// The C7 fix, proven at the writer level (not just <see cref="FrontmatterBlockEditTests"/>,
-    /// which never touches <c>RecordVerifications</c> or a real bundle file):
+    /// The C7 fix, proven at the writer level (the edit's own tests,
+    /// <c>FrontmatterEditTests</c>, never touch <c>RecordVerifications</c> or a real bundle file):
     /// a CRLF document with a column-0 comment, a folded <c>description: &gt;</c>
     /// scalar, and a flow-style <c>tags: [a, b]</c> list is stamped, and the
     /// on-disk result differs from the original by ONLY the <c>verified:</c>
@@ -663,11 +665,11 @@ public class RecordVerificationTests
     }
 
     // --- End-to-end regression coverage for the review round (#C7-1..4) ----
-    // FrontmatterBlockEditTests covers the mechanical text edit in isolation;
-    // these prove the SAME shapes through the real writer -- UpsertStamp's
-    // merge semantics, the equality-based corruption guard, and the actual
-    // file on disk -- which is the only way to see whether a "fixed" block
-    // edit still adds up to a correct end-to-end stamp.
+    // FrontmatterEditTests covers the text edit in isolation; these prove the
+    // shapes the interim block edit got wrong through the real writer --
+    // UpsertStamp's merge semantics, the edit's read-back check, and the actual
+    // file on disk -- which is the only way to see whether the edit still adds
+    // up to a correct end-to-end stamp.
 
     /// <summary>
     /// Finding #C7-3: a document that is otherwise all-LF but has ONE CRLF
@@ -693,7 +695,9 @@ public class RecordVerificationTests
     /// <summary>
     /// Finding #C7-3, the other direction: a document that is otherwise
     /// all-LF but has ONE CRLF frontmatter line (not the one being edited)
-    /// must keep it, compared as bytes.
+    /// must keep it, compared as bytes. The inserted stamp lines take the line
+    /// break of the line before them (design §6.5, point 5), here that CRLF;
+    /// the interim edit used to write them with LF.
     /// </summary>
     [Fact]
     public void A_single_CRLF_frontmatter_line_in_an_LF_document_is_not_normalized()
@@ -706,7 +710,7 @@ public class RecordVerificationTests
 
         Assert.True(outcome.Recorded);
         Assert.Equal(
-            "---\ntype: Metric\ntitle: Daily Active Users\r\nverified:\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\n---\n\nbody\n",
+            "---\ntype: Metric\ntitle: Daily Active Users\r\nverified:\r\n  -\r\n    by: human:ada\r\n    at: 2026-08-28T09:14:00Z\r\n---\n\nbody\n",
             Read(tmp, "metrics/dau.md"));
     }
 
@@ -740,7 +744,8 @@ public class RecordVerificationTests
     /// key must be REPLACED in place (merging the existing <c>human:ada</c>
     /// stamp), not left stale with a shadowed duplicate inserted before the
     /// fence -- the exact "reports success while writing a stale, duplicated
-    /// key" failure mode the finding is named for.
+    /// key" failure mode the finding is named for. With the targeted edit only
+    /// the <c>at</c> scalar is rewritten, in place in its flow mapping.
     /// </summary>
     [Fact]
     public void A_space_before_the_colon_key_is_replaced_not_duplicated_end_to_end()
@@ -756,7 +761,7 @@ public class RecordVerificationTests
         Assert.Equal("2025-01-01T00:00:00Z", outcome.Records.Single().ReplacedAt);
         var after = Read(tmp, "metrics/x.md");
         Assert.Equal(
-            "---\ntype: M\nverified:\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\ntitle: T\n---\nbody\n",
+            "---\ntype: M\nverified : [{by: human:ada, at: 2026-08-28T09:14:00Z}]\ntitle: T\n---\nbody\n",
             after);
         // Belt and braces on the exact corruption the finding described: only
         // ONE `verified` stamp on disk, not a shadowed duplicate.
@@ -765,10 +770,11 @@ public class RecordVerificationTests
 
     /// <summary>
     /// Finding #C7-2 / #C7-A, revisited by H3 (§4): an indented <c>---</c> is no
-    /// longer a fence. Outside block-scalar content it is a parse error naming the
-    /// mistyped fence (H3 review I1), so the concept is refused as unparseable
-    /// before any edit, and the file is untouched. Before H3 the line was taken as
-    /// the closing fence and the edit refused it as indented.
+    /// longer a fence. Inside a block sequence, where it cannot start an entry, it
+    /// breaks the YAML grammar, so the concept is refused as unparseable before any
+    /// edit, and the file is untouched. Before H3 the line was taken as the closing
+    /// fence and the edit refused it as indented. Porting rule (ii): the YAML 1.2
+    /// reader names the grammar error (it used to be an indented-fence error).
     /// </summary>
     [Fact]
     public void A_dash_line_indented_inside_a_verified_sequence_is_refused_as_unparseable()
@@ -781,7 +787,7 @@ public class RecordVerificationTests
 
         Assert.False(outcome.Recorded);
         Assert.Contains("could not be parsed", outcome.Message);
-        Assert.Contains("YAML error at line 4: indented frontmatter fence", outcome.Message);
+        Assert.Contains("YAML error at line 4: expected ':' after a mapping key on the same line", outcome.Message);
         Assert.Equal(before, Read(tmp, "metrics/x.md"));
     }
 
@@ -792,7 +798,7 @@ public class RecordVerificationTests
     /// <c>verified: [bob]</c> entry into the body where no edit could see it; the
     /// edit refused rather than orphan bob's stamp. An indented <c>---</c> is block
     /// content now, so bob's entry is part of the frontmatter and the stamp merges
-    /// into it: bob is kept, ada is appended, and <c>description</c> keeps its
+    /// into it: bob is kept as written, ada is appended, and <c>description</c> keeps its
     /// <c>---</c> line. The fixture gained <c>type: M</c> so the concept is
     /// §11-conformant and the merge can be observed (without it, the concept is now
     /// refused as having no <c>type</c>, which proves nothing about the fence).
@@ -810,7 +816,7 @@ public class RecordVerificationTests
         Assert.True(outcome.Recorded);
         var after = Read(tmp, "metrics/x04.md");
         Assert.Equal(
-            "---\ntype: M\ndescription: |\n  Intro\n  ---\n  Details\nverified:\n  -\n    by: human:bob\n    at: 2025-01-01T00:00:00Z\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\ntitle: T\n---\n",
+            "---\ntype: M\ndescription: |\n  Intro\n  ---\n  Details\nverified:\n  - {by: human:bob, at: 2025-01-01T00:00:00Z}\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\ntitle: T\n---\n",
             after);
         var reparsed = OkfDocument.Parse(after);
         Assert.Equal("Intro\n---\nDetails\n", reparsed.Frontmatter.Description);
@@ -818,20 +824,27 @@ public class RecordVerificationTests
     }
 
     /// <summary>
-    /// H3 review I1: the parser and <c>FrontmatterBlockEdit</c> still agree once an
-    /// indented <c>---</c> outside block content is a parse error. With the line inside
-    /// a block scalar, before or after <c>verified</c>, under each accepted closing
-    /// fence and line ending, the stamp lands. Only <c>verified</c> changes, and the
-    /// block keeps its <c>---</c>. With the line outside block content, the concept is
-    /// refused before any edit and the file is untouched.
+    /// H3 review I1: the parser and the edit (the interim <c>FrontmatterBlockEdit</c>,
+    /// now <c>FrontmatterEdit</c>, which reads with the parser) agree on indented
+    /// <c>---</c> lines. With the line inside a block scalar, before or after
+    /// <c>verified</c>, under each line ending, the stamp lands. Only <c>verified</c>
+    /// changes, and the block keeps its <c>---</c>. With a line that breaks the YAML
+    /// grammar, the concept is refused before any edit and the file is untouched.
+    ///
+    /// Ported to the YAML 1.2 reader: the second and third rows closed the block
+    /// with <c>---</c> followed by a tab or spaces, no longer a fence (OKF v0.3 §4,
+    /// porting rule (iii)): they are refused as unterminated, the message naming the
+    /// blank fence line. The fourth row is valid YAML 1.2, <c>description</c> being
+    /// <c>"one ---"</c> (porting rule (i)), and is stamped. The fifth stays refused,
+    /// by the grammar (porting rule (ii)).
     /// </summary>
     [Theory]
-    [InlineData("---\ntype: M\ndescription: |\n  one\n  ---\n  two\nverified:\n- {by: human:bob, at: 2025-01-01T00:00:00Z}\n---\nbody\n", true)]
-    [InlineData("---\ntype: M\nverified:\n  - {by: human:bob, at: 2025-01-01T00:00:00Z}\ndescription: >\n  one\n  ---\n---\t\nbody\n", true)]
-    [InlineData("---\r\ntype: M\r\ndescription: |\r\n  one\r\n  ---\r\nverified: [{by: human:bob, at: 2025-01-01T00:00:00Z}]\r\n---  \r\nbody\r\n", true)]
-    [InlineData("---\ntype: M\ndescription: one\n  ---\nverified: [{by: human:bob, at: 2025-01-01T00:00:00Z}]\n---\nbody\n", false)]
-    [InlineData("---\ntype: M\nverified:\n  - {by: human:bob, at: 2025-01-01T00:00:00Z}\n ---\n\n# Heading\n\n---\nbody\n", false)]
-    public void Parser_and_block_edit_agree_on_indented_dash_lines(string before, bool stampable)
+    [InlineData("---\ntype: M\ndescription: |\n  one\n  ---\n  two\nverified:\n- {by: human:bob, at: 2025-01-01T00:00:00Z}\n---\nbody\n", null)]
+    [InlineData("---\ntype: M\nverified:\n  - {by: human:bob, at: 2025-01-01T00:00:00Z}\ndescription: >\n  one\n  ---\n---\t\nbody\n", "Unterminated YAML frontmatter block (file line 8 is `---` followed by spaces or tabs, which does not close the frontmatter)")]
+    [InlineData("---\r\ntype: M\r\ndescription: |\r\n  one\r\n  ---\r\nverified: [{by: human:bob, at: 2025-01-01T00:00:00Z}]\r\n---  \r\nbody\r\n", "Unterminated YAML frontmatter block (file line 7 is `---` followed by spaces or tabs, which does not close the frontmatter)")]
+    [InlineData("---\ntype: M\ndescription: one\n  ---\nverified: [{by: human:bob, at: 2025-01-01T00:00:00Z}]\n---\nbody\n", null)]
+    [InlineData("---\ntype: M\nverified:\n  - {by: human:bob, at: 2025-01-01T00:00:00Z}\n ---\n\n# Heading\n\n---\nbody\n", "YAML error at line 4: expected a mapping key")]
+    public void Parser_and_block_edit_agree_on_indented_dash_lines(string before, string? refusal)
     {
         using var tmp = new TempDir();
         tmp.Write("metrics/x.md", before);
@@ -839,10 +852,11 @@ public class RecordVerificationTests
         var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
 
         var after = Read(tmp, "metrics/x.md");
-        if (!stampable)
+        if (refusal is not null)
         {
             Assert.False(outcome.Recorded);
-            Assert.Contains("indented frontmatter fence", outcome.Message);
+            Assert.Contains("could not be parsed", outcome.Message);
+            Assert.Contains(refusal, outcome.Message);
             Assert.Equal(before, after);
             return;
         }
@@ -861,7 +875,9 @@ public class RecordVerificationTests
     /// Finding #C7-4: YAML's indentless block-sequence form must be absorbed
     /// into the block, not mistaken for the next top-level key -- proven
     /// end-to-end (a merge that both keeps the untouched <c>process:nightly</c>-
-    /// style entry AND appends the new one, through a real write).
+    /// style entry AND appends the new one, through a real write). With the
+    /// targeted edit, bob's entry keeps its bytes and ada's is inserted after
+    /// it at the list's own column 0.
     /// </summary>
     [Fact]
     public void An_indentless_sequence_is_stampable_end_to_end()
@@ -876,13 +892,13 @@ public class RecordVerificationTests
         Assert.True(outcome.Recorded);
         Assert.Null(outcome.Records.Single().ReplacedAt);
         Assert.Equal(
-            "---\ntype: M\nverified:\n  -\n    by: human:bob\n    at: 2025-01-01T00:00:00Z\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\ntitle: T\n---\nbody\n",
+            "---\ntype: M\nverified:\n- by: human:bob\n  at: 2025-01-01T00:00:00Z\n-\n  by: human:ada\n  at: 2026-08-28T09:14:00Z\ntitle: T\n---\nbody\n",
             Read(tmp, "metrics/x.md"));
     }
 
     /// <summary>
     /// Minor finding #9: a pathologically deep value under an UNRELATED key
-    /// (<see cref="DeepYamlDocument"/>, nested at the YAML subset's limit) is
+    /// (<see cref="DeepYamlDocument"/>, nested at the YAML reader's limit) is
     /// stampable -- <c>RecordVerifications</c> never hands it to the emitter
     /// -- and survives completely byte-identical.
     /// </summary>
@@ -906,30 +922,14 @@ public class RecordVerificationTests
     /// <summary>
     /// A clean refusal with NOTHING WRITTEN for a hostile shape (round-2
     /// review's "k16"): a NO-BREAK SPACE (U+00A0) sitting on its own line
-    /// between two <c>verified</c> sequence entries. The real YAML parser's
-    /// blank-line check (<c>string.TrimStart()</c>) treats U+00A0 as
-    /// whitespace and skips it, so the document parses fine and both stamps
-    /// are visible to <c>UpsertStamp</c>; but <c>FrontmatterBlockEdit</c>'s
-    /// own continuation scan only recognizes ASCII space/tab as a
-    /// blank-line stand-in, so it stops absorbing lines at the NBSP line --
-    /// excluding the SECOND sequence entry from the replaced range while the
-    /// emitted replacement (built from the correctly-merged, fully-parsed
-    /// value) still includes it.
-    ///
-    /// <b>This test does NOT, by itself, prove the check discriminates from
-    /// a weaker one.</b> A round-3 review found that for THIS shape, the OLD
-    /// stamp-COUNT check (<c>Verified.Count != upserted.Count</c>) refuses
-    /// too, by coincidence: the re-parsed file ends up with 4 `verified`
-    /// entries against 3 expected, so a bare count comparison catches it
-    /// just as well as full equality -- reverting to the count check would
-    /// leave this test green. <see cref="A_stray_indented_line_inside_a_verified_entry_is_refused_a_count_check_would_miss"/>
-    /// is the one that actually discriminates (verified by temporarily
-    /// weakening the check and confirming THAT test goes red while this one
-    /// and the form-feed test below stay green -- see the C7 fix report,
-    /// round 3). This test still earns its place: it is an independent,
-    /// hostile input that must never corrupt the file, and every refusal
-    /// path deserves its own "nothing written" proof regardless of which
-    /// internal check caught it.
+    /// between two <c>verified</c> sequence entries. The old parser's
+    /// blank-line check (<c>string.TrimStart()</c>) treated U+00A0 as
+    /// whitespace and skipped it, while <c>FrontmatterBlockEdit</c>'s own
+    /// continuation scan stopped at it, so the edit was refused by the
+    /// round-trip check. The YAML 1.2 reader does not take U+00A0 for white
+    /// space: the line is a plain scalar at column 0 and the document is
+    /// refused as unparseable before any edit. Either way, an independent
+    /// hostile input that must never corrupt the file.
     /// </summary>
     [Fact]
     public void A_no_break_space_line_inside_the_verified_sequence_is_refused_not_corrupted()
@@ -942,23 +942,21 @@ public class RecordVerificationTests
 
         var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
 
+        // Porting rule (iii): the old parser skipped the NBSP line as blank. YAML
+        // 1.2 does not (NBSP is not white space, YAML 1.2.2 rule 33): the line is
+        // a plain scalar at column 0, so the document is refused before any edit.
         Assert.False(outcome.Recorded);
-        Assert.Contains("could not be edited in place", outcome.Message);
+        Assert.Contains("could not be parsed", outcome.Message);
+        Assert.Contains("YAML error at line 4: expected ':' after a mapping key on the same line", outcome.Message);
         Assert.Equal(before, Read(tmp, "metrics/x.md"));
     }
 
     /// <summary>
-    /// Same failure mode as the NBSP test above, with a FORM FEED (U+000C)
-    /// line instead (round-2 review's "x09") -- a second, independently
-    /// constructed shape hitting the same gap between the real parser's
-    /// blank-line predicate and this editor's ASCII-only one. Same caveat as
-    /// the NBSP test: a bare stamp-count check would ALSO refuse this exact
-    /// shape (it too re-parses to 4 entries against 3 expected), so this
-    /// test does not by itself discriminate full equality from a count
-    /// comparison -- <see cref="A_stray_indented_line_inside_a_verified_entry_is_refused_a_count_check_would_miss"/>
-    /// is the one proven (by deliberately weakening the check) to need full
-    /// equality. Kept for the same reason: an independent hostile input that
-    /// must end in a clean refusal, whichever check catches it.
+    /// Same shape as the NBSP test above, with a FORM FEED (U+000C) line
+    /// instead (round-2 review's "x09"). The old parser skipped it as blank;
+    /// YAML 1.2 does not allow the character at all, so the document is refused
+    /// as unparseable before any edit. Kept for the same reason: an independent
+    /// hostile input that must end in a clean refusal, whichever check catches it.
     /// </summary>
     [Fact]
     public void A_form_feed_line_inside_the_verified_sequence_is_refused_not_corrupted()
@@ -971,68 +969,84 @@ public class RecordVerificationTests
 
         var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
 
+        // Porting rule (iii): a form feed is not printable in YAML 1.2 (rule 1),
+        // so the document is refused before any edit.
         Assert.False(outcome.Recorded);
-        Assert.Contains("could not be edited in place", outcome.Message);
+        Assert.Contains("could not be parsed", outcome.Message);
+        Assert.Contains("YAML error at line 4: non-printable character", outcome.Message);
         Assert.Equal(before, Read(tmp, "metrics/x.md"));
     }
 
     /// <summary>
-    /// Minor finding (round 2): a NaN float ANYWHERE in the frontmatter (§4.1
-    /// places no constraint against one) makes <c>YamlValue</c>'s structural
-    /// equality -- which compares floats with IEEE-754 <c>==</c>, under which
-    /// NaN never equals itself -- return false on every verify attempt for
-    /// that concept, even a perfectly correct edit. Not fixed (changing
-    /// <c>YamlValue.Equals</c> is out of scope here): the refusal message
-    /// must at least name the real cause instead of implying real corruption.
-    /// Still a clean refusal with nothing written -- a false positive on
-    /// "could this be verified", not a false negative on corruption.
+    /// Task 6 review, fix round 1, then the targeted edit: two valid YAML 1.2 shapes the interim
+    /// textual edit refused because its text did not read back, and that the engine stamps. A
+    /// <c>...</c> end marker before the closing fence: the stamp is inserted after the last entry,
+    /// before the marker, and the marker stays. An anchored <c>verified</c> that an alias elsewhere
+    /// uses: the anchor ties the stamps to <c>other</c>, so the whole frontmatter is emitted again
+    /// (design §6.5, point 4), each value kept and the alias written out as the value it stood for;
+    /// the body keeps its bytes. The concepts around it in the batch are stamped too.
     /// </summary>
-    [Fact]
-    public void A_NaN_float_elsewhere_in_the_frontmatter_is_refused_with_a_diagnosable_message()
+    [Theory]
+    [InlineData(
+        "---\ntype: M\ntitle: T\n...\n---\nbody\n",
+        "---\ntype: M\ntitle: T\nverified:\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\n...\n---\nbody\n")]
+    [InlineData(
+        "---\ntype: M\nverified: &v [{by: human:bob, at: 2025-01-01T00:00:00Z}]\nother: *v\n---\nbody\n",
+        "---\ntype: M\nverified:\n  -\n    by: human:bob\n    at: 2025-01-01T00:00:00Z\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\nother:\n  -\n    by: human:bob\n    at: 2025-01-01T00:00:00Z\n---\nbody\n")]
+    public void An_end_marker_or_an_anchored_verified_is_stamped(string content, string expected)
     {
         using var tmp = new TempDir();
-        const string before = "---\ntype: M\nthreshold: .nan\n---\nbody\n";
-        tmp.Write("metrics/x.md", before);
+        tmp.Write("metrics/a.md", Fm + "---\n\nbody\n");
+        tmp.Write("metrics/x.md", content);
+        tmp.Write("metrics/c.md", Fm + "---\n\nbody\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/a", "metrics/x", "metrics/c"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        Assert.Equal(["metrics/a", "metrics/x", "metrics/c"], outcome.Records.Select(r => r.ConceptId));
+        Assert.Equal(expected, Read(tmp, "metrics/x.md"));
+        const string stampedNeighbour = Fm + "verified:\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\n---\n\nbody\n";
+        Assert.Equal(stampedNeighbour, Read(tmp, "metrics/a.md"));
+        Assert.Equal(stampedNeighbour, Read(tmp, "metrics/c.md"));
+    }
+
+    /// <summary>
+    /// Ruling R4: a concept whose lines end with a lone CR has a frontmatter now
+    /// (design §6.3). <c>okf verify</c> stamps it in place, every other line and
+    /// its CR kept, instead of failing on a file it can read.
+    /// </summary>
+    [Fact]
+    public void A_cr_only_concept_is_stamped_in_place()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", "---\rtype: M\rtitle: T\r---\r\rbody\r");
 
         var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
 
-        Assert.False(outcome.Recorded);
-        Assert.Contains("NaN", outcome.Message);
-        Assert.Equal(before, Read(tmp, "metrics/x.md"));
+        Assert.True(outcome.Recorded, outcome.Message);
+        Assert.Equal(
+            "---\rtype: M\rtitle: T\rverified:\r  -\r    by: human:ada\r    at: 2026-08-28T09:14:00Z\r---\r\rbody\r",
+            Read(tmp, "metrics/x.md"));
     }
 
     /// <summary>
-    /// Round-3 finding, the test that actually pins full structural equality
-    /// against the OLD stamp-count check: <c>verified:\n  - by: human:bob\n</c>
-    /// then a lone NO-BREAK-SPACE line, then an indented continuation
-    /// <c>    note: x</c>, then <c>title: T</c>. The real parser folds
-    /// <c>note: x</c> into `bob`'s own sequence-item mapping (the NBSP line
-    /// is skipped as blank, so `note` sits at the same indent as `by` and
-    /// joins it) -- so the ORIGINAL document's `verified` is
-    /// <c>[{by: bob, note: x}]</c>, and <c>UpsertStamp</c> appends a clean
-    /// <c>{by: ada, at: …}</c>, giving an EXPECTED, two-entry
-    /// <c>[{by: bob, note: x}, {by: ada, at: …}]</c>.
-    /// <c>FrontmatterBlockEdit</c>'s own continuation scan, though, stops
-    /// absorbing at the NBSP line (ASCII-only blank check), so the emitted
-    /// replacement (which correctly re-includes bob's `note: x`, since
-    /// <c>UpsertStamp</c> read it off the real parse) is followed by the
-    /// SAME, now-orphaned <c>note: x</c> line surviving untouched in the
-    /// text -- which the real parser then folds into `ada`'s item instead
-    /// (nothing stops it: `note: x` sits at ada's own indent too), giving a
-    /// RE-PARSED <c>[{by: bob, note: x}, {by: ada, at: …, note: x}]</c>.
+    /// Round-3 finding: <c>verified:\n  - by: human:bob\n</c>, then a lone
+    /// NO-BREAK-SPACE line, then an indented continuation <c>    note: x</c>,
+    /// then <c>title: T</c>. The old parser skipped the NBSP line as blank and
+    /// folded <c>note: x</c> into bob's item, while <c>FrontmatterBlockEdit</c>
+    /// stopped at it and left <c>note: x</c> to fold into the new stamp: the
+    /// stamp count matched (2 == 2), so only full structural equality refused
+    /// the edit, with the located "verified block" message. This test was the
+    /// proof that the count check had to go.
     ///
-    /// The item COUNT is identical (2 == 2) -- the OLD stamp-count check
-    /// (<c>Verified.Count != upserted.Count</c>, the one finding #C7-1
-    /// exploited) would see nothing wrong and report success with `note: x`
-    /// silently duplicated onto `ada`'s stamp. Only comparing the actual
-    /// VALUES (full <see cref="OkfDocument.Equals(OkfDocument?)"/>) sees
-    /// `ada`'s extra key and refuses. Proven, not asserted: see the C7 fix
-    /// report's round-3 section for the RED output from temporarily
-    /// reverting the check to the count comparison and running this exact
-    /// test.
+    /// Porting rule (iii): YAML 1.2 does not take U+00A0 for white space, so the
+    /// NBSP line is a plain scalar at column 0 and the document is refused as
+    /// unparseable before any edit, with nothing written. The input no longer
+    /// reaches any edit, so this test no longer discriminates full equality from
+    /// a count: <see cref="A_stamp_leaves_the_whole_document_as_intended"/> does.
     /// </summary>
     [Fact]
-    public void A_stray_indented_line_inside_a_verified_entry_is_refused_a_count_check_would_miss()
+    public void A_stray_indented_line_after_a_no_break_space_line_is_refused_as_unparseable()
     {
         using var tmp = new TempDir();
         var nbsp = char.ConvertFromUtf32(0x00A0);
@@ -1043,13 +1057,564 @@ public class RecordVerificationTests
         var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
 
         Assert.False(outcome.Recorded);
-        // The corrected, LOCATED message (round 3, item 2): the divergence
-        // is genuinely INSIDE the verified block, not "some other key" --
-        // asserted exactly, not just contains(), since a wrong-but-plausible
-        // message is exactly what item 2 exists to catch.
         Assert.Equal(
-            "Error: concept \"metrics/x\": the verified block could not be edited in place (the verified block itself did not round-trip).",
+            "Error: concept \"metrics/x\" could not be parsed as a valid OKF document: Invalid YAML in frontmatter: YAML error at line 4: expected ':' after a mapping key on the same line.",
             outcome.Message);
         Assert.Equal(before, Read(tmp, "metrics/x.md"));
+    }
+
+    // ---- the targeted edit (design §6.5): only the stamp changes ---------------
+
+    /// <summary>Document A of the targeted-edit corpus (<c>FrontmatterEditTests</c>): comments, quotes, a flow list and flow stamps.</summary>
+    private const string DocumentA =
+        "---\n"
+        + "# header\n"
+        + "type: Metric   # kind\n"
+        + "title: 'DAU'\n"
+        + "tags: [a, b]\n"
+        + "verified:\n"
+        + "  - { by: process:nightly, at: 2026-07-02T00:00:00Z }\n"
+        + "  - { by: human:ada, at: 2026-07-01T00:00:00Z }\n"
+        + "---\n"
+        + "\n"
+        + "Body.\n";
+
+    private const string AdaLineOfA = "  - { by: human:ada, at: 2026-07-01T00:00:00Z }\n";
+
+    /// <summary>
+    /// Design §6.5, row 1 of the per-path table: replacing an actor's stamp rewrites only the
+    /// <c>at</c> scalar, in place, inside its flow mapping. Every other byte of the file is kept:
+    /// the comments, the quotes of <c>title</c>, the flow <c>tags</c>, the other stamp.
+    /// </summary>
+    [Fact]
+    public void A_stamp_touches_only_its_own_scalar()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/dau.md", DocumentA);
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/dau"], "human:ada", "2026-08-28T09:14:00Z");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        Assert.Equal("2026-07-01T00:00:00Z", outcome.Records.Single().ReplacedAt);
+        Assert.Equal(DocumentA.Replace(AdaLineOfA, "  - { by: human:ada, at: 2026-08-28T09:14:00Z }\n"), Read(tmp, "metrics/dau.md"));
+    }
+
+    /// <summary>A new actor's stamp is one entry inserted after the last stamp, in the emitter's form for a mapping in a sequence; nothing else moves.</summary>
+    [Fact]
+    public void A_new_actor_is_appended_after_the_last_stamp()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/dau.md", DocumentA);
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/dau"], "human:bob", "2026-09-01T00:00:00Z");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        Assert.Null(outcome.Records.Single().ReplacedAt);
+        Assert.Equal(
+            DocumentA.Replace(AdaLineOfA, AdaLineOfA + "  -\n    by: human:bob\n    at: 2026-09-01T00:00:00Z\n"),
+            Read(tmp, "metrics/dau.md"));
+    }
+
+    /// <summary>
+    /// Design §6.5 point 7 and §7: the result is compared with NaN equal to NaN, so a concept
+    /// holding <c>.nan</c> is stamped. Until the targeted edit, every verify of such a concept was
+    /// refused, the comparison never confirming any edit.
+    /// </summary>
+    [Fact]
+    public void A_concept_holding_nan_can_be_verified()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", "---\ntype: M\nthreshold: .nan\n---\nbody\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        Assert.Equal(
+            "---\ntype: M\nthreshold: .nan\nverified:\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\n---\nbody\n",
+            Read(tmp, "metrics/x.md"));
+    }
+
+    /// <summary>
+    /// Moved from the deleted <c>FrontmatterBlockEditTests</c>: a CRLF file with a comment line, a
+    /// folded scalar and a flow list keeps every byte, CRLF included; the new stamp is inserted
+    /// after the last one, with the CRLF of the line before it (design §6.5, point 5).
+    /// </summary>
+    [Fact]
+    public void A_crlf_file_keeps_every_byte_but_the_new_stamp()
+    {
+        using var tmp = new TempDir();
+        const string before = "---\r\ntype: Metric\r\n# reviewed quarterly\r\ndescription: >\r\n  Daily\r\n  users.\r\nverified:\r\n  - by: human:bob\r\n    at: 2025-01-01T00:00:00Z\r\ntags: [a, b]\r\n---\r\n# Body\r\n";
+        tmp.Write("metrics/x.md", before);
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        Assert.Equal(
+            before.Replace(
+                "    at: 2025-01-01T00:00:00Z\r\n",
+                "    at: 2025-01-01T00:00:00Z\r\n  -\r\n    by: human:ada\r\n    at: 2026-08-28T09:14:00Z\r\n"),
+            Read(tmp, "metrics/x.md"));
+    }
+
+    /// <summary>
+    /// Moved from the deleted <c>FrontmatterBlockEditTests</c>: a stamp whose value is already the
+    /// one recorded changes nothing, so the file is written back byte for byte (LF and CRLF).
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntype: Metric\n# a comment\nverified:\n  - by: human:ada\n    at: 2026-07-01T00:00:00Z\ntags: [a, b]\n---\nbody\n")]
+    [InlineData("---\r\ntype: Metric\r\n# a comment\r\nverified:\r\n  - by: human:ada\r\n    at: 2026-07-01T00:00:00Z\r\ntags: [a, b]\r\n---\r\nbody\r\n")]
+    public void Restamping_with_the_same_value_leaves_the_file_byte_identical(string before)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", before);
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada", "2026-07-01T00:00:00Z");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        Assert.Equal(before, Read(tmp, "metrics/x.md"));
+    }
+
+    /// <summary>
+    /// Moved from the deleted <c>FrontmatterBlockEditTests</c> (finding #C7-1): <c>verified</c>
+    /// written with a space before the colon or quoted is the key <c>verified</c>, so the stamp
+    /// goes into it, never into a second, shadowed key. The flow list gains an item, which a flow
+    /// collection cannot take in place, so the entry's value is written again in block form; the
+    /// key keeps its spelling.
+    /// </summary>
+    [Theory]
+    [InlineData("verified :")]
+    [InlineData("\"verified\":")]
+    [InlineData("'verified':")]
+    public void A_spaced_or_quoted_verified_key_is_the_key_stamped(string key)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", "---\ntype: Metric\n" + key + " [{by: human:bob, at: 2025-01-01T00:00:00Z}]\ntitle: T\n---\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        var after = Read(tmp, "metrics/x.md");
+        Assert.Equal(
+            "---\ntype: Metric\n" + key + "\n  -\n    by: human:bob\n    at: 2025-01-01T00:00:00Z\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\ntitle: T\n---\n",
+            after);
+        Assert.Equal(2, OkfDocument.Parse(after).Frontmatter.Verified.Count);
+    }
+
+    /// <summary>Moved from the deleted <c>FrontmatterBlockEditTests</c>: a key that merely starts with <c>verified</c> is another key, left as it is.</summary>
+    [Fact]
+    public void A_key_that_starts_with_verified_is_another_key()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", "---\nverified_by_policy: x\ntype: Metric\n---\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        Assert.Equal(
+            "---\nverified_by_policy: x\ntype: Metric\nverified:\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\n---\n",
+            Read(tmp, "metrics/x.md"));
+    }
+
+    /// <summary>
+    /// Moved from the deleted <c>FrontmatterBlockEditTests</c>: a closing fence that ends the file
+    /// without a line break stays so; the inserted lines take the line break of the line before
+    /// them, LF or CRLF.
+    /// </summary>
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void A_closing_fence_that_ends_the_file_stays_without_a_line_break(string eol)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", "---" + eol + "type: Metric" + eol + "---");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        Assert.Equal(
+            "---" + eol + "type: Metric" + eol + "verified:" + eol + "  -" + eol + "    by: human:ada" + eol + "    at: 2026-08-28T09:14:00Z" + eol + "---",
+            Read(tmp, "metrics/x.md"));
+    }
+
+    /// <summary>
+    /// Moved from the deleted <c>FrontmatterBlockEditTests</c> (ruling R4): in a file whose lines
+    /// end with a lone CR, a flow <c>verified</c> that gains an item is written again in block
+    /// form with the CR of its line; every other line keeps its CR.
+    /// </summary>
+    [Fact]
+    public void A_cr_only_concept_has_its_flow_stamps_rewritten_with_its_own_line_breaks()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", "---\rtype: Metric\rverified: [{by: human:bob, at: 2025-01-01T00:00:00Z}]\rtitle: T\r---\rbody\r");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        var after = Read(tmp, "metrics/x.md");
+        Assert.Equal(
+            "---\rtype: Metric\rverified:\r  -\r    by: human:bob\r    at: 2025-01-01T00:00:00Z\r  -\r    by: human:ada\r    at: 2026-08-28T09:14:00Z\rtitle: T\r---\rbody\r",
+            after);
+        Assert.Equal("T", OkfDocument.Parse(after).Frontmatter.Title);
+    }
+
+    /// <summary>
+    /// Moved from the deleted <c>FrontmatterBlockEditTests</c>: a blank line after the last stamp
+    /// is not part of it and stays after the new one.
+    /// </summary>
+    [Fact]
+    public void A_blank_line_after_the_last_stamp_stays_after_the_new_one()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", "---\ntype: M\nverified:\n  - by: human:bob\n    at: 2025-01-01T00:00:00Z\n\ntitle: T\n---\nbody\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        Assert.Equal(
+            "---\ntype: M\nverified:\n  - by: human:bob\n    at: 2025-01-01T00:00:00Z\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\n\ntitle: T\n---\nbody\n",
+            Read(tmp, "metrics/x.md"));
+    }
+
+    /// <summary>
+    /// The one exception the interim edit documented is gone: a comment line inside the
+    /// <c>verified</c> block belongs to no stamp (design §6.5, point 3), so it stays where it is
+    /// when a stamp beside it is replaced or one is added.
+    /// </summary>
+    [Fact]
+    public void A_comment_line_inside_the_verified_block_is_kept()
+    {
+        using var tmp = new TempDir();
+        const string before = "---\ntype: M\nverified:\n  - { by: human:bob, at: 2025-01-01T00:00:00Z }\n# bob reviewed the SQL\n  - { by: human:ada, at: 2025-02-02T00:00:00Z }\ntitle: T\n---\nbody\n";
+        tmp.Write("metrics/x.md", before);
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        Assert.Equal(before.Replace("at: 2025-02-02T00:00:00Z", "at: 2026-08-28T09:14:00Z"), Read(tmp, "metrics/x.md"));
+    }
+
+    /// <summary>
+    /// RecordVerifications still refuses a concept with no frontmatter block, with the message it
+    /// gave before the targeted edit, and writes nothing: the engine would emit a whole new
+    /// document there (no base, design §6.5), which only <c>WriteConcept</c> may do. A first line
+    /// that only looks like a fence (indented, or followed by a space) opens no frontmatter (§4).
+    /// </summary>
+    [Theory]
+    [InlineData("# just a body\n")]
+    [InlineData("  ---\ntype: Metric\n---\n")]
+    [InlineData("--- \ntype: Metric\ntitle: T\n---\nbody\n")]
+    public void A_concept_without_a_frontmatter_block_is_refused_and_nothing_is_written(string content)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/a.md", Fm + "---\n\nbody\n");
+        tmp.Write("metrics/x.md", content);
+        var before = new[] { "a", "x" }.Select(id => Read(tmp, $"metrics/{id}.md")).ToArray();
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/a", "metrics/x"], "human:ada");
+
+        Assert.False(outcome.Recorded);
+        Assert.Empty(outcome.Records);
+        Assert.Equal("Error: document has no frontmatter fence to edit", outcome.Message);
+        Assert.Equal(before, new[] { "a", "x" }.Select(id => Read(tmp, $"metrics/{id}.md")).ToArray());
+    }
+
+    /// <summary>
+    /// Moved from the deleted <c>FrontmatterBlockEditTests</c> (finding #C7-1's worse case): a
+    /// quoted and a plain <c>verified</c> in one mapping are the same key twice, which the reader
+    /// refuses (design §5, decision 2); the concept is refused before any edit.
+    /// </summary>
+    [Fact]
+    public void A_quoted_and_a_plain_verified_key_are_a_duplicate_and_refused()
+    {
+        using var tmp = new TempDir();
+        const string before = "---\ntype: Metric\n\"verified\": [{by: human:ada, at: 2025-01-01T00:00:00Z}]\nverified: [{by: human:bob, at: 2025-02-02T00:00:00Z}]\ntitle: T\n---\n";
+        tmp.Write("metrics/x.md", before);
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.False(outcome.Recorded);
+        Assert.Equal(
+            "Error: concept \"metrics/x\" could not be parsed as a valid OKF document: Invalid YAML in frontmatter: YAML error at line 3: duplicate mapping key \"verified\" (first at line 2).",
+            outcome.Message);
+        Assert.Equal(before, Read(tmp, "metrics/x.md"));
+    }
+
+    /// <summary>
+    /// A count of stamps is not enough: what RecordVerifications writes must read back as the
+    /// WHOLE intended document. The engine re-reads every candidate against the whole expected
+    /// document (design §6.5, point 7), but that check is only as good as the wanted document the
+    /// writer hands it; this test pins the writer's side, end to end. For each shape, the intended
+    /// document is computed here, independently of the writer: the file's own frontmatter with
+    /// only <c>verified</c> upserted (first stamp of the actor replaced at its position, or one
+    /// appended; a bare mapping made the first item; the list's tag kept), every other key with
+    /// its value and in the file's order, and the body. The file on disk must read back as exactly
+    /// that, and every byte after the closing fence must be the input's.
+    ///
+    /// The shapes are those where a wrong edit could keep the stamp count right while changing
+    /// something else: an alias of <c>verified</c> elsewhere, a <c>...</c> marker, a comment line
+    /// or an indentless list in the block, a keep-chomped scalar or a nested value beside it, a
+    /// duplicate actor, a stamp carrying an extra key, a flow root, an explicit key, mixed line
+    /// breaks, a NaN beside a tagged key.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntype: M\nverified: &v [{by: human:ada, at: 2025-01-01T00:00:00Z}]\nother: *v\n---\nbody\n")]
+    [InlineData("---\ntype: M\nlist: &l [1, 2]\nverified:\n  - { by: human:bob, at: 2025-01-01T00:00:00Z }\ncopy: *l\n---\nbody\n")]
+    [InlineData("---\ntype: M\ntitle: T\n...\n---\nbody\n")]
+    [InlineData("---\ntype: M\nverified:\n# a note\n  - { by: human:ada, at: 2025-01-01T00:00:00Z }\n  # another\ntitle: T\n---\nbody\n")]
+    [InlineData("---\ntype: M\nverified:\n- by: human:bob\n  at: 2025-01-01T00:00:00Z\n- by: human:ada\n  at: 2025-01-02T00:00:00Z\ntitle: T\n---\nbody\n")]
+    [InlineData("---\ntype: M\nnote: |+\n  kept\n\nverified:\n  - { by: human:bob, at: 2025-01-01T00:00:00Z }\nnested:\n  a:\n    - [1, {b: c}]\n---\nbody\n")]
+    [InlineData("---\ntype: M\nverified:\n  - { by: human:ada, at: 2025-01-01T00:00:00Z }\n  - { by: human:ada, at: 2025-02-02T00:00:00Z }\n---\nbody\n")]
+    [InlineData("---\ntype: M\nverified:\n  - by: human:ada\n    at: 2025-01-01T00:00:00Z\n    note: checked the SQL\n  - { by: process:nightly, at: 2025-01-02T00:00:00Z }\n---\nbody\n")]
+    [InlineData("---\ntype: M\nverified: { by: process:nightly, at: 2025-01-01T00:00:00Z }\n---\nbody\n")]
+    [InlineData("---\n{type: M, title: T, verified: [{by: human:bob, at: 2025-01-01T00:00:00Z}]}\n---\nbody\n")]
+    [InlineData("---\ntype: M\n? verified\n: - { by: human:ada, at: 2025-01-01T00:00:00Z }\ntitle: T\n---\nbody\n")]
+    [InlineData("---\r\ntype: M\ntitle: >\r\n  folded\n  text\r\nverified:\n  - { by: human:ada, at: 2025-01-01T00:00:00Z }\r\n---\r\n\r\nbody\r\nline\n")]
+    [InlineData("---\ntype: M\nthreshold: .nan\n!x tagged: kept\nverified: !list\n  - { by: human:bob, at: 2025-01-01T00:00:00Z }\n---\nbody\n")]
+    public void A_stamp_leaves_the_whole_document_as_intended(string before)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", before);
+        var intended = IntendedAfterStamp(before, "human:ada", "2026-08-28T09:14:00Z");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        var text = Read(tmp, "metrics/x.md");
+        var after = OkfDocument.Parse(text);
+        Assert.Equal(intended.Keys, after.Frontmatter.AsMapping().Keys);
+        Assert.True(
+            OKF4net.Yaml.YamlValue.EqualsTreatingNaNAsEqual(intended, after.Frontmatter.AsMapping()),
+            $"wrote:\n{text}");
+        Assert.Equal(OkfDocument.Parse(before).Body, after.Body);
+        Assert.EndsWith(before[BodyStart(before)..], text, StringComparison.Ordinal);
+    }
+
+    /// <summary>The document a stamp by <paramref name="by"/> at <paramref name="at"/> is meant to give, computed from <paramref name="text"/> without the writer.</summary>
+    private static OKF4net.Yaml.YamlMapping IntendedAfterStamp(string text, string by, string at)
+    {
+        var map = OkfDocument.Parse(text).Frontmatter.AsMapping();
+        var existing = map.Get("verified");
+        List<OKF4net.Yaml.YamlValue> items = existing switch
+        {
+            OKF4net.Yaml.YamlSequence sequence => [.. sequence.Items],
+            OKF4net.Yaml.YamlMapping single => [single],
+            _ => [],
+        };
+        var stamp = new OKF4net.Yaml.YamlMapping();
+        stamp.Insert("by", by);
+        stamp.Insert("at", at);
+        var first = items.FindIndex(item => item is OKF4net.Yaml.YamlMapping m && m.Get("by")?.AsDisplayString() == by);
+        if (first >= 0)
+        {
+            items[first] = stamp;
+        }
+        else
+        {
+            items.Add(stamp);
+        }
+
+        map.Insert("verified", new OKF4net.Yaml.YamlSequence(items) { Tag = (existing as OKF4net.Yaml.YamlSequence)?.Tag });
+        return map;
+    }
+
+    /// <summary>The offset just after the closing fence's line break (or the end of the text), found by lines as the envelope finds it.</summary>
+    private static int BodyStart(string text)
+    {
+        var offset = 0;
+        var line = 0;
+        while (offset < text.Length)
+        {
+            var end = offset;
+            while (end < text.Length && text[end] is not ('\n' or '\r'))
+            {
+                end++;
+            }
+
+            var next = end < text.Length && text[end] == '\r' && end + 1 < text.Length && text[end + 1] == '\n' ? end + 2 : Math.Min(end + 1, text.Length);
+            if (line > 0 && text[offset..end] == "---")
+            {
+                return next;
+            }
+
+            offset = next;
+            line++;
+        }
+
+        return text.Length;
+    }
+
+    // ---- tags (design §6.2): a stamp never drops one ----------------------------
+
+    /// <summary>
+    /// The <c>verified</c> sequence is rebuilt, and keeps the tag the file's one carried. With
+    /// the targeted edit, a block list keeps its <c>!x</c> where it is written (the new stamp is
+    /// appended, or the replaced one's <c>at</c> rewritten in place); a flow list that gains an
+    /// item is written again in block form with the tag.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        "verified: !x\n  - { by: human:bob, at: 2025-01-01T00:00:00Z }\n",
+        "verified: !x\n  - { by: human:bob, at: 2025-01-01T00:00:00Z }\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\n")]
+    [InlineData(
+        "verified: !x\n- { by: human:bob, at: 2025-01-01T00:00:00Z }\n",
+        "verified: !x\n- { by: human:bob, at: 2025-01-01T00:00:00Z }\n-\n  by: human:ada\n  at: 2026-08-28T09:14:00Z\n")]
+    [InlineData(
+        "verified: !x [{ by: human:bob, at: 2025-01-01T00:00:00Z }]\n",
+        "verified: !x\n  -\n    by: human:bob\n    at: 2025-01-01T00:00:00Z\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\n")]
+    [InlineData(
+        "verified: !x\n  - { by: human:ada, at: 2025-01-01T00:00:00Z }\n",
+        "verified: !x\n  - { by: human:ada, at: 2026-08-28T09:14:00Z }\n")]
+    public void A_tagged_verified_sequence_keeps_its_tag(string verified, string expected)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", Fm + verified + "other: kept\n---\n\nbody\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        var after = Read(tmp, "metrics/x.md");
+        Assert.Equal(Fm + expected + "other: kept\n---\n\nbody\n", after);
+        var document = OkfDocument.Parse(after);
+        Assert.Equal("!x", document.Frontmatter.Get("verified")!.Tag);
+        Assert.Contains(document.Frontmatter.Verified, s => s.By!.Value.Raw == "human:ada" && s.At == "2026-08-28T09:14:00Z");
+    }
+
+    /// <summary>
+    /// A tagged bare mapping normalised into a list stays the same mapping, now the list's
+    /// first item: its tag stays on it.
+    /// </summary>
+    [Fact]
+    public void A_tagged_bare_stamp_keeps_its_tag_when_another_actor_is_added()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", Fm + "verified: !x { by: process:nightly, at: 2025-01-01T00:00:00Z }\n---\n\nbody\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        var verified = Assert.IsType<OKF4net.Yaml.YamlSequence>(OkfDocument.Parse(Read(tmp, "metrics/x.md")).Frontmatter.Get("verified"));
+        Assert.Null(verified.Tag);
+        Assert.Equal(2, verified.Items.Count);
+        Assert.Equal("!x", verified.Items[0].Tag);
+        Assert.Equal("process:nightly", verified.Items[0].AsMapping()!.Get("by")!.AsDisplayString());
+        Assert.Null(verified.Items[1].Tag);
+    }
+
+    /// <summary>
+    /// Task 8b review: a tagged stamp of ANOTHER actor is neither replaced nor discarded, so it
+    /// blocks nothing: the stamp is recorded beside it, and it keeps its tag and its values.
+    /// </summary>
+    [Fact]
+    public void A_tagged_stamp_of_another_actor_is_kept_and_the_stamp_recorded_beside_it()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", Fm + "verified:\n  - !x { by: human:bob, at: 2025-01-01T00:00:00Z }\nother: kept\n---\n\nbody\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        // The tagged item stays as it is written; only the new stamp is added after it.
+        var after = Read(tmp, "metrics/x.md");
+        Assert.Equal(
+            Fm + "verified:\n  - !x { by: human:bob, at: 2025-01-01T00:00:00Z }\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\nother: kept\n---\n\nbody\n",
+            after);
+        var verified = Assert.IsType<OKF4net.Yaml.YamlSequence>(OkfDocument.Parse(after).Frontmatter.Get("verified"));
+        Assert.Equal(2, verified.Items.Count);
+        Assert.Equal("!x", verified.Items[0].Tag);
+        Assert.Equal("human:bob", verified.Items[0].AsMapping()!.Get("by")!.AsDisplayString());
+        Assert.Null(verified.Items[1].Tag);
+        Assert.Equal("human:ada", verified.Items[1].AsMapping()!.Get("by")!.AsDisplayString());
+    }
+
+    /// <summary>
+    /// What the stamp would replace or discard carries a tag the new <c>{ by, at }</c> cannot
+    /// keep (a tag on a new declaration would claim what nothing established): the whole batch
+    /// is refused and nothing is written.
+    /// </summary>
+    [Theory]
+    [InlineData("verified:\n  - !x { by: human:ada, at: 2025-01-01T00:00:00Z }\n")]
+    [InlineData("verified: !x { by: human:ada, at: 2025-01-01T00:00:00Z }\n")]
+    [InlineData("verified:\n  - { by: !x human:ada, at: 2025-01-01T00:00:00Z }\n")]
+    [InlineData("verified:\n  - { by: human:ada, at: !x 2025-01-01T00:00:00Z }\n")]
+    [InlineData("verified:\n  - { by: human:ada, at: 2025-01-01T00:00:00Z, !x note: n }\n")]
+    [InlineData("verified:\n  - { by: human:ada, at: 2025-01-01T00:00:00Z, note: [!x n] }\n")]
+    [InlineData("verified: !x 2025-01-01\n")]
+    [InlineData("verified: !x\n")]
+    public void A_stamp_that_would_drop_a_tag_is_refused_and_nothing_is_written(string verified)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/a.md", Fm + "---\n\nbody\n");
+        tmp.Write("metrics/x.md", Fm + verified + "---\n\nbody\n");
+        var before = new[] { "a", "x" }.Select(id => Read(tmp, $"metrics/{id}.md")).ToArray();
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/a", "metrics/x"], "human:ada");
+
+        Assert.False(outcome.Recorded);
+        Assert.Empty(outcome.Records);
+        Assert.Equal(
+            "Error: concept \"metrics/x\": the verified block could not be edited in place (the value the stamp would replace carries a YAML tag, which the new stamp would drop).",
+            outcome.Message);
+        Assert.Equal(before, new[] { "a", "x" }.Select(id => Read(tmp, $"metrics/{id}.md")).ToArray());
+    }
+
+    /// <summary>
+    /// A tag only a <c>%TAG</c> directive can write is one the emitter refuses. Where the edit
+    /// leaves that tag where it is written (a stamp appended to a block list), the stamp is
+    /// recorded and the tag kept as written: the interim edit, which emitted the whole list
+    /// again, refused this.
+    /// </summary>
+    [Fact]
+    public void A_tag_only_a_directive_can_write_is_kept_where_it_is_written()
+    {
+        using var tmp = new TempDir();
+        const string before = "---\n%TAG !e! foo\n--- # start\ntype: M\ntitle: T\nverified: !e!bar\n  - { by: human:bob, at: 2025-01-01T00:00:00Z }\n---\n\nbody\n";
+        tmp.Write("metrics/x.md", before);
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        var after = Read(tmp, "metrics/x.md");
+        Assert.Equal(
+            before.Replace("2025-01-01T00:00:00Z }\n", "2025-01-01T00:00:00Z }\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\n"),
+            after);
+        Assert.Equal("foobar", OkfDocument.Parse(after).Frontmatter.Get("verified")!.Tag);
+    }
+
+    /// <summary>
+    /// Where the edit has to emit such a tag again (a flow list that gains an item is written
+    /// again in block form), keeping it is impossible, so the refusal names the concept like the
+    /// others and nothing is written.
+    /// </summary>
+    [Fact]
+    public void A_tag_the_emitter_cannot_write_is_refused_naming_the_concept()
+    {
+        using var tmp = new TempDir();
+        var before = "---\n%TAG !e! foo\n--- # start\ntype: M\ntitle: T\nverified: !e!bar [{ by: human:bob, at: 2025-01-01T00:00:00Z }]\n---\n\nbody\n";
+        tmp.Write("metrics/x.md", before);
+        Assert.Equal("foobar", OkfDocument.Parse(before).Frontmatter.Get("verified")!.Tag);
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.False(outcome.Recorded);
+        Assert.StartsWith(
+            "Error: concept \"metrics/x\": the verified block could not be edited in place (YAML emit error: tag foobar cannot be written",
+            outcome.Message,
+            StringComparison.Ordinal);
+        Assert.Equal(before, Read(tmp, "metrics/x.md"));
+    }
+
+    /// <summary>A tagged <c>verified</c> key is another key (design §6.2): it is left as it is, beside the new one.</summary>
+    [Fact]
+    public void A_tagged_verified_key_is_left_alone()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("metrics/x.md", Fm + "!x verified: kept\n---\n\nbody\n");
+
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+
+        Assert.True(outcome.Recorded, outcome.Message);
+        var after = Read(tmp, "metrics/x.md");
+        Assert.StartsWith(Fm + "!x verified: kept\nverified:\n", after, StringComparison.Ordinal);
+        Assert.Single(OkfDocument.Parse(after).Frontmatter.Verified);
     }
 }

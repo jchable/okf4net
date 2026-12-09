@@ -255,6 +255,41 @@ public enum DiagnosticCode
     /// <c>verified:</c>; a mapping that lacks <c>by</c> is <see cref="GeneratedMissingBy"/>.
     /// </summary>
     GeneratedMalformed,
+
+    /// <summary>
+    /// The first line is <c>---</c> followed by spaces or tabs, so it is not the opening fence
+    /// (v0.3 §4: "a line that is exactly <c>---</c>") and the file has no frontmatter. Reported
+    /// for a concept and for the bundle-root <c>index.md</c>. A first line that also starts with
+    /// blanks or a byte-order mark is <see cref="FrontmatterFenceNotAtColumn0"/> instead.
+    /// </summary>
+    FrontmatterFenceTrailingBlanks,
+
+    /// <summary>
+    /// A value read as text (<c>type</c>, <c>title</c>, a tag, an actor, <c>okf_version</c>, ...)
+    /// is written so that YAML 1.2 reads a number or a boolean: v0.3 §4, "Producers SHOULD quote
+    /// values that look like numbers or booleans". The text read may differ from the text written
+    /// (<c>007</c> is read as <c>7</c>). One finding per value, <see cref="Diagnostic.Field"/>
+    /// naming its field.
+    /// </summary>
+    ScalarNotText,
+
+    /// <summary>
+    /// The frontmatter carries a tag outside the YAML 1.2 core schema (v0.3 §4: "Producers SHOULD
+    /// NOT use custom YAML tags"). One finding per distinct tag of a document.
+    /// </summary>
+    CustomYamlTag,
+
+    /// <summary>
+    /// The frontmatter has a <c>&lt;&lt;</c> key. The YAML 1.2 core schema (v0.3 §4) has no merge
+    /// key: <c>&lt;&lt;</c> is an ordinary key, and nothing is merged. One finding per document.
+    /// </summary>
+    MergeKey,
+
+    /// <summary>
+    /// The frontmatter has a <c>%YAML</c> directive of a version other than 1.2. It is read as
+    /// YAML 1.2 with the core schema all the same (v0.3 §4).
+    /// </summary>
+    YamlVersionDirective,
 }
 
 /// <summary>
@@ -354,6 +389,12 @@ public sealed class ValidationReport
 public static class BundleValidator
 {
     private const string IndexFilename = "index.md";
+
+    /// <summary>The tag of YAML 1.1's merge key, which the core schema does not have.</summary>
+    private const string MergeTag = "tag:yaml.org,2002:merge";
+
+    /// <summary>How many characters of a custom tag a message shows before cutting it.</summary>
+    private const int ShownTagLength = 80;
 
     /// <summary>
     /// Validates a loaded bundle against §11, returning all findings.
@@ -464,6 +505,8 @@ public static class BundleValidator
                     $"line 1 looks like a frontmatter fence but {fenceCause}, so the file has no frontmatter (§4)",
                     DiagnosticCode.FrontmatterFenceNotAtColumn0));
             }
+
+            CheckFrontmatterSyntax(concept.Document, concept.Path, concept.Id, TextFields.NonTextScalars(fm.AsMapping()), diagnostics);
 
             if (concept.Key is { } conceptKey && notPortable.TryGetValue(conceptKey, out var portabilityReason))
             {
@@ -1019,6 +1062,15 @@ public static class BundleValidator
         CheckIndexEntryDescriptions(bundle, key, path, doc.Body, diagnostics);
         CheckIndexEntriesAreLinks(path, doc.Body, diagnostics);
 
+        // The bundle-root index.md is the one index that may have frontmatter, so the one
+        // whose frontmatter syntax is checked. Before the early return below: a `---` line
+        // followed by blanks, and a `%YAML` directive, can leave the frontmatter empty.
+        var isRoot = key.Segments.Count == 1;
+        if (isRoot)
+        {
+            CheckFrontmatterSyntax(doc, path, null, TextFields.NonTextRootIndexScalars(doc.Frontmatter.AsMapping()), diagnostics);
+        }
+
         if (doc.Frontmatter.IsEmpty)
         {
             return;
@@ -1026,7 +1078,6 @@ public static class BundleValidator
 
         // Frontmatter is only permitted in the bundle-root index.md, and only
         // to declare `okf_version` (§12).
-        var isRoot = key.Segments.Count == 1;
         if (!isRoot)
         {
             diagnostics.Add(new Diagnostic(
@@ -1038,8 +1089,7 @@ public static class BundleValidator
         }
         else
         {
-            var onlyVersion = doc.Frontmatter.AsMapping().Keys.All(k => k == "okf_version");
-            if (!onlyVersion)
+            if (!DeclaresOnlyOkfVersion(doc.Frontmatter.AsMapping()))
             {
                 diagnostics.Add(new Diagnostic(
                     Severity.Error,
@@ -1063,6 +1113,115 @@ public static class BundleValidator
             }
         }
     }
+
+    /// <summary>
+    /// The warnings about how a frontmatter is written (v0.3 §4, design 2026-11-30 lot 2 §6.7),
+    /// the same for a concept and for the bundle-root <c>index.md</c>; <paramref name="nonText"/>
+    /// is the file's own list of numbers and booleans read as text. All warnings: none changes the
+    /// verdict. Every piece of bundle text a message shows is escaped or is a number or a boolean,
+    /// so a finding stays one line.
+    /// </summary>
+    private static void CheckFrontmatterSyntax(
+        OkfDocument document,
+        string path,
+        ConceptId? concept,
+        IEnumerable<(string Field, YamlValue Value)> nonText,
+        List<Diagnostic> diagnostics)
+    {
+        void Warn(DiagnosticCode code, string message, string? field = null) =>
+            diagnostics.Add(new Diagnostic(Severity.Warning, path, concept, message, code, field));
+
+        if (document.FirstLineIsFenceWithTrailingBlanks())
+        {
+            Warn(DiagnosticCode.FrontmatterFenceTrailingBlanks, "line 1 is `---` followed by spaces or tabs, so the file has no frontmatter (v0.3 §4)");
+        }
+
+        // The version is digits, a dot and digits; the reader refused any major but 1.
+        if (document.YamlVersionDirective is { } version && version[(version.IndexOf('.') + 1)..].TrimStart('0') != "2")
+        {
+            var declared = YamlKeyComparer.Escape(version, YamlKeyComparer.ShownKeyLength);
+            Warn(DiagnosticCode.YamlVersionDirective, $"the frontmatter declares `%YAML {declared}`; it is read as YAML 1.2 with the core schema (v0.3 §4)");
+        }
+
+        var (customTags, hasMergeKey) = SurveyTagsAndMergeKeys(document.Frontmatter.AsMapping());
+        foreach (var tag in customTags)
+        {
+            // A tag's %XX escapes can spell any character, line breaks included.
+            Warn(DiagnosticCode.CustomYamlTag, $"the frontmatter carries the custom YAML tag \"{YamlKeyComparer.Escape(tag, ShownTagLength)}\", which producers SHOULD NOT use (v0.3 §4)");
+        }
+
+        if (hasMergeKey)
+        {
+            Warn(DiagnosticCode.MergeKey, "the YAML 1.2 core schema has no merge key: `<<` is read as an ordinary key (v0.3 §4)");
+        }
+
+        foreach (var (field, value) in nonText)
+        {
+            var kind = value is YamlBool ? "boolean" : "number";
+            // A float never displays in scientific notation: cut one that runs to hundreds of digits.
+            var shown = YamlKeyComparer.Escape(value.AsDisplayString()!, YamlKeyComparer.ShownKeyLength);
+            Warn(DiagnosticCode.ScalarNotText, $"`{field}` is read as the {kind} {shown}, not as text; put the value in quotes to keep it as written (v0.3 §4)", field);
+        }
+    }
+
+    /// <summary>
+    /// One pass over a frontmatter, keys included: its distinct tags outside the core schema, in
+    /// document order, and whether any mapping has a <c>&lt;&lt;</c> key (untagged, or tagged as
+    /// YAML 1.1's merge key). An explicit stack, never a recursion: values nest up to the
+    /// reader's bound, and keys can be collections. Each collection is entered once, so the walk
+    /// is linear and ends on a value built in code that shares or holds itself.
+    /// </summary>
+    private static (IReadOnlyList<string> CustomTags, bool HasMergeKey) SurveyTagsAndMergeKeys(YamlMapping frontmatter)
+    {
+        var tags = new List<string>();
+        var hasMergeKey = false;
+
+        // By reference first: the copies aliases make share one tag string, which is then
+        // hashed once however many nodes carry it. By text second, for the report.
+        var seenInstances = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var seenTags = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<YamlValue>();
+        pending.Push(frontmatter);
+        while (pending.TryPop(out var value))
+        {
+            if (value.Tag is { } tag && seenInstances.Add(tag) && seenTags.Add(tag))
+            {
+                tags.Add(tag);
+            }
+
+            // Children are pushed last first, so they are visited in document order.
+            if (value is YamlSequence sequence && seenInstances.Add(sequence))
+            {
+                for (var i = sequence.Items.Count - 1; i >= 0; i--)
+                {
+                    pending.Push(sequence.Items[i]);
+                }
+            }
+            else if (value is YamlMapping mapping && seenInstances.Add(mapping))
+            {
+                var entries = mapping.Entries;
+                for (var i = entries.Count - 1; i >= 0; i--)
+                {
+                    hasMergeKey |= entries[i].Key is YamlString { Value: "<<", Tag: null or MergeTag };
+                    pending.Push(entries[i].Value);
+                    pending.Push(entries[i].Key);
+                }
+            }
+        }
+
+        return (tags, hasMergeKey);
+    }
+
+    /// <summary>
+    /// Whether a root <c>index.md</c> frontmatter declares nothing but
+    /// <c>okf_version</c> (§12), as far as its string keys go: a non-string key
+    /// is not looked at. A tagged string key is another key than
+    /// <c>okf_version</c> whatever its text, and <see cref="YamlMapping.Keys"/>
+    /// does not list it, so it is looked for in the entries.
+    /// </summary>
+    internal static bool DeclaresOnlyOkfVersion(YamlMapping frontmatter) =>
+        frontmatter.Keys.All(k => k == "okf_version")
+        && !frontmatter.Entries.Any(e => e.Key is YamlString { Tag: not null });
 
     /// <summary>Checks one <c>log.md</c> (§9).</summary>
     private static async ValueTask ValidateLogAsync(Bundle bundle, BundleKey key, List<Diagnostic> diagnostics, CancellationToken ct)

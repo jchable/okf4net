@@ -13,7 +13,7 @@ a directory of markdown files with YAML frontmatter.
 > OKF is intentionally minimal: "if you can `cat` a file, you can read OKF; if
 > you can `git clone` a repo, you can ship it." This project honors that
 > spirit — it is implemented entirely on the .NET **base class library**, with
-> **no third-party dependencies** (it includes its own YAML-subset parser,
+> **no third-party dependencies** (it includes its own YAML 1.2 reader,
 > markdown link scanner, directory walker, and CLI argument parsing).
 >
 > OKF4net is an independent, zero-dependency .NET implementation of the Open
@@ -93,8 +93,8 @@ other project layers a specific integration on top and points back to it.
 
 | Type / namespace                          | Responsibility                                                            |
 |--------------------------------------------|----------------------------------------------------------------------------|
-| `OKF4net.Yaml.YamlValue` / `YamlMapping`   | A YAML-*subset* value/mapping model for frontmatter                        |
-| `OKF4net.Yaml.YamlValue.Parse` / `YamlEmitter` | Parser entry point and emitter for the same YAML subset                |
+| `OKF4net.Yaml.YamlValue` / `YamlMapping`   | The value model of frontmatter: YAML 1.2 core-schema values, plus the tag a value keeps outside it |
+| `OKF4net.Yaml.YamlValue.Parse` / `YamlEmitter` | YAML 1.2 reader entry point (core schema), and the emitter of its one canonical form |
 | `OKF4net.OkfDocument`                      | Frontmatter + body; parse / serialize / validate (§4)                      |
 | `OKF4net.Frontmatter`                      | Typed accessors over an order-preserving mapping (§4.1)                    |
 | `OKF4net.ConceptId`                        | `ConceptId` ↔ path conversion and segment validation (§2)                  |
@@ -125,35 +125,174 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   stricter producer-side check: `type`, `title` and `description`
   (`Frontmatter.RequiredKeys`). `timestamp` is a legacy §13.1 field since the
   v0.2 bump and is not required.
-- **A documented YAML subset.** Real OKF frontmatter is scalars, lists, and
-  shallow maps. The parser handles block/flow collections, quoted/plain
-  scalars, `|`/`>` block scalars, and comments. It rejects, with a
-  `YamlParseException` giving the line and naming the feature, the YAML features
-  that never appear in frontmatter:
-  - anchors (`&name`), aliases (`*name`) and tags (`!name`, `!!type`) at the
-    start of an unquoted node: a block key or value, a sequence item, a node on
-    its own line, or a flow item or key;
-  - directives, meaning a line starting at column 0 with `%` (`%YAML 1.2`);
-  - document markers, meaning a line starting at column 0 with `---` or `...`
-    followed by the end of the line, a space or a tab (`...`, `--- x`, `... # end`);
-  - an indented `---` line (spaces or tabs, then `---`, then optional spaces or
-    tabs) anywhere except inside `|`/`>` block-scalar content, reported as a
-    mistyped frontmatter fence. Through `OkfDocument.Parse`, that message also
-    gives the file line;
-  - text after a closing quote other than a `#` comment (`k: "a" b`).
+- **YAML 1.2, core schema.** Frontmatter is read as YAML 1.2 (revision
+  1.2.2) with the core schema, the reading OKF v0.3 §4 fixes, by the library's
+  own reader. The reader follows the YAML grammar, and the public
+  [yaml-test-suite](https://github.com/yaml/yaml-test-suite) judges it: every
+  one of its 402 cases reads as the suite records (an `error` case is refused),
+  with LF, CRLF or lone-CR line breaks; every valid case builds except the two
+  that hold a duplicate key (`2JQS`, `X38W`), refused as below; and each of the
+  279 valid cases that record their values as JSON builds exactly those values
+  (282 cases hold an `in.json`; the other three are `error` cases, refused).
+  The suite is vendored under
+  [`tests/yaml-test-suite/`](tests/yaml-test-suite/README.md) (MIT) as test
+  data; no package or binary carries it.
 
-  A quoted scalar (`"*a"`), an indicator later in a plain scalar (`a & b`,
-  `50%`), a value starting with `%` (`k: %foo`), block-scalar content and a plain
-  scalar's continuation lines stay text. Constructs the subset does not parse
-  as YAML structure are read as plain strings, so an indicator inside them is not
-  detected: compact nested sequences (`- - *a`, `k: - *a`), flow-collection keys
-  (`[*a]: v`) and `?` complex keys (`? *a`, `{? *a : b}`).
+  *What is read.*
+  - The text between the two fences is one YAML document whose root is a
+    mapping. A block that is empty, or holds only comments and blank lines, is
+    an empty frontmatter. A root that is null (`~`, `null`, `--- # nothing`) or
+    is not a mapping, and a second document, are errors.
+  - Everything YAML 1.2 allows inside it: anchors and aliases (an alias is a
+    copy of the anchored value), tags, flow collections and quoted scalars over
+    several lines, complex `?` keys, compact sequences (`- - x`), every escape
+    (`\x41`, `\U0001F600`, `\e`, `\N`, `\_`, `\L`, `\P`, `\a`, `\v`),
+    block scalars with an indentation indicator (`|2`). Directives and
+    document markers are YAML too, on any line that is not exactly `---`:
+    `%YAML 1.x` is accepted and the block read as YAML 1.2 all the same
+    (another 1.x version gets a warning), another major version is refused.
+    A directive must be followed by a document start, and a bare `---` line is
+    the closing fence, so a block with a `%YAML` or `%TAG` directive starts its
+    document with a line such as `--- # tags`.
+  - A plain scalar resolves by the core-schema table: `null`, `Null`, `NULL`,
+    `~` and the empty value are null; `true`/`false` in those three casings are
+    booleans; `[-+]?[0-9]+`, `0o[0-7]+` and `0x[0-9a-fA-F]+` are integers;
+    `1.5`, `.5`, `12.`, `1e3`, `-2E+05`, `.inf`, `+.Inf` and `.nan` are floats;
+    everything else is text. So `007` is the integer 7 and `0x1F` is 31, while
+    `yes`, `no`, `on`, `off` and dates stay text. A quoted or block scalar is
+    always text. A core tag applies whatever the style (`!!str 007` is the text
+    `007`, `!!int "12"` the integer 12, `!!int abc` an error). Any other tag is
+    kept on the value (`YamlValue.Tag`, in its resolved form) and the content
+    read as text, sequence or mapping. An integer outside the signed 64-bit
+    range is refused (quote it if it is an identifier); a float out of range
+    rounds as IEEE 754 does (`1e400` is `.inf`).
+  - Two keys of one mapping that YAML holds equal (same tag, same value: `a`
+    and `"a"`, `1` and `01`, two mappings with the same entries in another
+    order) are refused, at any depth; the error names the key and both lines.
+    The core schema has no merge key, so `<<` is an ordinary key, and a repeated
+    `<<` is a duplicate too.
+  - A line ends at LF, CRLF or a lone CR.
+  - YAML 1.2 refuses what the old subset let through: a plain value holding
+    `: ` (`description: Note: text`; put it in quotes), a plain scalar starting
+    with `@` or `` ` ``, `[a,,b]`, an unknown escape (`"a\qb"`), a raw control
+    character, a "blank" line made of a no-break space or a form feed, text
+    glued to a closing quote, a byte-order mark outside a quoted scalar
+    anywhere but before the document (`k: a<BOM>b`; a quoted `"a<BOM>b"` is
+    accepted, so remove it or quote the value that holds it). Each
+    message gives the line, counted from the first line after the opening
+    fence, and says what to do when that is simple.
 
-  The frontmatter fences themselves are `---` at column 0, optionally followed
-  by spaces or tabs (§4). An indented `---` is not a fence. On line 1 it means
-  the file has no frontmatter, which `okf validate` flags with a warning next to
-  the missing-`type` error. Inside the frontmatter it is the parse error above,
-  except as block-scalar content.
+  `YamlMapping.Get`, `ContainsKey`, `Insert`, `Remove` and `Keys` (so
+  `Frontmatter.ExtensionKeys`) see the untagged text keys only: YAML holds `!x
+  title: T` a different key from `title`, and it stays reachable through
+  `Entries`.
+
+  *Resource bounds.* They are the only reasons valid YAML is refused, each
+  checked before the work it guards (the alias bounds before any copy) and
+  named in its message:
+
+  | Bound (per document) | Value | Message |
+  |---|---|---|
+  | Nesting of collections, in the text and in the value as aliases expand it | 1 000 | `nesting depth limit exceeded` |
+  | Nodes copied by aliases, descendants and mapping keys included | 100 000 | `alias expansion limit exceeded: more than 100000 nodes copied by aliases` |
+  | Characters copied by aliases: the scalars' text and the tags the copies keep | 16 777 216 | `alias expansion limit exceeded: more than 16777216 characters copied by aliases` |
+  | Indentation the copies would take when written (2 × their depth, per copied node) | 16 777 216 characters | `alias expansion limit exceeded: more than 16777216 characters of indentation copied by aliases` |
+  | Characters of the tags resolved through a handle (`!!`, a `%TAG` prefix) | 16 777 216 | `tag expansion limit exceeded: more than 16777216 characters of resolved tags` |
+  | An alias inside the node it names (`&a [*a]`) | refused | `alias *a refers to the node that contains it` |
+  | An integer outside the signed 64-bit range | refused | `integer out of the signed 64-bit range; quote the value if it is an identifier` |
+
+  YAML itself limits an implicit key to 1 024 characters; a longer one is
+  refused with a message that says to write it as an explicit key after `? `.
+  The reader never recurses, and its work grows linearly with its input (a key
+  that is a mapping sorts its entries, the one n log n term). What
+  aliases and tags add to a loaded image counts toward the memory estimate
+  (see "Loading through a provider" below).
+
+  *What the emitter writes* (`YamlEmitter`, `OkfDocument.Serialize`, every
+  write path). One canonical block form: no anchors or aliases (a copy is
+  written in full), no flow collections except an empty `[]` or `{}`, a
+  multi-line text as one double-quoted line with `\n` escapes. It quotes a text
+  the reader would not read back as the same text, and also one a YAML 1.1
+  reader would take for a boolean or a number (`y`, `n`, `yes`, `no`, `on`,
+  `off` in their case variants, `0b101`, `1_000`, `1:30`), keys included; dates
+  stay plain. Inside double quotes it escapes DEL, the C1 controls, U+FFFE and
+  U+FFFF. It writes back a tag the reader kept, in a form that needs no
+  directive (`!name`, `!!name`, `!<uri>`, with `%XX` escapes; a tagged root as
+  `--- !tag`), and creates none. A key that is a collection, or a text longer
+  than 1 024 characters once written, is written as an explicit `? ` key. It
+  throws `YamlEmitException` for a mapping built in code with two keys YAML
+  holds equal, for a tag it cannot write back (a core tag, `!`, a tag only a
+  `%TAG` directive can express) or a tag on a non-text scalar, and when its
+  output bounds are passed (a value shared by reference written again past
+  16 MiB, a text past 256 MiB, too deep for the stack). So it can refuse a value
+  the reader accepted, when escaping or sharing takes that value past those
+  bounds. It writes a whole file on a creation, for `okf fmt`, and for
+  `WriteConcept` over a file that gives no base or, under `None`, after three
+  conflicts (see the table under the writer below): any other write over an
+  existing file writes in this form only what it changes.
+
+  *What a write keeps* (v0.3 §4: a producer that modifies a file does not
+  re-serialize what it did not change). Every write over an existing file
+  (`WriteConcept` and `okf_write_concept`, `AppendToConceptAtomic` and so
+  memory capture and `FileMemoryStore`, `okf verify` and `okf_verify`, the root
+  `index.md`) starts from the file's text and the document wanted, and rewrites
+  only the nodes that differ, each at the smallest grain that holds it: a
+  scalar written on one line, replaced in place, in a flow collection too (its
+  key, the spacing and an end-of-line comment stay); else the value of the
+  nearest block entry or item that holds the change; an entry added after the
+  last one of its block collection; an entry removed with its whole lines.
+  Every byte outside those zones stays: comments,
+  quoting, number spellings (`007`, `0.30`), layout, tags, line breaks, and the
+  file's key order (a key the document leaves out is removed, a new one goes
+  last in its mapping). A comment on the lines of a rewritten or removed value
+  goes with it; a comment line before an entry or after its last line stays.
+  Comments are tied to lines, not to values: a new key lands before an indented
+  comment line that ends the previous key's list, list items are matched by
+  position (removing the first item leaves its end-of-line comment on the line
+  that then holds the next one), and a new `verified` stamp is written in block
+  form beside stamps written in flow.
+  The whole frontmatter is emitted again, every value kept but its comments,
+  quoting and layout lost, when an anchor that an alias uses ties the change to
+  what does not change, when the change sits under a root key written with
+  `? ` (under a nested one, the value of the entry around it is rewritten),
+  when the root mapping is written in flow (`{ … }`), or when the root
+  mapping's tag changes. Written lines take the
+  line break of the line they replace, inserted ones that of the line before
+  them. The body is compared as `OkfDocument.Parse` reads it (CRLF as LF,
+  trailing line breaks not counted): an equal body keeps every byte, so a write
+  can neither add nor remove trailing blank lines; a body that continues the
+  old one keeps its bytes and gets the new lines in the file's line break; any
+  other replaces everything after the closing fence. In a file whose opening
+  fence ends with a lone CR, every CR of the body written is a line break, as
+  the reader takes it. The result is read back and must be the wanted document
+  (`.nan` equal to itself), or the edit is made again at a coarser grain; an
+  edit that still cannot be made without changing a value writes nothing and
+  returns an error. `okfgen --update` still writes each concept anew.
+
+  *Fences.* A fence is a line that is exactly `---`, ended by LF, CRLF or a
+  lone CR (v0.3 §4). A first line that is `---` followed by spaces or tabs
+  opens no frontmatter; `okf validate` flags it with a warning next to the
+  missing-`type` error, as it does an indented or BOM-prefixed first line. As
+  a closing line it does not close the block, and the error names its file
+  line. An indented `---` inside the block is YAML content, valid or not by the
+  grammar. A file whose line breaks are all lone CRs has a frontmatter, and its
+  `Body` has LF line breaks like any other. `log.md` finds its leading block
+  with the same rule; the days of a `log.md` whose line breaks are lone CRs are
+  not read yet (its content is still split on LF).
+
+  *Warnings* (`okf validate`; none changes the verdict): a value the library
+  reads as text written so that YAML reads a number or a boolean
+  (`ScalarNotText`, with the field and the value read: `title: 007` shows as
+  `7`; put it in quotes), a tag outside the core schema (`CustomYamlTag`), a
+  `<<` key (`MergeKey`), a `%YAML` directive other than 1.2
+  (`YamlVersionDirective`), and a first line that is `---` followed by blanks
+  (`FrontmatterFenceTrailingBlanks`). The text fields are those a typed getter
+  reads as text, whatever the concept's `type`: `type`, `title`,
+  `description`, `resource`, `tags`, `timestamp`, `status`, `stale_after`,
+  `generated` and `verified` `by`/`at`, the text members of `sources`,
+  `usage_window`, `runtime`, `parameters[].name`/`type`, `computation`,
+  `executor.resource`/`receipt`, `attester.resource`, and the root index's
+  `okf_version`.
 
 ## Usage
 
@@ -245,8 +384,13 @@ refused before any I/O starts. `LoadAsync` reads the concepts with at most
 `BundleLimits.MaxConcurrentRequests` reads in flight, and reports the failing key
 of the smallest rank whatever finished first. Every image reports the memory it
 takes as an estimate, `Bundle.EstimatedMemoryBytes`: a linear model over the size
-of the concept objects read and the links they hold, calibrated against retained
-bytes. It is an approximation, not a heap measurement. A host can bound it with
+of the concept objects read, their names (key and location) and the links they hold, plus terms for what a
+frontmatter builds beyond its own bytes (the nodes its text writes out, their
+collections and mapping entries, the nodes its aliases copy and the collections
+among those, and the tags its values keep: `[{},{},…]` takes about thirty times
+its text, and a kilobyte of YAML can copy 100 000 nodes), calibrated against
+retained bytes. It
+is an approximation, not a heap measurement. A host can bound it with
 `BundleLoadOptions.MemoryCeilingBytes` (no ceiling by default). A load that would
 exceed the ceiling is refused with `BundleMemoryCeilingExceededException`, inside
 the `BundleLoadException`, carrying the ceiling and the estimate. The refusal
@@ -390,9 +534,29 @@ Unicode form — so it never writes what the next load would discard. A
 read-only provider makes every write method throw `BundleReadOnlyException`.
 `AppendToConceptAtomic` and `RecordVerifications` write conditioned on the
 version they read and retry a conflict, at most three attempts in all, re-reading each
-time (so `buildBody` must be a pure function of the body it receives);
-`WriteConcept(…, BundleWriteCondition)` lets a caller condition a rewrite on
-the version it read itself, and is never retried.
+time (so `buildBody` must be a pure function of the body it receives); both
+edit the text they read (see "What a write keeps" above) and refuse a file
+without a frontmatter block, or one that does not read, leaving it as it is.
+`WriteConcept` reads the file first too, for a base to edit, and the
+caller's condition is always the condition of the write:
+
+| File present | `None` | `IfMatch(v)` | `MustNotExist` |
+|---|---|---|---|
+| Absent | Created. | Refused, as before. | Created. |
+| Read | Edited, written under the version read; on a conflict read and edited again, three attempts in all, then the whole document written with no condition (an unconditional write never fails on a conflict). | Edited if the version read is `v`, written under `IfMatch(v)`; otherwise written as is under `IfMatch(v)`, which the provider refuses. Never retried. | Refused (nothing is read). |
+| No base: no frontmatter block, a frontmatter that does not read (invalid YAML, a duplicate key, a bound passed), not UTF-8, over `MaxObjectBytes`, or a read the provider refused or failed | The whole document, with no condition. | The whole document, under `IfMatch(v)`. | Refused. |
+
+So `WriteConcept` remains the way to repair a file the reader refuses, and a
+read that fails never makes a write fail that would have succeeded. Only the
+caller's cancellation stops it: a cancellation the provider raises itself on
+the read counts as a failed read. (An append and a stamp, which refuse rather
+than write over what they could not read, refuse such a read, naming the
+concept: `Error: concept "<id>" could not be read: the provider cancelled the
+read (OperationCanceledException).`) An edit that cannot be made without
+changing a value writes nothing and returns `Error: '<id>': the existing file
+could not be edited into the document written (…); nothing was written.`
+Under `None` a creation now reads the key where it used to ask whether it
+exists; under `MustNotExist` nothing is read.
 `AppendLog(kind, text)` appends an entry to the root `log.md` the same way.
 The writer's in-process lock is keyed by the directory for a
 `FileSystemBundleProvider` and by the provider's `Id` for any other provider,
@@ -411,7 +575,20 @@ a file lies under it: an empty directory is not, a directory holding only
 non-`.md` files is. A file or directory below the bundle root whose name starts
 with a dot (`.git`, `.github`) takes no part: it is neither listed nor indexed,
 and an `index.md` already inside one is left as it is. This is regeneration
-only — loading and `okf validate` still read the `.md` files there.
+only — loading and `okf validate` still read the `.md` files there. A root
+`index.md` that declares `okf_version` is edited, not written again: the
+`okf_version` entry keeps its bytes (number spelling, quotes, its comment),
+the root mapping keeps its tag, the listing takes the file's line breaks, and
+every other key is removed; a comment on a removed key's lines goes with it,
+a comment line before or after it stays. Where the other keys cannot be
+removed alone (a root mapping written in flow, a key written with `? `, a
+removed entry holding an anchor that an alias uses) the whole frontmatter is
+emitted again, `okf_version`'s value kept. A root whose frontmatter cannot be
+edited that way (a whole re-emission under a tag the emitter cannot write, on
+the root or on `okf_version`) is left as it is: the report names `index.md` with the exception type,
+and `okf index` and `okf_regenerate_indexes` skip it and say why when they
+wrote nothing. Every other `index.md`, and a root without `okf_version`, is the
+listing alone.
 `IndexGenerator.RegenerateIndexes(path)` and `okf index`
 go through a `FileSystemBundleProvider` and keep their return values and
 output, except for the directories the rule above no longer references and the
@@ -659,6 +836,33 @@ would be recorded without writing anything; `--at <yyyy-MM-ddTHH:mm:ssZ>`
 overrides the default of "now" for reproducible scripting — a bare date, a
 numeric offset, or fractional seconds are all rejected, not silently rounded.
 
+`okf verify` edits only the stamp it records (see "What a write keeps" above).
+A new stamp is inserted after the last one, with the line break of the line
+before it (a list written at column 0 gets its item at column 0). A replaced
+stamp's `at`, written on one line, is rewritten in place, its end-of-line
+comment kept. Other actors' stamps, comment lines (inside `verified` too),
+quotes, spellings, key order and the body keep their bytes. What the new stamp
+cannot keep in place is rewritten in block form at the smallest grain: a key
+the replaced stamp had beside `by` and `at` is removed with its line, a flow
+stamp that gains or loses a key is written again as its list item, and a
+`verified` that is not a block list (a flow list whose items change otherwise
+than an `at` in place, a scalar, null, a bare mapping) is written again as a
+value; a comment on the lines of what is rewritten or removed goes with it
+(`verified: [..]  # c`, `- { by: human:ada }  # c`). Three shapes make the
+whole frontmatter be emitted again, every value kept but its comments, quoting
+and layout lost: an anchor that an alias uses on `verified`, on one of its
+stamps or inside what is rewritten; `verified` written as an explicit
+`? verified` key; and a root mapping written in flow. A frontmatter holding
+`.nan`, a block ending with a YAML `...` marker, and a `verified` list carrying
+a tag only a `%TAG` directive can write are stamped (the tag stays as written;
+it is refused only when the list must be written again). `okf verify` still
+refuses, writing nothing and naming the concept, a stamp that would replace or
+discard a tagged value (the new stamp would drop the tag) and an edit the
+emitter refuses. A concept without a frontmatter block is refused too: `okf
+verify` and `okf_verify` report it as having no `type`, naming it; a library
+caller of `RecordVerifications` gets `document has no frontmatter fence to
+edit`, without the concept's name.
+
 > **What a `verified` stamp does and doesn't prove.** It guarantees the
 > stamp is well-formed, dated, and attached to the concepts named — nothing
 > more. It does **not** guarantee the signer's identity, nor that anyone
@@ -669,18 +873,19 @@ numeric offset, or fractional seconds are all rejected, not silently rounded.
 > Credibility comes from *where the stamp lands*: in a diff a human reviewed,
 > under branch protection, where the reviewer sees the assertion and can
 > reject it. That argument only works if the diff is legible, which is why
-> `verify` is deliberately **not** like every other write path in this
-> library: instead of re-serializing the whole document, it edits the
-> `verified:` block **in place** in the raw text (`FrontmatterBlockEdit`) and
-> leaves every other byte untouched — CRLF line endings, YAML comments, and
+> `verify`, like every write of this library over an existing file, edits
+> the raw text **in place** (`Internal/FrontmatterEdit`) instead of
+> re-serializing the document: it touches only the stamp it adds or replaces
+> and leaves every other byte untouched — CRLF line endings, YAML comments
+> (inside the `verified:` block too), other actors' stamps, and
 > flow-style/folded scalar spellings elsewhere (`tags: [a, b]`, `generated: {
 > by: …, at: … }`, `description: >`) survive exactly as the bundle had them.
-> The one exception is a column-0 comment sitting *inside* the `verified:`
-> block itself (between the `verified:` line and the next top-level key): it
-> is replaced along with the block it comments on, since there is no way to
-> know which of the stamp's lines it was meant to annotate. A reviewer's diff
-> for a `verify` run is therefore just the changed `verified:` lines, with no
-> `okf fmt -w` step needed first to keep the reformat from swallowing it.
+> In a `verified` block list of block stamps, a reviewer's diff for a `verify`
+> run is therefore one inserted stamp or one changed date, with no `okf fmt -w`
+> step needed first to keep a reformat from swallowing it. The smallest-grain
+> rewrites above show more (the removed line of an extra key, a flow stamp
+> written again as its list item, a `verified` written again as a value), and
+> the three shapes above re-emit the whole frontmatter.
 > **Never infer
 > a stamp from a PR approval** — that turns "a human
 > approved this diff" into "a human vouches for this knowledge," which are
@@ -688,6 +893,29 @@ numeric offset, or fractional seconds are all rejected, not silently rounded.
 > it (which is most of the time). Doing so would mass-promote every concept
 > the diff happens to touch and silently empty the very worklist this feature
 > exists to populate.
+
+`okf fmt <file>` rewrites one document in the emitter's canonical form (to
+standard output, or in place with `-w`). That is a full rewrite by request, so
+it loses what the value model does not hold: comments, aliases (each copy is
+written in full), `%YAML` and `%TAG` directives, number spellings (`0.30`
+becomes `0.3`, `0x1F` becomes `31`, `TRUE` becomes `true`), the digits a double
+cannot hold (`3.14159265358979323846` becomes `3.141592653589793`), CRLF line
+endings where there is a frontmatter (they become LF), and one trailing blank
+line of the body per run. A file without frontmatter gets an empty `{}` block in
+front of it, its text kept as the body, and loses a leading byte-order mark (an
+encoding mark, like line endings). It never changes a value or a tag: it
+reads its own output back and compares, and if anything else differs (a lone
+CR just before a CRLF in the body, for instance) it writes nothing and fails
+with `fmt would change a value; nothing was written`. It also refuses, before
+anything, a file whose first line only looks like a fence (a byte-order mark,
+an indented `---`, `---` followed by blanks or a `# comment`), or whose `---`
+after blank lines is closed by another one with a line shaped like a YAML key
+(`type: T`) between them: that frontmatter would otherwise become body text
+under an added `{}` block, so fix it first (a frontmatter starts the file, as
+exactly `---`). A `---` after blank lines around prose is a Markdown thematic
+break and is formatted like any other text. A
+value the emitter refuses to write (see "YAML 1.2, core schema" above) is an
+error too, with nothing written.
 
 `okf` is `OKF4net.Cli`, published two ways from the same project: a
 self-contained, Native AOT single-file binary for winget and the install
@@ -736,6 +964,15 @@ navigation; both are described in
 [viewer docs](https://jchable.github.io/okf4net/docs/viewer/). The right-hand
 column can be resized with a splitter (drag it, or use the arrow keys). The Inter,
 Inter Tight and Space Mono fonts are embedded.
+A frontmatter key or value the YAML emitter refuses to write (one holding a tag
+only a `%TAG` directive can write) is shown as
+`(not shown: this value cannot be written as YAML)` rather than stopping the
+build. The frontmatter text a page shows (emitted structures, scalar values, lists
+joined with commas, keys) is also limited to 4 MiB per page and 64 MiB per site
+(a value nested deep is written with twice its depth in indentation for each
+scalar: 8 KB of YAML can make 6.9 MB, and aliases copy a scalar for nothing:
+25 KB can make 8 MB); a value past either limit is shown as a note naming that
+limit, the text being counted before it is built.
 It is read-only, and has no full-text search: a static site has no server
 to run the shared `ConceptSearch` scorer, and mirroring its weights in
 JavaScript would fork it. Interactive browsing with search is planned as a
@@ -844,6 +1081,22 @@ of truth for which tools count, so a write tool added later cannot slip past a
 host's own filtering either. The parameterless `GetTools()` keeps its
 historical ungated meaning so existing hosts are not changed under them.
 
+`okf_write_concept` rewrites an existing concept only after `okf_read_concept`
+showed this session that concept whole, at the version the image holds; it
+creates one only after a read showed it absent. A read records nothing when
+it could not show the frontmatter (`(frontmatter not shown: …)`: past the
+display limit, or holding a tag only a `%TAG` directive can write), and says
+the concept cannot be rewritten through the tool. A file that exists but is
+no concept (invalid YAML, a duplicate key, an unterminated fence, a bound
+passed) is shown as stored, in a fenced `text` block, a CRLF as a line feed
+and every invisible, bidi or control character other than a tab as a visible
+`\u{XXXX}`, and only then may it be repaired; a text longer than 4 MiB, or one
+that changed since the load, authorises nothing. What the tools show is
+limited to 4 MiB of emitted frontmatter per concept read, and the tag
+characters U+E0000–U+E007F are written as escapes in `okf_read_concept`'s
+frontmatter block (`\UXXXXXXXX`) and in the `index.md` text `okf_browse`
+shows (`\u{XXXX}`).
+
 The core `OKF4net` library stays dependency-free (BCL only); only
 `OKF4net.Agents` references `Microsoft.Agents.AI`, and `OKF4net.Providers.S3` references
 `AWSSDK.S3` (see [Hard rules](CLAUDE.md) for the per-project dependency policy).
@@ -908,10 +1161,13 @@ the detail into your own logs.
 exchange with no LLM call — the last user message and the agent's final
 response are appended to one memory concept per UTC day
 (`<MemoryDirectory>/<yyyy-MM-dd>`), plus a matching `log.md` entry. Captured
-text is blockquote-neutralized (each line prefixed with `>`) so injected markdown
-structure (`---`, headings, a fake `# Citations` section) can't be mistaken
-for genuine document structure. Writes go through the same
-`OkfBundleTools.WriteConcept`/`AppendLog` calls — and therefore the same
+text is blockquote-neutralized (each line prefixed with `>`, a line ending at
+LF, CRLF or a lone CR, which a Markdown reader also takes for a line break) so
+injected markdown structure (`---`, headings, a fake `# Citations` section)
+can't be mistaken for genuine document structure. An append edits the day's
+concept in place (see "What a write keeps" above), so a hand edit of its
+frontmatter or earlier entries survives the next capture. Writes go through the same
+`OkfBundleTools.AppendToConceptAtomic`/`AppendLog` calls — and therefore the same
 producer-grade validation, write lock and reparse-point guards — any other
 caller would use, and the provider never throws toward the invocation
 pipeline. The write lock and the reparse-point guards have precise scopes —

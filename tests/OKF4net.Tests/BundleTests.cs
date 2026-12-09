@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // pins the obsolete path-based projections (lot D): the strings they always were, until their removal
+using OKF4net.Internal;
+using OKF4net.Providers;
+using OKF4net.Tests.Providers;
+
 namespace OKF4net.Tests;
 
 /// <summary>
@@ -245,28 +249,31 @@ public class BundleTests
 
     /// <summary>
     /// H3 review I1 (§4): the reviewer's two shapes of a closing fence typed with a
-    /// leading space and a later column-0 <c>---</c> in the body. Each concept lands
-    /// in <see cref="Bundle.ParseErrors"/> with the indented-fence message (line 3 of
-    /// the frontmatter, file line 4). Neither loads with a rewritten title or a lost
-    /// heading.
+    /// leading space and a later column-0 <c>---</c> in the body. They used to land in
+    /// <see cref="Bundle.ParseErrors"/> with an indented-fence message of their own.
+    /// OKF v0.3 §4 and design §6.3 make an indented <c>---</c> YAML content, valid or
+    /// not by the grammar. Porting rule (i) for the first shape, valid YAML 1.2: it
+    /// loads, its title continued by <c>---</c> and its <c># Heading</c> line read as
+    /// a YAML comment, as any YAML reader reads it. Porting rule (ii) for the second:
+    /// still refused, by the grammar, on the line of <c>Some text.</c> (block line 7).
     /// </summary>
-    [Theory]
-    [InlineData("---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\n---\n\n## Section\ntext\n")]
-    [InlineData("---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\nSome text.\n\n---\n\nMore.\n")]
-    public void An_indented_closing_fence_lands_in_parse_errors_naming_it(string content)
+    [Fact]
+    public void An_indented_closing_fence_is_yaml_content()
     {
         using var tmp = new TempDir();
         tmp.Write("good.md", "---\ntype: Note\n---\nbody\n");
-        tmp.Write("bad.md", content);
+        tmp.Write("first.md", "---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\n---\n\n## Section\ntext\n");
+        tmp.Write("second.md", "---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\nSome text.\n\n---\n\nMore.\n");
 
         var bundle = Bundle.Load(tmp.Path);
 
-        Assert.Equal("good", Assert.Single(bundle.Concepts).Id.ToString());
+        Assert.Equal(["first", "good"], bundle.Concepts.Select(c => c.Id.ToString()).Order(StringComparer.Ordinal));
+        var first = bundle.Concepts.Single(c => c.Id.ToString() == "first");
+        Assert.Equal("T ---", first.Document.Frontmatter.Title);
+        Assert.Equal("## Section\ntext", first.Document.Body);
         var (path, error) = Assert.Single(bundle.ParseErrors);
-        Assert.EndsWith("bad.md", path, StringComparison.Ordinal);
-        Assert.Equal(
-            "Invalid YAML in frontmatter: YAML error at line 3: indented frontmatter fence: a `---` line must start at column 0 (§4) (file line 4)",
-            error);
+        Assert.EndsWith("second.md", path, StringComparison.Ordinal);
+        Assert.Equal("Invalid YAML in frontmatter: YAML error at line 7: expected ':' after a mapping key on the same line", error);
     }
 
     // ----------------------------------------------------------------
@@ -311,5 +318,53 @@ public class BundleTests
         Assert.Equal(1, bundle.Count);
         Assert.Equal("real/a", bundle.Concepts[0].Id.ToString());
         Assert.DoesNotContain(bundle.Concepts, c => c.Id.ToString().StartsWith("linked", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_bundle_of_aliases_is_refused_at_the_memory_ceiling() =>
+        AssertRefusedAtTheCeilingUnlikeItsPlainTwin(SnapshotMemoryCalibrationTests.BuildAliases(count: 5, entries: 50, aliases: 40));
+
+    [Fact]
+    public void A_bundle_of_expanded_tags_is_refused_at_the_memory_ceiling() =>
+        AssertRefusedAtTheCeilingUnlikeItsPlainTwin(SnapshotMemoryCalibrationTests.BuildResolvedTags(count: 5, prefixChars: 1_000, tags: 40));
+
+    [Fact]
+    public void A_bundle_of_aliased_small_collections_is_refused_beyond_what_its_nodes_count()
+    {
+        // Five concepts, each copying a hundred one-entry mappings forty times: 12,040 nodes, 4,040 of them new objects.
+        var provider = SnapshotMemoryCalibrationTests.BuildAliasedItems(count: 5, "{a: b}", items: 100, aliases: 40);
+        var bytes = provider.Enumerate(null, BundleLimits.Default).Sum(l => SnapshotMemory.OfObject(l.Length!.Value));
+        var options = new BundleLoadOptions { MemoryCeilingBytes = 2 * (bytes + (5 * SnapshotMemory.OfAliasCopies(12_040))) };
+        Assert.Empty(Bundle.Load(provider).ParseProblems);
+
+        var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(provider, options));
+
+        Assert.IsType<BundleMemoryCeilingExceededException>(failure.InnerException);
+    }
+
+    /// <summary>
+    /// A ceiling of twice what the byte term gives the declared sizes: <paramref name="provider"/> loads without a
+    /// ceiling and is refused under it, while plain concepts of the same keys and sizes load under it.
+    /// </summary>
+    private static void AssertRefusedAtTheCeilingUnlikeItsPlainTwin(InMemoryBundleProvider provider)
+    {
+        var listings = provider.Enumerate(null, BundleLimits.Default).ToList();
+        var options = new BundleLoadOptions { MemoryCeilingBytes = 2 * listings.Sum(l => SnapshotMemory.OfObject(l.Length!.Value)) };
+        var unbounded = Bundle.Load(provider);
+        Assert.Empty(unbounded.ParseProblems);
+
+        var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(provider, options));
+
+        Assert.IsType<BundleMemoryCeilingExceededException>(failure.InnerException);
+        const string Head = "---\ntype: Note\n---\n\n";
+        var twin = new InMemoryBundleProvider();
+        foreach (var listing in listings)
+        {
+            twin.Add(listing.RawName, Head + new string('x', (int)listing.Length!.Value - Head.Length));
+        }
+
+        var plain = Bundle.Load(twin, options);
+        Assert.Equal(listings.Count, plain.Count);
+        Assert.Empty(plain.ParseProblems);
     }
 }

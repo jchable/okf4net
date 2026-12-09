@@ -139,8 +139,8 @@ internal readonly record struct VerificationTargetProblem(VerificationTargetProb
     /// exists rather than a literal <c>.</c> at each call site: an
     /// <see cref="IOException"/>'s message always ends in a period already, so
     /// appending one produced a doubled <c>..</c> on every unreadable-concept
-    /// refusal, while a library-authored parser message (<c>"… are not
-    /// supported by the OKF YAML subset"</c>) never ends in one and needs it.
+    /// refusal, while a library-authored reader message (<c>"… more than one
+    /// YAML document"</c>) never ends in one and needs it.
     /// </summary>
     internal string DetailAsSentence() =>
         Detail is null or "" ? string.Empty
@@ -534,9 +534,24 @@ public sealed class BundleConceptWriter
     /// untouched. Never throws for expected errors (a null/blank/malformed
     /// concept id, a reserved id, invalid frontmatter YAML, or a failed
     /// validation) — those are reported as a plain-text message instead.
+    ///
+    /// <b>What an existing file keeps.</b> A concept that already exists is read and edited, not
+    /// written again (design §6.5, <see cref="FrontmatterEdit"/>): only the values that differ are
+    /// rewritten, at the smallest grain that holds each change, and every other byte stays —
+    /// comments, quoting, layout, line breaks and key order. The file's key order wins over the
+    /// caller's: a key the caller leaves out is removed, a new one goes last. The body is
+    /// compared as <see cref="OkfDocument.Parse"/> reads it (a final line break, and CRLF for LF,
+    /// do not count): an equal body keeps its bytes, a body that continues it keeps them and adds
+    /// the new lines in the file's line break, any other replaces everything after the closing
+    /// fence. A write equal to the file changes no byte and is still a write (provider, result,
+    /// notification). The whole emitted document is written instead to a file that gives no base
+    /// (no frontmatter block, a frontmatter that does not read, a file that cannot be read), and
+    /// by an unconditional write over a file that kept changing for <see cref="MaxAttempts"/>
+    /// attempts. An edit that cannot be made without changing a value writes nothing and returns
+    /// an error.
     /// </summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>tables/refunds</c>.</param>
-    /// <param name="frontmatterYaml">Frontmatter as YAML (the same subset used inside a document's frontmatter block, without the <c>---</c> delimiters; nested maps and lists keep their structure).</param>
+    /// <param name="frontmatterYaml">Frontmatter as YAML 1.2 (as inside a document's frontmatter block, without the <c>---</c> delimiters; nested maps and lists keep their structure).</param>
     /// <param name="body">The markdown body.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public string WriteConcept(string conceptId, string frontmatterYaml, string body) =>
@@ -550,9 +565,15 @@ public sealed class BundleConceptWriter
     /// <see cref="BundleWriteCondition.None"/> is the unconditional write of the three-argument overload.
     /// A condition that does not hold writes nothing and returns an <c>Error: …</c> that tells the caller
     /// to read the concept (again). Never retried: a retry would overwrite what the caller has not seen.
+    /// The caller's condition is the condition of the write: under <see cref="BundleWriteCondition.IfMatch"/>
+    /// the targeted edit is made only when the file is read at that version (otherwise the write is
+    /// attempted as is and refused); <see cref="BundleWriteCondition.MustNotExist"/> reads nothing;
+    /// <see cref="BundleWriteCondition.None"/> writes the edit under the version it read and, on a
+    /// conflict, reads and edits again (<see cref="MaxAttempts"/> attempts in all), then writes the whole
+    /// document with no condition, so an unconditional write never fails on a conflict.
     /// </summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>tables/refunds</c>.</param>
-    /// <param name="frontmatterYaml">Frontmatter as YAML (the same subset used inside a document's frontmatter block, without the <c>---</c> delimiters; nested maps and lists keep their structure).</param>
+    /// <param name="frontmatterYaml">Frontmatter as YAML 1.2 (as inside a document's frontmatter block, without the <c>---</c> delimiters; nested maps and lists keep their structure).</param>
     /// <param name="body">The markdown body.</param>
     /// <param name="condition">The condition on the concept's current version.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
@@ -561,7 +582,7 @@ public sealed class BundleConceptWriter
 
     /// <summary>The asynchronous <see cref="WriteConcept(string, string, string)"/> (#152): the same writing, the provider asked asynchronously; cancellable until the provider commits.</summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>).</param>
-    /// <param name="frontmatterYaml">Frontmatter as YAML (subset), without the <c>---</c> delimiters.</param>
+    /// <param name="frontmatterYaml">Frontmatter as YAML 1.2, without the <c>---</c> delimiters.</param>
     /// <param name="body">The markdown body.</param>
     /// <param name="ct">Cancels the write before its commit: nothing is written, and the call ends with an <see cref="OperationCanceledException"/>. After the commit the result is returned and the write notification runs.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
@@ -570,7 +591,7 @@ public sealed class BundleConceptWriter
 
     /// <summary>The asynchronous <see cref="WriteConcept(string, string, string, BundleWriteCondition)"/> (#152).</summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>).</param>
-    /// <param name="frontmatterYaml">Frontmatter as YAML (subset), without the <c>---</c> delimiters.</param>
+    /// <param name="frontmatterYaml">Frontmatter as YAML 1.2, without the <c>---</c> delimiters.</param>
     /// <param name="body">The markdown body.</param>
     /// <param name="condition">The condition on the concept's current version.</param>
     /// <param name="ct">Cancels the write before its commit.</param>
@@ -622,21 +643,25 @@ public sealed class BundleConceptWriter
                 }
 
                 subject = $"'{target.Id}'";
-                var (content, buildError) = BuildValidatedContent(ParseFrontmatterAndMaybeStamp(frontmatterYaml), body);
+                var wanted = ParseFrontmatterAndMaybeStamp(frontmatterYaml);
+                var (content, buildError) = BuildValidatedContent(wanted, body);
                 if (buildError is not null)
                 {
                     return buildError;
                 }
+
+                // Validated, so a mapping: a null frontmatter has no `type` and was refused.
+                var wantedMapping = wanted as YamlMapping ?? new YamlMapping();
 
                 // Serialized under the bundle's write lock (shared with
                 // AppendToConceptAtomic and, since EnterWriteLock takes it from
                 // the process-wide BundleLocks registry under the root's resolved
                 // key, with every OTHER BundleConceptWriter instance whose root
                 // resolves to this same directory, not just this instance) so
-                // concurrent writers can't interleave an
-                // existence check with another writer's write. The committed
+                // concurrent writers can't interleave the read of the current
+                // file with another writer's write. The committed
                 // callback runs after the lock is released (#152).
-                return await WriteThenNotifyAsync(committed => WriteConditionedLockedAsync(target, content!, condition, committed, run), run).ConfigureAwait(false);
+                return await WriteThenNotifyAsync(committed => WriteConceptLockedAsync(target, wantedMapping, body, content!, condition, committed, run), run).ConfigureAwait(false);
             },
             () => subject).ConfigureAwait(false);
     }
@@ -645,9 +670,9 @@ public sealed class BundleConceptWriter
     /// Like <see cref="WriteConcept(string, string, string)"/>, but takes an already-built
     /// <see cref="Frontmatter"/> instead of pre-serialized YAML text — skips the serialize/re-parse
     /// round trip for a programmatic caller (e.g. the forthcoming <c>OkfDocumentBuilder</c>). Same
-    /// producer-grade validation, per-bundle lock, and reparse-point guards as the string overload
-    /// (both share <see cref="ValidateConceptTarget"/>, <see cref="BuildValidatedContent(YamlValue, string)"/>,
-    /// and <see cref="WriteValidatedContentLockedAsync"/>).
+    /// producer-grade validation, per-bundle lock, reparse-point guards and targeted edit of an
+    /// existing file as the string overload (both share <see cref="ValidateConceptTarget"/>,
+    /// <see cref="BuildValidatedContent(YamlValue, string)"/>, and <see cref="WriteConceptLockedAsync"/>).
     ///
     /// Operates on a shallow copy of <paramref name="frontmatter"/>'s underlying mapping, never the
     /// caller's own <see cref="YamlMapping"/> instance — <see cref="Frontmatter.AsMapping"/> returns
@@ -738,21 +763,21 @@ public sealed class BundleConceptWriter
                     return buildError;
                 }
 
-                return await WriteThenNotifyAsync(committed => WriteConditionedLockedAsync(target, content!, condition, committed, run), run).ConfigureAwait(false);
+                return await WriteThenNotifyAsync(committed => WriteConceptLockedAsync(target, mapping, body, content!, condition, committed, run), run).ConfigureAwait(false);
             },
             () => subject).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Copies <paramref name="map"/>'s entries into a fresh <see cref="YamlMapping"/>, preserving
-    /// order and every entry verbatim (including a duplicate or non-string key, via
-    /// <see cref="YamlMapping.PushRaw"/>) — a shallow copy, sufficient because
+    /// its <see cref="YamlValue.Tag"/> (design §6.2), order and every entry verbatim (including a
+    /// duplicate or non-string key, via <see cref="YamlMapping.PushRaw"/>) — a shallow copy, sufficient because
     /// <see cref="WriteConcept(string, Frontmatter, string)"/> only ever inserts a new top-level key
-    /// into the copy, never mutates a nested value.
+    /// into the copy, never mutates a nested value; the targeted edit only reads it.
     /// </summary>
     private static YamlMapping ShallowCopy(YamlMapping map)
     {
-        var copy = new YamlMapping();
+        var copy = new YamlMapping { Tag = map.Tag };
         foreach (var (key, value) in map.Entries)
         {
             copy.PushRaw(key, value);
@@ -804,19 +829,31 @@ public sealed class BundleConceptWriter
     /// at most <see cref="MaxAttempts"/> attempts, with a short random delay
     /// between them (spec §4) — and after the last one the conflict is
     /// returned as an <c>Error: ...</c> message. Reuses the exact same target validation (<see cref="ValidateConceptTarget"/>),
-    /// producer-grade validation and serialization (<see cref="BuildValidatedContent(string, string)"/>),
+    /// producer-grade validation (<see cref="OkfDocument.Validate"/>),
     /// and write (<see cref="WriteValidatedContentLockedAsync"/>) and notification (<see cref="WriteThenNotifyAsync"/>)
     /// steps <see cref="WriteConcept(string, string, string)"/> itself uses — this is a locked
     /// read-modify-write wrapped AROUND that same core, not a divergent
     /// second write path.
+    ///
+    /// <b>What an existing file keeps.</b> The write is the targeted edit (design §6.5,
+    /// <see cref="FrontmatterEdit"/>) of the text just read. The frontmatter is not written
+    /// again: its comments, quoting, layout, line breaks and tags keep their bytes. A body
+    /// handed back as received (a final line break does not count) keeps every byte. A body
+    /// that continues the received one keeps the existing body but for its final line break,
+    /// then takes the appended lines, each with that line break; when the body has none, the
+    /// closing fence's, or the opening fence's when the closing fence has none or ends with a
+    /// lone CR after an opening fence that does not. Any other body replaces everything after
+    /// the closing fence. The rule for a lone CR follows the opening fence: in a file whose
+    /// opening fence ends with a lone CR, every CR or CRLF of the new body is a line break;
+    /// in any other file a lone CR stays a character of the body.
+    /// A file with no frontmatter block, or one that does not read, is refused and left as it
+    /// is.
     /// </summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>memory/2026-07-24</c>.</param>
     /// <param name="frontmatterYamlIfCreating">
     /// Frontmatter used only when the concept does not yet exist. When it
-    /// already exists, its own current frontmatter is re-read and
-    /// re-serialized unchanged (mirroring how a caller that read-then-called
-    /// <see cref="WriteConcept(string, string, string)"/> would carry it forward) and this parameter
-    /// is ignored.
+    /// already exists, its own frontmatter stays as the file writes it and
+    /// this parameter is ignored.
     /// </param>
     /// <param name="buildBody">
     /// Given the concept's current body (<see langword="null"/> if it does
@@ -842,7 +879,7 @@ public sealed class BundleConceptWriter
     /// <param name="conceptId">The concept id (path without <c>.md</c>).</param>
     /// <param name="frontmatterYamlIfCreating">The frontmatter used only when the concept does not exist yet.</param>
     /// <param name="buildBody">Gets the current body (<see langword="null"/> for a new concept) and returns the new one.</param>
-    /// <param name="ct">Cancels the operation before its commit; a cancelled wait for the lock leaves nothing held.</param>
+    /// <param name="ct">Cancels the operation before its commit; a cancelled wait for the lock leaves nothing held. A cancellation the provider raises on the read while <paramref name="ct"/> is not cancelled (a timeout of its own) is a read that failed: the append is refused, naming the concept, and nothing is written.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public ValueTask<string> AppendToConceptAtomicAsync(
         string conceptId,
@@ -903,34 +940,33 @@ public sealed class BundleConceptWriter
                 // commit is open (issue #178).
                 return await WriteThenNotifyAsync(committed => WithRetriesAsync(subject, async () =>
                 {
-                    string frontmatterYaml;
-                    string? currentBody;
-
                     // Strict UTF-8: a non-UTF-8 concept file throws
                     // DecoderFallbackException (caught by RunTool below)
                     // rather than being silently re-decoded and rewritten.
-                    var current = await ReadCurrentAsync(target.Key, run).ConfigureAwait(false);
-                    if (current is { } existing)
+                    (string Text, BundleObjectVersion Version)? current;
+                    try
                     {
-                        // Fail-closed: if the existing concept has malformed
-                        // frontmatter (hand-edited, or a prior partial/crashed
-                        // write), OkfDocument.Parse throws DocumentParseException
-                        // (caught by RunTool -> Error text) so this append is
-                        // dropped rather than overwriting a possibly important
-                        // file. This is stricter than a permissive bundle-load
-                        // path, which would treat an unparseable file as absent
-                        // and silently recreate it.
-                        var existingDoc = OkfDocument.Parse(existing.Text);
-                        frontmatterYaml = existingDoc.Frontmatter.AsMapping().ToYamlString();
-                        currentBody = existingDoc.Body;
+                        current = await ReadCurrentAsync(target.Key, run).ConfigureAwait(false);
                     }
-                    else
+                    catch (OperationCanceledException e) when (!run.Ct.IsCancellationRequested)
                     {
-                        frontmatterYaml = frontmatterYamlIfCreating;
-                        currentBody = null;
+                        // R30, for an append: a cancellation the provider raises on its own is a
+                        // failed read, and an append refuses rather than write over what it could
+                        // not read. Only the caller's cancellation propagates.
+                        return ReadCancelledByProvider(conceptId, e);
                     }
 
-                    var newBody = buildBody(currentBody);
+                    // Fail-closed: if the existing concept has malformed
+                    // frontmatter (hand-edited, or a prior partial/crashed
+                    // write), OkfDocument.Parse throws DocumentParseException
+                    // (caught by RunTool -> Error text) so this append is
+                    // dropped rather than overwriting a possibly important
+                    // file. This is stricter than a permissive bundle-load
+                    // path, which would treat an unparseable file as absent
+                    // and silently recreate it.
+                    var existingDoc = current is { } existing ? OkfDocument.Parse(existing.Text) : null;
+
+                    var newBody = buildBody(existingDoc?.Body);
                     if (newBody is null)
                     {
                         return "Error: body must not be null.";
@@ -941,7 +977,22 @@ public sealed class BundleConceptWriter
                         return "Error: invalid body — it must not contain a null character.";
                     }
 
-                    var (content, buildError) = BuildValidatedContent(frontmatterYaml, newBody);
+                    string? content;
+                    string? buildError;
+                    try
+                    {
+                        (content, buildError) = existingDoc is null
+                            ? BuildValidatedContent(frontmatterYamlIfCreating, newBody)
+                            : EditAppendedContent(conceptId, current!.Value.Text, existingDoc, newBody);
+                    }
+                    catch (YamlEmitException e)
+                    {
+                        // A creation emits the caller's frontmatter; an edit emits it only on
+                        // its last resort. Either way a tag only a %TAG directive can write
+                        // has no form the emitter could give it back in (design §6.4, point 2).
+                        return NotAppendable(conceptId, e.Message);
+                    }
+
                     if (buildError is not null)
                     {
                         return buildError;
@@ -954,25 +1005,86 @@ public sealed class BundleConceptWriter
     }
 
     /// <summary>
+    /// The content of an append to an existing concept: the producer validation a creation runs,
+    /// on the file's own frontmatter and <paramref name="newBody"/>, then the targeted edit of
+    /// <paramref name="text"/> (design §6.5), which changes the body only. A file with no
+    /// frontmatter block has an empty frontmatter and fails that validation, so it is never
+    /// written over. Writes nothing.
+    /// </summary>
+    /// <exception cref="DocumentValidationException">The frontmatter fails producer validation.</exception>
+    /// <exception cref="YamlEmitException">The edit had to emit the frontmatter again and the emitter refused it.</exception>
+    private static (string? Content, string? Error) EditAppendedContent(string conceptId, string text, OkfDocument existing, string newBody)
+    {
+        new OkfDocument(existing.Frontmatter, newBody).Validate();
+
+        FrontmatterEditResult edit;
+        try
+        {
+            edit = FrontmatterEdit.Apply(text, existing.Frontmatter.AsMapping(), newBody);
+        }
+        catch (DocumentValidationException e)
+        {
+            // The engine's own last refusal (nothing it writes reads back as the expected
+            // document); no input of an append is known to reach it. Nothing is written.
+            return (null, NotAppendable(conceptId, e.Message));
+        }
+
+        // NoBase is unreachable while the validation above refuses a file without a block;
+        // kept so an append can never write a re-serialized document over the file.
+        return edit.Coarsest == EditGrain.NoBase ? (null, NoFrontmatterToEdit) : (edit.Text, null);
+    }
+
+    /// <summary>
+    /// The refusal of an append or a stamp whose read the provider cancelled while the caller's
+    /// token was not cancelled (R30: a timeout of its own, say). Both refuse rather than write over
+    /// what they could not read; worded as a stamp's unreadable target, the exception's type named,
+    /// never its text.
+    /// </summary>
+    private static string ReadCancelledByProvider(string conceptId, OperationCanceledException e) =>
+        $"Error: concept {DebugQuote.Quote(conceptId)} could not be read: {ProviderCancelledReadDetail(e)}.";
+
+    /// <summary>The cause in <see cref="ReadCancelledByProvider"/>, without its final period.</summary>
+    private static string ProviderCancelledReadDetail(OperationCanceledException e) =>
+        $"the provider cancelled the read ({e.GetType().Name})";
+
+    /// <summary>The refusal of an append <see cref="AppendToConceptAtomic"/> cannot write.</summary>
+    private static string NotAppendable(string conceptId, string detail) =>
+        $"Error: concept {DebugQuote.Quote(conceptId)}: the append could not be written ({detail}).";
+
+    /// <summary>
     /// Records a review of every concept in <paramref name="conceptIds"/>:
     /// adds — or replaces, at its position — the <c>{ by, at }</c> entry of
     /// <paramref name="by"/> in each concept's §5.2 <c>verified</c> list.
     ///
-    /// <b>Byte-preservation guarantee.</b> Every other frontmatter key and the
-    /// body are preserved byte for byte: the <c>verified:</c> block is edited
-    /// IN PLACE in the raw text (<see cref="FrontmatterBlockEdit"/>), never by
-    /// re-emitting the whole document, so CRLF line endings, YAML comments,
-    /// and flow/folded scalar spellings elsewhere all survive untouched — a
-    /// property this method's own re-parse-and-compare check enforces (full
-    /// structural <see cref="OkfDocument.Equals(OkfDocument?)"/> against the
-    /// intended result, not merely a stamp count), refusing the write rather
-    /// than risk a silently wrong file if the edit ever disagrees. The ONE
-    /// exception: a column-0 comment sitting INSIDE the <c>verified:</c>
-    /// block (between the <c>verified:</c> line and the next top-level key),
-    /// and any blank line immediately before it there, is replaced along with
-    /// the block — there is no way to know which of the stamp's lines such a
-    /// comment was meant to annotate, so it cannot be preserved separately
-    /// from the value it comments on.
+    /// <b>What the file keeps.</b> The write goes through the targeted edit
+    /// (design §6.5, <see cref="FrontmatterEdit"/>), which rewrites only what
+    /// the stamp changes and keeps every byte outside it: line endings,
+    /// comment lines (inside the <c>verified</c> list too), quotes, scalar
+    /// spellings, key order and the body. A new stamp is inserted after the
+    /// last one. A replaced stamp's <c>at</c>, when it is written on one line,
+    /// is rewritten in place, its end-of-line comment kept. Anything else is
+    /// rewritten whole, at the smallest grain that holds it: a key the new
+    /// stamp drops is removed with its line from a block mapping; a flow
+    /// mapping that loses or gains a key is written again in block form as
+    /// the block list item that holds it; and the whole value of
+    /// <c>verified</c> is written again in block form when it is not a block
+    /// list (a flow list whose items change otherwise than an <c>at</c> in
+    /// place, a scalar, null, a bare mapping). A comment on the lines of a rewritten or removed value
+    /// goes with it (<c>verified: [..]  # c</c>, <c>verified: ~  # c</c>,
+    /// <c>verified: # c</c>, <c>- { by: human:ada }  # c</c>, the comment of a
+    /// removed line).
+    /// Three shapes make the whole frontmatter be emitted again, every value
+    /// kept but its comments, quoting and layout lost: an anchor that an
+    /// alias uses on <c>verified</c>, on one of its stamps or inside what is
+    /// rewritten; <c>verified</c> written as an explicit key
+    /// (<c>? verified</c>); and a frontmatter whose root mapping is written in
+    /// flow style (<c>{ type: …, verified: … }</c>). The edited text is read
+    /// back and compared with the WHOLE intended document (frontmatter, key
+    /// order included, NaN equal to NaN, and body), not merely a stamp count;
+    /// a text that does not match is never written. A concept with no
+    /// frontmatter block is refused. A YAML tag is never dropped: the
+    /// <c>verified</c> list keeps its own, and a stamp that would replace or
+    /// discard a tagged value is refused.
     ///
     /// Fully validated before the first write: inside one hold of the bundle
     /// lock, every concept id is checked and resolved to its bundle key, then
@@ -1019,7 +1131,9 @@ public sealed class BundleConceptWriter
     /// first commit stops the batch between two objects and returns the outcome: the stamps that
     /// landed in <see cref="VerificationOutcome.Records"/>, the objects not attempted in
     /// <see cref="VerificationOutcome.Report"/>'s <c>Failed</c> list, and the write notification still run
-    /// for each stamp that landed (the handle's image is invalidated).
+    /// for each stamp that landed (the handle's image is invalidated). Only the caller's cancellation
+    /// does that: one the provider raises on a read while <paramref name="ct"/> is not cancelled (a
+    /// timeout of its own) is a read that failed, refused like an unreadable concept, naming it.
     /// </summary>
     /// <param name="conceptIds">The concepts to stamp.</param>
     /// <param name="by">The §7 actor.</param>
@@ -1353,7 +1467,19 @@ public sealed class BundleConceptWriter
     /// <param name="run">How the operation runs (token, synchronous or not).</param>
     private async ValueTask<(string? Error, PreparedStamp Stamp)> PrepareStampAsync(ConceptTarget target, string conceptId, string by, string stampedAt, WriteRun run)
     {
-        if (await ReadCurrentAsync(target.Key, run).ConfigureAwait(false) is not { } current)
+        (string Text, BundleObjectVersion Version)? read;
+        try
+        {
+            read = await ReadCurrentAsync(target.Key, run).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException e) when (!run.Ct.IsCancellationRequested)
+        {
+            // R30, for a stamp: a cancellation the provider raises on its own is a failed read,
+            // and a stamp refuses rather than write over what it could not read.
+            return (ReadCancelledByProvider(conceptId, e), default);
+        }
+
+        if (read is not { } current)
         {
             return ($"Error: concept {DebugQuote.Quote(conceptId)} does not exist.", default);
         }
@@ -1368,57 +1494,66 @@ public sealed class BundleConceptWriter
 
         var text = current.Text;
         var document = OkfDocument.Parse(text);
-        var map = document.Frontmatter.AsMapping();
 
-        var upserted = UpsertStamp(map.Get("verified"), by, stampedAt, out var replacedAt);
+        // A stamp edits a frontmatter; it never writes a whole new document over a
+        // file that has none (the engine's "no base", design §6.5: only WriteConcept
+        // may). Same refusal, same message, as before the targeted edit.
+        if (!document.HasFrontmatterBlock)
+        {
+            return NoFrontmatterToEdit;
+        }
 
-        // LOAD-BEARING, not just "kept for replacedAt" (replacedAt
-        // is UpsertStamp's own out-parameter, unaffected by this
-        // call): `map` is the LIVE mapping `document.Frontmatter`
-        // wraps (Frontmatter.AsMapping returns the instance
-        // itself, no defensive copy -- see its own doc comment),
-        // so this mutates `document` in place into exactly the
-        // structure the edit below is SUPPOSED to produce. The
-        // equality check further down compares the edit's actual
-        // re-parsed result against THIS object -- without this
-        // call, `document` would still hold the OLD `verified`
-        // value and the equality check would fail on every
-        // legitimate stamp.
-        map.Insert("verified", upserted);
+        var wanted = document.Frontmatter.AsMapping();
+        var upserted = UpsertStamp(wanted.Get("verified"), by, stampedAt, out var replacedAt);
+        if (upserted is null)
+        {
+            return NotEditableInPlace(conceptId, "the value the stamp would replace carries a YAML tag, which the new stamp would drop");
+        }
 
-        // Surgical, not a re-emit: only the `verified:` block is
-        // touched in the RAW text, so every other frontmatter key
-        // -- comments, CRLF endings, folded/flow scalar spellings,
-        // key order -- survives byte for byte. This is what
-        // RecordVerifications's own doc comment already promises
-        // ("preserving every other frontmatter key and the body")
-        // and a full-frontmatter re-emit through YamlEmitter did
-        // not deliver: YamlEmitter normalizes CRLF to LF, drops
-        // comments, and reflows folded/flow scalars (see
-        // FrontmatterBlockEdit's own doc comment). Deliberately
-        // does NOT go through MaybeStampGenerated: this path
-        // stamps `verified` only, never `generated`.
-        var one = new YamlMapping();
-        one.Insert("verified", upserted);
-        var stampBlock = YamlEmitter.Emit(one);
-        var content = FrontmatterBlockEdit.ReplaceTopLevelKey(text, "verified", stampBlock);
+        // The wanted document is the file's own, with only `verified` upserted:
+        // Frontmatter.AsMapping returns the live mapping the document just read,
+        // so every other key keeps its value, its tag and its place. Deliberately
+        // does NOT go through MaybeStampGenerated: this path stamps `verified`
+        // only, never `generated`.
+        wanted.Insert("verified", upserted);
 
-        // The edit is textual (FrontmatterBlockEdit does not
-        // itself validate YAML), so re-parsing and checking FULL
-        // STRUCTURAL EQUALITY against `document` -- which already
-        // holds the exact intended result, per the load-bearing
-        // `map.Insert` above -- is the proof that nothing else
-        // moved: same frontmatter (key set, order, and every
-        // OTHER value) and the same body, ordinally
-        // (OkfDocument.Equals). A weaker check (e.g. only
-        // counting `verified` entries) can pass on a genuinely
-        // corrupted edit -- a mis-located key spelling that
-        // inserted a shadowed duplicate elsewhere still re-parses
-        // to the same COUNT while leaving a stale value in the
-        // file (finding #C7-1). ValidateConformance (§11) runs
-        // first since equality alone would not refuse a document
-        // that was already missing `type` before this edit ran.
-        var reparsed = OkfDocument.Parse(content);
+        // The targeted edit (design §6.5) rewrites only what changed, at the
+        // smallest grain that holds it, and keeps every byte outside it; a comment
+        // on a rewritten or removed value's lines goes with it. The whole
+        // frontmatter is emitted again (comments, quoting and layout lost) for an
+        // anchor an alias uses on what changes, a `verified` written as an
+        // explicit key, and a root mapping in flow style; RecordVerifications'
+        // doc comment lists the cases. It reads its candidate back
+        // and compares it with the WHOLE expected document, frontmatter (key order
+        // included, NaN equal to NaN) and body (point 7), so no stamp count stands
+        // in for that check. The body handed back is the one read: it keeps its bytes.
+        FrontmatterEditResult edit;
+        try
+        {
+            edit = FrontmatterEdit.Apply(text, wanted, document.Body);
+        }
+        catch (YamlEmitException e)
+        {
+            // What the edit has to emit keeps its tags, and a tag only a %TAG
+            // directive can write has no form the emitter could give it back in
+            // (design §6.4, point 2). Its other refusals are the output bounds.
+            // Its messages show stored text escaped, on one line.
+            return NotEditableInPlace(conceptId, e.Message);
+        }
+        catch (DocumentValidationException e)
+        {
+            // Not even the whole frontmatter emitted again reads back as the
+            // expected document: nothing is written.
+            return NotEditableInPlace(conceptId, e.Message);
+        }
+
+        if (edit.Coarsest == EditGrain.NoBase)
+        {
+            // Unreachable while the check above holds (the engine finds no base
+            // only where Parse finds no block), kept so a stamp can never write a
+            // re-serialized document over the file.
+            return NoFrontmatterToEdit;
+        }
 
         // Attributed here, at the SAME point this check has
         // always run (deliberately not moved earlier -- see the
@@ -1429,7 +1564,7 @@ public sealed class BundleConceptWriter
         // around with a pre-loop of their own.
         try
         {
-            reparsed.ValidateConformance();
+            OkfDocument.Parse(edit.Text).ValidateConformance();
         }
         catch (DocumentValidationException)
         {
@@ -1437,36 +1572,16 @@ public sealed class BundleConceptWriter
                 new VerificationTargetProblem(VerificationTargetProblemKind.NotConformant, conceptId));
         }
 
-        if (!reparsed.Equals(document))
-        {
-            // Diagnosable, not just "no": a bare "could not be
-            // edited in place" gives a reader no way to tell a
-            // real corruption apart from the one KNOWN false
-            // positive this check has -- a NaN float anywhere in
-            // the frontmatter never compares equal to itself
-            // (YamlValue's float equality is IEEE-754 `==`), so a
-            // concept with, say, `threshold: .nan` fails this
-            // check on every verify, even a perfectly clean edit.
-            // Not fixed here (changing YamlValue's equality is out
-            // of scope for this method); named explicitly instead,
-            // alongside the other diagnosable cases below. The
-            // body case is checked first since this edit never
-            // touches the body on purpose, so a body difference
-            // is worth calling out distinctly from any
-            // frontmatter-shaped explanation.
-            var detail = !string.Equals(reparsed.Body, document.Body, StringComparison.Ordinal)
-                ? "the body changed, which this edit never does on purpose"
-                : ContainsNaN(document.Frontmatter.AsMapping())
-                    ? "the frontmatter contains a NaN value, which never compares equal to "
-                        + "itself, so this check cannot confirm the edit either way -- inspect "
-                        + "the file by hand"
-                    : DescribeFrontmatterDivergence(document.Frontmatter.AsMapping(), reparsed.Frontmatter.AsMapping());
-            return $"Error: concept {DebugQuote.Quote(conceptId)}: the verified block could not be edited in place ({detail}).";
-        }
-
-        prepared = new PreparedStamp(target, conceptId, content, current.Version, replacedAt);
+        prepared = new PreparedStamp(target, conceptId, edit.Text, current.Version, replacedAt);
         return null;
     }
+
+    /// <summary>The refusal of a stamp on a concept with no frontmatter block, worded as before the targeted edit.</summary>
+    private const string NoFrontmatterToEdit = "Error: document has no frontmatter fence to edit";
+
+    /// <summary>The refusal of a stamp <see cref="PrepareStampFrom"/> cannot write into the file as it is.</summary>
+    private static string NotEditableInPlace(string conceptId, string detail) =>
+        $"Error: concept {DebugQuote.Quote(conceptId)}: the verified block could not be edited in place ({detail}).";
 
     /// <summary>The key of the bundle root's change log (spec §9).</summary>
     internal const string LogKey = "log.md";
@@ -1491,9 +1606,24 @@ public sealed class BundleConceptWriter
     /// mapping. It is not part of the §9 log, is parsed only to recognise it, and
     /// is written back byte for byte, its fences and line ends included, followed
     /// by a blank line in its closing fence's line end and the re-rendered log, in
-    /// LF (so a CRLF block is followed by LF lines). A <c>---</c> thematic break
-    /// around anything else — invalid YAML, comments only, nothing — is no block:
-    /// what it holds is read and rewritten as the log, as before. A log without a
+    /// LF (so a CRLF block is followed by LF lines). Such a block is refused instead
+    /// (ruling R26: an <c>Error:</c> text, nothing written) when it holds a CR not followed
+    /// by LF (<see cref="ChangeLog.BlockHoldsLoneCr"/>), or a line the log would read as a
+    /// day while the text after it has an entry before its first day
+    /// (<see cref="ChangeLog.BlockDayStrandsEntries"/>): kept as bytes, it would strand log
+    /// lines a reader without the block read. Any other leading fenced region
+    /// (one the reader does not take for a frontmatter: invalid YAML 1.2, no mapping, or
+    /// a first non-blank line that only looks like a fence, such as <c>---</c> followed by
+    /// blanks or a comment, or after blank lines) is read and rewritten as the log, its
+    /// fences dropped, only when every line of it is
+    /// blank, starts with <c>#</c> at column 0, or is a <c>* </c> or <c>- </c> entry with
+    /// text at column 0 after a <c>## </c> day with text, and no lone CR is in the fences
+    /// or the region. Otherwise it is refused (<see cref="ChangeLog.OpensWithUnreadableBlock"/>,
+    /// ruling R25): the append returns an <c>Error:</c> text and writes nothing, since
+    /// re-rendering the log would delete the region. An opening fence never closed is held to
+    /// the same test for the lines between it and the first day (ruling R33). A leading
+    /// byte-order mark is not written back, and no longer hides the title or day on the
+    /// first line. A log without a
     /// block, or created by this call, is written with none. Never throws for expected errors (a <paramref name="kind"/> or
     /// <paramref name="text"/> that <see cref="GuardLogField"/> refuses — empty,
     /// or carrying a line break, a control character or a bidirectional control
@@ -1521,6 +1651,35 @@ public sealed class BundleConceptWriter
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public ValueTask<string> AppendLogAsync(string kind, string text, DateOnly? date = null, CancellationToken ct = default) =>
         AppendLogCoreAsync(kind, text, date, WriteRun.Async(ct));
+
+    /// <summary>
+    /// The result of an append to a <c>log.md</c> that opens with a fenced block the reader does
+    /// not take for a frontmatter (<see cref="ChangeLog.OpensWithUnreadableBlock"/>): nothing is
+    /// written. It names no content of the file.
+    /// </summary>
+    private const string UnreadableLogBlockRefusal =
+        "Error: log.md opens with a fenced block that cannot be read as frontmatter, so nothing was written; "
+        + "fix the block so that it reads as a YAML mapping, or remove it, then append again.";
+
+    /// <summary>
+    /// The result of an append to a <c>log.md</c> that opens with a <c>---</c> line (or one that only
+    /// looks like it) never closed, while a line before the first day is one the re-render would
+    /// delete (<see cref="LogOpening.UnclosedBlock"/>, ruling R33): nothing is written. It names no
+    /// content of the file.
+    /// </summary>
+    private const string UnclosedLogBlockRefusal =
+        "Error: log.md opens with a `---` line that is never closed, and lines between it and the first day would be lost, so nothing was written; "
+        + "close the block with a `---` line, or remove those lines, then append again.";
+
+    /// <summary>The result of an append to a <c>log.md</c> whose frontmatter block holds a lone CR (<see cref="ChangeLog.BlockHoldsLoneCr"/>): nothing is written. It names no content of the file.</summary>
+    private const string LoneCrLogBlockRefusal =
+        "Error: the frontmatter block log.md opens with has a line break that is a lone CR, so nothing was written; "
+        + "use LF or CRLF line breaks in the block, then append again.";
+
+    /// <summary>The result of an append to a <c>log.md</c> whose frontmatter block holds a day line while entries come before the first day after it (<see cref="ChangeLog.BlockDayStrandsEntries"/>): nothing is written. It names no content of the file.</summary>
+    private const string DayInLogBlockRefusal =
+        "Error: the frontmatter block log.md opens with has a line that reads as a log day, and entries come before the first day after the block, so nothing was written; "
+        + "put those entries under a day heading, or remove the day line from the block, then append again.";
 
     private async ValueTask<string> AppendLogCoreAsync(string kind, string text, DateOnly? date, WriteRun run)
     {
@@ -1568,6 +1727,27 @@ public sealed class BundleConceptWriter
                     // over below as the bytes it was (#258).
                     var currentText = current?.Text ?? string.Empty;
                     var blockLength = ChangeLog.FrontmatterBlockLength(currentText, out var blockLineEnd);
+                    var opening = blockLength == 0 ? ChangeLog.OpensWithUnreadableBlock(currentText) : LogOpening.None;
+                    if (opening != LogOpening.None)
+                    {
+                        // Re-rendered from its days, the log would lose the block's lines
+                        // while the append reported success (final review, I-2; ruling R33
+                        // for a fence never closed).
+                        return opening == LogOpening.UnclosedBlock ? UnclosedLogBlockRefusal : UnreadableLogBlockRefusal;
+                    }
+
+                    // A block kept as its bytes, with the log re-rendered after it, must not
+                    // strand log lines a reader without the block read (ruling R26).
+                    if (blockLength > 0 && ChangeLog.BlockHoldsLoneCr(currentText, blockLength))
+                    {
+                        return LoneCrLogBlockRefusal;
+                    }
+
+                    if (blockLength > 0 && ChangeLog.BlockDayStrandsEntries(currentText, blockLength))
+                    {
+                        return DayInLogBlockRefusal;
+                    }
+
                     var frontmatter = currentText[..blockLength];
                     var changeLog = ChangeLog.ParseFrom(currentText, blockLength);
                     var days = changeLog.Days.ToList();
@@ -1598,8 +1778,10 @@ public sealed class BundleConceptWriter
                     {
                         // The block verbatim, then one blank line before the log, in
                         // the closing fence's line end (a fence that ended the file
-                        // gets its line end first, the opening fence's).
-                        rendered = frontmatter + (frontmatter.EndsWith('\n') ? blockLineEnd : blockLineEnd + blockLineEnd) + rendered;
+                        // gets its line end first, the opening fence's). A lone CR is
+                        // a line end too (FrontmatterEnvelope).
+                        var endsWithLineEnd = frontmatter.EndsWith('\n') || frontmatter.EndsWith('\r');
+                        rendered = frontmatter + (endsWithLineEnd ? blockLineEnd : blockLineEnd + blockLineEnd) + rendered;
                     }
 
                     await _provider.WriteAsync(key, OkfEncodings.NoBom.GetBytes(rendered), ConditionFor(current), run.Ct).ConfigureAwait(false);
@@ -1803,19 +1985,40 @@ public sealed class BundleConceptWriter
     /// preserved at all: it is discarded whole and replaced by a new
     /// single-entry sequence, the same input shape
     /// <see cref="DiagnosticCode.VerifiedMalformed"/> already reports.
+    ///
+    /// <para><b>No tag is dropped</b> (design §6.2). The rebuilt sequence
+    /// carries the existing sequence's <see cref="YamlValue.Tag"/>. A bare
+    /// mapping normalised into a list is the same node as its first item, so
+    /// its tag stays on it. What would be replaced (the actor's stamp) or
+    /// discarded (a malformed scalar) cannot keep a tag: the new
+    /// <c>{ by, at }</c> is another value, and a tag moved onto it would claim
+    /// something about a declaration nothing established. The result is then
+    /// <see langword="null"/>.</para>
     /// </summary>
-    private static YamlSequence UpsertStamp(YamlValue? existing, string by, string at, out string? replacedAt)
+    /// <returns>The new <c>verified</c> sequence, or <see langword="null"/> when building it would drop a tag.</returns>
+    private static YamlSequence? UpsertStamp(YamlValue? existing, string by, string at, out string? replacedAt)
     {
         replacedAt = null;
 
-        var items = existing switch
+        List<YamlValue> items;
+        string? sequenceTag = null;
+        switch (existing)
         {
-            YamlSequence sequence => new List<YamlValue>(sequence.Items),
+            case YamlSequence sequence:
+                items = [.. sequence.Items];
+                sequenceTag = sequence.Tag;
+                break;
             // `verified: { by, at }` — a bare mapping — is a shape ParseVerified
             // accepts, so normalize it into the list rather than discarding it.
-            YamlMapping single => [single],
-            _ => [],
-        };
+            case YamlMapping single:
+                items = [single];
+                break;
+            case { Tag: not null }:
+                return null;
+            default:
+                items = [];
+                break;
+        }
 
         var stamp = new YamlMapping();
         stamp.Insert("by", new YamlString(by));
@@ -1826,29 +2029,66 @@ public sealed class BundleConceptWriter
             if (items[i] is YamlMapping mapping
                 && string.Equals(mapping.Get("by")?.AsDisplayString(), by, StringComparison.Ordinal))
             {
+                if (HoldsTag(mapping))
+                {
+                    return null;
+                }
+
                 replacedAt = mapping.Get("at")?.AsDisplayString();
                 items[i] = stamp;
-                return new YamlSequence(items);
+                return new YamlSequence(items) { Tag = sequenceTag };
             }
         }
 
         items.Add(stamp);
-        return new YamlSequence(items);
+        return new YamlSequence(items) { Tag = sequenceTag };
+    }
+
+    /// <summary>
+    /// Whether <paramref name="value"/>, or anything in it, mapping keys
+    /// included, carries a <see cref="YamlValue.Tag"/>. For a value the reader
+    /// built, which is a finite tree; walked without recursion.
+    /// </summary>
+    private static bool HoldsTag(YamlValue value)
+    {
+        var pending = new Stack<YamlValue>();
+        pending.Push(value);
+        while (pending.TryPop(out var node))
+        {
+            if (node.Tag is not null)
+            {
+                return true;
+            }
+
+            if (node is YamlSequence sequence)
+            {
+                foreach (var item in sequence.Items)
+                {
+                    pending.Push(item);
+                }
+            }
+            else if (node is YamlMapping mapping)
+            {
+                foreach (var (key, child) in mapping.Entries)
+                {
+                    pending.Push(key);
+                    pending.Push(child);
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
     /// Whether <paramref name="value"/> contains a NaN <see cref="YamlFloat"/>
-    /// anywhere in its tree, mapping keys included. Exists
-    /// solely to make the equality-refusal message in
-    /// <see cref="RecordVerifications"/> diagnosable: <see cref="YamlValue"/>'s
-    /// structural equality compares floats with IEEE-754 <c>==</c>, under
-    /// which NaN never equals itself, so a frontmatter containing one (e.g.
-    /// <c>threshold: .nan</c>) makes <c>reparsed.Equals(document)</c> return
-    /// <see langword="false"/> on every verify attempt regardless of whether
-    /// the edit itself was correct. Not a fix for that comparison (out of
-    /// scope for this method) -- just enough to tell a caller WHY the check
-    /// could not confirm the edit, instead of the generic message implying a
-    /// real corruption.
+    /// anywhere in its tree, mapping keys included. It used to name the cause
+    /// of <see cref="RecordVerifications"/>' refusal of every concept holding a
+    /// NaN (its result check compared with <see cref="YamlValue.Equals(object?)"/>,
+    /// under which NaN never equals itself). Since the targeted edit compares
+    /// with NaN equal to NaN (<see cref="YamlValue.EqualsTreatingNaNAsEqual"/>,
+    /// design §6.5 point 7), that refusal is gone and no writer calls this; it
+    /// stays as the tested witness of the property below.
     /// </summary>
     /// <remarks>
     /// A value is unequal to itself exactly when it holds a NaN somewhere:
@@ -1861,77 +2101,6 @@ public sealed class BundleConceptWriter
     /// the shortcut this relies on.
     /// </remarks>
     internal static bool ContainsNaN(YamlValue value) => !value.Equals(value);
-
-    /// <summary>
-    /// Names WHICH part of the frontmatter actually diverged, for the
-    /// equality-refusal message in <see cref="RecordVerifications"/> --
-    /// cheaply, from the two already-parsed mappings, rather than asserting a
-    /// fixed "some OTHER key changed" that is simply wrong whenever the
-    /// divergence is inside <c>verified</c> itself (the common case: an edit
-    /// that mis-located the block's own boundary re-parses to a `verified`
-    /// value that does not match the one <see cref="UpsertStamp"/> computed,
-    /// while every other key is untouched). Checks <c>verified</c> FIRST for
-    /// exactly that reason. If neither `verified` nor any single OTHER
-    /// top-level key can be pinned as the sole difference (e.g. the key SETS
-    /// themselves differ), this returns an honest, unlocated description
-    /// rather than guessing which key -- per the rule that a message should
-    /// name a cause it actually checked, not one it merely suspects.
-    /// </summary>
-    internal static string DescribeFrontmatterDivergence(YamlMapping expected, YamlMapping actual)
-    {
-        // A YamlMapping keeps duplicate keys (the parser pushes entries raw),
-        // and Get returns only the first, so compare EVERY verified entry, in
-        // order and with multiplicity: an edit that adds, drops or alters a
-        // second `verified` is a divergence of the verified block itself.
-        var expectedVerified = expected.Entries.Where(IsVerified).Select(e => e.Value).ToList();
-        var actualVerified = actual.Entries.Where(IsVerified).Select(e => e.Value).ToList();
-        if (expectedVerified.Count != actualVerified.Count
-            || !expectedVerified.SequenceEqual(actualVerified))
-        {
-            return "the verified block itself did not round-trip";
-        }
-
-        // Name a key only when exactly one position differs and both sides hold
-        // the same key there (a value change). Anything else -- a changed count,
-        // two or more differing positions, a key that moved or was inserted and
-        // so shifted its neighbours -- cannot be pinned to one key, and naming
-        // the first mismatch would name an unchanged or the wrong key.
-        var expectedOthers = expected.Entries.Where(e => !IsVerified(e)).ToList();
-        var actualOthers = actual.Entries.Where(e => !IsVerified(e)).ToList();
-        if (expectedOthers.Count == actualOthers.Count)
-        {
-            var differing = new List<int>();
-            for (var i = 0; i < expectedOthers.Count; i++)
-            {
-                if (!expectedOthers[i].Key.Equals(actualOthers[i].Key)
-                    || !expectedOthers[i].Value.Equals(actualOthers[i].Value))
-                {
-                    differing.Add(i);
-                }
-            }
-
-            if (differing.Count == 1 && expectedOthers[differing[0]].Key.Equals(actualOthers[differing[0]].Key))
-            {
-                var key = expectedOthers[differing[0]].Key;
-                var name = key.AsDisplayString() ?? key.AsString() ?? "<non-string key>";
-
-                // The key is stored text (a quoted YAML key can hold any
-                // character), and this detail lands inside the one-line
-                // refusal `okf verify` prints and `okf_verify` returns. A
-                // name the shared predicate flags is quoted by the shared
-                // quoter instead of echoed raw (#123); every other name keeps
-                // its 'name' form.
-                return LineSafeText.ContainsControlCharacter(name)
-                    ? $"the frontmatter key {DebugQuote.Quote(name)} changed"
-                    : $"the frontmatter key '{name}' changed";
-            }
-        }
-
-        return "the frontmatter changed outside the verified block";
-
-        static bool IsVerified((YamlValue Key, YamlValue Value) entry) =>
-            string.Equals(entry.Key.AsString(), "verified", StringComparison.Ordinal);
-    }
 
     /// <summary>A validated concept id and the bundle key of its document, produced by <see cref="ValidateConceptTarget"/>.</summary>
     private readonly record struct ConceptTarget(ConceptId Id, BundleKey Key);
@@ -2146,6 +2315,12 @@ public sealed class BundleConceptWriter
                 // instead of a stack trace; this check owes verify the same.
                 return new VerificationTargetProblem(VerificationTargetProblemKind.Unreadable, conceptIds[i], ex.Message);
             }
+            catch (OperationCanceledException ex) when (!run.Ct.IsCancellationRequested)
+            {
+                // R30: a cancellation the provider raises on its own (the caller's token is not
+                // cancelled) is a read that failed; only the caller's cancellation propagates.
+                return new VerificationTargetProblem(VerificationTargetProblemKind.Unreadable, conceptIds[i], ProviderCancelledReadDetail(ex));
+            }
             catch (Exception ex) when (ex is OkfException or System.Text.DecoderFallbackException)
             {
                 return new VerificationTargetProblem(VerificationTargetProblemKind.ParseFailure, conceptIds[i], ex.Message);
@@ -2234,8 +2409,8 @@ public sealed class BundleConceptWriter
 
     /// <summary>
     /// Parses <paramref name="frontmatterYaml"/> and delegates to the
-    /// <see cref="BuildValidatedContent(YamlValue, string)"/> overload. The
-    /// <see cref="AppendToConceptAtomic"/> path enters here (it parses only
+    /// <see cref="BuildValidatedContent(YamlValue, string)"/> overload. A creation by
+    /// <see cref="AppendToConceptAtomic"/> enters here (it parses only
     /// once); <see cref="WriteConcept(string, string, string)"/> parses up front in
     /// <see cref="ParseFrontmatterAndMaybeStamp"/> and enters the overload
     /// directly. Throws <see cref="Yaml.YamlParseException"/> (line-tagged
@@ -2249,9 +2424,10 @@ public sealed class BundleConceptWriter
     /// Builds and validates the <see cref="OkfDocument"/> for the already-parsed
     /// <paramref name="frontmatter"/> against <paramref name="body"/>, then
     /// serializes it — the exact producer-grade validation
-    /// <see cref="WriteConcept(string, string, string)"/> performs, shared verbatim with
-    /// <see cref="AppendToConceptAtomic"/> so the two can never validate
-    /// divergently. Throws <see cref="DocumentValidationException"/> (failed
+    /// <see cref="WriteConcept(string, string, string)"/> performs, shared verbatim with a
+    /// creation by <see cref="AppendToConceptAtomic"/>; an append to an existing concept runs
+    /// the same <see cref="OkfDocument.Validate"/> (<see cref="EditAppendedContent"/>) so the
+    /// two can never validate divergently. Throws <see cref="DocumentValidationException"/> (failed
     /// producer validation), caught by the caller's <see cref="RunToolAsync"/>
     /// wrapper, rather than returning an error for that case; only
     /// "frontmatter parses but isn't a mapping" is reported via the returned
@@ -2415,6 +2591,176 @@ public sealed class BundleConceptWriter
     private static BundleWriteCondition ConditionFor((string Text, BundleObjectVersion Version)? current) =>
         current is { } c ? BundleWriteCondition.IfMatch(c.Version) : BundleWriteCondition.MustNotExist;
 
+    /// <summary>What <see cref="ReadBaseAsync"/> found under a concept's key.</summary>
+    private enum CurrentState
+    {
+        /// <summary>No object.</summary>
+        Absent,
+
+        /// <summary>An object whose text was read; whether it reads as a concept is the edit's question.</summary>
+        Read,
+
+        /// <summary>An object, or something, that could not be read: no base.</summary>
+        Unreadable,
+    }
+
+    /// <summary>The current object of a <see cref="WriteConcept(string, string, string, BundleWriteCondition)"/>.</summary>
+    private readonly record struct CurrentObject(CurrentState State, string? Text, BundleObjectVersion Version)
+    {
+        /// <summary>Whether the object existed, as <see cref="WriteValidatedContentLockedAsync"/> takes it: unknown after a failed read, so the provider is asked.</summary>
+        public bool? Existed => State switch
+        {
+            CurrentState.Absent => false,
+            CurrentState.Read => true,
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// The current text of <paramref name="key"/> as a base for <see cref="WriteConcept(string, string, string, BundleWriteCondition)"/>
+    /// (design §6.5, "Conditions d'écriture"): every failure of the read — a decode error, an object
+    /// above <see cref="BundleLimits.MaxObjectBytes"/>, an access the provider refuses, an I/O error,
+    /// whatever a host's provider throws — is <see cref="CurrentState.Unreadable"/>, so a read never
+    /// turns a write that would have succeeded into a failure: the write is attempted and its own
+    /// result returned. Only the caller's cancellation propagates (R30): a cancellation the
+    /// provider raises while the caller's token is not cancelled (a timeout of its own) is a read
+    /// failure like the others. An <see cref="OutOfMemoryException"/> propagates, as everywhere in
+    /// the core.
+    /// </summary>
+    private async ValueTask<CurrentObject> ReadBaseAsync(BundleKey key, WriteRun run)
+    {
+        try
+        {
+            return await ReadCurrentAsync(key, run).ConfigureAwait(false) is { } current
+                ? new CurrentObject(CurrentState.Read, current.Text, current.Version)
+                : new CurrentObject(CurrentState.Absent, null, default);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException && !(e is OperationCanceledException && run.Ct.IsCancellationRequested))
+        {
+            return new CurrentObject(CurrentState.Unreadable, null, default);
+        }
+    }
+
+    /// <summary>
+    /// The write of every <see cref="WriteConcept(string, string, string, BundleWriteCondition)"/> overload
+    /// (design §6.5, "Conditions d'écriture"). The current object is read for a base; the caller's
+    /// condition is always the condition of the write that answers the caller.
+    /// <list type="bullet">
+    /// <item><see cref="BundleWriteCondition.MustNotExist"/>: nothing is read. <paramref name="emitted"/> is
+    /// written under that condition: a creation, or the condition fails as before.</item>
+    /// <item><see cref="BundleWriteCondition.IfMatch"/> of <c>v</c>: a file read at version <c>v</c> gets the
+    /// targeted edit, written under <c>IfMatch(v)</c>. Absent, at another version, or without a base,
+    /// <paramref name="emitted"/> is written under <c>IfMatch(v)</c> and the provider decides, with the
+    /// message of before. Never retried.</item>
+    /// <item><see cref="BundleWriteCondition.None"/>: absent, <paramref name="emitted"/> is created; without a
+    /// base, it is written with no condition, as before; read, the targeted edit is written under the
+    /// version read, and a conflict reads again and edits again, <see cref="MaxAttempts"/> attempts in
+    /// all, after which <paramref name="emitted"/> is written with no condition. An unconditional write
+    /// therefore never fails on a conflict.</item>
+    /// </list>
+    /// An edit equal to the file is still written (the same bytes, the same version), reported
+    /// "updated" and notified, as a write always was. An edit the engine cannot make — nothing it
+    /// writes reads back as the wanted document (design §6.5, point 8) — writes nothing and returns
+    /// an error naming the concept. CALLER MUST hold the write lock.
+    /// </summary>
+    /// <param name="target">The concept being written.</param>
+    /// <param name="wanted">The validated frontmatter, stamped; never mutated here.</param>
+    /// <param name="body">The caller's body, compared as <see cref="OkfDocument.Parse"/> reads it.</param>
+    /// <param name="emitted">The whole document <see cref="OkfDocument.Serialize"/> wrote for <paramref name="wanted"/> and <paramref name="body"/>.</param>
+    /// <param name="condition">The caller's condition.</param>
+    /// <param name="committed">Called once the provider has committed the write.</param>
+    /// <param name="run">How the operation runs (token, synchronous or not).</param>
+    private async ValueTask<string> WriteConceptLockedAsync(ConceptTarget target, YamlMapping wanted, string body, string emitted, BundleWriteCondition condition, Action committed, WriteRun run)
+    {
+        if (condition.Kind == BundleWriteConditionKind.MustNotExist)
+        {
+            return await WriteConditionedLockedAsync(target, emitted, condition, committed, run).ConfigureAwait(false);
+        }
+
+        if (condition.Kind == BundleWriteConditionKind.IfMatch)
+        {
+            var current = await ReadBaseAsync(target.Key, run).ConfigureAwait(false);
+            var content = emitted;
+            if (current.State == CurrentState.Read && current.Version == condition.Expected)
+            {
+                var (edited, error) = EditWrittenContent(target.Id, current.Text!, wanted, body);
+                if (error is not null)
+                {
+                    return error;
+                }
+
+                content = edited ?? emitted;
+            }
+
+            return await WriteConditionedLockedAsync(target, content, condition, committed, run, current.Existed).ConfigureAwait(false);
+        }
+
+        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            var current = await ReadBaseAsync(target.Key, run).ConfigureAwait(false);
+            if (current.State != CurrentState.Read)
+            {
+                return await WriteValidatedContentLockedAsync(target, emitted, BundleWriteCondition.None, committed, run, current.Existed).ConfigureAwait(false);
+            }
+
+            var (edited, error) = EditWrittenContent(target.Id, current.Text!, wanted, body);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            if (edited is null)
+            {
+                return await WriteValidatedContentLockedAsync(target, emitted, BundleWriteCondition.None, committed, run, existedBefore: true).ConfigureAwait(false);
+            }
+
+            try
+            {
+                return await WriteValidatedContentLockedAsync(target, edited, BundleWriteCondition.IfMatch(current.Version), committed, run, existedBefore: true).ConfigureAwait(false);
+            }
+            catch (BundleWriteConflictException e) when (e.Reason == BundleWriteConflictReason.ConditionFailed)
+            {
+                // Another writer outside this lock changed the file since it was read: read it
+                // again and edit what it holds now.
+                if (attempt < MaxAttempts)
+                {
+                    await WaitBeforeRetryAsync(RetryDelay(attempt), run).ConfigureAwait(false);
+                }
+            }
+        }
+
+        // The file kept changing: the whole document, with no condition, as before the edit.
+        return await WriteValidatedContentLockedAsync(target, emitted, BundleWriteCondition.None, committed, run).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The targeted edit of <paramref name="text"/> into the document of <paramref name="wanted"/> and
+    /// <paramref name="body"/> (<see cref="FrontmatterEdit"/>): the edited text, <see langword="null"/>
+    /// when the text gives no base (no frontmatter block, or one that does not read), or the refusal
+    /// when the engine cannot make the edit. Writes nothing.
+    /// </summary>
+    private static (string? Content, string? Error) EditWrittenContent(ConceptId id, string text, YamlMapping wanted, string body)
+    {
+        FrontmatterEditResult edit;
+        try
+        {
+            edit = FrontmatterEdit.Apply(text, wanted, body);
+        }
+        catch (Exception e) when (e is DocumentValidationException or YamlEmitException)
+        {
+            // Not even the whole frontmatter emitted again reads back as the wanted document
+            // (point 8), or what the edit has to emit keeps a key of the file the emitter
+            // cannot write: nothing is written.
+            return (null, NotRewritable(id, e.Message));
+        }
+
+        return edit.Coarsest == EditGrain.NoBase ? (null, null) : (edit.Text, null);
+    }
+
+    /// <summary>The refusal of a <see cref="WriteConcept(string, string, string, BundleWriteCondition)"/> the targeted edit cannot make, naming the concept as its sibling refusals do.</summary>
+    private static string NotRewritable(ConceptId id, string detail) =>
+        $"Error: '{id}': the existing file could not be edited into the document written ({detail}); nothing was written.";
+
     /// <summary>
     /// A write under a caller's condition (<see cref="WriteConcept(string, string, string, BundleWriteCondition)"/>):
     /// never retried, and a condition that does not hold becomes the writer's own message. CALLER
@@ -2422,11 +2768,11 @@ public sealed class BundleConceptWriter
     /// write: the notification runs after this method has returned (<see cref="WriteThenNotifyAsync"/>,
     /// decision B48).
     /// </summary>
-    private async ValueTask<string> WriteConditionedLockedAsync(ConceptTarget target, string content, BundleWriteCondition condition, Action committed, WriteRun run)
+    private async ValueTask<string> WriteConditionedLockedAsync(ConceptTarget target, string content, BundleWriteCondition condition, Action committed, WriteRun run, bool? existedBefore = null)
     {
         try
         {
-            return await WriteValidatedContentLockedAsync(target, content, condition, committed, run).ConfigureAwait(false);
+            return await WriteValidatedContentLockedAsync(target, content, condition, committed, run, existedBefore).ConfigureAwait(false);
         }
         catch (BundleWriteConflictException e) when (e.Reason == BundleWriteConflictReason.ConditionFailed && condition.Kind != BundleWriteConditionKind.None)
         {

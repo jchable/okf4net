@@ -251,8 +251,12 @@ public class OkfBundleToolsHandleTests
         Assert.Equal(IndexOf("'tables'", "# tables\n"), tools.Browse("tables"));
         Assert.Equal(IndexOf("the bundle root", "# root\n"), tools.Browse());
 
+        // A second one is a character of the text, an invisible one: shown as an escape, as
+        // okf_read_concept shows stored text (task 20B), with the line that says so.
         storage.Add("tables/index.md", bom + bom + "# twice\n");
-        Assert.Equal(IndexOf("'tables'", bom + "# twice\n"), tools.Browse("tables"));
+        Assert.Equal(
+            "index.md of 'tables':\nAn invisible, bidi or control character other than a tab is shown as \\u{XXXX}, and a CRLF as a line feed.\n```markdown\n\\u{FEFF}# twice\n```\n",
+            tools.Browse("tables"));
     }
 
     [Fact]

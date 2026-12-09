@@ -348,7 +348,7 @@ public sealed class Bundle
                 // estimate, so it is not charged here either: the preflight stays a lower bound of what the load adds.
                 if (declaredLengths.TryGetValue(key.ToString(), out var length) && length <= limits.MaxObjectBytes)
                 {
-                    declared += SnapshotMemory.OfObject(length);
+                    declared += SnapshotMemory.OfObject(length) + SnapshotMemory.OfName(key, provider.Location);
                 }
             }
 
@@ -365,9 +365,10 @@ public sealed class Bundle
         var chunk = new byte[ReadChunkBytes]; // one copy buffer for every object of this load
 
         // Without a ceiling every concept is read ahead, up to the degree. With one, the reads go a window of `readDegree`
-        // keys at a time, each window started when the loop reaches its first key: a concept's links, which count toward
-        // the ceiling, are known only once it is parsed, so reading everything first would download a bundle the first
-        // concepts' links already refuse. A window is still read in parallel, and the loop still meets the keys in order.
+        // keys at a time, each window started when the loop reaches its first key: a concept's links, alias copies and
+        // expanded tags, which count toward the ceiling, are known only once it is parsed, so reading everything first
+        // would download a bundle the first concepts already refuse. A window is still read in parallel, and the loop still
+        // meets the keys in order.
         var prefetched = ceiling is null
             ? await PrefetchConceptsAsync(provider, conceptKeys, limits, readDegree, null, ct).ConfigureAwait(false)
             : new Dictionary<BundleKey, PrefetchedRead>();
@@ -436,7 +437,7 @@ public sealed class Bundle
 
                         // Then as the reads go, in key order: the load stops at the first object that takes the
                         // running estimate over the ceiling, never after reading everything.
-                        estimate += SnapshotMemory.OfText(text);
+                        estimate += SnapshotMemory.OfText(text) + SnapshotMemory.OfName(key, provider.Location);
                         if (ceiling is { } during && estimate > during)
                         {
                             throw Translate(new BundleMemoryCeilingExceededException(during, estimate), null);
@@ -461,10 +462,13 @@ public sealed class Bundle
                             // The links are scanned once, here, for the estimate and for the graph built below.
                             var links = document.Links();
                             scannedLinks.Add(links);
-                            estimate += SnapshotMemory.OfLinks(links.Count);
-                            if (ceiling is { } linked && estimate > linked)
+
+                            // What only the parse knows: the links, and the frontmatter's values (the nodes written
+                            // out and those aliases copied, the tags kept).
+                            estimate += SnapshotMemory.OfLinks(links.Count) + SnapshotMemory.OfFrontmatter(document);
+                            if (ceiling is { } parsed && estimate > parsed)
                             {
-                                throw Translate(new BundleMemoryCeilingExceededException(linked, estimate), null);
+                                throw Translate(new BundleMemoryCeilingExceededException(parsed, estimate), null);
                             }
                         }
                         catch (ConceptIdException e)
@@ -592,7 +596,7 @@ public sealed class Bundle
                 var read = await ReadTextAtAsync(provider, key, limits, buffer, null, ct).ConfigureAwait(false);
                 if (ceiling is not null)
                 {
-                    Interlocked.Add(ref readEstimate, SnapshotMemory.OfText(read.Text));
+                    Interlocked.Add(ref readEstimate, SnapshotMemory.OfText(read.Text) + SnapshotMemory.OfName(key, provider.Location));
                 }
 
                 return new PrefetchedRead(read.Text, read.Version, null);
@@ -916,10 +920,15 @@ public sealed class Bundle
 
     /// <summary>
     /// The memory this image takes, estimated (#151): a linear model over the size of every concept object the
-    /// load read — approximate, not a measurement of the managed heap (a calibration test pins it within its
-    /// tolerance against retained bytes on reference bundles). The figure <see cref="BundleLoadOptions.MemoryCeilingBytes"/>
-    /// is enforced against. Index files, <c>log.md</c> and the executable resources surveyed at the load are not
-    /// held by the image and are not counted.
+    /// load read, its name (the characters of its key, and of the provider's <see cref="Location"/>, which its
+    /// display path holds), its links, the nodes its frontmatter writes out (with the collections and mapping entries
+    /// among them), the nodes its frontmatter's aliases copied (a copied sequence or mapping counting for more than a
+    /// shared scalar), and the tags its frontmatter keeps, strings and characters (a <c>%TAG</c> prefix expands into
+    /// every tag that uses it) — approximate, not a measurement of the managed heap (a calibration test pins it
+    /// against retained bytes on reference bundles, and holds that no frontmatter shape it measures is counted below
+    /// its tolerance, some being counted well above). The figure
+    /// <see cref="BundleLoadOptions.MemoryCeilingBytes"/> is enforced against. Index files, <c>log.md</c> and the
+    /// executable resources surveyed at the load are not held by the image and are not counted.
     /// </summary>
     public long EstimatedMemoryBytes { get; private init; }
 
@@ -1214,7 +1223,7 @@ public sealed class Bundle
         catch (Exception e) when (e is ArgumentException or PathTooLongException or NotSupportedException)
         {
             // A malformed raw path -- e.g. one containing an embedded NUL,
-            // reachable through the YAML subset's own `\0` escape inside a
+            // reachable through YAML's own `\0` escape inside a
             // quoted scalar -- makes Path.Combine/Path.GetFullPath throw.
             // Resolution must never throw (§11, permissive): treat it the same
             // as any other candidate that can't be trusted, never exposing a
@@ -1453,7 +1462,18 @@ public sealed class Bundle
     /// <exception cref="IOException">The object is missing, too large, or cannot be read (a failure of that object, never of the storage).</exception>
     /// <exception cref="BundleLoadException">The provider failed rather than the object (#247): a typed provider failure other than a refusal, a missing object, an oversized object or a version mismatch — a bound, a network, a credential, a timeout — or a raw storage error raised while reading the object (a device not ready, a network path or host unreachable, a timeout, <c>EIO</c>). Global, like a load failure: the message names the key and the exception type only; the cause is the inner exception. A provider reports only what it raises: the filesystem provider still reports a share lost BEFORE the read (while it matches the object's name) as a missing object, <see cref="FileNotFoundException"/>.</exception>
     /// <exception cref="System.Text.DecoderFallbackException">The content is not valid UTF-8.</exception>
-    public async ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextAsync(BundleKey key, BundleObjectVersion? expected = null, CancellationToken ct = default)
+    public ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextAsync(BundleKey key, BundleObjectVersion? expected = null, CancellationToken ct = default) =>
+        ReadResourceTextBoundedAsync(key, expected, Options.Limits.MaxObjectBytes, ct);
+
+    /// <summary>
+    /// <see cref="ReadResourceTextAsync(BundleKey, BundleObjectVersion?, CancellationToken)"/> under a byte bound of
+    /// its own, at most the image's <see cref="BundleLimits.MaxObjectBytes"/>: a caller that can use only so much of
+    /// the text (<c>okf_read_concept</c>'s stored-text display) gets <see cref="BundleObjectTooLargeException"/>
+    /// once the bytes copied from the provider's stream pass that bound, and nothing is decoded. Only the core's
+    /// copy and its decoding are saved: the provider still reads what it reads, and the filesystem provider reads
+    /// and hashes the whole object (up to its own bound) before the core sees a byte.
+    /// </summary>
+    internal async ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextBoundedAsync(BundleKey key, BundleObjectVersion? expected, long maxBytes, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
         if (!IsKeyAllowed(key, out var reason))
@@ -1461,9 +1481,10 @@ public sealed class Bundle
             throw new UnauthorizedAccessException(reason);
         }
 
+        var limits = maxBytes < Options.Limits.MaxObjectBytes ? Options.Limits with { MaxObjectBytes = maxBytes } : Options.Limits;
         try
         {
-            return await ReadTextAtAsync(Provider, key, Options.Limits, new byte[ReadChunkBytes], expected, ct).ConfigureAwait(false);
+            return await ReadTextAtAsync(Provider, key, limits, new byte[ReadChunkBytes], expected, ct).ConfigureAwait(false);
         }
         catch (BundleVersionMismatchException)
         {

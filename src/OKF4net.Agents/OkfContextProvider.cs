@@ -814,9 +814,8 @@ public sealed class OkfContextProvider : AIContextProvider
     /// re-spelling of it — one actor string, not two copies that could drift.
     ///
     /// This is the ONLY place the stamp can come from on these paths: both
-    /// write through <c>AppendToConceptAtomic</c>, which reaches
-    /// <c>BuildValidatedContent</c>'s string overload directly and so never
-    /// runs the writer's <c>MaybeStampGenerated</c> — turning on
+    /// write through <c>AppendToConceptAtomic</c>, which never runs the
+    /// writer's <c>MaybeStampGenerated</c> — turning on
     /// <c>AutoStampGenerated</c> would not stamp these concepts.
     ///
     /// Every scalar here is built as a <see cref="YamlValue"/> and emitted
@@ -1053,16 +1052,15 @@ public sealed class OkfContextProvider : AIContextProvider
     /// body, so an injected <c>---</c>, <c># heading</c>, or <c># Citations</c>
     /// line (which <see cref="OkfDocument.Citations"/> would otherwise parse
     /// as real citation data) cannot be mistaken for genuine document
-    /// structure, while the captured text stays human-readable. Lines are
-    /// split via the shared <see cref="LfLines.Split"/> (the same helper
-    /// <see cref="OkfDocument"/>/<see cref="LinkScanner"/> use) rather than a
-    /// second, ad hoc <c>Split('\n')</c> copy -- as a side effect, content
-    /// ending in a trailing newline yields no spurious empty trailing
-    /// blockquote line, matching <see cref="LfLines.Split"/>'s documented
-    /// "a trailing '\n' does not produce a trailing empty line" semantics.
+    /// structure, while the captured text stays human-readable. A line ends at
+    /// LF, CRLF or a lone CR (the shared <see cref="TextLines"/>): a lone CR is
+    /// a line break to a Markdown reader, and to <see cref="OkfDocument"/> in a
+    /// day concept whose own line break it is, so splitting on LF alone would
+    /// leave the text after it unquoted. Content ending in a line break yields
+    /// no empty trailing blockquote line.
     /// </summary>
     private static string Neutralize(string content) =>
-        string.Join('\n', LfLines.Split(content).Select(line => "> " + line));
+        string.Join('\n', TextLines.SplitSpans(content).Select(line => "> " + content[line.Start..line.ContentEnd]));
 
     /// <summary>
     /// Replaces every U+0000 (NUL) in <paramref name="content"/> with U+FFFD

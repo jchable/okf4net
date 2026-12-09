@@ -156,8 +156,8 @@ public class IndexTests
     [Fact]
     public void Regenerate_root_index_marker_survives_repeated_regenerations()
     {
-        // The preserved frontmatter is written via OkfDocument.Serialize()
-        // and re-read via LoadDoc -> OkfDocument.Parse on the NEXT
+        // The preserved frontmatter is written by the targeted edit
+        // (FrontmatterEdit) and re-read via OkfDocument.Parse on the NEXT
         // regeneration. If that round-trip weren't stable, a second
         // regeneration pass could fail to re-parse its own previous output
         // and silently freeze the root index.md (frontmatter and body both
@@ -181,6 +181,58 @@ public class IndexTests
         var doc = OkfDocument.Parse(rootIndex);
         Assert.Equal("0.2", doc.Frontmatter.Get("okf_version")?.AsDisplayString());
         Assert.Contains("[projects](projects/index.md)", rootIndex);
+    }
+
+    /// <summary>
+    /// OKF v0.3 §4: a producer that modifies a file does not re-serialize a value it did not
+    /// change. <c>okf index</c> rebuilds the root's body and removes its other keys, and the
+    /// <c>okf_version</c> entry keeps its number spelling, its quotes and its comment.
+    /// </summary>
+    [Theory]
+    [InlineData("okf_version: 0.30")]
+    [InlineData("okf_version: '0.2'")]
+    [InlineData("okf_version: \"0.3\"  # pinned")]
+    public void Regeneration_keeps_the_okf_version_entry_byte_for_byte(string entry)
+    {
+        using var tmp = new TempDir();
+        var rootPath = tmp.Write("index.md", $"---\n{entry}\ntitle: extra\n---\n\n# stale\n");
+        WriteDoc(tmp, "a.md", "Note", "A", "a.");
+
+        var r = TestPaths.Run(["index", tmp.Path]);
+
+        Assert.Equal(0, r.Code);
+        Assert.Equal($"---\n{entry}\n---\n\n# Note\n\n* [A](a.md) - a.\n", File.ReadAllText(rootPath));
+    }
+
+    /// <summary>
+    /// The other root keys are removed with their own lines (a comment at the end of one of
+    /// them, or between the lines of its value, goes with it). A comment line before or after
+    /// such a key belongs to no entry and stays (design §6.5, point 3).
+    /// </summary>
+    [Theory]
+    [InlineData(
+        "# about the version\nokf_version: \"0.2\"\n# about the title\ntitle: extra  # goes\n# between\nowner:\n  - a  # goes\n  # goes too\n  - b\n# last\n",
+        "# about the version\nokf_version: \"0.2\"\n# about the title\n# between\n# last\n")]
+    [InlineData(
+        "title: extra\n# kept\nokf_version: 0.30\n",
+        "# kept\nokf_version: 0.30\n")]
+    // After a block scalar, a comment indented deeper than the removed key would be read as the
+    // value's content once that key is gone: it is written at the removed key's column.
+    [InlineData(
+        "okf_version: |-\n  0.2\ntitle: x\n    # indented\n",
+        "okf_version: |-\n  0.2\n# indented\n")]
+    public void Regeneration_removes_the_other_root_keys_and_keeps_the_comment_lines_around_them(string before, string after)
+    {
+        using var tmp = new TempDir();
+        var rootPath = tmp.Write("index.md", $"---\n{before}---\n\n# stale\n");
+        WriteDoc(tmp, "a.md", "Note", "A", "a.");
+        var version = OkfDocument.Parse(File.ReadAllText(rootPath)).Frontmatter.Get("okf_version");
+
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        var text = File.ReadAllText(rootPath);
+        Assert.Equal($"---\n{after}---\n\n# Note\n\n* [A](a.md) - a.\n", text);
+        Assert.Equal(version, OkfDocument.Parse(text).Frontmatter.Get("okf_version"));
     }
 
     [Fact]

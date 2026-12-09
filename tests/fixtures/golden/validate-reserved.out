@@ -1,4 +1,4 @@
-[error] tests/fixtures/okf_v02_reserved/broken/index.md: unparseable index.md: Invalid YAML in frontmatter: YAML error at line 1: expected ',' or ']' in flow sequence
+[error] tests/fixtures/okf_v02_reserved/broken/index.md: unparseable index.md: Invalid YAML in frontmatter: YAML error at line 2: a flow collection is not closed: its ']' or '}' is missing
 [error] tests/fixtures/okf_v02_reserved/index.md: root index.md frontmatter must declare only `okf_version` (§12)
 [error] tests/fixtures/okf_v02_reserved/sub/index.md: index.md must not contain frontmatter (§8)
 [error] tests/fixtures/okf_v02_reserved/log.md: log date heading is not ISO-8601 `YYYY-MM-DD`: "not-a-date"

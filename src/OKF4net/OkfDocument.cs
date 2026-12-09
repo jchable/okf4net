@@ -18,51 +18,34 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     private const string FrontmatterDelim = "---";
 
     /// <summary>
-    /// Whether <paramref name="line"/> is a frontmatter fence: it starts at
-    /// column 0 with <c>---</c>, and every character after those three is a
-    /// space or a tab (§4: "delimited by <c>---</c> on its own line"). Trailing
-    /// spaces and tabs are tolerated like Jekyll's <c>^---\s*$</c>, though more
-    /// narrowly: Ruby's <c>\s</c> also matches <c>\r</c>, <c>\f</c> and <c>\v</c>.
-    /// <paramref name="line"/> is a line as <see cref="LfLines"/> splits it, so
-    /// the <c>\r</c> of a CRLF terminator is already gone; a lone <c>\r</c>, or
-    /// any other whitespace such as NO-BREAK SPACE, makes the line not a fence.
+    /// Whether <paramref name="line"/> is a frontmatter fence: it is exactly
+    /// <c>---</c> (OKF v0.3 §4, design §6.3). <paramref name="line"/> is a line
+    /// without its terminator, which may be LF, CRLF or a lone CR
+    /// (<see cref="TextLines"/>). Anything else is not a fence: <c>---</c>
+    /// followed by spaces or tabs (a fence until this lot, now a YAML document
+    /// marker inside the block, named by the error messages of <see cref="Parse"/>),
+    /// an indented <c>---</c> (YAML content: a block scalar's line, a plain
+    /// scalar's continuation, or invalid YAML), a line with a leading U+FEFF
+    /// (<see cref="Parse"/> reads a BOM-prefixed file as having no frontmatter).
     ///
-    /// An INDENTED <c>---</c> is not a fence. It is ordinary frontmatter text:
-    /// the content of a block scalar (<c>description: |</c> whose body holds a
-    /// <c>---</c> line), a plain scalar's continuation, or invalid YAML. The
-    /// predicate used to compare the <c>Trim()</c>med line, which accepted such a
-    /// line as the closing fence and silently cut the frontmatter there. A
-    /// leading U+FEFF (byte-order mark) was not trimmed then and is not accepted
-    /// now: <see cref="Parse"/> reads a BOM-prefixed file as having no frontmatter.
-    ///
-    /// The single shared predicate <see cref="Parse"/> and
-    /// <see cref="OKF4net.Internal.FrontmatterBlockEdit"/> both call, so the two
-    /// cannot disagree about where the frontmatter/body boundary sits (finding
-    /// #C7-2: they used to, which silently moved body content into the edited
-    /// frontmatter).
+    /// The single shared predicate <see cref="Parse"/> (through
+    /// <see cref="FrontmatterEnvelope"/>, which the targeted edit
+    /// <see cref="FrontmatterEdit"/> reads with) and <see cref="ChangeLog"/>
+    /// call, so they cannot disagree about where the
+    /// frontmatter/body boundary sits (finding #C7-2: they used to, which silently
+    /// moved body content into the edited frontmatter).
     /// </summary>
-    internal static bool IsFenceLine(string line)
-    {
-        if (!line.StartsWith(FrontmatterDelim, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        for (var i = FrontmatterDelim.Length; i < line.Length; i++)
-        {
-            if (line[i] is not (' ' or '\t'))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    internal static bool IsFenceLine(string line) => string.Equals(line, FrontmatterDelim, StringComparison.Ordinal);
 
     /// <summary>The YAML frontmatter block (empty if the file had none).</summary>
     public Frontmatter Frontmatter { get; }
 
-    /// <summary>Everything after the frontmatter.</summary>
+    /// <summary>
+    /// Everything after the frontmatter. When <see cref="Parse"/> read a frontmatter block,
+    /// its line breaks are LF (CRLF always; a lone CR when the opening fence ends with one),
+    /// the blank separator line is removed and the last line's line break is dropped (a body
+    /// that ends with blank lines keeps the line breaks before them).
+    /// </summary>
     public string Body { get; }
 
     /// <summary>
@@ -74,24 +57,88 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     internal bool HasFrontmatterBlock { get; private init; }
 
     /// <summary>
+    /// The version the frontmatter block's <c>%YAML</c> directive declares, or
+    /// <see langword="null"/> when it has none (or the document has no block, or
+    /// was built by the constructor). The block is read as YAML 1.2 with the core
+    /// schema whatever minor version it declares (design §6.1); the validator warns
+    /// about another one (design §6.7). Not part of <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal string? YamlVersionDirective { get; private init; }
+
+    /// <summary>
+    /// The nodes the frontmatter's aliases copied, descendants included (0 without
+    /// aliases, and for a document built by the constructor): the term the memory
+    /// estimate counts for them (design §6.1, "Plafond mémoire"). Not part of
+    /// <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal int AliasCopiedNodes { get; private init; }
+
+    /// <summary>
+    /// How many of <see cref="AliasCopiedNodes"/> are sequences or mappings, each a
+    /// new object where a copied scalar is shared: the memory estimate counts the
+    /// object besides the node. Not part of <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal int AliasCopiedCollections { get; private init; }
+
+    /// <summary>
+    /// The characters of the tags the frontmatter's values keep (0 without such
+    /// tags, and for a document built by the constructor), alias copies sharing
+    /// them: the term the memory estimate counts for them, since a tag expanded
+    /// from a <c>%TAG</c> handle holds text the file does not. Not part of
+    /// <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal long RetainedTagChars { get; private init; }
+
+    /// <summary>
+    /// The nodes written out in the frontmatter's text, keys and empty values included,
+    /// as opposed to copied by an alias (0 for a document built by the constructor):
+    /// each is a value, a slot in its collection and, for most, an object, which its
+    /// few bytes of text do not pay for (design §6.1, "Plafond mémoire"). Not part of
+    /// <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal long ParsedNodes { get; private init; }
+
+    /// <summary>
+    /// How many of <see cref="ParsedNodes"/> are sequences or mappings, each an object
+    /// with its own storage. Not part of <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal long ParsedCollections { get; private init; }
+
+    /// <summary>
+    /// The entries of the mappings among <see cref="ParsedNodes"/>, each a pair in its
+    /// mapping's list (and in its key index once a key is looked up). Not part of
+    /// <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal long ParsedMappingEntries { get; private init; }
+
+    /// <summary>
+    /// How many of <see cref="ParsedNodes"/> keep a tag, each its own string, whose
+    /// characters <see cref="RetainedTagChars"/> counts. Not part of
+    /// <see cref="Equals(OkfDocument?)"/>.
+    /// </summary>
+    internal long RetainedTags { get; private init; }
+
+    /// <summary>
     /// For a document <see cref="Parse"/> read as having no frontmatter block, why
     /// its first line looks like a fence but is not one: it would be a fence (see
-    /// <see cref="IsFenceLine"/>) once a leading U+FEFF and leading spaces or tabs
-    /// are removed. Returns <c>"is not at column 0"</c>,
-    /// <c>"starts with a byte-order mark"</c>, both joined with <c>and</c>, or
-    /// <see langword="null"/> when the first line is not such a line or the document
-    /// has a frontmatter block. Backs the §4 hint
-    /// <see cref="DiagnosticCode.FrontmatterFenceNotAtColumn0"/>.
+    /// <see cref="IsFenceLine"/>) once a leading U+FEFF and leading and trailing
+    /// spaces or tabs are removed, and it has a leading U+FEFF or leading blanks.
+    /// The first line ends at LF, CRLF or a lone CR (<see cref="TextLines"/>).
+    /// Returns <c>"is not at column 0"</c>, <c>"starts with a byte-order mark"</c>,
+    /// both joined with <c>and</c>, or <see langword="null"/> when the first line is
+    /// not such a line or the document has a frontmatter block. A column-0
+    /// <c>---</c> followed by blanks only is not displaced: it has no cause here.
+    /// Backs the §4 hint <see cref="DiagnosticCode.FrontmatterFenceNotAtColumn0"/>.
     /// </summary>
     internal string? DisplacedFirstLineFenceCause()
     {
-        if (HasFrontmatterBlock)
+        if (HasFrontmatterBlock || Body.Length == 0)
         {
             return null;
         }
 
-        var newline = Body.IndexOf('\n');
-        var line = newline < 0 ? Body : Body[..(newline > 0 && Body[newline - 1] == '\r' ? newline - 1 : newline)];
+        var first = TextLines.Next(Body, 0);
+        var line = Body[first.Start..first.ContentEnd];
         var bom = line.StartsWith('\uFEFF');
         if (bom)
         {
@@ -99,7 +146,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         }
 
         var indented = line.Length > 0 && line[0] is ' ' or '\t';
-        if (!(bom || indented) || !IsFenceLine(line.TrimStart(' ', '\t')))
+        if (!(bom || indented) || !IsFenceLine(line.Trim(' ', '\t')))
         {
             return null;
         }
@@ -112,6 +159,263 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         };
     }
 
+    /// <summary>
+    /// For a document <see cref="Parse"/> read as having no frontmatter block,
+    /// whether its first line is <c>---</c> followed by one or more spaces or
+    /// tabs: at column 0, but not exactly <c>---</c>, so no fence (v0.3 §4). The
+    /// line ends at LF, CRLF or a lone CR (<see cref="TextLines"/>). A line that
+    /// also starts with a byte-order mark or blanks is not this case: it is
+    /// <see cref="DisplacedFirstLineFenceCause"/>'s, so no document is both.
+    /// Backs <see cref="DiagnosticCode.FrontmatterFenceTrailingBlanks"/>.
+    /// </summary>
+    internal bool FirstLineIsFenceWithTrailingBlanks()
+    {
+        if (HasFrontmatterBlock || Body.Length == 0)
+        {
+            return false;
+        }
+
+        var line = Body[..TextLines.Next(Body, 0).ContentEnd];
+        var trimmed = line.TrimEnd(' ', '\t');
+        return trimmed.Length < line.Length && IsFenceLine(trimmed);
+    }
+
+    /// <summary>
+    /// For <c>okf fmt</c>: when this document, which <see cref="Parse"/> read as having no
+    /// frontmatter block, holds a frontmatter its author meant that a rewrite would demote to body
+    /// text, what is wrong, as one sentence naming the line and why, never quoting the text;
+    /// <see langword="null"/> otherwise. That is its first non-blank line (<see cref="FindFenceLikeLine"/>)
+    /// when it is line 1 and only looks like a fence (ruling R20); or, when it is a later line, only
+    /// when a later fence-like line closes it and a line between them is shaped like a mapping key
+    /// at column 0 (ruling R39: two horizontal rules around prose after a blank line are Markdown,
+    /// and are formatted with their text kept).
+    /// </summary>
+    internal string? DemotedFrontmatterProblem()
+    {
+        if (HasFrontmatterBlock || FindFenceLikeLine(Body) is not { Problem: { } problem } line)
+        {
+            return null;
+        }
+
+        if (line.Number == 1)
+        {
+            return problem;
+        }
+
+        for (var start = line.Line.TerminatorEnd; start < Body.Length;)
+        {
+            var next = TextLines.Next(Body, start);
+            var content = Body.AsSpan(next.Start, next.ContentEnd - next.Start);
+            if (IsFenceLike(content, out _, out _, out _))
+            {
+                return HoldsKeyShapedLine(Body, line.Line.TerminatorEnd, next.Start) ? problem : null;
+            }
+
+            start = next.TerminatorEnd;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// For the root <c>index.md</c> of <see cref="IndexGenerator"/>: when this document, which
+    /// <see cref="Parse"/> read as having no frontmatter block, holds an <c>okf_version</c> a
+    /// regeneration would drop, what is wrong, as <see cref="DemotedFrontmatterProblem"/> words it;
+    /// <see langword="null"/> otherwise. That is its first non-blank line when it is line 1 and only
+    /// looks like a fence (ruling R20); or, when it is a later line, only when the lines it opens, up
+    /// to the next fence-like line or the end, hold an <c>okf_version</c> key (ruling R39).
+    /// </summary>
+    internal string? DemotedOkfVersionProblem()
+    {
+        if (HasFrontmatterBlock || FindFenceLikeLine(Body) is not { Problem: { } problem } line)
+        {
+            return null;
+        }
+
+        if (line.Number == 1)
+        {
+            return problem;
+        }
+
+        for (var start = line.Line.TerminatorEnd; start < Body.Length;)
+        {
+            var next = TextLines.Next(Body, start);
+            var content = Body.AsSpan(next.Start, next.ContentEnd - next.Start);
+            if (IsFenceLike(content, out _, out _, out _))
+            {
+                return null;
+            }
+
+            if (IsOkfVersionKey(content))
+            {
+                return problem;
+            }
+
+            start = next.TerminatorEnd;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The one predicate for "the first non-blank line looks like a fence" (rulings R20, R33,
+    /// R34, R39): <c>okf fmt</c> (<see cref="DemotedFrontmatterProblem"/>), the root <c>index.md</c>
+    /// of <see cref="IndexGenerator"/> (<see cref="DemotedOkfVersionProblem"/>) and the leading
+    /// block of a <c>log.md</c> (<see cref="ChangeLog"/>) all ask it. Lines end at LF, CRLF or a
+    /// lone CR (<see cref="TextLines"/>). A line is blank when nothing is left of it once every
+    /// U+FEFF and every white-space character (<see cref="char.IsWhiteSpace(char)"/>, a no-break
+    /// space included) is removed: a line holding only a byte-order mark is blank. The first line
+    /// that is not blank is or looks like a fence when, once a leading U+FEFF and leading and
+    /// trailing white space are removed, it is <c>---</c>, or <c>---</c> then white space and a
+    /// YAML comment (<c>--- # c</c>); <see langword="null"/> when there is no such line.
+    /// <para>The cause (<see cref="FenceLikeLine.Cause"/>) is <see cref="DisplacedFirstLineFenceCause"/>'s
+    /// for a byte-order mark or indentation, else <c>has a comment after `---`</c>,
+    /// <c>has spaces or tabs after `---`</c>, or <c>has blank characters other than spaces or
+    /// tabs after `---`</c>; <see langword="null"/> for a line exactly <c>---</c>.</para>
+    /// </summary>
+    /// <param name="text">The whole text.</param>
+    internal static FenceLikeLine? FindFenceLikeLine(string text)
+    {
+        var number = 1;
+        for (var start = 0; start < text.Length; number++)
+        {
+            var line = TextLines.Next(text, start);
+            start = line.TerminatorEnd;
+            var content = text.AsSpan(line.Start, line.ContentEnd - line.Start);
+            if (IsBlankLine(content))
+            {
+                continue;
+            }
+
+            if (!IsFenceLike(content, out var bom, out var indented, out var comment))
+            {
+                return null;
+            }
+
+            var rest = bom ? content[1..] : content;
+            var trailing = rest.TrimStart()[FrontmatterDelim.Length..];
+            string? cause = (bom, indented) switch
+            {
+                (true, true) => "starts with a byte-order mark and is not at column 0",
+                (true, false) => "starts with a byte-order mark",
+                (false, true) => "is not at column 0",
+                _ when comment => "has a comment after `---`",
+                _ when trailing.IsEmpty => null,
+                _ when trailing.TrimStart(" \t").IsEmpty => "has spaces or tabs after `---`",
+                _ => "has blank characters other than spaces or tabs after `---`",
+            };
+
+            return new FenceLikeLine(number, line, cause);
+        }
+
+        return null;
+
+        static bool IsBlankLine(ReadOnlySpan<char> content)
+        {
+            foreach (var c in content)
+            {
+                if (c != ByteOrderMark && !char.IsWhiteSpace(c))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Whether the line <paramref name="content"/> is or looks like a fence: once a leading U+FEFF
+    /// and leading and trailing white space are removed, it is <c>---</c>, or <c>---</c> then white
+    /// space and a YAML comment.
+    /// </summary>
+    private static bool IsFenceLike(ReadOnlySpan<char> content, out bool bom, out bool indented, out bool comment)
+    {
+        bom = content.Length > 0 && content[0] == ByteOrderMark;
+        var rest = bom ? content[1..] : content;
+        indented = rest.Length > 0 && char.IsWhiteSpace(rest[0]);
+        var core = rest.Trim();
+        comment = false;
+        if (!core.StartsWith(FrontmatterDelim, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var after = core[FrontmatterDelim.Length..];
+        comment = after.Length > 0 && char.IsWhiteSpace(after[0]) && after.TrimStart().StartsWith('#');
+        return after.IsEmpty || comment;
+    }
+
+    /// <summary>
+    /// Whether a line of <paramref name="text"/> from <paramref name="start"/> to <paramref name="end"/>
+    /// is shaped like a mapping key at column 0: it starts with neither white space nor <c>#</c>,
+    /// nor a list or quote marker followed by a blank (<c>- </c>, <c>* </c>, <c>+ </c>, <c>&gt;</c>),
+    /// and holds a <c>:</c> after its first character followed by a space, a tab or the line's end
+    /// (<c>title: T</c>, <c>"q": v</c>, <c>key:</c>). Prose such as <c>Note: text</c> has the shape too.
+    /// </summary>
+    private static bool HoldsKeyShapedLine(string text, int start, int end)
+    {
+        while (start < end)
+        {
+            var line = TextLines.Next(text, start);
+            start = line.TerminatorEnd;
+            var content = text.AsSpan(line.Start, Math.Min(line.ContentEnd, end) - line.Start);
+            if (content.IsEmpty || char.IsWhiteSpace(content[0]) || content[0] is '#' or '>'
+                || (content[0] is '-' or '*' or '+' && (content.Length == 1 || char.IsWhiteSpace(content[1]))))
+            {
+                continue;
+            }
+
+            for (var i = 1; i < content.Length; i++)
+            {
+                if (content[i] == ':' && (i + 1 == content.Length || content[i + 1] is ' ' or '\t'))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the line <paramref name="content"/> is an <c>okf_version</c> key: after optional
+    /// blanks, <c>okf_version</c>, bare or in single or double quotes, then optional blanks and a
+    /// <c>:</c>.
+    /// </summary>
+    private static bool IsOkfVersionKey(ReadOnlySpan<char> content)
+    {
+        var s = content.TrimStart();
+        var quote = s.Length > 0 && s[0] is '"' or '\'' ? s[0] : '\0';
+        if (quote != '\0')
+        {
+            s = s[1..];
+        }
+
+        const string Key = "okf_version";
+        if (!s.StartsWith(Key, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        s = s[Key.Length..];
+        if (quote != '\0')
+        {
+            if (s.IsEmpty || s[0] != quote)
+            {
+                return false;
+            }
+
+            s = s[1..];
+        }
+
+        s = s.TrimStart(" \t");
+        return !s.IsEmpty && s[0] == ':';
+    }
+
+    /// <summary>U+FEFF, which a UTF-8 file may open with.</summary>
+    private const char ByteOrderMark = (char)0xFEFF;
+
     /// <summary>Creates a document from frontmatter and a body.</summary>
     public OkfDocument(Frontmatter frontmatter, string body)
     {
@@ -120,74 +424,100 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     }
 
     /// <summary>
-    /// Parses a document from raw file text.
+    /// Parses a document from raw file text (OKF v0.3 §4, design §6.1 and §6.3).
     ///
-    /// If the file does not begin with a <c>---</c> frontmatter delimiter,
-    /// the entire text is treated as the body and the frontmatter is empty.
-    /// An opened-but-unclosed frontmatter block is an error. Both delimiters
-    /// must be <c>---</c> at column 0, followed by nothing but spaces or tabs
-    /// (§4); an indented <c>---</c> neither opens nor closes the frontmatter.
+    /// The frontmatter block opens with a first line that is exactly <c>---</c>
+    /// and closes at the next such line; a line ends at LF, CRLF or a lone CR.
+    /// If the first line is not exactly <c>---</c>, the entire text is the body
+    /// and the frontmatter is empty. The block between the fences, line breaks
+    /// included, is read as one YAML 1.2 stream with the core schema: no
+    /// document (empty, blanks and comments only) is an empty frontmatter, one
+    /// document whose root is a mapping is the frontmatter. Directives and
+    /// document markers that are not a line of exactly <c>---</c> are YAML
+    /// there, and so is an indented <c>---</c>.
     /// </summary>
     /// <exception cref="DocumentParseException">
-    /// The frontmatter block is unterminated, is not a YAML mapping, or
-    /// contains invalid YAML, including a YAML feature outside the supported
-    /// subset (anchors, aliases, tags, directives, document markers, an indented
-    /// <c>---</c> line outside block-scalar content, text after a closing quote).
+    /// The frontmatter block is unterminated, holds more than one YAML document,
+    /// has a root that is not a mapping (a null root included), or is not valid
+    /// YAML 1.2 or passes a bound of the reader (duplicate key, nesting depth,
+    /// alias expansion, integer range, among others). When a line of the block
+    /// is <c>---</c> followed by spaces or tabs, the unterminated, invalid-YAML and
+    /// not-a-mapping messages name it.
     /// </exception>
     public static OkfDocument Parse(string text)
     {
-        var lines = LfLines.Split(text);
-        if (lines.Count == 0 || !IsFenceLine(lines[0]))
+        var kind = FrontmatterEnvelope.Find(text, out var envelope, out var blankFenceLine);
+        if (kind == FrontmatterEnvelopeKind.None)
         {
             return new OkfDocument(new Frontmatter(), text);
         }
 
-        var endIdx = -1;
-        for (var i = 1; i < lines.Count; i++)
+        // Names a `---` line followed by blanks, a fence until this lot: the likely
+        // cause of an unterminated block, of a YAML error, or of a root that is no mapping
+        // (a document marker there: a second document, or an empty one).
+        var blankFence = blankFenceLine > 0
+            ? $" (file line {blankFenceLine} is `---` followed by spaces or tabs, which does not close the frontmatter)"
+            : string.Empty;
+        if (kind == FrontmatterEnvelopeKind.Unterminated)
         {
-            if (IsFenceLine(lines[i]))
-            {
-                endIdx = i;
-                break;
-            }
+            throw new DocumentParseException("Unterminated YAML frontmatter block" + blankFence);
         }
 
-        if (endIdx < 0)
-        {
-            throw new DocumentParseException("Unterminated YAML frontmatter block");
-        }
-
-        var fmText = string.Join("\n", lines.Skip(1).Take(endIdx - 1));
-        YamlValue value;
+        YamlDocumentRead read;
         try
         {
-            value = YamlValue.Parse(fmText);
+            // The original text, its line breaks included: a block scalar ending the
+            // frontmatter keeps its last line break. Error lines count from the first
+            // line after the opening fence (golden-locked: validate-reserved.out).
+            read = YamlReader.ReadSingle(text, envelope.BlockStart, envelope.BlockEnd);
         }
         catch (YamlParseException e)
         {
-            // YAML error lines count from the first frontmatter line: a golden-locked
-            // format (tests/fixtures/golden/validate-reserved.out), kept byte for byte.
-            // The indented-fence error alone also names the file line. Its purpose is to
-            // point at a mistyped line, and "line N" lands one line above it in the
-            // file. The frontmatter text starts at file line 2, so the file line is N + 1.
-            var fileLine = e.IsIndentedFence ? $" (file line {e.Line + 1})" : string.Empty;
-            throw new DocumentParseException($"Invalid YAML in frontmatter: {e.Message}{fileLine}");
+            throw new DocumentParseException($"Invalid YAML in frontmatter: {e.Message}{blankFence}");
         }
 
-        var frontmatter = value switch
+        var frontmatter = read switch
         {
-            YamlNull => new Frontmatter(),
-            YamlMapping m => Frontmatter.FromMapping(m),
-            _ => throw new DocumentParseException("Frontmatter must be a YAML mapping"),
+            { Root: null } => new Frontmatter(),
+            { Value: YamlMapping m } => Frontmatter.FromMapping(m),
+            _ => throw new DocumentParseException("Frontmatter must be a YAML mapping" + blankFence),
         };
 
-        var body = string.Join("\n", lines.Skip(endIdx + 1));
+        var body = JoinBodyLines(text[envelope.BodyStart..], envelope.OpenTerminator);
         if (body.StartsWith('\n'))
         {
             body = body[1..];
         }
 
-        return new OkfDocument(frontmatter, body) { HasFrontmatterBlock = true };
+        return new OkfDocument(frontmatter, body)
+        {
+            HasFrontmatterBlock = true,
+            YamlVersionDirective = read.VersionDirective,
+            AliasCopiedNodes = read.AliasCopiedNodes,
+            AliasCopiedCollections = read.AliasCopiedCollections,
+            RetainedTagChars = read.RetainedTagChars,
+            ParsedNodes = read.ParsedNodes,
+            ParsedCollections = read.ParsedCollections,
+            ParsedMappingEntries = read.ParsedMappingEntries,
+            RetainedTags = read.RetainedTags,
+        };
+    }
+
+    /// <summary>
+    /// <paramref name="raw"/>, the text after the closing fence, with its line breaks as LF and
+    /// the last line's own line break dropped (a trailing blank line keeps the one before it):
+    /// the form of <see cref="Body"/> (design §6.5, point 6). After an opening
+    /// fence ending with a lone CR, a lone CR is a line break too (<see cref="TextLines"/>);
+    /// in an LF or CRLF file it is kept as the character it is (<see cref="LfLines"/>).
+    /// </summary>
+    private static string JoinBodyLines(string raw, string openTerminator)
+    {
+        if (openTerminator != "\r")
+        {
+            return string.Join("\n", LfLines.Split(raw));
+        }
+
+        return string.Join("\n", TextLines.SplitSpans(raw).Select(line => raw[line.Start..line.ContentEnd]));
     }
 
     /// <summary>Like <see cref="Parse"/>, but returns <c>false</c> instead of throwing.</summary>
@@ -213,12 +543,18 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     ///
     /// <see cref="Parse"/> followed by <see cref="Serialize"/> preserves
     /// frontmatter key order and the body (modulo trailing-newline
-    /// normalization).
+    /// normalization). A body ending in a lone CR is terminated by a CRLF, so that
+    /// the CR stays part of it.
     /// </summary>
     public string Serialize()
     {
-        var fmText = Frontmatter.AsMapping().ToYamlString().TrimEnd();
-        var body = Body.EndsWith('\n') ? Body : Body + "\n";
+        // Only the emitter's final line feed is removed: any other character .NET calls
+        // white space (NEL, NBSP, U+3000...) is content of the last value.
+        var fmText = Frontmatter.AsMapping().ToYamlString().TrimEnd('\n');
+
+        // A lone LF after a final CR would make a CRLF, which Parse reads as one line
+        // break and drops, CR included.
+        var body = Body.EndsWith('\n') ? Body : Body + (Body.EndsWith('\r') ? "\r\n" : "\n");
         return $"{FrontmatterDelim}\n{fmText}\n{FrontmatterDelim}\n\n{body}";
     }
 
@@ -390,4 +726,31 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     /// <inheritdoc/>
     public override int GetHashCode() => HashCode.Combine(Frontmatter.GetHashCode(), Body);
+}
+
+/// <summary>
+/// The first non-blank line of a text when it is or looks like a fence
+/// (<see cref="OkfDocument.FindFenceLikeLine"/>).
+/// </summary>
+/// <param name="Number">Its line number, from 1.</param>
+/// <param name="Line">Its span in the text.</param>
+/// <param name="Cause">Why it only looks like a fence, completing <c>line N …</c>; <see langword="null"/> when it is exactly <c>---</c>.</param>
+internal readonly record struct FenceLikeLine(int Number, LineSpan Line, string? Cause)
+{
+    /// <summary>
+    /// What is wrong, as one sentence naming the line, never quoting it: for line 1,
+    /// <c>line 1 {cause}, so it opens no frontmatter; fix line 1 first</c>; for a later line,
+    /// <c>line N is `---` after blank lines only</c> or <c>line N {cause} and comes after blank
+    /// lines only</c>, then <c>, so it opens no frontmatter; if it is meant to open one, make the
+    /// file start with it, as exactly `---`</c> (ruling R39: the lines before it may be Markdown
+    /// on purpose, so removing them is not advised blindly). <see langword="null"/> for line 1
+    /// exactly <c>---</c>, a fence.
+    /// </summary>
+    public string? Problem => (Number, Cause) switch
+    {
+        (1, null) => null,
+        (1, _) => $"line 1 {Cause}, so it opens no frontmatter; fix line 1 first",
+        (_, null) => $"line {Number} is `---` after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`",
+        _ => $"line {Number} {Cause} and comes after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`",
+    };
 }

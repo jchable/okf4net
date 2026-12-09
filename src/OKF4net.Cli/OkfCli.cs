@@ -2,6 +2,7 @@
 using System.Globalization;
 using System.Text;
 using OKF4net.Internal;
+using OKF4net.Yaml;
 
 namespace OKF4net.Cli;
 
@@ -189,7 +190,16 @@ public static class OkfCli
             CmdParse),
         ["fmt"] = new(
             "okf fmt <file> [-w]",
-            "Normalize a document by parse + re-serialize.",
+            "Normalize a document by parse + re-serialize.\n\n"
+                + "The whole document is rewritten. Lost: comments, aliases (each one is written\n"
+                + "out in full), %YAML and %TAG directives, number spellings (0.30 becomes 0.3),\n"
+                + "the digits a double cannot hold, line endings (CRLF becomes LF where there is a\n"
+                + "frontmatter) and one trailing blank line per run. A file without frontmatter\n"
+                + "gets an empty {} frontmatter in front of it and loses a leading byte-order mark.\n"
+                + "No value or tag changes: the output is read back first, and if it differs in\n"
+                + "anything else, nothing is written and the command fails. So does a file whose\n"
+                + "first line only looks like a `---` fence, or whose `---` after blank lines\n"
+                + "opens, up to a closing `---`, lines shaped like YAML keys.",
             [], ["-w", "--write"],
             ["    -w, --write      Rewrite the file in place instead of printing to stdout"],
             CmdFmt),
@@ -213,9 +223,10 @@ public static class OkfCli
     /// <summary>
     /// Internal control-flow signal for a command failure: caught once at the
     /// top of <see cref="Run"/> and rendered as <c>error: {msg}</c> on stderr
-    /// with exit code 1. Never escapes this file.
+    /// with exit code 1. <see cref="Run"/> never lets it out; it is internal only
+    /// so a test can call <see cref="FormatChecked"/>.
     /// </summary>
-    private sealed class CliOperationException(string message) : Exception(message);
+    internal sealed class CliOperationException(string message) : Exception(message);
 
     /// <summary>
     /// Runs the CLI against <paramref name="args"/> (excluding the program
@@ -341,7 +352,7 @@ public static class OkfCli
     /// <c>index</c> and <c>verify</c> need this explicitly; every other bundle
     /// verb goes through <see cref="Load"/> and so inherits the identical
     /// check <see cref="Bundle.Load(string)"/> performs. <c>index</c> hands its path
-    /// straight to <see cref="IndexGenerator.RegenerateIndexes"/>, whose
+    /// straight to <see cref="IndexGenerator.RegenerateIndexesWith(string, IndexGenerator.Synthesize)"/>, whose
     /// documented contract is to return an empty list rather than throw —
     /// which the CLI used to render as "no index files written (empty
     /// bundle?)" and exit 0, making <c>index</c> the one verb that reported
@@ -898,16 +909,24 @@ public static class OkfCli
         RequireBundleRoot(path);
 
         IReadOnlyList<string> written;
+        string? rootLeft;
         try
         {
-            written = IndexGenerator.RegenerateIndexes(path);
+            written = IndexGenerator.RegenerateIndexesWith(path, IndexGenerator.DefaultSynthesize, out rootLeft);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             throw new CliOperationException(e.Message);
         }
 
-        if (written.Count == 0)
+        if (written.Count == 0 && rootLeft is not null)
+        {
+            // The only index left as it is, rather than an empty bundle: the reason names
+            // index.md and its cause (the line that only looks like a fence, or the edit
+            // refused), never the file's content.
+            stdout.Write($"no index files written: {rootLeft}\n");
+        }
+        else if (written.Count == 0)
         {
             stdout.Write("no index files written (empty bundle?)\n");
         }
@@ -1064,7 +1083,25 @@ public static class OkfCli
             throw new CliOperationException(e.Message);
         }
 
-        var outText = doc.Serialize();
+        // A frontmatter demoted by a first line that only looks like a fence, or by blank lines
+        // before a fenced block of YAML-key-shaped lines (ruling R39): formatting would put an empty
+        // frontmatter in front of the file and turn the author's own into body text, which the
+        // re-read below cannot see, the library reading that file as all body already.
+        if (doc.DemotedFrontmatterProblem() is { } lookalike)
+        {
+            throw new CliOperationException(lookalike + " (nothing was written)");
+        }
+
+        // A byte-order mark leading a file without frontmatter is an encoding mark, like its line
+        // endings (ruling R34): kept, it would follow the added {} block into the middle of the file.
+        // A file with frontmatter cannot have one: a mark before its fence makes it a lookalike.
+        if (!doc.HasFrontmatterBlock && doc.Body.StartsWith((char)0xFEFF))
+        {
+            doc = new OkfDocument(doc.Frontmatter, doc.Body[1..]);
+        }
+
+        // Checked before either mode: nothing is written, to the file or to stdout, on a refusal.
+        var outText = FormatChecked(doc, d => d.Serialize());
 
         if (write)
         {
@@ -1077,5 +1114,38 @@ public static class OkfCli
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// The text <paramref name="serialize"/> writes for <paramref name="document"/>, once
+    /// read back: <c>fmt</c> may change how a document is spelled, never what it holds
+    /// (design §6.6). The frontmatter must read back equal, tags included, a <c>NaN</c>
+    /// counting as equal to a <c>NaN</c>; the body must read back as the same text, line
+    /// endings and the line breaks ending it aside. "Same line endings aside" means in the
+    /// form <see cref="OkfDocument.Parse"/> gives the body of a document with frontmatter:
+    /// that body is compared as it is (a CRLF still in it is a lone CR before a line
+    /// break, a character of the body), while the raw body of a document without
+    /// frontmatter has its CRLFs folded to LF once.
+    /// </summary>
+    /// <exception cref="CliOperationException">
+    /// The text does not parse, or reads back as a different document.
+    /// </exception>
+    internal static string FormatChecked(OkfDocument document, Func<OkfDocument, string> serialize)
+    {
+        var text = serialize(document);
+        if (!OkfDocument.TryParse(text, out var reread, out _)
+            || !YamlValue.EqualsTreatingNaNAsEqual(document.Frontmatter.AsMapping(), reread.Frontmatter.AsMapping())
+            || !ComparableBody(document).SequenceEqual(ComparableBody(reread)))
+        {
+            throw new CliOperationException("fmt would change a value; nothing was written");
+        }
+
+        return text;
+
+        static ReadOnlySpan<char> ComparableBody(OkfDocument d)
+        {
+            var body = d.HasFrontmatterBlock ? d.Body : d.Body.Replace("\r\n", "\n", StringComparison.Ordinal);
+            return body.AsSpan().TrimEnd('\n');
+        }
     }
 }

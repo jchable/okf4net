@@ -26,6 +26,15 @@ public class IndexGeneratorProviderTests
         return new StreamReader(obj.Content, Encoding.UTF8).ReadToEnd();
     }
 
+    /// <summary>The stored bytes as UTF-8 text, a leading byte-order mark kept (which <see cref="Text"/> drops).</summary>
+    private static string RawText(IBundleProvider p, string key)
+    {
+        using var obj = p.Read(K(key));
+        using var bytes = new MemoryStream();
+        obj.Content.CopyTo(bytes);
+        return Encoding.UTF8.GetString(bytes.ToArray());
+    }
+
     private static InMemoryBundleProvider Storage(params (string Key, string Text)[] objects)
     {
         var storage = new InMemoryBundleProvider(canWrite: true);
@@ -95,6 +104,144 @@ public class IndexGeneratorProviderTests
         var doc = OkfDocument.Parse(Text(storage, "index.md"));
         Assert.Equal("0.2", doc.Frontmatter.Get("okf_version")?.AsDisplayString());
         Assert.Contains("* [A](a.md) - a.\n", Text(storage, "index.md"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_root_index_changed_meanwhile_is_read_again_and_the_new_text_is_edited()
+    {
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", "---\nokf_version: \"0.2\"\n---\n\n# stale\n"));
+        storage.BeforeNextWrite(p => p.Add("index.md", "---\n# since\nokf_version: 0.30\n---\n\n# stale\n"));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        Assert.Equal([K("index.md")], report.Written);
+        Assert.Equal("---\n# since\nokf_version: 0.30\n---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
+    }
+
+    /// <summary>The root's frontmatter is the file's own, edited: a tag on its mapping stays.</summary>
+    [Fact]
+    public void A_tag_on_the_root_index_mapping_is_kept()
+    {
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", "---\n!acme\nokf_version: \"0.2\"\ntitle: x\n---\n\n# stale\n"));
+
+        Assert.True(IndexGenerator.RegenerateIndexes(storage).Succeeded);
+
+        Assert.Equal("---\n!acme\nokf_version: \"0.2\"\n---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
+    }
+
+    /// <summary>
+    /// The <c>okf_version</c> value is not emitted again, whatever it is. Emitted in block style,
+    /// 150 000 items 500 sequences deep would make an index of 150 MB.
+    /// </summary>
+    [Fact]
+    public void A_huge_okf_version_value_keeps_its_bytes_and_is_not_emitted_again()
+    {
+        var entry = "okf_version: " + new string('[', 500) + string.Join(',', Enumerable.Repeat("a", 150_000)) + new string(']', 500) + "\n";
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", $"---\n{entry}title: x\n---\n\n# stale\n"));
+
+        Assert.True(IndexGenerator.RegenerateIndexes(storage).Succeeded);
+
+        var text = RawText(storage, "index.md");
+        Assert.True(text.Length < entry.Length + 100, $"{text.Length} characters written");
+        Assert.True(string.Equals($"---\n{entry}---\n\n# Note\n\n* [A](a.md) - a.\n", text, StringComparison.Ordinal), "the entry's bytes changed");
+    }
+
+    /// <summary>A tag only a <c>%TAG</c> directive can write is one the emitter refuses: the entry is kept, so nothing refuses.</summary>
+    [Fact]
+    public void An_okf_version_the_emitter_could_not_write_is_kept()
+    {
+        const string Block = "%TAG !e! foo\n--- # tags\nokf_version: !e!bar \"0.2\"\n";
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", $"---\n{Block}title: x\n---\n\n# stale\n"));
+
+        Assert.True(IndexGenerator.RegenerateIndexes(storage).Succeeded);
+
+        Assert.Equal($"---\n{Block}---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
+    }
+
+    /// <summary>
+    /// Final review (M1): a root that must be emitted again whole (written in flow) under a tag the
+    /// emitter refuses cannot be edited. The root is left as it is, reported by name, never by
+    /// content, and the other directories are written; the string overloads skip it and hand
+    /// the reason to their callback, as for a root that only looks like a fence.
+    /// </summary>
+    [Fact]
+    public void A_root_index_the_edit_refuses_is_left_as_it_is_and_reported()
+    {
+        const string Root = "---\n%TAG !e! foo\n--- !e!bar\n{okf_version: \"0.3\", extra: 1}\n---\n";
+        const string Reason = "the existing index.md was left as it is: its frontmatter could not be edited to keep okf_version alone (YamlEmitException)";
+        var storage = Storage(("index.md", Root), ("a/x.md", Doc("Note", "X", "x.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        var failure = Assert.Single(report.Failed);
+        Assert.Equal(K("index.md"), failure.Key);
+        Assert.Equal(Reason, failure.Reason);
+        Assert.Equal([K("a/index.md")], report.Written);
+        Assert.Equal(Root, RawText(storage, "index.md"));
+
+        var legacyStorage = Storage(("index.md", Root), ("a/x.md", Doc("Note", "X", "x.")));
+        string? left = null;
+        var legacy = IndexGenerator.Regenerate(legacyStorage, IndexGenerator.DefaultSynthesize, BundleLoadOptions.Default, legacy: true, reason => left = reason);
+        Assert.Equal([K("a/index.md")], legacy.Written);
+        Assert.Empty(legacy.Failed);
+        Assert.Equal(Reason, left);
+        Assert.Equal(Root, RawText(legacyStorage, "index.md"));
+    }
+
+    /// <summary>
+    /// Where the other keys cannot be removed alone (a root written in flow, a key written with
+    /// <c>?</c>, an <c>okf_version</c> that is an alias into a removed key), the whole frontmatter
+    /// is emitted again (design §6.5, point 4): the value stays, its spelling does not.
+    /// </summary>
+    [Theory]
+    [InlineData("{okf_version: 0.30, title: x}\n", "okf_version: 0.3\n")]
+    [InlineData("okf_version: '0.2'\n? title\n: x\n", "okf_version: \"0.2\"\n")]
+    [InlineData("a: &v '0.2'\nokf_version: *v\n", "okf_version: \"0.2\"\n")]
+    // A flow root with nothing to remove is not touched.
+    [InlineData("{okf_version: 0.30}\n", "{okf_version: 0.30}\n")]
+    public void A_root_frontmatter_that_cannot_be_edited_in_place_is_emitted_again_with_the_same_value(string before, string after)
+    {
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", $"---\n{before}---\n\n# stale\n"));
+
+        Assert.True(IndexGenerator.RegenerateIndexes(storage).Succeeded);
+
+        Assert.Equal($"---\n{after}---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
+    }
+
+    /// <summary>The regenerated body takes the root's line breaks, and a regeneration of its own output changes nothing.</summary>
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void A_root_index_keeps_its_line_breaks_and_a_second_regeneration_changes_nothing(string eol)
+    {
+        string Lines(params string[] lines) => string.Concat(lines.Select(l => l + eol));
+        const string Entry = "okf_version: \"0.2\"  # pinned";
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", Lines("---", Entry, "title: x", "---", "", "# stale")));
+        var expected = Lines("---", Entry, "---", "", "# Note", "", "* [A](a.md) - a.");
+
+        IndexGenerator.RegenerateIndexes(storage);
+        Assert.Equal(expected, RawText(storage, "index.md"));
+        IndexGenerator.RegenerateIndexes(storage);
+        Assert.Equal(expected, RawText(storage, "index.md"));
+
+        // A listing that only grows is appended to, with the same line breaks.
+        storage.Add("b.md", Doc("Note", "B", "b."));
+        IndexGenerator.RegenerateIndexes(storage);
+        Assert.Equal(expected + Lines("* [B](b.md) - b."), RawText(storage, "index.md"));
+    }
+
+    /// <summary>A listing that has not changed keeps every byte after the fence: no blank line is added, none removed.</summary>
+    [Fact]
+    public void A_root_index_whose_listing_is_current_is_written_back_unchanged()
+    {
+        const string Root = "---\nokf_version: \"0.2\"\n---\n# Note\n\n* [A](a.md) - a.\n\n\n";
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", Root));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        Assert.Equal([K("index.md")], report.Written);
+        Assert.Equal(Root, RawText(storage, "index.md"));
     }
 
     [Fact]
@@ -182,6 +329,155 @@ public class IndexGeneratorProviderTests
         var legacy = IndexGenerator.Regenerate(Storage(("index.md", Malformed), ("a.md", Doc("Note", "A", "a."))), IndexGenerator.DefaultSynthesize, BundleLoadOptions.Default, legacy: true);
         Assert.Empty(legacy.Written);
         Assert.Empty(legacy.Failed);
+    }
+
+    /// <summary>
+    /// A root <c>index.md</c> whose first line only looks like a fence (<c>---</c> followed by
+    /// blanks, indented, or after a byte-order mark) parses as a document without frontmatter
+    /// (OKF v0.3 §4), so its <c>okf_version</c> is not read; rewriting it would drop the block
+    /// the author meant, marker included. It is left as it is and reported like an unreadable
+    /// root, the message naming line 1 and why, never the file's content; the string overloads
+    /// skip it silently, as they skip an unreadable root.
+    /// </summary>
+    [Theory]
+    [InlineData("--- \n", "has spaces or tabs after `---`")]
+    [InlineData("---\t\t\r\n", "has spaces or tabs after `---`")]
+    [InlineData("  ---\n", "is not at column 0")]
+    [InlineData("\uFEFF---\n", "starts with a byte-order mark")]
+    [InlineData("\uFEFF ---\n", "starts with a byte-order mark and is not at column 0")]
+    public void A_root_index_whose_first_line_only_looks_like_a_fence_is_left_as_it_is_and_reported(string firstLine, string cause)
+    {
+        var root = firstLine + "okf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var storage = Storage(("index.md", root), ("a/x.md", Doc("Note", "X", "x.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        var failure = Assert.Single(report.Failed);
+        Assert.Equal(K("index.md"), failure.Key);
+        Assert.Equal($"the existing index.md was left as it is: line 1 {cause}, so it opens no frontmatter; fix line 1 first", failure.Reason);
+        Assert.DoesNotContain("okf_version", failure.Reason, StringComparison.Ordinal);
+        Assert.Equal([K("a/index.md")], report.Written);
+        Assert.Equal(root, RawText(storage, "index.md"));
+
+        var legacyStorage = Storage(("index.md", root), ("a.md", Doc("Note", "A", "a.")));
+        var legacy = IndexGenerator.Regenerate(legacyStorage, IndexGenerator.DefaultSynthesize, BundleLoadOptions.Default, legacy: true);
+        Assert.Empty(legacy.Written);
+        Assert.Empty(legacy.Failed);
+        Assert.Equal(root, RawText(legacyStorage, "index.md"));
+    }
+
+    /// <summary>
+    /// Ruling R33: the lookalike is the first line that is not blank, not only line 1. Blank lines
+    /// (a line of a lone byte-order mark among them) before a <c>---</c>, a non-breaking space
+    /// around it, or a YAML comment after it, also demote the block to body text; the root is
+    /// left as it is, the message naming the line and why, never the content.
+    /// </summary>
+    [Theory]
+    [InlineData("\n---\n", "line 2 is `---` after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`")]
+    [InlineData(" \t\r\n\r\n---\r\n", "line 3 is `---` after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`")]
+    [InlineData("\uFEFF\n---\n", "line 2 is `---` after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`")]
+    [InlineData("\n  --- \n", "line 2 is not at column 0 and comes after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`")]
+    [InlineData("---\u00A0\n", "line 1 has blank characters other than spaces or tabs after `---`, so it opens no frontmatter; fix line 1 first")]
+    [InlineData("--- \u00A0\n", "line 1 has blank characters other than spaces or tabs after `---`, so it opens no frontmatter; fix line 1 first")]
+    [InlineData("\u00A0---\n", "line 1 is not at column 0, so it opens no frontmatter; fix line 1 first")]
+    [InlineData("--- # c\n", "line 1 has a comment after `---`, so it opens no frontmatter; fix line 1 first")]
+    [InlineData("---\t#c\r\n", "line 1 has a comment after `---`, so it opens no frontmatter; fix line 1 first")]
+    public void A_root_index_whose_first_non_blank_line_only_looks_like_a_fence_is_left_as_it_is_and_reported(string opening, string problem)
+    {
+        var root = opening + "okf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var storage = Storage(("index.md", root), ("a/x.md", Doc("Note", "X", "x.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        var failure = Assert.Single(report.Failed);
+        Assert.Equal(K("index.md"), failure.Key);
+        Assert.Equal("the existing index.md was left as it is: " + problem, failure.Reason);
+        Assert.Equal([K("a/index.md")], report.Written);
+        Assert.Equal(root, RawText(storage, "index.md"));
+
+        var legacyStorage = Storage(("index.md", root), ("a.md", Doc("Note", "A", "a.")));
+        var legacy = IndexGenerator.Regenerate(legacyStorage, IndexGenerator.DefaultSynthesize, BundleLoadOptions.Default, legacy: true);
+        Assert.Empty(legacy.Written);
+        Assert.Empty(legacy.Failed);
+        Assert.Equal(root, RawText(legacyStorage, "index.md"));
+    }
+
+    /// <summary>
+    /// Ruling R39: after blank lines, a <c>---</c> never closed whose lines to the end hold an
+    /// <c>okf_version</c> key, quoted or not, is left as it is too.
+    /// </summary>
+    [Theory]
+    [InlineData("\n---\n# meta\n'okf_version' : 1\n# Knowledge\n")]
+    [InlineData("\n\n---\n\"okf_version\": 1\n")]
+    [InlineData("\n---\nokf_version:\n  0.2\n")]
+    public void A_root_index_with_an_okf_version_after_a_rule_after_blank_lines_is_left_as_it_is(string root)
+    {
+        var storage = Storage(("index.md", root), ("a/x.md", Doc("Note", "X", "x.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        Assert.StartsWith("the existing index.md was left as it is: line ", Assert.Single(report.Failed).Reason, StringComparison.Ordinal);
+        Assert.Equal(root, RawText(storage, "index.md"));
+    }
+
+    /// <summary>
+    /// Ruling R33, the other side: a root without frontmatter whose first non-blank line looks like
+    /// no fence keeps today's behaviour, blank lines before it or not, and so does a <c>---</c>
+    /// glued to text (no YAML comment). Ruling R39: so does a <c>---</c> after blank lines whose
+    /// lines, up to the next fence-like line or the end, hold no <c>okf_version</c> key (a
+    /// thematic break before text, a block of other keys, an <c>okf_version</c> past the next rule).
+    /// </summary>
+    [Theory]
+    [InlineData("\n---\n\nSome text\n")]
+    [InlineData("\n---\ntitle: x\n---\n# Knowledge\n")]
+    [InlineData("\n---\n# Knowledge\n---\nokf_version: 1\n")]
+    [InlineData("\n# Knowledge\n---\n")]
+    [InlineData("\uFEFF# Knowledge\n")]
+    [InlineData("---#c\n# Knowledge\n")]
+    [InlineData("----\n# Knowledge\n")]
+    public void A_root_index_whose_first_non_blank_line_is_no_fence_lookalike_is_regenerated_as_before(string root)
+    {
+        var storage = Storage(("index.md", root), ("a.md", Doc("Note", "A", "a.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        Assert.True(report.Succeeded);
+        Assert.Equal([K("index.md")], report.Written);
+        Assert.Equal("# Note\n\n* [A](a.md) - a.\n", Text(storage, "index.md"));
+    }
+
+    /// <summary>A root <c>index.md</c> without frontmatter whose first line is no fence of any kind is regenerated as before.</summary>
+    [Fact]
+    public void A_root_index_without_frontmatter_or_fence_is_regenerated_as_before()
+    {
+        var storage = Storage(("index.md", "# Knowledge\n---\n"), ("a.md", Doc("Note", "A", "a.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        Assert.True(report.Succeeded);
+        Assert.Equal([K("index.md")], report.Written);
+        Assert.Equal("# Note\n\n* [A](a.md) - a.\n", Text(storage, "index.md"));
+    }
+
+    /// <summary>
+    /// The final review's reproduction through the binary: <c>okf index</c> used to report
+    /// success and rewrite the root without its block, <c>okf_version</c> included. It now
+    /// writes the other indexes and leaves the root byte for byte, as for an unreadable root.
+    /// </summary>
+    [Fact]
+    public void Okf_index_leaves_a_root_index_whose_first_line_only_looks_like_a_fence_as_it_is()
+    {
+        using var tmp = new TempDir();
+        const string Root = "--- \nokf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var rootPath = tmp.Write("index.md", Root);
+        tmp.Write("a/x.md", Doc("Note", "X", "x."));
+
+        var r = TestPaths.Run(["index", tmp.Path]);
+
+        Assert.Equal(0, r.Code);
+        Assert.DoesNotContain("wrote " + rootPath, r.Out, StringComparison.Ordinal);
+        Assert.Contains("wrote " + Path.Combine(tmp.Path, "a", "index.md"), r.Out, StringComparison.Ordinal);
+        Assert.Equal(Root, File.ReadAllText(rootPath));
     }
 
     /// <summary>

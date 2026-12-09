@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Text;
 using OKF4net.Yaml;
 
 namespace OKF4net.Tests.Yaml;
@@ -166,6 +167,154 @@ public class YamlValueTests
         Assert.NotEqual(a, YamlValue.Parse("x: 1\ny: [b, a]\n"));
         Assert.NotEqual(a, YamlValue.Parse("x: 1\ny: [a, b, c]\n"));
         Assert.NotEqual(a, YamlValue.Parse("x: '1'\ny: [a, b]\n"));
+    }
+
+    // Tags outside the core schema (design lot 2, §6.2). The hashes of two
+    // values that differ only by a tag are asserted to differ: a collision is
+    // legal, at odds of one in 2^32, and the assertion is what shows the tag
+    // reaches the hash at all.
+
+    [Fact]
+    public void A_tag_takes_part_in_equality_and_hash()
+    {
+        var plain = new YamlString("a");
+        var tagged = new YamlString("a") { Tag = "!x" };
+        Assert.Null(plain.Tag);
+        Assert.Equal("!x", tagged.Tag);
+        Assert.NotEqual(plain, tagged);
+        Assert.NotEqual(tagged, plain);
+        Assert.NotEqual(tagged, new YamlString("a") { Tag = "!y" });
+        Assert.NotEqual(tagged, new YamlString("a") { Tag = "!X" }); // ordinal
+        Assert.Equal(tagged, new YamlString("a") { Tag = "!x" });
+        Assert.Equal(tagged.GetHashCode(), new YamlString("a") { Tag = "!x" }.GetHashCode());
+        Assert.NotEqual(plain.GetHashCode(), tagged.GetHashCode());
+
+        Assert.NotEqual<YamlValue>(new YamlMapping(), new YamlMapping { Tag = "!x" });
+        Assert.NotEqual<YamlValue>(new YamlMapping { Tag = "!x" }, new YamlMapping());
+        Assert.Equal<YamlValue>(new YamlMapping { Tag = "!x" }, new YamlMapping { Tag = "!x" });
+        Assert.Equal(new YamlMapping { Tag = "!x" }.GetHashCode(), new YamlMapping { Tag = "!x" }.GetHashCode());
+        Assert.NotEqual(new YamlMapping().GetHashCode(), new YamlMapping { Tag = "!x" }.GetHashCode());
+
+        Assert.NotEqual<YamlValue>(new YamlSequence([]), new YamlSequence([]) { Tag = "!x" });
+        Assert.Equal<YamlValue>(new YamlSequence([]) { Tag = "!x" }, new YamlSequence([]) { Tag = "!x" });
+        Assert.NotEqual(new YamlSequence([]).GetHashCode(), new YamlSequence([]) { Tag = "!x" }.GetHashCode());
+    }
+
+    [Fact]
+    public void A_tag_below_the_root_takes_part_in_equality()
+    {
+        static YamlMapping Map(YamlValue key, YamlValue value)
+        {
+            var map = new YamlMapping();
+            map.PushRaw(key, value);
+            return map;
+        }
+
+        var plain = Map(new YamlString("k"), new YamlSequence([new YamlInt(1)]));
+        YamlMapping[] tagged =
+        [
+            Map(new YamlString("k") { Tag = "!x" }, new YamlSequence([new YamlInt(1)])),
+            Map(new YamlString("k"), new YamlSequence([new YamlInt(1)]) { Tag = "!x" }),
+            Map(new YamlString("k"), new YamlSequence([new YamlInt(1) { Tag = "!x" }])),
+        ];
+
+        Assert.All(tagged, t =>
+        {
+            Assert.NotEqual(plain, t);
+            Assert.NotEqual(t, plain);
+            Assert.NotEqual(plain.GetHashCode(), t.GetHashCode());
+        });
+    }
+
+    [Fact]
+    public void NaN_equals_NaN_only_in_the_internal_comparison()
+    {
+        static YamlMapping Holding(double number, string? tag = null)
+        {
+            var map = new YamlMapping();
+            map.Insert("k", new YamlSequence([new YamlFloat(number) { Tag = tag }]));
+            return map;
+        }
+
+        var nan = Holding(double.NaN);
+        Assert.False(nan.Equals(Holding(double.NaN)));
+        Assert.False(nan.Equals(nan));
+        Assert.True(YamlValue.EqualsTreatingNaNAsEqual(nan, Holding(double.NaN)));
+        Assert.True(YamlValue.EqualsTreatingNaNAsEqual(nan, nan));
+        Assert.True(YamlValue.EqualsTreatingNaNAsEqual(new YamlFloat(double.NaN), new YamlFloat(double.NaN)));
+        Assert.True(BundleConceptWriter.ContainsNaN(nan));
+
+        // Everything else is told apart as Equals tells it apart.
+        Assert.False(YamlValue.EqualsTreatingNaNAsEqual(nan, Holding(1.0)));
+        Assert.False(YamlValue.EqualsTreatingNaNAsEqual(Holding(1.0), nan));
+        Assert.False(YamlValue.EqualsTreatingNaNAsEqual(nan, Holding(double.NaN, "!x")));
+        Assert.True(YamlValue.EqualsTreatingNaNAsEqual(Holding(0.0), Holding(-0.0)));
+    }
+
+    /// <summary>
+    /// <see cref="BundleConceptWriter.ContainsNaN"/> on values the reader built: a NaN key, a NaN
+    /// nested in a value, and none. Moved from <c>BundleConceptWriterDivergenceTests</c>, whose
+    /// other cases went with the divergence message they tested.
+    /// </summary>
+    [Fact]
+    public void ContainsNaN_sees_a_NaN_key_or_value_and_nothing_else()
+    {
+        static YamlMapping Map(string yaml) => YamlValue.Parse(yaml).AsMapping()!;
+
+        Assert.True(BundleConceptWriter.ContainsNaN(Map(".nan: x\n")));
+        Assert.True(BundleConceptWriter.ContainsNaN(Map("threshold: .nan\n")));
+        Assert.True(BundleConceptWriter.ContainsNaN(Map("a: [1, {b: .nan}]\n")));
+        Assert.False(BundleConceptWriter.ContainsNaN(Map("type: table\nratio: 1.5\n")));
+    }
+
+    /// <summary>
+    /// Alias copies share their tag's string, so a value read twice holds one tag string per
+    /// read, shared by every copy. Comparing the two reads must read each tag text a bounded
+    /// number of times, not once per copy: the work is independent of (tag length x copies).
+    /// Counted, never timed.
+    /// </summary>
+    [Fact]
+    public void Comparing_tags_reads_each_tag_text_a_bounded_number_of_times()
+    {
+        static (YamlValue A, YamlValue B) TwoReads(int tagLength, int copies)
+        {
+            var text = "k: &a !<tag:x,2000:" + new string('a', tagLength) + "> []\nl: ["
+                + string.Join(", ", Enumerable.Repeat("*a", copies)) + "]\n";
+            return (YamlValue.Parse(text), YamlValue.Parse(text));
+        }
+
+        const int tagLength = 10_000;
+        var (a, b) = TwoReads(tagLength, 1_000);
+        Assert.NotSame(((YamlMapping)a).Get("k")!.Tag, ((YamlMapping)b).Get("k")!.Tag);
+        Assert.True(YamlValue.EqualsCountingTagWork(a, b, nanEqualsNaN: false, out var work));
+        Assert.True(work <= 4L * (tagLength + 11), $"tag work {work} for 1 001 tags of {tagLength + 11} characters");
+        Assert.True(YamlValue.EqualsCountingTagWork(a, b, nanEqualsNaN: true, out _));
+
+        // The answer is unchanged: another tag of the same length, or a tag on one side only, differs.
+        var (c, _) = TwoReads(tagLength, 1_000);
+        var other = YamlValue.Parse("k: &a !<tag:x,2000:" + new string('a', tagLength - 1) + "b> []\nl: ["
+            + string.Join(", ", Enumerable.Repeat("*a", 1_000)) + "]\n");
+        Assert.True(a.Equals(c));
+        Assert.False(a.Equals(other));
+        Assert.False(other.Equals(a));
+
+        // Two tags alternating on both sides: still each text read a bounded number of times.
+        static YamlValue Alternating(string first, string second, int copies)
+        {
+            var text = new StringBuilder("p: &p !<" + first + "> []\nq: &q !<" + second + "> []\nl: [");
+            for (var i = 0; i < copies; i++)
+            {
+                text.Append(i % 2 == 0 ? "*p, " : "*q, ");
+            }
+
+            return YamlValue.Parse(text.Append("x]\n").ToString());
+        }
+
+        var p = "tag:p," + new string('p', tagLength);
+        var q = "tag:q," + new string('q', tagLength);
+        Assert.True(YamlValue.EqualsCountingTagWork(Alternating(p, q, 1_000), Alternating(p, q, 1_000), nanEqualsNaN: false, out var alternating));
+        Assert.True(alternating <= 4L * (p.Length + q.Length), $"tag work {alternating} for two alternating tags");
+        Assert.False(Alternating(p, q, 1_000).Equals(Alternating(q, p, 1_000)));
     }
 
     [Fact]

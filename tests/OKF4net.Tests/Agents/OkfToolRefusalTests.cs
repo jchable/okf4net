@@ -104,6 +104,68 @@ public class OkfToolRefusalTests
         Assert.Equal("No index.md files were regenerated (empty bundle?).", result);
     }
 
+    /// <summary>
+    /// Final review (item 2): when the only index is a root <c>index.md</c> left as it is because
+    /// its line 1 only looks like a fence, the tool says so and names the cause on one line, never
+    /// the file's content, rather than suggesting an empty bundle.
+    /// </summary>
+    [Theory]
+    [InlineData("--- \n", "has spaces or tabs after `---`")]
+    [InlineData("  ---\n", "is not at column 0")]
+    [InlineData("﻿---\n", "starts with a byte-order mark")]
+    public async Task Regenerating_the_indexes_says_why_a_root_whose_line_1_only_looks_like_a_fence_was_left(string firstLine, string cause)
+    {
+        using var tmp = new TempDir();
+        var root = firstLine + "okf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var rootPath = tmp.Write("index.md", root);
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nBody.\n");
+        var tools = new OkfBundleTools(tmp.Path);
+
+        var result = await tools.RegenerateIndexesAsync(CancellationToken.None);
+
+        Assert.Equal(
+            $"No index.md files were regenerated: the existing index.md was left as it is: line 1 {cause}, so it opens no frontmatter; fix line 1 first.\n",
+            result);
+        Assert.DoesNotContain("okf_version", result, StringComparison.Ordinal);
+        Assert.Equal(new System.Text.UTF8Encoding(false).GetBytes(root), File.ReadAllBytes(rootPath));
+    }
+
+    /// <summary>Ruling R33: a root whose first non-blank line is a <c>---</c> after blank lines is left and reported the same way.</summary>
+    [Fact]
+    public async Task Regenerating_the_indexes_says_why_a_root_whose_first_non_blank_line_only_looks_like_a_fence_was_left()
+    {
+        using var tmp = new TempDir();
+        const string Root = " \n\n--- # meta\nokf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var rootPath = tmp.Write("index.md", Root);
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nBody.\n");
+        var tools = new OkfBundleTools(tmp.Path);
+
+        var result = await tools.RegenerateIndexesAsync(CancellationToken.None);
+
+        Assert.Equal(
+            "No index.md files were regenerated: the existing index.md was left as it is: line 3 has a comment after `---` and comes after blank lines only, so it opens no frontmatter; if it is meant to open one, make the file start with it, as exactly `---`.\n",
+            result);
+        Assert.Equal(Root, File.ReadAllText(rootPath));
+    }
+
+    /// <summary>Final review (M1): a root the frontmatter edit refuses is left as it is, and the tool says why, naming index.md.</summary>
+    [Fact]
+    public async Task Regenerating_the_indexes_says_why_a_root_the_edit_refuses_was_left()
+    {
+        using var tmp = new TempDir();
+        const string Root = "---\n%TAG !e! foo\n--- !e!bar\n{okf_version: \"0.3\", extra: 1}\n---\n";
+        var rootPath = tmp.Write("index.md", Root);
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nBody.\n");
+        var tools = new OkfBundleTools(tmp.Path);
+
+        var result = await tools.RegenerateIndexesAsync(CancellationToken.None);
+
+        Assert.Equal(
+            "No index.md files were regenerated: the existing index.md was left as it is: its frontmatter could not be edited to keep okf_version alone (YamlEmitException).\n",
+            result);
+        Assert.Equal(Root, File.ReadAllText(rootPath));
+    }
+
     private static OkfBundleTools Wired(TempDir tmp, FakeRuntime runtime) =>
         new(tmp.Path, new AttestationOrchestrator(
             new AttestationRuntimeRegistry(new Dictionary<string, IAttestationRuntime> { ["bigquery"] = runtime })));

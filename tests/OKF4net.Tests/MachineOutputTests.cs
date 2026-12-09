@@ -88,7 +88,9 @@ public class MachineOutputTests
         // errorCount non-zero, warningCount zero, diagnostics without a
         // conceptId (reserved files are not concepts), and one diagnostic with
         // a `field` (RootIndexExtraFrontmatter names okf_version) next to
-        // three without.
+        // three without. The broken index's message is the YAML 1.2 reader's:
+        // `title: [unterminated` leaves a flow sequence open, found at the end of
+        // the block, line 2 of the frontmatter (the old parser said line 1).
         var r = Run("validate", OkfV02Reserved, "--as-of", AsOf, "--json");
         Assert.Equal(1, r.Code);
         Assert.EndsWith("\n", r.Out, StringComparison.Ordinal);
@@ -106,7 +108,7 @@ public class MachineOutputTests
           "warningCount": 0,
           "infoCount": 0,
           "diagnostics": [
-            { "severity": "error", "code": "UnparseableIndex", "path": "{{b}}/broken/index.md", "conceptId": null, "field": null, "message": "unparseable index.md: Invalid YAML in frontmatter: YAML error at line 1: expected ',' or ']' in flow sequence" },
+            { "severity": "error", "code": "UnparseableIndex", "path": "{{b}}/broken/index.md", "conceptId": null, "field": null, "message": "unparseable index.md: Invalid YAML in frontmatter: YAML error at line 2: a flow collection is not closed: its ']' or '}' is missing" },
             { "severity": "error", "code": "RootIndexExtraFrontmatter", "path": "{{b}}/index.md", "conceptId": null, "field": "okf_version", "message": "root index.md frontmatter must declare only `okf_version` (§12)" },
             { "severity": "error", "code": "IndexHasFrontmatter", "path": "{{b}}/sub/index.md", "conceptId": null, "field": null, "message": "index.md must not contain frontmatter (§8)" },
             { "severity": "error", "code": "LogDateInvalid", "path": "{{b}}/log.md", "conceptId": null, "field": null, "message": "log date heading is not ISO-8601 `YYYY-MM-DD`: \"not-a-date\"" }
@@ -239,10 +241,13 @@ public class MachineOutputTests
         Assert.EndsWith("\n", r.Out, StringComparison.Ordinal);
         AssertRawBundle(tmp.Path, r.Out);
 
-        // The parse error's message is DERIVED: YamlParser.AliasMessage, wrapped
-        // by YamlParseException.FormatMessage with the frontmatter line (the
-        // alias is on line 2 of the frontmatter), then by OkfDocument.Parse's
-        // "Invalid YAML in frontmatter: " prefix. Not read from r.Out.
+        // The parse error's message is DERIVED: aliases are YAML now (they used to
+        // be refused as unsupported by the old subset parser), and `*a` is refused
+        // because the document defines no anchor `a` (YAML 1.2.2 §3.2.2.2): the
+        // composer's "alias *a has no anchor", wrapped by
+        // YamlParseException.FormatMessage with the frontmatter line (the alias is
+        // on line 2 of the frontmatter), then by OkfDocument.Parse's "Invalid YAML
+        // in frontmatter: " prefix. Not read from r.Out.
         var expected = $$"""
         {
           "bundle": "{{Fwd(tmp.Path)}}",
@@ -254,7 +259,7 @@ public class MachineOutputTests
           "linkCount": 2,
           "brokenLinkCount": 1,
           "parseErrors": [
-            { "path": "{{Fwd(Path.Combine(tmp.Path, "bad.md"))}}", "message": "Invalid YAML in frontmatter: YAML error at line 2: YAML aliases (*name) are not supported by the OKF YAML subset" }
+            { "path": "{{Fwd(Path.Combine(tmp.Path, "bad.md"))}}", "message": "Invalid YAML in frontmatter: YAML error at line 2: alias *a has no anchor" }
           ]
         }
         """;

@@ -8,6 +8,20 @@ namespace OKF4net.Tests;
 /// </summary>
 public class ChangeLogTests
 {
+    /// <summary>Ruling R33: a byte-order mark opening the text hides neither the title nor a day on line 1.</summary>
+    [Fact]
+    public void Parse_reads_the_first_line_after_a_byte_order_mark()
+    {
+        var bom = ((char)0xFEFF).ToString();
+
+        var titled = ChangeLog.Parse(bom + "# Log\n\n## 2026-01-01\n* a\n");
+        var dayFirst = ChangeLog.Parse(bom + "## 2026-01-01\n* a\n");
+
+        Assert.Equal("Log", titled.Title);
+        Assert.Equal("2026-01-01", Assert.Single(titled.Days).Date);
+        Assert.Equal("a", Assert.Single(Assert.Single(dayFirst.Days).Entries).Text);
+    }
+
     [Fact]
     public void Parse_roundtrips_wellformed_log()
     {
@@ -61,6 +75,66 @@ public class ChangeLogTests
     [InlineData("---\n---\n## 2026-07-21\n* b\n", new[] { "2026-07-21" })]
     public void Parse_reads_a_region_that_is_not_frontmatter_as_log(string text, string[] days)
     {
+        Assert.Equal(days, ChangeLog.Parse(text).Days.Select(d => d.Date));
+    }
+
+    /// <summary>
+    /// The adversarial review's input: a lone CR ends the block's last line, so the closing fence
+    /// is <c>---</c> on a line of its own for <see cref="OkfDocument.Parse"/>. A log split on LF
+    /// alone saw no closing fence there, took the later thematic break for it, and hid the day
+    /// <c>not-a-date</c> from the validator. The block ends where Parse ends it.
+    /// </summary>
+    [Fact]
+    public void A_lone_cr_before_the_closing_fence_ends_the_block_where_parse_ends_it()
+    {
+        const string text = "---\ntitle: x\r---\r\n# Log\n\n## not-a-date\n- hidden entry\n\n---\n\n## 2026-01-01\n- visible\n";
+        var log = ChangeLog.Parse(text);
+        Assert.Equal("Log", log.Title);
+        Assert.Equal(["not-a-date", "2026-01-01"], log.Days.Select(d => d.Date));
+        Assert.Equal(["not-a-date"], log.InvalidDates());
+        Assert.Equal(18, ChangeLog.FrontmatterBlockLength(text, out var lineEnd));
+        Assert.Equal("\r\n", lineEnd);
+    }
+
+    /// <summary>
+    /// <see cref="ChangeLog"/> and <see cref="OkfDocument.Parse"/> agree on where the block ends,
+    /// whatever the line ends (LF, CRLF, a lone CR, mixed): the lengths are hand-counted, and
+    /// Parse of the text cut there reads the same frontmatter and no body. The line end the
+    /// writer reuses is the closing fence's, else the opening fence's.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntitle: x\n---\n## 2026-01-01\n* a\n", 17, "\n")]
+    [InlineData("---\r\ntitle: x\r\n---\r\n## 2026-01-01\r\n* a\r\n", 20, "\r\n")]
+    [InlineData("---\rtitle: x\r---\r## 2026-01-01\r* a\r", 17, "\r")]
+    [InlineData("---\ntitle: x\r---\n## 2026-01-01\n* a\n", 17, "\n")]
+    [InlineData("---\rtitle: x\n---\r\n## 2026-01-01\n* a\n", 18, "\r\n")]
+    [InlineData("---\ntitle: x\r---", 16, "\n")]
+    [InlineData("---\rtitle: x\r---", 16, "\r")]
+    [InlineData("---\rtitle: |\r  a\r  ---\r---\r\n## 2026-01-01\n", 28, "\r\n")]
+    public void The_block_ends_where_parse_ends_it_whatever_the_line_ends(string text, int length, string lineEnd)
+    {
+        Assert.Equal(length, ChangeLog.FrontmatterBlockLength(text, out var end));
+        Assert.Equal(lineEnd, end);
+
+        var whole = OkfDocument.Parse(text);
+        var block = OkfDocument.Parse(text[..length]);
+        Assert.True(whole.HasFrontmatterBlock);
+        Assert.True(block.HasFrontmatterBlock);
+        Assert.Equal(whole.Frontmatter, block.Frontmatter);
+        Assert.Equal(string.Empty, block.Body);
+    }
+
+    /// <summary>
+    /// A block that is not a non-empty mapping is still no frontmatter with a lone CR or CRLF:
+    /// the region is read as the log.
+    /// </summary>
+    [Theory]
+    [InlineData("---\r# c\r---\r\n## 2026-07-21\n* b\n", new[] { "2026-07-21" })]
+    [InlineData("---\r\n## 2026-07-22\r\n---\r\n## 2026-07-21\n* b\n", new[] { "2026-07-22", "2026-07-21" })]
+    public void A_region_that_is_not_a_mapping_is_log_whatever_the_line_ends(string text, string[] days)
+    {
+        Assert.Equal(0, ChangeLog.FrontmatterBlockLength(text, out var lineEnd));
+        Assert.Equal("\n", lineEnd);
         Assert.Equal(days, ChangeLog.Parse(text).Days.Select(d => d.Date));
     }
 

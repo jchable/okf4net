@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using OKF4net.Internal;
 using OKF4net.Providers;
+using OKF4net.Yaml;
 
 namespace OKF4net;
 
@@ -150,6 +151,17 @@ public static class IndexGenerator
     /// legitimate setup and is indexed like any other.
     /// </para>
     /// <para>
+    /// <b>The root's <c>okf_version</c>.</b> A root <c>index.md</c> that declares one keeps that
+    /// entry as it is written (number spelling, quotes, comment), its mapping's tag and the
+    /// comment lines that belong to no other key; every other key is removed, and the listing
+    /// takes the file's line breaks. A listing that has not changed leaves every byte after the
+    /// closing fence. Where the other keys cannot be removed alone (a mapping written in flow, a
+    /// key written with <c>?</c>, or any removed entry holding an
+    /// anchor that an alias uses, whether that alias is in <c>okf_version</c>'s value or in
+    /// another removed entry), the whole frontmatter is emitted again, with the same value. Without an <c>okf_version</c>, and in
+    /// every other <c>index.md</c>, the file is the listing alone.
+    /// </para>
+    /// <para>
     /// <b>Atomic, conditional writes.</b> Each <c>index.md</c> is committed
     /// atomically, conditioned on the version just read (or on its absence), and a
     /// conflict with another writer is retried, at most three attempts in all, reading again
@@ -159,8 +171,12 @@ public static class IndexGenerator
     /// overwritten (issue #178).
     /// </para>
     /// <para>
-    /// <b>Failures.</b> A root <c>index.md</c> that cannot be read or parsed is left
-    /// untouched and skipped. Any other failure — an I/O error, a name the storage
+    /// <b>Failures.</b> A root <c>index.md</c> that cannot be read or parsed, or that has no
+    /// frontmatter block while its first non-blank line only looks like a fence (line 1 a
+    /// <c>---</c> followed by blanks or a comment, indented, or after a byte-order mark; or, after
+    /// blank lines, such a line or a <c>---</c> opening lines that hold an <c>okf_version</c> key),
+    /// or whose frontmatter cannot be edited down to its <c>okf_version</c> (a whole re-emission
+    /// the emitter refuses), is left untouched and skipped. Any other failure — an I/O error, a name the storage
     /// cannot hold, a write that kept conflicting — propagates and ends the run, as
     /// an I/O error did before the provider: the <c>index.md</c> files written
     /// until then stay written. A name the storage cannot hold ends the run with a
@@ -181,8 +197,19 @@ public static class IndexGenerator
     /// preceded the provider replaced such a file without reading it.
     /// </para>
     /// </remarks>
-    public static IReadOnlyList<string> RegenerateIndexesWith(string bundleRoot, Synthesize synthesize)
+    public static IReadOnlyList<string> RegenerateIndexesWith(string bundleRoot, Synthesize synthesize) =>
+        RegenerateIndexesWith(bundleRoot, synthesize, out _);
+
+    /// <summary>
+    /// <see cref="RegenerateIndexesWith(string, Synthesize)"/>, also giving the reason a root
+    /// <c>index.md</c> whose first non-blank line only looks like a fence, or whose frontmatter
+    /// the edit refuses, was left as it is, or <see langword="null"/> when none was: the
+    /// <c>string</c> overloads skip it silently, and <c>okf index</c> says why when it wrote
+    /// nothing. The reason names index.md and its cause, never the file's content.
+    /// </summary>
+    internal static IReadOnlyList<string> RegenerateIndexesWith(string bundleRoot, Synthesize synthesize, out string? rootLeft)
     {
+        rootLeft = null;
         if (!Directory.Exists(bundleRoot))
         {
             return [];
@@ -191,7 +218,9 @@ public static class IndexGenerator
         // §8: a trailing separator is trimmed (ReparsePoints.CanonicalizeRoot), so the
         // display paths below are the same for "dir" and "dir\".
         var root = ReparsePoints.CanonicalizeRoot(bundleRoot);
-        var report = Regenerate(new FileSystemBundleProvider(root), synthesize, BundleLoadOptions.Default, legacy: true);
+        string? left = null;
+        var report = Regenerate(new FileSystemBundleProvider(root), synthesize, BundleLoadOptions.Default, legacy: true, reason => left = reason);
+        rootLeft = left;
         return [.. report.Written.Select(key => BundleDisplayPath.Compose(root, key))];
     }
 
@@ -229,7 +258,7 @@ public static class IndexGenerator
     /// included; that <c>index.md</c> is neither read nor written), refused by the provider (a
     /// link on its path), a name the storage cannot hold or a creation the tree check refuses, a
     /// write that kept conflicting, an I/O error, or a root <c>index.md</c> that could not be
-    /// read or parsed (left untouched). The reasons are library-authored, but for the key
+    /// read, parsed or edited (left untouched). The reasons are library-authored, but for the key
     /// policy's own reason. A failure ends nothing: the other directories are written.
     /// </returns>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
@@ -254,14 +283,17 @@ public static class IndexGenerator
     /// <c>index.md</c> skip that directory silently,
     /// and every other failure propagates, ending the run; <c>relativeDir</c> uses the OS
     /// separator. Otherwise every per-directory failure becomes a <see cref="BundleWriteFailure"/>
-    /// and the run goes on; <c>relativeDir</c> uses <c>/</c>.
+    /// and the run goes on; <c>relativeDir</c> uses <c>/</c>. In <paramref name="legacy"/> mode,
+    /// <paramref name="onRootLeft"/> receives the reason a root <c>index.md</c> whose first
+    /// non-blank line only looks like a fence, or whose frontmatter the edit refuses, was skipped
+    /// (the report does not carry it).
     /// </summary>
-    internal static BundleWriteReport Regenerate(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy)
+    internal static BundleWriteReport Regenerate(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, Action<string>? onRootLeft = null)
     {
         // The synchronous regeneration serves only a provider that completes before it returns
         // (#152); refused before any listing or write.
         SyncBridge.RequireSynchronousProvider(provider);
-        return SyncBridge.Run(RegenerateAsync(provider, synthesize, options, legacy, synchronous: true, CancellationToken.None));
+        return SyncBridge.Run(RegenerateAsync(provider, synthesize, options, legacy, synchronous: true, CancellationToken.None, onRootLeft));
     }
 
     /// <summary>
@@ -298,7 +330,13 @@ public static class IndexGenerator
         return RegenerateAsync(provider, synthesize, options ?? BundleLoadOptions.Default, legacy: false, synchronous: false, ct);
     }
 
-    internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct)
+    /// <summary>
+    /// The regeneration, as <see cref="Regenerate"/> describes it. In <paramref name="legacy"/>
+    /// mode, <paramref name="onRootLeft"/> receives the reason a root <c>index.md</c> whose first
+    /// non-blank line only looks like a fence, or whose frontmatter the edit refuses, was skipped
+    /// (the report does not carry it).
+    /// </summary>
+    internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct, Action<string>? onRootLeft = null)
     {
         var limits = options.Limits;
         var validator = new BundleKeyValidator(provider.NativeConstraints, options.KeyPolicy, options.ExtraKeyValidators);
@@ -416,7 +454,7 @@ public static class IndexGenerator
             BeforeLateReparseCheckForTest?.Invoke(directory.Length == 0 ? provider.Location : BundleDisplayPath.Compose(provider.Location, BundleKey.Parse(directory)));
 
             var indexKey = BundleKey.Parse(directory.Length == 0 ? IndexFile : directory + "/" + IndexFile);
-            var failure = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, BuildIndexText(entries), legacy, synchronous, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
+            var failure = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, BuildIndexText(entries), legacy, synchronous, onRootLeft, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
             if (failure is not null)
             {
                 if (failure.Length > 0)
@@ -455,9 +493,11 @@ public static class IndexGenerator
     /// Reads and writes one <c>index.md</c>, retrying a conflict (spec §4, decision B5):
     /// <see langword="null"/> once written; otherwise the reason it was not, or an empty
     /// string for a silent skip (<paramref name="legacy"/>: a key the policy refuses, a provider
-    /// refusal, an unreadable root). In <paramref name="legacy"/> mode every other failure is thrown.
+    /// refusal, an unreadable root, a root the frontmatter edit refuses). In <paramref name="legacy"/>
+    /// mode every other failure is thrown, and the reason a root whose first non-blank line only
+    /// looks like a fence, or a root the edit refuses, is skipped goes to <paramref name="onRootLeft"/>.
     /// </summary>
-    private static async ValueTask<string?> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, string body, bool legacy, bool synchronous, CancellationToken ct)
+    private static async ValueTask<string?> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, string body, bool legacy, bool synchronous, Action<string>? onRootLeft, CancellationToken ct)
     {
         // The run's key policy covers the index keys it produces, as it covers every concept the
         // writer writes (spec §2, decision B2): an index.md the validator refuses — a host's own
@@ -471,14 +511,20 @@ public static class IndexGenerator
         {
             try
             {
-                var (current, unreadable) = await ReadCurrentIndexAsync(provider, key, isRoot, limits, ct).ConfigureAwait(false);
-                if (unreadable)
+                var (current, unreadable, fenceLookalike) = await ReadCurrentIndexAsync(provider, key, isRoot, limits, ct).ConfigureAwait(false);
+                if (unreadable is not null)
                 {
                     // A pre-existing root index.md that fails to read or parse (locked by
-                    // another process, malformed YAML, bad encoding) is left untouched rather
-                    // than silently overwritten frontmatter-free, so a transient read failure
-                    // can never drop the okf_version marker okf-mcp's discovery relies on.
-                    return legacy ? string.Empty : "the existing index.md could not be read or parsed, so it was left as it is";
+                    // another process, malformed YAML, bad encoding), or whose first non-blank
+                    // line only looks like a fence, is left untouched rather than silently overwritten
+                    // frontmatter-free, so a transient read failure or a stray blank can never
+                    // drop the okf_version marker okf-mcp's discovery relies on.
+                    if (legacy && fenceLookalike)
+                    {
+                        onRootLeft?.Invoke(unreadable);
+                    }
+
+                    return legacy ? string.Empty : unreadable;
                 }
 
                 var content = body;
@@ -486,14 +532,33 @@ public static class IndexGenerator
                 // The bundle-root index.md is the only place frontmatter is spec-sanctioned
                 // at all (§12: the okf_version marker, see Bundle.OkfVersion), and even there
                 // ONLY the okf_version key is sanctioned (§8) -- every other index.md must
-                // have none. So only the root's existing okf_version value (never the rest
+                // have none. So only the root's existing okf_version entry (never the rest
                 // of its frontmatter) is carried forward; a non-root index.md is body only.
                 // Both self-heal every §8 violation regeneration can reach.
-                if (current?.Document?.Frontmatter.Get("okf_version") is { } okfVersion)
+                if (current?.Root is { } root && root.Document.Frontmatter.Get("okf_version") is { } okfVersion)
                 {
-                    var rootFrontmatter = new Frontmatter();
-                    rootFrontmatter.Set("okf_version", okfVersion);
-                    content = new OkfDocument(rootFrontmatter, body).Serialize();
+                    // The file's own text, edited (design §6.5): the entry keeps its bytes (§4,
+                    // a value not changed is not re-serialized) and the mapping its tag.
+                    var wanted = new YamlMapping { Tag = root.Document.Frontmatter.AsMapping().Tag };
+                    wanted.Insert("okf_version", okfVersion);
+                    try
+                    {
+                        content = FrontmatterEdit.Apply(root.Text, wanted, body).Text;
+                    }
+                    catch (Exception e) when (e is YamlEmitException or DocumentValidationException)
+                    {
+                        // A root the edit cannot write (a whole re-emission under a tag the
+                        // emitter refuses, a candidate that never reads back) is left as it is,
+                        // like an unreadable one: the reason names index.md and the exception
+                        // type, never the emitter's message, which can quote the file's tag.
+                        var left = $"the existing index.md was left as it is: its frontmatter could not be edited to keep okf_version alone ({e.GetType().Name})";
+                        if (legacy)
+                        {
+                            onRootLeft?.Invoke(left);
+                        }
+
+                        return legacy ? string.Empty : left;
+                    }
                 }
 
                 if (current is null && await BundleTreeCheck.CheckCreationAsync(provider, validator, key, limits, ct).ConfigureAwait(false) is { } conflict)
@@ -532,11 +597,18 @@ public static class IndexGenerator
 
     /// <summary>
     /// The <c>index.md</c> under <paramref name="key"/> as it is now: <see langword="null"/>
-    /// when there is none; otherwise its version and, for the root, its parsed document
-    /// (strict UTF-8, the core's one bounded reader). <c>Unreadable</c> is set for a root
-    /// <c>index.md</c> that exists but cannot be read, decoded or parsed.
+    /// when there is none; otherwise its version and, for the root, its text and parsed
+    /// document (strict UTF-8, the core's one bounded reader). <c>Unreadable</c> is the reason a root
+    /// <c>index.md</c> that exists is left as it is: it cannot be read, decoded or parsed, or
+    /// it has no frontmatter block while its first non-blank line only looks like a fence
+    /// (<see cref="OkfDocument.DemotedOkfVersionProblem"/>: line 1 <c>---</c> followed by blanks or
+    /// a comment, indented, or after a byte-order mark; or a later such line, after blank lines,
+    /// opening lines that hold an <c>okf_version</c> key; OKF v0.3 §4, rulings R20, R33 and R39),
+    /// which a rewrite would turn into body text, <c>okf_version</c> included. The reason names
+    /// that line and its cause, never the file's content; <c>FenceLookalike</c> is set for that
+    /// last case only.
     /// </summary>
-    private static async ValueTask<((BundleObjectVersion Version, OkfDocument? Document)? Current, bool Unreadable)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
+    private static async ValueTask<((BundleObjectVersion Version, (string Text, OkfDocument Document)? Root)? Current, string? Unreadable, bool FenceLookalike)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
     {
         try
         {
@@ -545,7 +617,7 @@ public static class IndexGenerator
                 var obj = await provider.ReadAsync(key, null, ct).ConfigureAwait(false);
                 try
                 {
-                    return ((obj.Version, null), false);
+                    return ((obj.Version, null), null, false);
                 }
                 finally
                 {
@@ -554,15 +626,21 @@ public static class IndexGenerator
             }
 
             var read = await Bundle.ReadTextAtAsync(provider, key, limits, new byte[Bundle.ReadChunkBytes], null, ct).ConfigureAwait(false);
-            return ((read.Version, OkfDocument.Parse(read.Text)), false);
+            var document = OkfDocument.Parse(read.Text);
+            if (document.DemotedOkfVersionProblem() is { } lookalike)
+            {
+                return (null, "the existing index.md was left as it is: " + lookalike, true);
+            }
+
+            return ((read.Version, (read.Text, document)), null, false);
         }
         catch (BundleObjectNotFoundException)
         {
-            return (null, false);
+            return (null, null, false);
         }
         catch (Exception e) when (isRoot && e is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException or DocumentParseException)
         {
-            return (null, true);
+            return (null, "the existing index.md could not be read or parsed, so it was left as it is", false);
         }
     }
 

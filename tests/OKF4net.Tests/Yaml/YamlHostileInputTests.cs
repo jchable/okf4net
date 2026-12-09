@@ -12,22 +12,28 @@ namespace OKF4net.Tests.Yaml;
 /// which parses the input through the library's public entry points
 /// (<c>YamlValue.Parse</c>, then <c>OkfDocument.Parse</c> with the input as
 /// frontmatter) and prints what each one did. The assertion is a clean exit
-/// reporting the nesting refusal — never a crash, never a timeout.
-/// The inputs themselves are described in the probe's <c>Program.cs</c>.
+/// reporting the expected refusal, answer or acceptance — never a crash, never
+/// a timeout. The inputs themselves are described in the probe's <c>Program.cs</c>.
 /// </summary>
 public class YamlHostileInputTests
 {
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
 
+    /// <remarks>
+    /// <c>dash-lines</c> and <c>relaxed-sequence-under-key</c> were refused on line
+    /// 1001 when their input was a run of <c>-</c> lines at one column, which YAML
+    /// 1.2 reads as one flat sequence: the probe now nests them by compact dashes on
+    /// one line, refused on that line (the probe's comments say why).
+    /// </remarks>
     [Theory]
     [InlineData("flow-sequences", 1)]
     [InlineData("flow-mappings", 1)]
-    [InlineData("dash-lines", 1001)]
+    [InlineData("dash-lines", 1)]
     [InlineData("block-then-flow", 999)]
     [InlineData("flow-root", 1)]
     [InlineData("flow-in-sequence-item", 1)]
     [InlineData("flow-under-compact-mapping", 1)]
-    [InlineData("relaxed-sequence-under-key", 1001)]
+    [InlineData("relaxed-sequence-under-key", 2)]
     public void A_hostile_input_is_refused_in_a_clean_exit(string name, int line)
     {
         var (code, stdout, stderr) = RunProbe(name);
@@ -40,6 +46,66 @@ public class YamlHostileInputTests
                 $"DocumentParseException: Invalid YAML in frontmatter: YAML error at line {line}: nesting depth limit exceeded",
             ],
             lines);
+    }
+
+    /// <summary>
+    /// The other bounds of design §6.1 on hostile inputs: aliases copying too many
+    /// nodes or characters (a flat list reused, one long string reused, a long tag
+    /// reused, ten levels of ten aliases), a deep anchor whose copies would be
+    /// written with megabytes of indentation (ruling R21 c), an alias of the node
+    /// that holds it, aliases nesting a value
+    /// past 1000 collections while the text itself stays within it, a
+    /// <c>%TAG</c> prefix copied into 30 000 tags, an integer of 10 000 digits, an
+    /// implicit key of 100 000 characters, and 100 000 flow sequences opened one
+    /// per line. Each is refused with the reader's own message, on the line that
+    /// passes the bound, by <c>YamlValue.Parse</c> and as frontmatter alike.
+    /// </summary>
+    [Theory]
+    [InlineData("alias-nodes", 102, AliasNodesMessage)]
+    [InlineData("alias-text", 19, "alias expansion limit exceeded: more than 16777216 characters copied by aliases")]
+    [InlineData("alias-tagged-text", 19, "alias expansion limit exceeded: more than 16777216 characters copied by aliases")]
+    [InlineData("alias-indentation", 2, "alias expansion limit exceeded: more than 16777216 characters of indentation copied by aliases")]
+    [InlineData("alias-chain", 5, AliasNodesMessage)]
+    [InlineData("alias-recursive", 1, "alias *a refers to the node that contains it")]
+    [InlineData("alias-nesting", 3, "nesting depth limit exceeded: this alias would nest the value more than 1000 collections deep")]
+    [InlineData("tag-expansion", 170, "tag expansion limit exceeded: more than 16777216 characters of resolved tags")]
+    [InlineData("int-huge", 1, "integer out of the signed 64-bit range; quote the value if it is an identifier")]
+    [InlineData("long-implicit-key", 1, "an implicit mapping key is longer than 1024 characters; write it as an explicit key after '? '")]
+    [InlineData("flow-deep-multiline", 1001, "nesting depth limit exceeded")]
+    public void A_hostile_input_passing_a_bound_is_refused_with_its_message(string name, int line, string message)
+    {
+        var (code, stdout, stderr) = RunProbe(name);
+
+        Assert.True(code == 0, $"probe exited with {code} (a crash, e.g. a stack overflow?)\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(
+            [
+                $"YamlParseException line={line}: YAML error at line {line}: {message}",
+                $"DocumentParseException: Invalid YAML in frontmatter: YAML error at line {line}: {message}",
+            ],
+            lines);
+    }
+
+    private const string AliasNodesMessage = "alias expansion limit exceeded: more than 100000 nodes copied by aliases";
+
+    /// <summary>
+    /// Large inputs the reader accepts, read within the deadline: 2 000 sequence
+    /// keys that share 500 items and differ only in the last (the duplicate check
+    /// must not be quadratic in them), 50 000 anchors each aliased once, and, on a
+    /// 256 KB thread, a 1 000-item list aliased 99 times (99 099 copied nodes, the
+    /// most that shape can copy within the bound).
+    /// </summary>
+    [Theory]
+    [InlineData("complex-keys-shared-prefix")]
+    [InlineData("many-anchors")]
+    [InlineData("small-stack-aliases")]
+    public void A_large_input_within_the_bounds_is_accepted(string name)
+    {
+        var (code, stdout, stderr) = RunProbe(name);
+
+        Assert.True(code == 0, $"probe exited with {code} (a crash, e.g. a stack overflow?)\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(["accepted", "accepted"], lines);
     }
 
     /// <summary>
@@ -60,12 +126,16 @@ public class YamlHostileInputTests
 
     /// <summary>
     /// On a host thread with a 256 KB stack, smaller than a 1000-deep block
-    /// document needs, a document or value WITHIN the 1000 rule must still not
-    /// crash the process: the parser and the emitter also check
+    /// document needed when the parser recursed, a document or value WITHIN the
+    /// 1000 rule must still not crash the process. The YAML 1.2 reader never
+    /// recurses, so it reads such a document on any stack; the emitter checks
     /// <c>RuntimeHelpers.TryEnsureSufficientExecutionStack</c> at every
-    /// counted point and refuse with their usual exception type. The test
+    /// counted point and refuses with its usual exception type. The test
     /// accepts either a refusal naming the limit or success (should the stack
-    /// suffice on some runtime); what it rules out is a crash.
+    /// suffice on some runtime); what it rules out is a crash. A document whose
+    /// root is a sequence (<c>small-stack-block-sequences</c>) is then refused as
+    /// a frontmatter because its root is not a mapping: the old parser refused it
+    /// earlier, for the stack, so the test never met that line (porting rule (i)).
     /// </summary>
     [Theory]
     [InlineData("small-stack-block-mappings", 2)]
@@ -81,6 +151,7 @@ public class YamlHostileInputTests
         Assert.Equal(steps, lines.Length);
         Assert.All(lines, l => Assert.True(
             l is "accepted" or "emitted"
+            || (name == "small-stack-block-sequences" && l == "DocumentParseException: Frontmatter must be a YAML mapping")
             || (l.StartsWith("YamlParseException line=", StringComparison.Ordinal)
                 || l.StartsWith("DocumentParseException: Invalid YAML in frontmatter: YAML error at line ", StringComparison.Ordinal)
                 || l.StartsWith("YamlEmitException: YAML emit error: ", StringComparison.Ordinal))
@@ -133,7 +204,7 @@ public class YamlHostileInputTests
 
     /// <summary>
     /// Emitting a value built in code whose text would be out of proportion to
-    /// the value (#189). The OKF YAML subset has no anchors or aliases, so a
+    /// the value (#189). The emitter writes no anchors or aliases, so a
     /// reuse can only be written in full: a chain of 60 mappings each holding
     /// the next one under two keys unfolds into 2^60 leaves, one 10 000-entry
     /// mapping held 100 000 times by a sequence into a billion lines, and one
@@ -166,7 +237,7 @@ public class YamlHostileInputTests
     }
 
     private const string SharedOutputMessage =
-        "shared value limit exceeded: the OKF YAML subset has no anchors or aliases, so every reuse of a collection "
+        "shared value limit exceeded: the emitter writes no anchors or aliases, so every reuse of a collection "
         + "or of a string of 1024 characters or more is written in full, and the reuses would write more than 16777216 characters";
 
     private const string TotalOutputMessage = "output size limit exceeded: the text would be longer than 268435456 characters";

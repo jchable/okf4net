@@ -7,14 +7,30 @@ namespace OKF4net.Yaml;
 public abstract class YamlValue
 {
     /// <summary>
-    /// Parses a single YAML value from text (the OKF frontmatter subset).
+    /// The tag this value carries when it is outside the YAML 1.2 core schema,
+    /// in its resolved form (<c>!local</c>,
+    /// <c>tag:example.com,2000:app/int</c>); otherwise <c>null</c>. A scalar
+    /// carrying one is a <see cref="YamlString"/> holding its text, unresolved;
+    /// a collection stays a sequence or a mapping. The tag takes part in
+    /// <see cref="Equals(object?)"/> and <see cref="GetHashCode"/>, compared
+    /// ordinally, and <see cref="ToYamlString"/> writes it in front of the value
+    /// (design §6.4, point 2).
+    /// </summary>
+    public string? Tag { get; internal init; }
+
+    /// <summary>
+    /// Parses a YAML 1.2 stream holding at most one document, with the core
+    /// schema (design §6.1): no document (empty text, blanks and comments only)
+    /// gives <see cref="YamlNull.Instance"/>, one document gives its root value,
+    /// whatever it is. Aliases are expanded into copies; a tag outside the core
+    /// schema is kept on the value (<see cref="Tag"/>).
     /// </summary>
     /// <exception cref="YamlParseException">
-    /// The text is not valid within the subset, including when it uses an
-    /// anchor, alias, tag, directive, document marker, an indented <c>---</c> line
-    /// outside block-scalar content, or text after a closing quote.
+    /// The text is not valid YAML 1.2, holds more than one document, has two
+    /// equal keys in one mapping, or passes a bound of the reader (nesting
+    /// depth, alias expansion, an integer outside the signed 64-bit range).
     /// </exception>
-    public static YamlValue Parse(string text) => YamlParser.Parse(text);
+    public static YamlValue Parse(string text) => YamlReader.ReadSingle(text, 0, text.Length).Value;
 
     /// <summary>
     /// Emits this value as YAML text using block style, preserving key order.
@@ -123,8 +139,9 @@ public abstract class YamlValue
     public override string ToString() => ToYamlString();
 
     /// <summary>
-    /// Structural (deep) equality: same type, equal contents all the way
-    /// down, mapping entries compared in order (not just by key set). Floats
+    /// Structural (deep) equality: same type, same <see cref="Tag"/> and equal
+    /// contents all the way down, mapping entries compared in order (not just
+    /// by key set). Floats
     /// compare with IEEE-754 semantics (via <c>==</c>) — so <c>NaN</c> never
     /// equals <c>NaN</c>, not even within one value compared with itself, and
     /// <c>-0.0</c> equals <c>0.0</c>.
@@ -139,19 +156,52 @@ public abstract class YamlValue
     /// the answer comes even when the unfolding is infinite or exponentially
     /// large. The comparison stops at the first difference.
     /// </remarks>
-    public override bool Equals(object? obj) => obj is YamlValue other && ValueEquals(this, other);
+    public override bool Equals(object? obj)
+    {
+        var tags = default(TagTable);
+        return obj is YamlValue other && ValueEquals(this, other, nanEqualsNaN: false, ref tags);
+    }
 
-    /// <inheritdoc cref="Equals(object?)"/>
-    private static bool ValueEquals(YamlValue a, YamlValue b)
+    /// <summary>
+    /// <see cref="Equals(object?)"/> with one difference: a <c>NaN</c> equals a
+    /// <c>NaN</c>. For checking that a document reads back as the one that was
+    /// written, which IEEE-754 equality would deny to any document holding
+    /// <c>.nan</c>. The same walk, with the same bounds.
+    /// </summary>
+    internal static bool EqualsTreatingNaNAsEqual(YamlValue a, YamlValue b)
+    {
+        var tags = default(TagTable);
+        return ValueEquals(a, b, nanEqualsNaN: true, ref tags);
+    }
+
+    /// <summary>
+    /// The comparison of <see cref="Equals(object?)"/> (or of <see cref="EqualsTreatingNaNAsEqual"/>),
+    /// also giving the characters of tag text it read: the counted work of the tests that prove
+    /// it independent of how many values share a tag (counted, never timed).
+    /// </summary>
+    internal static bool EqualsCountingTagWork(YamlValue a, YamlValue b, bool nanEqualsNaN, out long tagChars)
+    {
+        var tags = default(TagTable);
+        var equal = ValueEquals(a, b, nanEqualsNaN, ref tags);
+        tagChars = tags.Work;
+        return equal;
+    }
+
+    /// <summary>
+    /// The one comparison behind <see cref="Equals(object?)"/> and
+    /// <see cref="EqualsTreatingNaNAsEqual"/>, which differ only in
+    /// <paramref name="nanEqualsNaN"/>; <paramref name="tags"/> holds the tags it has met.
+    /// </summary>
+    private static bool ValueEquals(YamlValue a, YamlValue b, bool nanEqualsNaN, ref TagTable tags)
     {
         // Most comparisons are of two scalars (the emitter asks one for every
         // string it writes): those allocate nothing.
         if (!IsCollection(a) || !IsCollection(b))
         {
-            return ScalarEquals(a, b);
+            return ScalarEquals(a, b, nanEqualsNaN, ref tags);
         }
 
-        if (!SameShape(a, b))
+        if (!SameShape(a, b, ref tags))
         {
             return false;
         }
@@ -186,7 +236,7 @@ public abstract class YamlValue
             var (childX, childY) = Child(x, y, next);
             if (!IsCollection(childX) || !IsCollection(childY))
             {
-                if (!ScalarEquals(childX, childY))
+                if (!ScalarEquals(childX, childY, nanEqualsNaN, ref tags))
                 {
                     return false;
                 }
@@ -194,7 +244,7 @@ public abstract class YamlValue
                 continue;
             }
 
-            if (!SameShape(childX, childY))
+            if (!SameShape(childX, childY, ref tags))
             {
                 return false;
             }
@@ -218,8 +268,8 @@ public abstract class YamlValue
     /// </summary>
     private const int UnrememberedPairs = 64;
 
-    /// <summary>Both sequences, or both mappings, with as many items or entries.</summary>
-    private static bool SameShape(YamlValue x, YamlValue y) => (x, y) switch
+    /// <summary>Both sequences, or both mappings, with the same tag and as many items or entries.</summary>
+    private static bool SameShape(YamlValue x, YamlValue y, ref TagTable tags) => tags.Same(x.Tag, y.Tag) && (x, y) switch
     {
         (YamlSequence xs, YamlSequence ys) => xs.Items.Count == ys.Items.Count,
         (YamlMapping xm, YamlMapping ym) => xm.Count == ym.Count,
@@ -246,12 +296,12 @@ public abstract class YamlValue
     private static bool IsCollection(YamlValue value) => value is YamlSequence or YamlMapping;
 
     /// <summary>Equality of two values that are not both sequences or both mappings.</summary>
-    private static bool ScalarEquals(YamlValue a, YamlValue b) => (a, b) switch
+    private static bool ScalarEquals(YamlValue a, YamlValue b, bool nanEqualsNaN, ref TagTable tags) => tags.Same(a.Tag, b.Tag) && (a, b) switch
     {
         (YamlNull, YamlNull) => true,
         (YamlBool x, YamlBool y) => x.Value == y.Value,
         (YamlInt x, YamlInt y) => x.Value == y.Value,
-        (YamlFloat x, YamlFloat y) => x.Value == y.Value,
+        (YamlFloat x, YamlFloat y) => x.Value == y.Value || (nanEqualsNaN && double.IsNaN(x.Value) && double.IsNaN(y.Value)),
         (YamlString x, YamlString y) => string.Equals(x.Value, y.Value, StringComparison.Ordinal),
         _ => false,
     };
@@ -295,6 +345,7 @@ public abstract class YamlValue
             {
                 case YamlSequence seq:
                     hash.Add(typeof(YamlSequence));
+                    hash.Add(seq.Tag, StringComparer.Ordinal);
                     hash.Add(seq.Items.Count);
                     for (var i = 0; i < seq.Items.Count && queue.Count < room; i++)
                     {
@@ -304,6 +355,7 @@ public abstract class YamlValue
                     break;
                 case YamlMapping map:
                     hash.Add(typeof(YamlMapping));
+                    hash.Add(map.Tag, StringComparer.Ordinal);
                     hash.Add(map.Count);
                     var entries = map.Entries;
                     for (var i = 0; i < entries.Count && queue.Count + 2 <= room; i++)
@@ -325,6 +377,7 @@ public abstract class YamlValue
     /// <summary>Adds one value that is not a collection to <paramref name="hash"/>.</summary>
     private static void AddScalar(ref HashCode hash, YamlValue value)
     {
+        hash.Add(value.Tag, StringComparer.Ordinal);
         switch (value)
         {
             case YamlNull:
@@ -346,6 +399,79 @@ public abstract class YamlValue
                 hash.Add(typeof(YamlString));
                 hash.Add(s.Value);
                 break;
+        }
+    }
+
+    /// <summary>
+    /// The tags one comparison has met (design §6.1, ruling R21 a). Alias copies share the
+    /// string of the tag they copy, so two values read apart hold one tag string per read,
+    /// shared by every copy: comparing those texts once per copy would cost the tag's length
+    /// each time. Tags are compared by reference first; a long tag is then given a small integer,
+    /// by reference and then by text, so each distinct string is hashed and compared a bounded
+    /// number of times however many values hold it. A short tag is compared as text, at a cost
+    /// no larger than finding its integer. Only tag strings are compared by reference, never
+    /// values, so a NaN stays unequal to itself. Nothing is allocated until two long tags of
+    /// the same length are met in two different strings.
+    /// </summary>
+    private struct TagTable
+    {
+        /// <summary>The longest tag compared as text each time it is met.</summary>
+        private const int ComparedAsText = 64;
+
+        private Dictionary<string, int>? byReference;
+        private Dictionary<string, int>? byText;
+
+        /// <summary>Characters of tag text read so far, hashed or compared.</summary>
+        public long Work { get; private set; }
+
+        /// <summary>Whether two tags are equal, compared ordinally.</summary>
+        public bool Same(string? x, string? y)
+        {
+            if (ReferenceEquals(x, y))
+            {
+                return true;
+            }
+
+            if (x is null || y is null || x.Length != y.Length)
+            {
+                return false;
+            }
+
+            if (x.Length <= ComparedAsText)
+            {
+                Work += x.Length;
+                return string.Equals(x, y, StringComparison.Ordinal);
+            }
+
+            return Id(x) == Id(y);
+        }
+
+        /// <summary>
+        /// The integer of a long tag: found by reference, else by text (hashed once, and compared
+        /// once more when another string holds the same text), then remembered by reference.
+        /// </summary>
+        private int Id(string tag)
+        {
+            byReference ??= new Dictionary<string, int>(ReferenceEqualityComparer.Instance);
+            if (byReference.TryGetValue(tag, out var id))
+            {
+                return id;
+            }
+
+            byText ??= new Dictionary<string, int>(StringComparer.Ordinal);
+            Work += tag.Length;
+            if (byText.TryGetValue(tag, out id))
+            {
+                Work += tag.Length;
+            }
+            else
+            {
+                id = byText.Count;
+                byText.Add(tag, id);
+            }
+
+            byReference.Add(tag, id);
+            return id;
         }
     }
 
