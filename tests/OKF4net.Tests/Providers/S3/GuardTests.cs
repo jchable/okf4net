@@ -283,6 +283,11 @@ public sealed class GuardTests : IDisposable
         Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id=PutObject"));             // another operation's name
         Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id=getobject"));             // exactly this spelling
         Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id="));
+        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id=GetObject#evil"));        // a fragment rides with nothing
+        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id=GetObject#"));
+        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?X-Id=GetObject"));             // exactly this spelling of the name
+        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id=GetObject&"));            // no trailing separator
+        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id=GetObject;"));
         Assert.False(await Admitted(list, "http://127.0.0.1:9000/okf/?list-type=2&prefix=kb%2F&encoding-type=url&x-id=ListObjectsV2")); // a listing's set is unchanged
         Assert.True(await Admitted(list, root + "?list-type=2&prefix=kb%2F&encoding-type=url&max-keys=1000&continuation-token=abc%3D"));
         Assert.False(await Admitted(list, root + "?list-type=2&list-type=2&prefix=kb%2F&encoding-type=url"));   // a repeated list-type
