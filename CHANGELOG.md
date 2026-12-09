@@ -19,6 +19,8 @@ same contents as 0.8.0.
   The 11.0.0 bundled in the `OKF4net.Mcp` 0.8.0 package has two denial-of-service advisories,
   CVE-2026-128145 (GHSA-jhxf-6qff-p2jg) and CVE-2026-136570 (GHSA-mr7c-36pq-2g89).
 
+- `OKF4net.Providers.S3`: a bundle can be read again with AWSSDK.S3 4.1.4 and later. From that version the SDK puts `?x-id=GetObject` on every read, and the provider's guard, which allowed a read no query at all, refused it as `RefusedHost`, so every load failed. A read now admits exactly that one parameter, spelled so and alone, and nothing else; a listing's allowlist and every other refusal are unchanged. Verified against RustFS at AWSSDK.S3 4.1.4.1 and at the 4.1.0 minimum.
+
 ## [0.8.0] - 2026-11-19
 
 The headline is bundle providers: the storage seam under `Bundle`, an
