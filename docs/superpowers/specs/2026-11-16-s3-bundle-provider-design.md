@@ -361,7 +361,9 @@ schéma, hôte et port de `RequestUri` — et d'un en-tête `Host` explicite, lu
 brut — à l'autorité admise. Il vérifie ensuite que le chemin brut
 (`AbsolutePath`, sans décodage) est, pour une lecture, exactement le préfixe de
 la table suivi de l'encodage attendu de `<prefix>/<key>` (`S3KeyCodec.EncodePath`,
-l'encodage que le SDK envoie, Annexe B, G3), sans aucune query ; pour un listing,
+l'encodage que le SDK envoie, Annexe B, G3), sans aucune query, sauf l'indication d'opération
+`?x-id=GetObject` que le SDK ajoute depuis AWSSDK.S3 4.1.4, admise seule, une fois, avec cette
+orthographe et sans fragment (les SDK antérieurs n'envoient aucune query) ; pour un listing,
 exactement le préfixe de la table, avec une query tirée de la liste fermée
 `list-type`, `prefix`, `encoding-type`, `continuation-token`, `max-keys` (chacun
 au plus une fois, `list-type=2` et `encoding-type=url` présents, aucun `+` brut
@@ -626,7 +628,7 @@ validation n'absorbe plus que les problèmes propres au fichier
 |---|---|
 | Redirection vers un hôte arbitraire, fuite du jeton de session | garde D3 sur une autorité, mesuré (M3c) ; contre-épreuve sur la 307 ; au plus 3 envois par opération, une 307 admise répondue sans fin n'étant jamais envoyée une quatrième fois (§4.4) |
 | Redirection entre autorités admissibles d'un même bucket (dans le sens *virtual-hosted* → régional, le chemin inchangé désigne un autre bucket) | une seule autorité et un préfixe de chemin vérifiés par requête (§4.4) ; contre-épreuves dans les deux sens |
-| Requête d'une autre nature (écriture, `HEAD`, paramètre de listing inattendu, `+` brut lu comme une espace par le store) | garde : `GET` seul, query de lecture vide, liste fermée de paramètres de listing, `+` brut refusé (§4.4) |
+| Requête d'une autre nature (écriture, `HEAD`, paramètre de listing inattendu, `+` brut lu comme une espace par le store) | garde : `GET` seul, query de lecture vide ou réduite à `x-id=GetObject` (§4.4), liste fermée de paramètres de listing, `+` brut refusé (§4.4) |
 | Fournisseur d'identifiants rappelé par le SDK hors de tout délai (signatures, réessais, redirection synchrone) | instantané interne au provider (§4.4) ; le fournisseur de l'hôte n'est appelé qu'isolé |
 | Alias de clés par un décodage laxiste (`%FF` contre `%25FF`) | décodage strict (§4.3) |
 | Détection de région, télémétrie CSM (transports hors `HttpClientFactory`) | empêchées pour ce client (D3) ; porte §9, arrêt du plan sinon |
