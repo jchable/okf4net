@@ -203,6 +203,26 @@ public static class SiteModel
         public void StartPage() => _page = YamlEmitter.MaxDisplayChars;
 
         /// <summary>
+        /// Takes <paramref name="length"/> characters of text a page is about to show from both
+        /// limits, before that text is built (a joined list, a scalar copied by aliases), and says
+        /// whether they fit; otherwise nothing is taken and <paramref name="note"/> is the note that
+        /// says why it is not shown.
+        /// </summary>
+        public bool Reserve(long length, out string note)
+        {
+            if (length > Math.Min(_page, _site))
+            {
+                note = _site < _page ? SiteLimitNote : PageLimitNote;
+                return false;
+            }
+
+            _page -= (int)length;
+            _site -= (int)length;
+            note = "";
+            return true;
+        }
+
+        /// <summary>
         /// <paramref name="value"/>'s compact YAML emission without its final line break, taken from
         /// both limits; otherwise the note that says why it is not shown.
         /// </summary>
@@ -229,25 +249,28 @@ public static class SiteModel
 
     /// <summary>
     /// A frontmatter value as one display string, and whether it is a
-    /// structure (spec §11.3, C6). A scalar is shown as written; a non-empty
+    /// structure (spec §11.3, C6). A scalar is shown as written (but for the budget below); a non-empty
     /// sequence of scalars is joined by <c>", "</c> (the mockup's
     /// <c>finance, margin, attested</c>); anything else keeps P1's compact YAML
     /// emission, line breaks kept (the cell shows it as pre-formatted text) --
     /// dropping it would silently hide <c>sources</c> and every structured
     /// producer key -- and is never truncated. A value the emitter refuses to
-    /// write, or whose emission would pass what is left of the page's or the
+    /// write, or whose text would pass what is left of the page's or the
     /// site's <paramref name="budget"/>, is shown as the note that says which.
     /// </summary>
     private static (string Text, bool Structured) DisplayValue(YamlValue value, DisplayBudget budget)
     {
+        // Every text built here is taken from the budget first: aliases copy a scalar for free, so a
+        // small file can ask for far more text than it holds (a Codex review: 25 KB made 8 MB).
         if (value.AsDisplayString() is { } scalar)
         {
-            return (scalar, false);
+            return budget.Reserve(scalar.Length, out var scalarNote) ? (scalar, false) : (scalarNote, false);
         }
 
         if (value.AsSequence() is { Count: > 0 } items)
         {
             var parts = new List<string>(items.Count);
+            long joined = 0;
             foreach (var item in items)
             {
                 if (item.AsDisplayString() is not { } part)
@@ -257,11 +280,13 @@ public static class SiteModel
                 }
 
                 parts.Add(part);
+                joined += part.Length + 2;
             }
 
             if (parts is not null)
             {
-                return (string.Join(", ", parts), false);
+                joined -= 2;   // the separators: one fewer than the items
+                return budget.Reserve(joined, out var listNote) ? (string.Join(", ", parts), false) : (listNote, false);
             }
         }
 
@@ -282,7 +307,9 @@ public static class SiteModel
         budget.StartPage();
         foreach (var e in frontmatter.AsMapping().Entries)
         {
-            var key = e.Key.AsDisplayString() ?? budget.Emit(e.Key).Text;
+            var key = e.Key.AsDisplayString() is { } keyText
+                ? (budget.Reserve(keyText.Length, out var keyNote) ? keyText : keyNote)
+                : budget.Emit(e.Key).Text;
             var (text, structured) = DisplayValue(e.Value, budget);
             var extra = true;
             // Matched as YamlMapping.Get matches: an untagged string key only (`!x title` is not

@@ -967,10 +967,12 @@ Inter Tight and Space Mono fonts are embedded.
 A frontmatter key or value the YAML emitter refuses to write (one holding a tag
 only a `%TAG` directive can write) is shown as
 `(not shown: this value cannot be written as YAML)` rather than stopping the
-build. Emitted frontmatter text is also limited to 4 MiB per page and 64 MiB
-per site (a value nested deep is written with twice its depth in indentation
-for each scalar: 8 KB of YAML can make 6.9 MB); a value past either limit is
-shown as a note naming that limit.
+build. The frontmatter text a page shows (emitted structures, scalar values, lists
+joined with commas, keys) is also limited to 4 MiB per page and 64 MiB per site
+(a value nested deep is written with twice its depth in indentation for each
+scalar: 8 KB of YAML can make 6.9 MB, and aliases copy a scalar for nothing:
+25 KB can make 8 MB); a value past either limit is shown as a note naming that
+limit, the text being counted before it is built.
 It is read-only, and has no full-text search: a static site has no server
 to run the shared `ConceptSearch` scorer, and mirroring its weights in
 JavaScript would fork it. Interactive browsing with search is planned as a

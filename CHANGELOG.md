@@ -372,8 +372,10 @@ and this project adheres to
   scalars, so 8 KB of valid YAML (990 levels around 3 000 scalars) made 6.9 MB of text in an
   `okf-render` page or an `okf_read_concept` result. Both now show at most 4 MiB of emitted
   frontmatter: `okf_read_concept` reports `(frontmatter not shown: …)` past it, and a page shows
-  its structured values under one 4 MiB budget, and the whole site under one of 64 MiB, the
-  value that would pass either shown as `(not shown: this value's text would pass the 4 MiB of
+  all the text it shows (structured values, scalar values, lists joined with commas, keys: aliases
+  copy a scalar for nothing, so 25 KB of file could make 8 MB) under one 4 MiB budget, counted
+  before it is built, and the whole site under one of 64 MiB, the value that would pass either
+  shown as `(not shown: this value's text would pass the 4 MiB of
   frontmatter a page shows)` or `(… the 64 MiB of frontmatter the site shows)`; a value the
   emitter refuses keeps `(not shown: this value cannot be written as YAML)`. Reading such a file
   is unchanged, and a write keeps the file's own text (#324).

@@ -249,6 +249,49 @@ public class SiteModelTests
         Assert.Equal(64 * 1024 * 1024, SiteModel.MaxSiteDisplayChars);
     }
 
+    /// <summary>
+    /// A Codex review found a list of scalars and a scalar value outside the budget: aliases copy a 1 KiB scalar, so
+    /// 25 KB of file made an 8 MB joined list (nine such files, 75 MB, past the site's 64 MiB), and 5 000 entries
+    /// <c>k: *s</c> made 5 MB on a page. Every text a page shows, a key, a scalar, a joined list, is taken from the
+    /// page's and the site's budget before it is built.
+    /// </summary>
+    [Fact]
+    public void Build_counts_a_joined_list_and_a_scalar_under_the_page_budget()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        var fan = string.Join(",", Enumerable.Repeat("*s", 8192));
+        var many = string.Concat(Enumerable.Range(0, 5000).Select(i => $"k{i}: *s\n"));
+        tmp.Write("c.md", $"---\ntype: note\ntitle: T\ndescription: D\nseed: &s {new string('a', 1024)}\nfanout: [{fan}]\n{many}---\nBody.\n");
+
+        var entries = SiteModel.Build(Bundle.Load(tmp.Path)).Pages.Single(p => p.Title == "T").Frontmatter;
+
+        Assert.Equal(SiteModel.PageLimitNote, entries.Single(e => e.Key == "fanout").Value);
+        var notes = entries.Count(e => e.Value == SiteModel.PageLimitNote);
+        Assert.InRange(notes, 900, 1_000);   // 5 000 KiB asked, 4 MiB shown: the entries past the budget
+        Assert.Equal("aaaa", entries.Single(e => e.Key == "k0").Value[..4]);
+        Assert.True(entries.Where(e => e.Value != SiteModel.PageLimitNote).Sum(e => (long)e.Key.Length + e.Value.Length) <= YamlEmitter.MaxDisplayChars);
+    }
+
+    [Fact]
+    public void Build_counts_a_joined_list_under_the_site_budget()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        var list = string.Join(",", Enumerable.Repeat("*s", 2048));   // 2 MiB joined per page
+        for (var i = 1; i <= 3; i++)
+        {
+            tmp.Write($"c{i}.md", $"---\ntype: note\ntitle: T{i}\ndescription: D\nseed: &s {new string('a', 1024)}\nlist: [{list}]\n---\nBody.\n");
+        }
+
+        var site = SiteModel.Build(Bundle.Load(tmp.Path), siteDisplayChars: 5 * 1024 * 1024);
+
+        string List(int i) => site.Pages.Single(p => p.Title == $"T{i}").Frontmatter.Single(e => e.Key == "list").Value;
+        Assert.True(List(1).Length > 2_000_000);
+        Assert.True(List(2).Length > 2_000_000);
+        Assert.Equal(SiteModel.SiteLimitNote, List(3));
+    }
+
     /// <summary>A flow value: <paramref name="depth"/> nested sequences around <paramref name="scalars"/> scalars.</summary>
     internal static string NestedAround(int depth, int scalars) =>
         new string('[', depth) + string.Join(",", Enumerable.Repeat("a", scalars)) + new string(']', depth);
