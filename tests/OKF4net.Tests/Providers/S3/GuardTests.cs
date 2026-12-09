@@ -100,7 +100,8 @@ public sealed class GuardTests : IDisposable
 
         Assert.Null(await Get(client, "demo", "kb/x"));
         Assert.Equal(2, fake.Requests.Count); // bounded: the fake redirects once
-        Assert.Equal(sentNext, fake.Requests[1].RequestUri!.ToString());
+        // The redirected request keeps the SDK's operation-name hint when the SDK sends one (AWSSDK.S3 4.1.4 and later).
+        Assert.Contains(fake.Requests[1].RequestUri!.ToString(), new[] { sentNext, sentNext + "?x-id=GetObject" });
     }
 
     [Fact]
@@ -272,8 +273,17 @@ public sealed class GuardTests : IDisposable
         var list = new OperationContext(S3Operation.List) { ExpectedListPrefix = "kb/", Credentials = Creds };
         var whole = new OperationContext(S3Operation.List) { ExpectedListPrefix = "", Credentials = Creds };
         const string root = "http://127.0.0.1:9000/okf/";
-        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?versionId=1"));        // a read has no query
+        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?versionId=1"));        // a read has no query, but for the SDK's own operation name
         Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?"));                    // not even an empty one
+        // AWSSDK.S3 4.1.4 and later send ?x-id=GetObject on a read, a hint the store ignores that selects nothing; the older SDKs send no query.
+        Assert.True(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id=GetObject"));
+        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id=GetObject&versionId=1"));  // nothing beside it
+        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?versionId=1&x-id=GetObject"));
+        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id=GetObject&x-id=GetObject")); // not repeated
+        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id=PutObject"));             // another operation's name
+        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id=getobject"));             // exactly this spelling
+        Assert.False(await Admitted(read, "http://127.0.0.1:9000/okf/kb/a.md?x-id="));
+        Assert.False(await Admitted(list, "http://127.0.0.1:9000/okf/?list-type=2&prefix=kb%2F&encoding-type=url&x-id=ListObjectsV2")); // a listing's set is unchanged
         Assert.True(await Admitted(list, root + "?list-type=2&prefix=kb%2F&encoding-type=url&max-keys=1000&continuation-token=abc%3D"));
         Assert.False(await Admitted(list, root + "?list-type=2&list-type=2&prefix=kb%2F&encoding-type=url"));   // a repeated list-type
         Assert.False(await Admitted(list, root + "?list-type=2&prefix=kb%2F&encoding-type=url&encoding-type=url")); // a doubled encoding-type
@@ -320,7 +330,7 @@ public sealed class GuardTests : IDisposable
     {
         // The allowlist is measured against the requests ListObjectsV2Async (as plan Task 7 builds it) and GetObjectAsync really send.
         var (client, fake) = Build(source);
-        fake.Respond = (req, _) => Task.FromResult(req.RequestUri!.Query.Length > 0
+        fake.Respond = (req, _) => Task.FromResult(req.RequestUri!.Query.Contains("list-type=", StringComparison.Ordinal)
             ? FakeS3Handler.Xml(HttpStatusCode.OK, ListingXml("tok"))
             : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("X") });
         foreach (var token in new[] { null, "1/ab+c=" })
@@ -338,7 +348,8 @@ public sealed class GuardTests : IDisposable
 
         Assert.Null(await Get(client, source.Bucket, "kb/a b+c.md"));
         Assert.Equal(3, fake.Requests.Count);
-        Assert.Equal("", fake.Requests[2].RequestUri!.Query);
+        // No query with AWSSDK.S3 before 4.1.4, the operation name alone since: the guard admitted it, and nothing else rode with it.
+        Assert.Contains(fake.Requests[2].RequestUri!.Query, new[] { "", "?x-id=GetObject" });
     }
 
     [Fact]
