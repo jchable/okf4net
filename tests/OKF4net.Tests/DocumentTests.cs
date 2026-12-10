@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using OKF4net.Providers;
 using OKF4net.Yaml;
 
 namespace OKF4net.Tests;
@@ -273,7 +274,7 @@ public class DocumentTests
         Assert.Null(new OkfDocument(new Frontmatter(), "---\ntype: X\n").DisplacedFirstLineFenceCause());
         Assert.Null(new OkfDocument(new Frontmatter(), "---").DisplacedFirstLineFenceCause());
         Assert.Equal("is not at column 0", new OkfDocument(new Frontmatter(), " ---\r\nx").DisplacedFirstLineFenceCause());
-        Assert.Null(OkfDocument.Parse("---\n---\n ---\n").DisplacedFirstLineFenceCause());
+        Assert.Null(OkfDocument.Parse("---\n{}\n---\n ---\n").DisplacedFirstLineFenceCause());
         Assert.Equal("starts with a byte-order mark", OkfDocument.Parse("\uFEFF---\n").DisplacedFirstLineFenceCause());
     }
 
@@ -361,14 +362,87 @@ public class DocumentTests
     }
 
     [Fact]
-    public void Empty_frontmatter_block_is_empty_mapping()
+    public void An_empty_mapping_is_still_read()
     {
-        var doc = OkfDocument.Parse("---\n---\nbody\n");
+        var doc = OkfDocument.Parse("---\n{}\n---\nbody\n");
+        Assert.True(doc.HasFrontmatterBlock);
         Assert.True(doc.Frontmatter.IsEmpty);
         // The trailing newline is dropped on parse (splitlines/join
         // semantics); serialize restores it.
         Assert.Equal("body", doc.Body);
         Assert.EndsWith("body\n", doc.Serialize());
+    }
+
+    /// <summary>OKF v0.3 §4 requires a mapping; an absent YAML node is not one (lot 3 design §4.6).</summary>
+    [Theory]
+    [InlineData("---\n---\n")]
+    [InlineData("---\n# c\n---\n")]
+    [InlineData("---\n\n---\n")]
+    [InlineData("---\r\n---\r\n")]
+    [InlineData("---\r\n# c\r\n---\r\n")]
+    [InlineData("---\r\n\r\n---\r\n")]
+    [InlineData("---\r---\r")]
+    [InlineData("---\r# c\r---\r")]
+    [InlineData("---\r\r---\r")]
+    public void An_empty_block_is_refused(string text)
+    {
+        var error = Assert.Throws<DocumentParseException>(() => OkfDocument.Parse(text));
+        Assert.Equal("Frontmatter must be a YAML mapping", error.Message);
+    }
+
+    [Fact]
+    public void What_serialize_writes_for_an_empty_frontmatter_reads_back()
+    {
+        var doc = new OkfDocument(new Frontmatter(), "b");
+        Assert.False(doc.HasFrontmatterBlock);
+        Assert.False(OkfDocument.Parse("b").HasFrontmatterBlock);
+
+        var serialized = doc.Serialize();
+        Assert.Equal("---\n{}\n---\n\nb\n", serialized);
+        var reparsed = OkfDocument.Parse(serialized);
+        Assert.Equal(doc, reparsed);
+        Assert.True(reparsed.HasFrontmatterBlock);
+        Assert.False(doc.HasFrontmatterBlock);
+    }
+
+    [Fact]
+    public void A_concept_file_with_an_empty_block_is_a_validation_error()
+    {
+        using var tmp = new TempDir();
+        var path = tmp.Write("empty.md", "---\n---\nbody\n");
+
+        var bundle = Bundle.Load(tmp.Path);
+        var report = BundleValidator.Validate(bundle);
+
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.UnparseableDocument);
+        Assert.Equal(Severity.Error, diagnostic.Severity);
+        Assert.Equal(path, diagnostic.Path);
+        Assert.Contains("Frontmatter must be a YAML mapping", diagnostic.Message, StringComparison.Ordinal);
+        Assert.Empty(bundle.Concepts);
+        Assert.Empty(bundle.NonConceptFiles);
+    }
+
+    [Fact]
+    public void A_root_index_with_an_empty_block_is_a_validation_error_and_is_left_unchanged()
+    {
+        using var tmp = new TempDir();
+        const string text = "---\n---\n# Existing index\n";
+        var path = tmp.Write("index.md", text);
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: A note.\n---\nbody\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.UnparseableIndex);
+        Assert.Equal(Severity.Error, diagnostic.Severity);
+        Assert.Equal(path, diagnostic.Path);
+        Assert.Contains("Frontmatter must be a YAML mapping", diagnostic.Message, StringComparison.Ordinal);
+
+        var result = IndexGenerator.RegenerateIndexes(new FileSystemBundleProvider(tmp.Path));
+        var failure = Assert.Single(result.Failed);
+        Assert.Equal(BundleKey.Parse("index.md"), failure.Key);
+        Assert.Equal("the existing index.md could not be read or parsed, so it was left as it is", failure.Reason);
+        Assert.Empty(result.Written);
+        Assert.Equal(text, File.ReadAllText(path));
     }
 
     [Fact]

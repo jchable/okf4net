@@ -598,7 +598,6 @@ public class BundleConceptWriterTests
     [InlineData("")]
     [InlineData("  ---\ntype: T\ntitle: T\ndescription: D\n---\n")]
     [InlineData("--- \ntype: T\ntitle: T\ndescription: D\n--- \n")]
-    [InlineData("---\n---\nbody\n")]
     public void An_append_to_a_concept_without_frontmatter_is_refused_and_nothing_is_written(string before)
     {
         using var tmp = new TempDir();
@@ -608,6 +607,20 @@ public class BundleConceptWriterTests
 
         Assert.Equal("Error: Missing required frontmatter keys: type, title, description", result);
         Assert.Equal(before, File.ReadAllText(Path.Combine(tmp.Path, "m.md")));
+    }
+
+    [Fact]
+    public void An_append_to_a_concept_with_an_empty_block_is_refused_and_nothing_is_written()
+    {
+        // OKF v0.3 §4: the empty block fails parsing before producer validation.
+        using var tmp = new TempDir();
+        const string before = "---\n---\nbody\n";
+        var path = tmp.Write("m.md", before);
+
+        var result = new BundleConceptWriter(tmp.Path).AppendToConceptAtomic("m", ValidFrontmatter, body => body + "\nmore\n");
+
+        Assert.Equal("Error: Frontmatter must be a YAML mapping", result);
+        Assert.Equal(before, File.ReadAllText(path));
     }
 
     /// <summary>
