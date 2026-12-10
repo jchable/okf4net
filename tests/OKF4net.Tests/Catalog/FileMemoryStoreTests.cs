@@ -282,11 +282,9 @@ public class FileMemoryStoreTests
 
         var scopeDir = MemPath(tmp.Path, MemoryTier.User, scope);
         Directory.CreateDirectory(scopeDir);
-        // A lone continuation byte is not valid UTF-8 on its own or as a
-        // continuation, forcing Bundle.Load's strict-UTF8 decode to throw
-        // BundleLoadException -- distinct from the permissive per-file
-        // ParseErrors path malformed FRONTMATTER/markdown content takes.
-        File.WriteAllBytes(Path.Combine(scopeDir, "bad.md"), [0x80, 0x81, 0x82]);
+        // Invalid UTF-8 behind an exact opening fence still aborts the load
+        // (lot 3 design §4.7); without that fence this would be a non-concept.
+        File.WriteAllBytes(Path.Combine(scopeDir, "bad.md"), [.. "---\n"u8, 0x80, 0x81, 0x82]);
 
         var read = await store.ReadAsync(scope, new KnowledgeQuery("anything"));
 

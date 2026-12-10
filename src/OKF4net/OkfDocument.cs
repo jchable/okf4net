@@ -586,19 +586,21 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     }
 
     /// <summary>
-    /// Spec-conformance validation (§11): the frontmatter must contain a
-    /// non-empty <c>type</c> field. Optional fields are not required.
+    /// Validates that this document qualifies as a concept (OKF v0.3 §3.2): its frontmatter
+    /// must contain a non-empty <c>type</c> field. Optional fields are not required.
+    /// A file that fails this check does not itself make a bundle non-conformant (§11.1).
     /// </summary>
     /// <exception cref="DocumentValidationException"><c>type</c> is missing or empty.</exception>
     public void ValidateConformance()
     {
-        var value = Frontmatter.Get("type");
-        var hasType = value is not null && !value.IsEmptyValue;
-        if (!hasType)
+        if (!HasConformantType)
         {
             throw new DocumentValidationException("Missing required frontmatter keys: type", ["type"]);
         }
     }
+
+    /// <summary>Whether the document carries a non-empty <c>type</c> (OKF v0.3 §3.2).</summary>
+    internal bool HasConformantType => Frontmatter.Get("type") is { IsEmptyValue: false };
 
     /// <summary>
     /// Extracts all inline markdown links from <see cref="Body"/>, skipping

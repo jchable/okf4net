@@ -7,11 +7,11 @@ using OKF4net.Yaml;
 namespace OKF4net;
 
 /// <summary>
-/// Conformance checking against OKF v0.2 §11.
+/// Conformance checking against OKF v0.3 §11.1.
 ///
-/// A bundle is <b>conformant</b> if (1) every non-reserved <c>.md</c> file
-/// has a parseable frontmatter block, (2) every frontmatter has a non-empty
-/// <c>type</c>, and (3) reserved files follow their structure when present.
+/// A bundle is <b>conformant</b> if frontmatter blocks parse as mappings and
+/// reserved files follow their structure when present. Non-reserved Markdown files
+/// without a non-empty <c>type</c> are skipped with a warning (§3.2).
 /// Everything else is soft guidance: consumers MUST NOT reject a bundle for
 /// missing optional fields, unknown types/keys, broken links, or missing
 /// <c>index.md</c> files.
@@ -46,7 +46,7 @@ public enum DiagnosticCode
     /// <summary>A concept document's frontmatter could not be parsed.</summary>
     UnparseableDocument,
 
-    /// <summary>Frontmatter is missing the required <c>type</c> field (§11).</summary>
+    /// <summary>A non-concept Markdown file is skipped, with a warning (OKF v0.3 §3.2, §11.1).</summary>
     MissingType,
 
     /// <summary>Frontmatter is missing a recommended field (<c>title</c>/<c>description</c>/<c>resource</c>/<c>tags</c>).</summary>
@@ -231,7 +231,7 @@ public enum DiagnosticCode
     /// leading spaces or tabs are removed. §4 delimits the frontmatter with <c>---</c>
     /// "on its own line", read here as column 0 (<see cref="OkfDocument.Parse"/>), so
     /// the file has no frontmatter. A <see cref="Severity.Warning"/> naming the likely
-    /// cause, reported next to the <see cref="MissingType"/> error it explains.
+    /// cause, reported next to the <see cref="MissingType"/> warning it explains.
     /// </summary>
     FrontmatterFenceNotAtColumn0,
 
@@ -259,7 +259,7 @@ public enum DiagnosticCode
     /// <summary>
     /// The first line is <c>---</c> followed by spaces or tabs, so it is not the opening fence
     /// (v0.3 §4: "a line that is exactly <c>---</c>") and the file has no frontmatter. Reported
-    /// for a concept and for the bundle-root <c>index.md</c>. A first line that also starts with
+    /// for a non-concept and for the bundle-root <c>index.md</c>. A first line that also starts with
     /// blanks or a byte-order mark is <see cref="FrontmatterFenceNotAtColumn0"/> instead.
     /// </summary>
     FrontmatterFenceTrailingBlanks,
@@ -474,36 +474,56 @@ public static class BundleValidator
             }
         }
 
-        // (2) Every concept must carry a non-empty `type`; recommended fields are
-        // soft guidance.
+        // OKF v0.3 §3.2 / §11.1: non-concepts do not affect conformance and receive no
+        // concept checks. Only the opening-fence hints and portability warnings survive.
+        foreach (var file in bundle.NonConceptFiles)
+        {
+            var path = BundleDisplayPath.Compose(bundle.Location, file.Key);
+            var reason = file.Reason switch
+            {
+                NonConceptReason.NoFrontmatter => "no frontmatter",
+                NonConceptReason.NoType => "missing or empty frontmatter field `type`",
+                NonConceptReason.NotUtf8 => "not valid UTF-8 and no opening frontmatter fence",
+                _ => throw new InvalidOperationException("Unknown non-concept reason"),
+            };
+            diagnostics.Add(new Diagnostic(Severity.Warning, path, null,
+                $"skipping non-concept Markdown file: {reason}", DiagnosticCode.MissingType, "type")
+            { Key = file.Key });
+            if (file.DisplacedFenceCause is { } fenceCause)
+            {
+                diagnostics.Add(new Diagnostic(Severity.Warning, path, null,
+                    $"line 1 looks like a frontmatter fence but {fenceCause}, so the file has no frontmatter (§4)",
+                    DiagnosticCode.FrontmatterFenceNotAtColumn0)
+                { Key = file.Key });
+            }
+
+            if (file.FenceHasTrailingBlanks)
+            {
+                diagnostics.Add(new Diagnostic(Severity.Warning, path, null,
+                    "line 1 is `---` followed by spaces or tabs, so the file has no frontmatter (v0.3 §4)",
+                    DiagnosticCode.FrontmatterFenceTrailingBlanks)
+                { Key = file.Key });
+            }
+        }
+
+        // (2) Recommended fields of concepts are soft guidance.
         foreach (var concept in bundle.Concepts)
         {
             // Every finding added below is about this concept, under its own path: its key
             // is stamped once, at the end of the iteration (no display path is inverted).
             var firstOfConcept = diagnostics.Count;
             var fm = concept.Document.Frontmatter;
-            if (!HasConformantType(concept.Document))
-            {
-                diagnostics.Add(new Diagnostic(
-                    Severity.Error,
-                    concept.Path,
-                    concept.Id,
-                    "missing required frontmatter field `type`",
-                    DiagnosticCode.MissingType,
-                    "type"));
-            }
-
-            // A spec-neutral hint for the likeliest cause of the error above: a first
-            // line that would be the opening fence but is indented or behind a BOM, so
-            // OkfDocument.Parse read the file as having no frontmatter (§4).
-            if (concept.Document.DisplacedFirstLineFenceCause() is { } fenceCause)
+            if (!concept.Document.HasConformantType)
             {
                 diagnostics.Add(new Diagnostic(
                     Severity.Warning,
                     concept.Path,
                     concept.Id,
-                    $"line 1 looks like a frontmatter fence but {fenceCause}, so the file has no frontmatter (§4)",
-                    DiagnosticCode.FrontmatterFenceNotAtColumn0));
+                    "missing required frontmatter field `type`",
+                    DiagnosticCode.MissingType,
+                    "type")
+                { Key = concept.Key });
+                continue;
             }
 
             CheckFrontmatterSyntax(concept.Document, concept.Path, concept.Id, TextFields.NonTextScalars(fm.AsMapping()), diagnostics);
@@ -877,13 +897,6 @@ public static class BundleValidator
         // reading this repo chose (docs/spec-conformance/, S6.2-1), and the
         // hint says so rather than telling a producer the spec settled it.
         return $" — a file exists at {siblingKey}; a bare path resolves from the bundle root (this implementation's reading of §6.2) — write ./{resource.RawPath} for the concept-relative form";
-    }
-
-    /// <summary>Non-throwing check that the concept carries a conformant <c>type</c> (§11), without relying on exceptions for control flow.</summary>
-    private static bool HasConformantType(OkfDocument document)
-    {
-        var value = document.Frontmatter.Get("type");
-        return value is not null && !value.IsEmptyValue;
     }
 
     // §4.2's conventional headings this heuristic watches for, each with the words that

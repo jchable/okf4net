@@ -8,8 +8,8 @@ namespace OKF4net.Tests;
 /// Conformance-checking tests, exercised rule-by-rule against
 /// <c>BundleValidator.Validate</c>. Each test targets exactly one
 /// diagnostic-producing rule and asserts its exact severity and message
-/// shape: only true §11 violations -- unparseable frontmatter, missing/empty
-/// `type`, and reserved files that fail to follow their §8/§9 structure
+/// shape: only true §11.1 violations -- unparseable frontmatter
+/// and reserved files that fail to follow their §8/§9 structure
 /// (malformed/unreadable `index.md`/`log.md`) -- are <see cref="Severity.Error"/>;
 /// everything else is <see cref="Severity.Warning"/> or <see cref="Severity.Info"/>.
 /// </summary>
@@ -94,24 +94,25 @@ public class ValidateTests
     }
 
     [Fact]
-    public void Missing_type_is_an_error()
+    public void Missing_type_is_a_warning()
     {
         using var tmp = new TempDir();
         tmp.Write("bad.md", "---\ntitle: No Type\n---\nbody\n");
         var bundle = Bundle.Load(tmp.Path);
         var report = BundleValidator.Validate(bundle);
 
-        var diag = Assert.Single(report.Of(Severity.Error));
-        Assert.Equal("missing required frontmatter field `type`", diag.Message);
+        var diag = Assert.Single(report.Diagnostics);
+        Assert.Equal(Severity.Warning, diag.Severity);
+        Assert.Equal("skipping non-concept Markdown file: missing or empty frontmatter field `type`", diag.Message);
         Assert.Equal(DiagnosticCode.MissingType, diag.Code);
         Assert.Equal("type", diag.Field);
-        Assert.False(report.IsConformant);
+        Assert.True(report.IsConformant);
     }
 
     /// <summary>
     /// H3 review I1 (§4): when a concept has no frontmatter block and its first line,
     /// with a leading U+FEFF and leading spaces/tabs removed, is a fence, a warning
-    /// names the cause next to the <see cref="DiagnosticCode.MissingType"/> error.
+    /// names the cause next to the <see cref="DiagnosticCode.MissingType"/> warning.
     /// </summary>
     [Theory]
     [InlineData(" ---\ntype: M\n---\nbody\n", "line 1 looks like a frontmatter fence but is not at column 0, so the file has no frontmatter (§4)")]
@@ -155,16 +156,17 @@ public class ValidateTests
     }
 
     [Fact]
-    public void Empty_type_string_is_an_error()
+    public void Empty_type_string_is_a_warning()
     {
-        // Document.ValidateConformance requires a non-empty `type`; an
-        // explicit empty string counts as empty too.
+        // OKF v0.3 §3.2: an explicit empty type is a non-concept, with one warning.
         using var tmp = new TempDir();
         tmp.Write("bad.md", "---\ntype: \"\"\ntitle: T\ndescription: D\ntimestamp: 2026-05-28\n---\nbody\n");
         var bundle = Bundle.Load(tmp.Path);
         var report = BundleValidator.Validate(bundle);
 
-        Assert.Contains(report.Of(Severity.Error), d => d.Message == "missing required frontmatter field `type`");
+        var diagnostic = Assert.Single(report.Diagnostics);
+        Assert.Equal(DiagnosticCode.MissingType, diagnostic.Code);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
     }
 
     [Fact]
@@ -529,13 +531,13 @@ public class ValidateTests
     public void ErrorCount_and_WarningCount_reflect_only_their_own_severity()
     {
         using var tmp = new TempDir();
-        tmp.Write("bad.md", "---\ntitle: No Type\n---\nbody\n"); // 1 error (missing type), 3 recommended-field warnings (description, resource, tags)
+        tmp.Write("bad.md", "---\ntitle: No Type\n---\nbody\n"); // OKF v0.3 §3.2: 1 warning, no concept checks.
         tmp.Write("log.md", "# Log\n\n## nope\n* x\n"); // 1 more error (invalid log date, now Error instead of Warning)
         var bundle = Bundle.Load(tmp.Path);
         var report = BundleValidator.Validate(bundle);
 
-        Assert.Equal(2, report.ErrorCount);
-        Assert.Equal(3, report.WarningCount);
+        Assert.Equal(1, report.ErrorCount);
+        Assert.Equal(1, report.WarningCount);
         Assert.False(report.IsConformant);
     }
 

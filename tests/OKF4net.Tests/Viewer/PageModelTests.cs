@@ -174,9 +174,8 @@ public class PageModelTests
         Assert.Equal("2026-12-31", head.StaleAfterDate);
 
         using var untyped = new TempDir();
-        var bare = Page(untyped, "title: T\n").Head!;
-        Assert.Equal(string.Empty, bare.Type);
-        Assert.Null(bare.StaleAfterDate);
+        untyped.Write("c.md", "---\ntitle: T\n---\n");
+        Assert.Empty(SiteModel.Build(Bundle.Load(untyped.Path)).Pages); // OKF v0.3 §3.2.
     }
 
     [Fact]

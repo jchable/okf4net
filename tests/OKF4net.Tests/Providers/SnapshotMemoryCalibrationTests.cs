@@ -46,23 +46,30 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     }
 
     /// <summary>
-    /// Many concepts with no frontmatter and a one-line body: what is left is the fixed cost of a concept
-    /// (the output gives it per concept), one of the two shapes that bracket
-    /// <see cref="SnapshotMemory.PerObjectBytes"/> with the tiny ordinary shape above, which says how it was set.
-    /// It reads 1.09 on Windows.
+    /// Non-concepts keep only their classification (OKF v0.3 §3.2, lot 3 design §4.1).
+    /// The load still charges their text and names, but retains no document: this estimate is
+    /// deliberately conservative and no longer calibrates the fixed cost of a concept.
     /// </summary>
     [SkippableFact]
-    public void The_fixed_cost_of_a_concept_without_frontmatter_stays_within_its_tolerance()
+    public void Non_concepts_charge_only_text_and_names_and_do_not_underestimate_retained_bytes()
     {
         SkipOnMacOS();
 
         var provider = new InMemoryBundleProvider();
+        var expected = 0L;
         for (var i = 0; i < 5_000; i++)
         {
-            provider.Add($"area{i % 20:D2}/c{i:D5}.md", $"Body {i}.\n");
+            var key = BundleKey.Parse($"area{i % 20:D2}/c{i:D5}.md");
+            var text = $"Body {i}.\n";
+            provider.Add(key.ToString(), text);
+            expected += SnapshotMemory.OfText(text) + SnapshotMemory.OfName(key, provider.Location);
         }
 
-        AssertWithinTolerance("no frontmatter", provider, ("concept", 5_000, n => n * SnapshotMemory.PerObjectBytes));
+        var bundle = Bundle.Load(provider);
+        Assert.Empty(bundle.Concepts);
+        Assert.Equal(5_000, bundle.NonConceptFiles.Count);
+        Assert.Equal(expected, bundle.EstimatedMemoryBytes);
+        Assert.True(Ratio("non-concepts", provider, null) >= 1 / Tolerance);
     }
 
     /// <summary>

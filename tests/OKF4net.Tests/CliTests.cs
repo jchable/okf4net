@@ -374,13 +374,14 @@ public class CliTests
     }
 
     [Fact]
-    public void Validate_nonconformant_bundle_exits_nonzero()
+    public void Validate_non_concept_only_bundle_exits_zero()
     {
         using var tmp = new TempDir();
         tmp.Write("bad.md", "---\ntitle: no type\n---\n\nx\n");
         var r = Run("validate", tmp.Path);
-        Assert.NotEqual(0, r.Code);
-        Assert.Contains("not conformant", r.Out);
+        Assert.Equal(0, r.Code);
+        Assert.Contains("[warning]", r.Out);
+        Assert.DoesNotContain("not conformant", r.Out);
     }
 
     [Fact]
@@ -1997,8 +1998,8 @@ public class CliTests
 
         var r = Run("validate", bundle);
 
-        Assert.Equal(1, r.Code);
-        Assert.Contains("x.md: missing required frontmatter field `type`", r.Out, StringComparison.Ordinal);
+        Assert.Equal(0, r.Code);
+        Assert.Contains("x.md: skipping non-concept Markdown file: no frontmatter", r.Out, StringComparison.Ordinal);
         var expectedTail = "x.md: line 1 looks like a frontmatter fence but " + cause + ", so the file has no frontmatter (§4)";
         Assert.Single(
             r.Out.Split('\n'),

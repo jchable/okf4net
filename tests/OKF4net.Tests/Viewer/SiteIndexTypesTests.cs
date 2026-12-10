@@ -30,7 +30,7 @@ public class SiteIndexTypesTests
             new[]
             {
                 new IndexType("Metric", 3, 0), new IndexType("Attested Computation", 2, 1), new IndexType("Policy", 2, 2),
-                new IndexType("", 1, 5), new IndexType("BigQuery Table", 1, 3), new IndexType("Log", 1, 4), new IndexType("Skill", 1, 5),
+                new IndexType("BigQuery Table", 1, 3), new IndexType("Log", 1, 4), new IndexType("Skill", 1, 5),
             },
             Build(tmp).Types);
     }

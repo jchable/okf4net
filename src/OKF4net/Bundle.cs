@@ -95,8 +95,8 @@ public sealed record ResolvedLink(ConceptId Target, bool Exists, string Text, st
 /// Loading and traversing an OKF *bundle*: a directory tree of markdown
 /// files (§3).
 ///
-/// <see cref="Load(string)"/> walks a directory, parses every non-reserved
-/// <c>.md</c> file into a <see cref="Concept"/>, records the reserved
+/// <see cref="Load(string)"/> walks a directory, classifies every non-reserved
+/// <c>.md</c> file as a <see cref="Concept"/> or <see cref="NonConceptFile"/> (v0.3 §3.2), records the reserved
 /// <c>index.md</c> / <c>log.md</c> files, and builds the cross-link graph
 /// (§6). Loading is **permissive** by design (§11): files whose frontmatter
 /// cannot be parsed are collected into <see cref="ParseProblems"/> rather than
@@ -141,6 +141,7 @@ public sealed class Bundle
         BundleVersion version,
         string? okfVersion,
         List<Concept> concepts,
+        List<NonConceptFile> nonConceptFiles,
         Dictionary<ConceptId, int> index,
         List<BundleKey> indexKeys,
         List<BundleKey> logKeys,
@@ -158,6 +159,7 @@ public sealed class Bundle
         Version = version;
         _okfVersion = okfVersion;
         Concepts = concepts;
+        NonConceptFiles = nonConceptFiles.AsReadOnly();
         _index = index;
         IndexKeys = indexKeys;
         LogKeys = logKeys;
@@ -359,6 +361,7 @@ public sealed class Bundle
         }
 
         var concepts = new List<Concept>();
+        var nonConceptFiles = new List<NonConceptFile>();
         var indexKeys = new List<BundleKey>();
         var logKeys = new List<BundleKey>();
         var objectVersions = new Dictionary<BundleKey, BundleObjectVersion>();
@@ -411,7 +414,7 @@ public sealed class Bundle
                             }
                             else
                             {
-                                read = await ReadTextAtAsync(provider, key, limits, chunk, null, ct).ConfigureAwait(false);
+                                read = await ReadTextAtAsync(provider, key, limits, chunk, null, ct, classifyNonConcept: true).ConfigureAwait(false);
                             }
 
                             text = read.Text;
@@ -429,6 +432,18 @@ public sealed class Bundle
                         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                         {
                             throw new BundleLoadException($"I/O error reading '{key}' ({e.GetType().Name})", e);
+                        }
+                        catch (NonConceptEncodingException e)
+                        {
+                            nonConceptFiles.Add(new NonConceptFile(key, NonConceptReason.NotUtf8));
+                            objectVersions[key] = e.Version;
+                            estimate += SnapshotMemory.OfObject(e.ByteCount) + SnapshotMemory.OfName(key, provider.Location);
+                            if (ceiling is { } unreadable && estimate > unreadable)
+                            {
+                                throw Translate(new BundleMemoryCeilingExceededException(unreadable, estimate), null);
+                            }
+
+                            break;
                         }
                         catch (System.Text.DecoderFallbackException)
                         {
@@ -451,6 +466,19 @@ public sealed class Bundle
                         catch (DocumentParseException e)
                         {
                             parseProblems.Add(new BundleParseError(key.ToString(), key, e.Message));
+                            break;
+                        }
+
+                        // OKF v0.3 §3.2: only a readable frontmatter with a non-empty type is a concept, and
+                        // any other file does not affect conformance, whatever its name: classified before
+                        // an id is built. The reason and opening-fence hints are kept, never its document.
+                        if (!document.HasConformantType)
+                        {
+                            nonConceptFiles.Add(new NonConceptFile(key, document.HasFrontmatterBlock ? NonConceptReason.NoType : NonConceptReason.NoFrontmatter)
+                            {
+                                DisplacedFenceCause = document.DisplacedFirstLineFenceCause(),
+                                FenceHasTrailingBlanks = document.FirstLineIsFenceWithTrailingBlanks(),
+                            });
                             break;
                         }
 
@@ -497,7 +525,7 @@ public sealed class Bundle
         // names that compare equal (`a\b.md` and `a/b.md`) keep the order they were found in.
         parseProblems = [.. parseProblems.OrderBy(p => p.RawName, Comparer<string>.Create(PathOrdering.CompareComponentWise))];
 
-        var bundle = new Bundle(provider, options, validator, version, okfVersion, concepts, index, indexKeys, logKeys, parseProblems, rejectedKeys, tree.RejectedPrefixes.ToList(), portabilityIssues, objectVersions, outbound, backlinks)
+        var bundle = new Bundle(provider, options, validator, version, okfVersion, concepts, nonConceptFiles, index, indexKeys, logKeys, parseProblems, rejectedKeys, tree.RejectedPrefixes.ToList(), portabilityIssues, objectVersions, outbound, backlinks)
         {
             EstimatedMemoryBytes = estimate,
         };
@@ -532,7 +560,7 @@ public sealed class Bundle
     /// started once a lower-ranked one has failed with a failure that ends the load, so the loop, which
     /// meets the slots in key order, finds the smallest rank first: the error text never depends on
     /// which read finished first. A per-object failure that is only a parse problem (an object over the
-    /// byte bound) does not stop the starting. A cancellation of the caller's token propagates once every
+    /// byte bound), or a non-UTF-8 non-concept, does not stop the starting. A cancellation of the caller's token propagates once every
     /// started read has ended.
     /// </summary>
     private static async ValueTask<Dictionary<BundleKey, PrefetchedRead>> PrefetchConceptsAsync(IBundleProvider provider, List<BundleKey> keys, BundleLimits limits, int degree, long? ceiling, CancellationToken ct)
@@ -593,7 +621,7 @@ public sealed class Bundle
             var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(ReadChunkBytes);
             try
             {
-                var read = await ReadTextAtAsync(provider, key, limits, buffer, null, ct).ConfigureAwait(false);
+                var read = await ReadTextAtAsync(provider, key, limits, buffer, null, ct, classifyNonConcept: true).ConfigureAwait(false);
                 if (ceiling is not null)
                 {
                     Interlocked.Add(ref readEstimate, SnapshotMemory.OfText(read.Text) + SnapshotMemory.OfName(key, provider.Location));
@@ -603,7 +631,12 @@ public sealed class Bundle
             }
             catch (Exception e) when (e is not OperationCanceledException && e is not OutOfMemoryException)
             {
-                if (e is not BundleObjectTooLargeException)
+                if (e is NonConceptEncodingException nonConcept && ceiling is not null)
+                {
+                    Interlocked.Add(ref readEstimate, SnapshotMemory.OfObject(nonConcept.ByteCount) + SnapshotMemory.OfName(key, provider.Location));
+                }
+
+                if (e is not (BundleObjectTooLargeException or NonConceptEncodingException))
                 {
                     int seen;
                     while (rank < (seen = Volatile.Read(ref lowestFailed)) && Interlocked.CompareExchange(ref lowestFailed, rank, seen) != seen)
@@ -872,8 +905,10 @@ public sealed class Bundle
     /// UTF-8, bytes counted against the bound whatever the provider says, destination pre-sized from
     /// a declared length within the bound — and, with <paramref name="expected"/>, pinned (spec §5.4).
     /// Returns the text with the version of the object read. The one bounded reader of the core.
+    /// With <paramref name="classifyNonConcept"/>, an invalid UTF-8 file without an exact opening
+    /// fence reports its byte count and version to the loader; all other callers keep strict decoding.
     /// </summary>
-    internal static async ValueTask<(string Text, BundleObjectVersion Version)> ReadTextAtAsync(IBundleProvider provider, BundleKey key, BundleLimits limits, byte[] chunk, BundleObjectVersion? expected, CancellationToken ct)
+    internal static async ValueTask<(string Text, BundleObjectVersion Version)> ReadTextAtAsync(IBundleProvider provider, BundleKey key, BundleLimits limits, byte[] chunk, BundleObjectVersion? expected, CancellationToken ct, bool classifyNonConcept = false)
     {
         var obj = await provider.ReadAsync(key, expected, ct).ConfigureAwait(false);
         try
@@ -894,12 +929,33 @@ public sealed class Bundle
                 buffer.Write(chunk, 0, read);
             }
 
-            return (OkfEncodings.Strict.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), obj.Version);
+            try
+            {
+                return (OkfEncodings.Strict.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), obj.Version);
+            }
+            catch (System.Text.DecoderFallbackException) when (classifyNonConcept && !HasOpeningFence(buffer))
+            {
+                // OKF v0.3 §3.2 / lot 3 design §4.7: unreadable non-concepts do not abort loading.
+                throw new NonConceptEncodingException(buffer.Length, obj.Version);
+            }
         }
         finally
         {
             await obj.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    private static bool HasOpeningFence(MemoryStream buffer)
+    {
+        var bytes = buffer.GetBuffer();
+        return buffer.Length >= 4 && bytes[0] == '-' && bytes[1] == '-' && bytes[2] == '-' && bytes[3] is (byte)'\r' or (byte)'\n';
+    }
+
+    private sealed class NonConceptEncodingException(long byteCount, BundleObjectVersion version) : Exception
+    {
+        internal long ByteCount { get; } = byteCount;
+
+        internal BundleObjectVersion Version { get; } = version;
     }
 
     /// <summary>The bundle's root: the provider's displayable location (the root directory for the filesystem). Obsolete: the same string as <see cref="Location"/>.</summary>
@@ -929,6 +985,8 @@ public sealed class Bundle
     /// its tolerance, some being counted well above). The figure
     /// <see cref="BundleLoadOptions.MemoryCeilingBytes"/> is enforced against. Index files, <c>log.md</c> and the
     /// executable resources surveyed at the load are not held by the image and are not counted.
+    /// Non-concepts are charged only for their text (or byte count when not UTF-8) and name;
+    /// their documents are discarded, so that part of the estimate is deliberately conservative.
     /// </summary>
     public long EstimatedMemoryBytes { get; private init; }
 
@@ -1026,6 +1084,12 @@ public sealed class Bundle
 
     /// <summary>All successfully parsed concepts, in path order.</summary>
     public IReadOnlyList<Concept> Concepts { get; }
+
+    /// <summary>
+    /// Non-reserved Markdown files skipped as non-concepts, in load order (OKF v0.3 §3.2).
+    /// Their documents are not retained; malformed frontmatter is recorded in <see cref="ParseProblems"/> instead.
+    /// </summary>
+    public IReadOnlyList<NonConceptFile> NonConceptFiles { get; }
 
     /// <summary>Number of concepts.</summary>
     public int Count => Concepts.Count;
