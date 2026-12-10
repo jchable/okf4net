@@ -141,12 +141,13 @@ internal static class EmbeddedBuild
         }
     }
 
-    /// <summary>The bundle as <see cref="FileSystemBundleProvider"/> lists it (links skipped), each name with the file's bytes.</summary>
+    /// <summary>The raw storage listing (links skipped, dot names included), each name with the file's bytes.</summary>
     public static SortedDictionary<string, byte[]> ReadFileSystemView(string bundleDir)
     {
         var provider = new FileSystemBundleProvider(bundleDir);
         var result = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
-        var listing = provider.EnumerateAsync(null, BundleLimits.Default, CancellationToken.None).GetAsyncEnumerator();
+        // Embedding keeps every storage object; bundle membership is decided at load time (§3.2).
+        var listing = ((IRawBundleListing)provider).EnumerateRawAsync(null, BundleLimits.Default, CancellationToken.None).GetAsyncEnumerator();
         try
         {
             while (listing.MoveNextAsync().AsTask().GetAwaiter().GetResult())

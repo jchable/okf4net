@@ -737,6 +737,7 @@ public sealed class OkfBundleTools
             BundleKey? prefix = null;
             if (segments.Length > 0
                 && (!BundleKey.TryParse(string.Join('/', segments), out prefix, out _)
+                    || BundleNames.HasDotSegment(prefix.ToString())
                     || !bundle.IsKeyAllowed(prefix, out _)
                     || !await PrefixExistsAsync(bundle, prefix, ct).ConfigureAwait(false)))
             {
@@ -2337,7 +2338,7 @@ public sealed class OkfBundleTools
         {
             await foreach (var listing in bundle.Provider.EnumerateAsync(prefix, bundle.Options.Limits, ct).WithCancellation(ct).ConfigureAwait(false))
             {
-                if (listing.RawName.StartsWith(under, StringComparison.Ordinal))
+                if (listing.RawName.StartsWith(under, StringComparison.Ordinal) && !BundleNames.HasDotSegment(listing.RawName))
                 {
                     return true;
                 }

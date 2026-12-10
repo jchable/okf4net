@@ -2,6 +2,7 @@
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using OKF4net.Internal;
 using OKF4net.Providers;
 
 namespace OKF4net.Catalog;
@@ -79,6 +80,13 @@ internal sealed class PrefixedBundleProvider : IBundleProvider, IProviderScope, 
             if (++count > limits.MaxEntries)
             {
                 throw new BundleLimitExceededException(BundleBound.Entries, limits.MaxEntries);
+            }
+
+            // Version lookup may read the object: dot names are outside the bundle (§3.2),
+            // so omit them before asking for their bytes, while still counting listed entries.
+            if (BundleNames.HasDotSegment(listing.RawName))
+            {
+                continue;
             }
 
             // Every field is length-prefixed: a version token is an opaque string and can hold

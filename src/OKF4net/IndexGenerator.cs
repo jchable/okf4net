@@ -354,15 +354,6 @@ public static class IndexGenerator
             {
                 var segments = key.Segments;
 
-                // A name starting with a dot belongs to a tool, not to the listing (.git,
-                // .github; OKF v0.3 §3.2 puts such names outside the bundle): nothing under
-                // one is listed, read or indexed. An index.md written beside a git ref breaks
-                // the repository. The names are those below the root, whatever the root is.
-                if (segments.Any(static s => s.StartsWith('.')))
-                {
-                    continue;
-                }
-
                 for (var depth = 0; depth < segments.Count; depth++)
                 {
                     var parent = string.Join('/', segments.Take(depth));

@@ -802,7 +802,7 @@ public sealed class Bundle
     /// <summary>
     /// Consumes <paramref name="provider"/>'s listing of the whole bundle under the core's own
     /// bounds, whatever the provider does (spec §6): entries while consuming; depth and key
-    /// length on every RAW name, before any parsing, so a name that also breaks a base rule
+    /// length on every included RAW name, before any parsing, so a name that also breaks a base rule
     /// cannot bypass a global bound (the third review slipped <c>bad\name/a/b.md</c> past
     /// <c>MaxDepth = 1</c> that way). Returns the names to validate as a tree and, apart, the
     /// names refused for their length — still physically there: the tree validation counts their
@@ -817,8 +817,11 @@ public sealed class Bundle
     /// names are returned in full, as keys of the provider.</para>
     /// <para>A name is over-long past <see cref="KeyByteBound"/>: the limits' bound, lowered for a
     /// provider whose keys are stored under a longer name (<see cref="IReservedKeyBytes"/>).</para>
+    /// <para>Dot names are outside the bundle (OKF v0.3 §3.2), skipped before depth and key
+    /// bounds. <paramref name="includeDotNames"/> requests the raw storage listing for scope
+    /// erasure: temporaries and dot directories may contain memory and must remain visible.</para>
     /// </summary>
-    internal static async ValueTask<(List<string> TreeInput, List<string> OverLength)> ListNamesAsync(IBundleProvider provider, BundleLimits limits, CancellationToken ct, BundleKey? under = null, Dictionary<string, long>? declaredLengths = null)
+    internal static async ValueTask<(List<string> TreeInput, List<string> OverLength)> ListNamesAsync(IBundleProvider provider, BundleLimits limits, CancellationToken ct, BundleKey? under = null, Dictionary<string, long>? declaredLengths = null, bool includeDotNames = false)
     {
         var treeInput = new List<string>();
         var overLength = new List<string>();
@@ -826,7 +829,10 @@ public sealed class Bundle
         var keyByteBound = KeyByteBound(provider, limits);
         var strip = under is null ? null : under + "/";
         var prefixDepth = under?.Segments.Count ?? 0;
-        await foreach (var listing in provider.EnumerateAsync(under, limits, ct).WithCancellation(ct).ConfigureAwait(false))
+        var listings = includeDotNames && provider is IRawBundleListing rawProvider
+            ? rawProvider.EnumerateRawAsync(under, limits, ct)
+            : provider.EnumerateAsync(under, limits, ct);
+        await foreach (var listing in listings.WithCancellation(ct).ConfigureAwait(false))
         {
             if (++count > limits.MaxEntries)
             {
@@ -835,6 +841,11 @@ public sealed class Bundle
 
             var raw = listing.RawName;
             if (strip is not null && !(raw.Length > strip.Length && raw.StartsWith(strip, StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            if (!includeDotNames && BundleNames.HasDotSegment(raw))
             {
                 continue;
             }
@@ -1298,6 +1309,14 @@ public sealed class Bundle
         }
 
         var fullRoot = ReparsePoints.CanonicalizeRoot(Root);
+        if (ReparsePoints.IsWithin(fullRoot, candidate, PathComparison)
+            && BundleNames.HasDotSegment(System.IO.Path.GetRelativePath(fullRoot, candidate).Replace(System.IO.Path.DirectorySeparatorChar, '/')))
+        {
+            absolutePath = candidate;
+            status = ResourceResolutionStatus.Missing;
+            return true;
+        }
+
         if (!ReparsePoints.IsWithin(fullRoot, candidate, PathComparison)
             || ReparsePoints.IsReparsePoint(candidate)
             || ReparsePoints.HasReparsePointAncestor(fullRoot, candidate))
@@ -1361,6 +1380,12 @@ public sealed class Bundle
         RequireFileSystemForPathMembers();
         var fullRoot = ReparsePoints.CanonicalizeRoot(Root);
         var fullPath = System.IO.Path.GetFullPath(absolutePath);
+        if (ReparsePoints.IsWithin(fullRoot, fullPath, PathComparison)
+            && BundleNames.HasDotSegment(System.IO.Path.GetRelativePath(fullRoot, fullPath).Replace(System.IO.Path.DirectorySeparatorChar, '/')))
+        {
+            throw new FileNotFoundException("The resource is not part of the bundle.", absolutePath);
+        }
+
         if (!ReparsePoints.IsWithin(fullRoot, fullPath, PathComparison)
             || ReparsePoints.IsReparsePointOrUninspectable(fullPath)
             || ReparsePoints.HasReparsePointOrUninspectableAncestor(fullRoot, fullPath, PathComparison))
@@ -1433,6 +1458,12 @@ public sealed class Bundle
                 return (null, ResourceResolutionStatus.Unsafe);
             case ResourceKeyOutcome.Root:
                 return (null, ResourceResolutionStatus.Missing);
+        }
+
+        // Outside the bundle, even when the provider physically holds it (v0.3 §3.2).
+        if (BundleNames.HasDotSegment(candidate!.ToString()))
+        {
+            return (null, ResourceResolutionStatus.Missing);
         }
 
         if (!IsKeyAllowed(candidate!, out _))
@@ -1540,6 +1571,11 @@ public sealed class Bundle
     internal async ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextBoundedAsync(BundleKey key, BundleObjectVersion? expected, long maxBytes, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
+        if (BundleNames.HasDotSegment(key.ToString()))
+        {
+            throw new FileNotFoundException($"no object under '{key}'", key.ToString());
+        }
+
         if (!IsKeyAllowed(key, out var reason))
         {
             throw new UnauthorizedAccessException(reason);
