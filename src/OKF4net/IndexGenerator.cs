@@ -117,8 +117,12 @@ public static class IndexGenerator
     /// subdirectory's description with the supplied synthesizer.
     ///
     /// Directories are processed deepest-first so a parent index can reuse
-    /// the descriptions computed for its children. Empty directories are
-    /// skipped, and so is every file or directory below the root whose name
+    /// the descriptions computed for its children. Directories with no concept
+    /// anywhere below them keep any existing index untouched. Non-concepts and
+    /// reserved files are not listed (OKF v0.3 §3.1–§3.2). A subdirectory whose
+    /// <c>.md</c> files are all non-concepts or reserved is not listed, unless it has
+    /// an index of its own; one with no <c>.md</c> file at all is. Also skipped is
+    /// every file or directory below the root whose name
     /// starts with a dot (<c>.git</c>, <c>.github</c>): it is neither listed
     /// nor indexed, and an <c>index.md</c> already inside one is left as it is.
     /// Returns the paths of the index files written.
@@ -239,9 +243,11 @@ public static class IndexGenerator
     /// <summary>
     /// Regenerates every <c>index.md</c> of the bundle held by <paramref name="provider"/>
     /// (spec §8, §9): the bundle is listed and validated as a load under
-    /// <paramref name="options"/> does, each directory of a <c>.md</c> key gets the
-    /// index of its <c>.md</c> children and of its subdirectories — prefixes with at
-    /// least one object under them, so a directory with no file is not referenced; a key
+    /// <paramref name="options"/> does. Each directory containing a concept at any
+    /// depth gets an index of its direct concepts and of its subdirectories (OKF v0.3
+    /// §3.1–§3.2). A subdirectory is listed if it contains a concept, already has an
+    /// <c>index.md</c>, or holds no <c>.md</c> object at all (assets only).
+    /// An existing index in a directory with no concept is left untouched; a key
     /// with a segment starting with a dot takes no part in either —
     /// deepest-first, and each <c>index.md</c> is written through the provider,
     /// conditioned on the version read (<see cref="BundleWriteCondition.IfMatch"/>, or
@@ -342,6 +348,8 @@ public static class IndexGenerator
         var validator = new BundleKeyValidator(provider.NativeConstraints, options.KeyPolicy, options.ExtraKeyValidators);
         var tree = new Dictionary<string, Dictionary<string, Child>>(StringComparer.Ordinal);
         var directories = new HashSet<string>(StringComparer.Ordinal);
+        var existingIndexes = new HashSet<string>(StringComparer.Ordinal);
+        var markdownDirectories = new HashSet<string>(StringComparer.Ordinal);
         var documents = new Dictionary<string, IndexEntry>(StringComparer.Ordinal);
 
         // Listing and reading, inside one provider scope (each directory listed once): the
@@ -353,6 +361,20 @@ public static class IndexGenerator
             foreach (var key in validator.ValidateTree(treeInput, overLength).Accepted)
             {
                 var segments = key.Segments;
+                // OKF v0.3 §3.1–§3.2: reserved files never become entries, and the
+                // shared type predicate decides whether a readable document is a concept.
+                var entry = key.IsMarkdown && key.Name is not (IndexFile or "log.md")
+                    ? await ReadEntryAsync(provider, key, limits, chunk, ct).ConfigureAwait(false)
+                    : null;
+                if (entry is not null)
+                {
+                    documents[key.ToString()] = entry;
+                }
+
+                if (key.Name == IndexFile)
+                {
+                    existingIndexes.Add(key.Parent?.ToString() ?? string.Empty);
+                }
 
                 for (var depth = 0; depth < segments.Count; depth++)
                 {
@@ -368,13 +390,13 @@ public static class IndexGenerator
                     children[segments[depth]] = leaf ? child with { IsObject = true } : child with { IsPrefix = true };
                     if (key.IsMarkdown)
                     {
+                        markdownDirectories.Add(parent);
+                    }
+
+                    if (entry is not null)
+                    {
                         directories.Add(parent);
                     }
-                }
-
-                if (key.IsMarkdown && key.Name != IndexFile && await ReadEntryAsync(provider, key, limits, chunk, ct).ConfigureAwait(false) is { } entry)
-                {
-                    documents[key.ToString()] = entry;
                 }
             }
         }
@@ -430,7 +452,7 @@ public static class IndexGenerator
                         entries.Add(document);
                     }
                 }
-                else if (child.IsPrefix)
+                else if (child.IsPrefix && (directories.Contains(path) || existingIndexes.Contains(path) || !markdownDirectories.Contains(path)))
                 {
                     var description = dirDescriptions.GetValueOrDefault(path, string.Empty);
                     entries.Add(new IndexEntry("Subdirectories", name, $"{name}/{IndexFile}", description));
@@ -648,6 +670,11 @@ public static class IndexGenerator
             doc = OkfDocument.Parse((await Bundle.ReadTextAtAsync(provider, key, limits, chunk, null, ct).ConfigureAwait(false)).Text);
         }
         catch (Exception e) when (e is BundleProviderException or IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException or DocumentParseException)
+        {
+            return null;
+        }
+
+        if (!doc.HasConformantType)
         {
             return null;
         }
