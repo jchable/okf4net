@@ -27,11 +27,10 @@ public class ProvenanceTests
     }
 
     [Fact]
-    public void ParseSources_missing_resource_yields_empty_string()
+    public void ParseSources_missing_resource_is_ignored()
     {
         var s = Provenance.ParseSources(Yaml("- title: no resource here\n"));
-        Assert.Single(s);
-        Assert.Equal("", s[0].Resource);
+        Assert.Empty(s); // v0.3 §11.2: no empty Resource reaches consumers.
     }
 
     [Fact]

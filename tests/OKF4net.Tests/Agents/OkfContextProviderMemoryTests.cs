@@ -66,6 +66,25 @@ public class OkfContextProviderMemoryTests
     private static string MemoryFilePath(TempDir tmp, string date) =>
         Path.Combine(tmp.Path, "memory", $"{date}.md");
 
+    [Fact]
+    public async Task Capture_keeps_incomplete_entries_in_stored_bytes()
+    {
+        using var tmp = new TempDir();
+        Directory.CreateDirectory(Path.Combine(tmp.Path, "memory"));
+        var path = MemoryFilePath(tmp, "2026-12-11");
+        File.WriteAllText(path, IncompleteEntryTests.StoredDocument);
+        var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 12, 11, 9, 0, 0, DateTimeKind.Utc) };
+        var provider = new OkfContextProvider(tools, new OkfContextProviderOptions { MemoryCapture = MemoryCaptureMode.Enabled });
+
+        await provider.StoreForTest(BuildInvokedContext("Question", "Answer"));
+
+        Assert.Null(provider.LastMemoryError);
+        var before = System.Text.Encoding.UTF8.GetBytes(IncompleteEntryTests.StoredDocument);
+        var after = File.ReadAllBytes(path);
+        Assert.Equal(before, after[..before.Length]);
+        Assert.Contains("> Answer", File.ReadAllText(path), StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// A captured memory concept carried <c>timestamp</c> — the legacy §13.1
     /// field — so every concept the provider wrote tripped

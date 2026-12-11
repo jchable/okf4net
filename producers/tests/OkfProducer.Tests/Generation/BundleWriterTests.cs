@@ -6,6 +6,28 @@ namespace OkfProducer.Tests.Generation;
 
 public class BundleWriterTests
 {
+    [Fact]
+    public void Write_keeps_incomplete_entries_in_the_supplied_document()
+    {
+        var outPath = CreateTempDir();
+        try
+        {
+            // v0.3 §11.2: the writer receives the raw document, never a reconstruction
+            // from its typed lists. Regeneration remains an explicit replacement.
+            const string fields = "verified:\n  - by: human:ada\nsources:\n  - title: Unlocated\nparameters:\n  - name: year\n";
+            var doc = OkfDocument.Parse("---\ntype: Note\ntitle: T\ndescription: D\n" + fields + "---\nBody.\n");
+            var concept = new GeneratedConcept(ConceptId.Parse("overview"), doc);
+            var result = new BundleWriter().Write(outPath, [concept], WritePolicy.RequireEmpty, UnrelatedRepoPath());
+            Assert.Empty(result.Failures);
+            const string expected = "---\ntype: Note\ntitle: T\ndescription: D\nverified:\n  -\n    by: human:ada\nsources:\n  -\n    title: Unlocated\nparameters:\n  -\n    name: year\n---\n\nBody.\n";
+            Assert.Equal(System.Text.Encoding.UTF8.GetBytes(expected), File.ReadAllBytes(Path.Combine(outPath, "overview.md")));
+        }
+        finally
+        {
+            if (Directory.Exists(outPath)) Directory.Delete(outPath, recursive: true);
+        }
+    }
+
     private static string CreateTempDir()
     {
         var path = Path.Combine(Path.GetTempPath(), "okfproducer-write-" + Guid.NewGuid());

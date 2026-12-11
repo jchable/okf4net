@@ -5,7 +5,7 @@ namespace OKF4net;
 
 /// <summary>
 /// One provenance source entry (§5.1). <see cref="Resource"/> is required within the entry; a
-/// missing one is surfaced as "" for the validator to flag. <see cref="UsageWindow"/> is an
+/// missing one makes the reader ignore the entry (v0.3 §11.2 rule 3). <see cref="UsageWindow"/> is an
 /// optional per-entry override of the shared, top-level <c>usage_window</c> (§5.1: "A single entry
 /// MAY carry its own <c>usage_window</c> to override the shared one."); <see langword="null"/> means
 /// the entry has no override and falls back to the shared window. See
@@ -26,7 +26,7 @@ public readonly record struct UsageWindow(string? From, string? To);
 /// <summary>Parses the §5.1 provenance frontmatter. Lenient: non-conforming shapes yield empty/default rather than throwing.</summary>
 public static class Provenance
 {
-    /// <summary>Parses <c>sources</c> as a sequence or a single mapping (OKF v0.3 §11.2); empty and non-mapping entries are ignored.</summary>
+    /// <summary>Parses <c>sources</c> as a sequence or a single mapping (OKF v0.3 §11.2); empty, non-mapping and resource-less entries are ignored.</summary>
     public static IReadOnlyList<Source> ParseSources(YamlValue? value)
     {
         var list = new List<Source>();
@@ -37,10 +37,16 @@ public static class Provenance
                 continue;
             }
 
+            var resource = Frontmatter.Present(m.Get("resource"))?.AsDisplayString();
+            if (resource is null)
+            {
+                continue;
+            }
+
             var author = Frontmatter.Present(m.Get("author"))?.AsDisplayString();
             list.Add(new Source(
                 Id: Frontmatter.Present(m.Get("id"))?.AsDisplayString(),
-                Resource: Frontmatter.Present(m.Get("resource"))?.AsDisplayString() ?? "",
+                Resource: resource,
                 Title: Frontmatter.Present(m.Get("title"))?.AsDisplayString(),
                 Author: author is null ? null : Actor.Parse(author),
                 UsageCount: Frontmatter.Present(m.Get("usage_count"))?.AsInt(),

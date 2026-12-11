@@ -1977,7 +1977,8 @@ public sealed class BundleConceptWriter
     /// Returns the <c>verified</c> sequence with <paramref name="by"/>'s stamp
     /// added, or replaced at its existing position. <see cref="YamlSequence"/>
     /// is immutable, so the list is rebuilt; only the FIRST entry matching the
-    /// actor is replaced — a permissive reader accepts duplicates, and when
+    /// actor with both required fields is replaced (v0.3 §11.2); incomplete
+    /// entries remain untouched. A permissive reader accepts duplicates, and when
     /// <paramref name="existing"/> is already a sequence (or the single-entry
     /// mapping shape it is normalized into) this writer never deletes an
     /// entry it is not replacing. A malformed <c>verified</c> value that is
@@ -2027,6 +2028,9 @@ public sealed class BundleConceptWriter
         for (var i = 0; i < items.Count; i++)
         {
             if (items[i] is YamlMapping mapping
+                // v0.3 §11.2 rule 3: an incomplete entry is ignored on read,
+                // but must survive a write, even when it names this same actor.
+                && Frontmatter.Present(mapping.Get("at"))?.AsDisplayString() is not null
                 && string.Equals(mapping.Get("by")?.AsDisplayString(), by, StringComparison.Ordinal))
             {
                 if (HoldsTag(mapping))

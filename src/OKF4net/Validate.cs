@@ -293,6 +293,15 @@ public enum DiagnosticCode
 
     /// <summary>A non-concept Markdown file is not valid UTF-8 and has no exact opening frontmatter fence (v0.3 §3.2).</summary>
     NotUtf8,
+
+    /// <summary>A <c>verified</c> entry is missing its required <c>at</c> (v0.3 §11.2 rule 3).</summary>
+    VerifiedMissingAt,
+
+    /// <summary>A parameter is missing its required <c>type</c> (v0.3 §10.2, §11.2 rule 3).</summary>
+    ComputationParameterMissingType,
+
+    /// <summary>A present <c>required</c> flag is not a boolean; the parameter is treated as required (v0.3 §10.2).</summary>
+    ComputationParameterRequiredNotBoolean,
 }
 
 /// <summary>
@@ -572,8 +581,10 @@ public static class BundleValidator
                 }
             }
 
-            foreach (var stamp in fm.Verified)
+            // Validate raw mappings: typed accessors omit incomplete entries (§11.2).
+            foreach (var mapping in YamlValue.AsList(fm.Get("verified")).OfType<YamlMapping>())
             {
+                var stamp = Trust.ParseGenerated(mapping)!.Value;
                 if (stamp.By is null)
                 {
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "verified entry is missing `by`", DiagnosticCode.VerifiedMissingBy, "verified.by"));
@@ -586,6 +597,10 @@ public static class BundleValidator
                 if (stamp.At is { } vat)
                 {
                     CheckTemporal(diagnostics, concept, vat, "verified.at", "verified.at", DiagnosticCode.VerifiedInvalidDate);
+                }
+                else
+                {
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "verified entry is missing `at`", DiagnosticCode.VerifiedMissingAt, "verified.at"));
                 }
             }
 
@@ -621,19 +636,18 @@ public static class BundleValidator
                 diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "sources must be a list of entries or a single mapping", DiagnosticCode.SourcesMalformed, "sources"));
             }
 
-            foreach (var src in fm.Sources)
+            foreach (var mapping in YamlValue.AsList(sourcesRaw).OfType<YamlMapping>())
             {
-                if (src.Resource.Length == 0)
+                if (Frontmatter.Present(mapping.Get("resource"))?.AsDisplayString() is null)
                 {
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "source entry is missing required `resource`", DiagnosticCode.SourceMissingResource, "sources.resource"));
                 }
-
-                if (src.LastModified is { } lastModified)
+                if (Frontmatter.Present(mapping.Get("last_modified"))?.AsDisplayString() is { } lastModified)
                 {
                     CheckTemporal(diagnostics, concept, lastModified, "source last_modified", "sources.last_modified", DiagnosticCode.SourceInvalidLastModified);
                 }
 
-                if (src.UsageWindow is { } suw)
+                if (Provenance.ParseUsageWindow(Frontmatter.Present(mapping.Get("usage_window"))) is { } suw)
                 {
                     if (suw.From is { } suf)
                     {
@@ -729,11 +743,21 @@ public static class BundleValidator
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation missing required 'runtime'", DiagnosticCode.ComputationMissingRuntime, "runtime"));
                 }
 
-                foreach (var parameter in contract.Parameters)
+                foreach (var parameter in YamlValue.AsList(fm.Get("parameters")).OfType<YamlMapping>())
                 {
-                    if (parameter.Name.Length == 0)
+                    if (Frontmatter.Present(parameter.Get("name"))?.AsDisplayString() is null)
                     {
                         diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter entry missing 'name'", DiagnosticCode.ComputationParameterMissingName, "parameters"));
+                    }
+
+                    if (Frontmatter.Present(parameter.Get("type"))?.AsDisplayString() is null)
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter entry missing 'type'", DiagnosticCode.ComputationParameterMissingType, "parameters"));
+                    }
+
+                    if (Frontmatter.Present(parameter.Get("required")) is not null and not YamlBool)
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter 'required' is not a boolean; treated as required", DiagnosticCode.ComputationParameterRequiredNotBoolean, "parameters.required"));
                     }
                 }
 

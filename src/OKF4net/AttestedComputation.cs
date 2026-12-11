@@ -13,7 +13,7 @@ public enum ComputationSource
     File,
 }
 
-/// <summary>One entry of the <c>parameters</c> list (§10.2). <see cref="Name"/> is "" when the entry omitted the (required) <c>name</c> key.</summary>
+/// <summary>One entry of the <c>parameters</c> list (§10.2). The reader ignores entries without <c>name</c> or <c>type</c> (v0.3 §11.2).</summary>
 public readonly record struct ComputationParameter(string Name, string? Type, bool Required);
 
 /// <summary>The <c>executor</c> mapping (§10.2): the skill/tool that runs the computation, and the receipt fields it must produce.</summary>
@@ -32,7 +32,11 @@ public readonly record struct AttestedComputationContract(
     IReadOnlyList<ComputationParameter> Parameters,
     string? ComputationPath,
     Executor? Executor,
-    Attester? Attester);
+    Attester? Attester)
+{
+    /// <summary>Whether a non-empty parameter entry was ignored because it was not a mapping or lacked <c>name</c> or <c>type</c> (v0.3 §11.2). Such a contract must not be executed.</summary>
+    public bool HasIgnoredParameters { get; init; }
+}
 
 /// <summary>A sanctioned <c>computation</c> field value (§10.2): either inline code or a path to it.</summary>
 public readonly record struct SanctionedComputation(ComputationSource Source, string? InlineCode, string? Path);
@@ -48,26 +52,40 @@ public static class AttestedComputation
     public static AttestedComputationContract Project(YamlMapping map)
     {
         var runtime = Frontmatter.Present(map.Get("runtime"))?.AsDisplayString();
-        var parameters = ParseParameters(Frontmatter.Present(map.Get("parameters")));
+        var parameters = ParseParameters(Frontmatter.Present(map.Get("parameters")), out var hasIgnoredParameters);
         var computationPath = Frontmatter.Present(map.Get("computation"))?.AsDisplayString();
         var executor = ParseExecutor(Frontmatter.Present(map.Get("executor")));
         var attester = ParseAttester(Frontmatter.Present(map.Get("attester")));
-        return new AttestedComputationContract(runtime, parameters, computationPath, executor, attester);
+        return new AttestedComputationContract(runtime, parameters, computationPath, executor, attester)
+        {
+            HasIgnoredParameters = hasIgnoredParameters,
+        };
     }
 
-    private static IReadOnlyList<ComputationParameter> ParseParameters(YamlValue? value)
+    private static IReadOnlyList<ComputationParameter> ParseParameters(YamlValue? value, out bool hasIgnoredParameters)
     {
+        hasIgnoredParameters = false;
         var list = new List<ComputationParameter>();
         foreach (var item in YamlValue.AsList(value))
         {
             if (item is not YamlMapping m)
             {
+                hasIgnoredParameters = true;
                 continue;
             }
 
-            var name = Frontmatter.Present(m.Get("name"))?.AsDisplayString() ?? "";
+            var name = Frontmatter.Present(m.Get("name"))?.AsDisplayString();
             var type = Frontmatter.Present(m.Get("type"))?.AsDisplayString();
-            var required = Frontmatter.Present(m.Get("required"))?.AsBool() ?? false;
+            if (name is null || type is null)
+            {
+                hasIgnoredParameters = true;
+                continue;
+            }
+
+            // §10.2 defaults an absent required to false. An unreadable flag is
+            // conservative: do not make a possibly required parameter optional.
+            var rawRequired = Frontmatter.Present(m.Get("required"));
+            var required = rawRequired is not null && (rawRequired.AsBool() ?? true);
             list.Add(new ComputationParameter(name, type, required));
         }
 

@@ -128,7 +128,7 @@ public class PageModelTests
 
         Assert.Null(head.Verifier);
         Assert.Equal(date, head.VerifiedDate);
-        Assert.Equal(by.StartsWith("human:", StringComparison.Ordinal) ? "human-reviewed" : "machine-confirmed", head.Trust);
+        Assert.Equal(by.Length == 0 ? "unverified" : by.StartsWith("human:", StringComparison.Ordinal) ? "human-reviewed" : "machine-confirmed", head.Trust);
     }
 
     [Fact]
@@ -146,7 +146,7 @@ public class PageModelTests
         using var tmp = new TempDir();
         var head = Page(tmp, "type: Note\ntitle: T\nverified: { at: \"2026-07-01\" }\n").Head!;
 
-        Assert.Equal("machine-confirmed", head.Trust);
+        Assert.Equal("unverified", head.Trust);
         Assert.Null(head.Verifier);
         Assert.Null(head.VerifiedDate);
         Assert.Equal(0, head.MoreVerifications);
@@ -160,7 +160,8 @@ public class PageModelTests
 
         using var other = new TempDir();
         var head = Page(other, "type: Note\ntitle: T\nverified:\n  - { by: \"human:alice\" }\n").Head!;
-        Assert.Equal("alice", head.Verifier);
+        Assert.Null(head.Verifier); // v0.3 §11.2: the incomplete event is ignored.
+        Assert.Equal("unverified", head.Trust);
         Assert.Null(head.VerifiedDate);
     }
 

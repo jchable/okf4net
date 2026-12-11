@@ -53,7 +53,10 @@ public class FrontmatterSyntaxDiagnosticsTests
         var first = (int)DiagnosticCode.GeneratedMalformed + 1;
         Assert.Equal(Enumerable.Range(first, NewCodes.Length), NewCodes.Select(c => (int)c));
         Assert.Equal((int)DiagnosticCode.YamlVersionDirective + 1, (int)DiagnosticCode.NotUtf8);
-        Assert.Equal(DiagnosticCode.NotUtf8, Enum.GetValues<DiagnosticCode>().Max());
+        Assert.Equal((int)DiagnosticCode.NotUtf8 + 1, (int)DiagnosticCode.VerifiedMissingAt);
+        Assert.Equal((int)DiagnosticCode.VerifiedMissingAt + 1, (int)DiagnosticCode.ComputationParameterMissingType);
+        Assert.Equal((int)DiagnosticCode.ComputationParameterMissingType + 1, (int)DiagnosticCode.ComputationParameterRequiredNotBoolean);
+        Assert.Equal(DiagnosticCode.ComputationParameterRequiredNotBoolean, Enum.GetValues<DiagnosticCode>().Max());
     }
 
     [Fact]

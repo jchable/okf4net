@@ -118,7 +118,7 @@ public class FrontmatterTests
     [Fact]
     public void Trust_tier_reads_from_verified()
     {
-        var fm = Frontmatter.FromMapping(YamlValue.Parse("verified: {by: human:ada}\n").AsMapping()!);
+        var fm = Frontmatter.FromMapping(YamlValue.Parse("verified: {by: human:ada, at: 2026-01-01}\n").AsMapping()!);
         Assert.Equal(TrustTier.HumanReviewed, fm.TrustTier);
         Assert.Equal(TrustTier.Unverified, new Frontmatter().TrustTier);
     }

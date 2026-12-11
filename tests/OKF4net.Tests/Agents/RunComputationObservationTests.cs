@@ -144,7 +144,7 @@ public class RunComputationObservationTests
 
         // The contract changes and the handle is refreshed (spec §11, revision 4): the file is
         // unchanged, yet the concept the session was shown is not the one the image holds.
-        storage.Add("c/rev.md", FromFile.Replace("runtime: bigquery", "runtime: bigquery\nparameters:\n  - { name: year, required: true }", StringComparison.Ordinal));
+        storage.Add("c/rev.md", FromFile.Replace("runtime: bigquery", "runtime: bigquery\nparameters:\n  - { name: year, type: integer, required: true }", StringComparison.Ordinal));
         tools.Handle.Invalidate();
 
         Assert.Equal("Error: 'c/rev' changed since it was shown to this session; read it again with okf_get_computation before running it.", await Run(tools));

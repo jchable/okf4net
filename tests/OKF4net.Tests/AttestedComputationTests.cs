@@ -53,7 +53,8 @@ public class AttestedComputationTests
             "executor:\n  receipt: nope\n");
         var c = fm.ComputationContract;              // ne throw pas
         Assert.Null(c.Runtime);
-        Assert.Equal(string.Empty, c.Parameters[0].Name);   // name absent → ""
+        Assert.Empty(c.Parameters); // v0.3 §11.2: name absent → ignored.
+        Assert.True(c.HasIgnoredParameters);
         Assert.Equal(new[] { "nope" }, c.Executor!.Value.Receipt); // v0.3 §11.2: un élément vaut une liste
     }
 

@@ -306,7 +306,7 @@ public class OkfBundleKnowledgeSourceTests
     {
         using var tmp = new TempDir();
         tmp.Write("dau.md",
-            "---\ntype: Metric\ntitle: DAU active\ndescription: d\nstatus: deprecated\nverified: {by: human:ada}\nstale_after: 2026-01-01\n---\nActive users.\n");
+            "---\ntype: Metric\ntitle: DAU active\ndescription: d\nstatus: deprecated\nverified: {by: human:ada, at: 2026-01-01}\nstale_after: 2026-01-01\n---\nActive users.\n");
         var source = new OkfBundleKnowledgeSource("s1", tmp.Path);
 
         var result = await source.SearchAsync(new KnowledgeQuery("active"));
