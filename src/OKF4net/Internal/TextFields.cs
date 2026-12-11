@@ -16,9 +16,9 @@ namespace OKF4net.Internal;
 /// <c>parameters[].required</c>) are not listed.
 ///
 /// <para>Each walk follows the getter that reads the path: a value the getter
-/// does not look into (a <c>tags</c> that is not a list, a <c>generated</c>
-/// that is not a mapping) yields nothing. Only fixed paths are followed, so
-/// nothing recurses.</para>
+/// does not look into (a <c>generated</c> that is not a mapping) yields
+/// nothing. Lists accept one item (v0.3 §11.2). Only fixed paths are followed,
+/// so nothing recurses.</para>
 /// </summary>
 internal static class TextFields
 {
@@ -54,8 +54,6 @@ internal static class TextFields
             .Concat(Items(map, "tags", "tags"))
             .Concat(Scalars(map, string.Empty, "timestamp", "status", "stale_after"))
             .Concat(Under(map.Get("generated"), "generated.", "by", "at"))
-            // §5.2: a bare `verified` mapping is a one-element list.
-            .Concat(Under(map.Get("verified"), "verified.", "by", "at"))
             .Concat(Entries(map.Get("verified")).SelectMany(stamp => Under(stamp, "verified.", "by", "at")))
             .Concat(Entries(map.Get("sources")).SelectMany(Source))
             .Concat(Under(map.Get("usage_window"), "usage_window.", "from", "to"))
@@ -95,5 +93,5 @@ internal static class TextFields
     private static IEnumerable<(string Field, YamlValue Value)> Items(YamlMapping map, string key, string field) =>
         Entries(map.Get(key)).Select(item => (field, item));
 
-    private static IReadOnlyList<YamlValue> Entries(YamlValue? value) => value?.AsSequence() ?? [];
+    private static IEnumerable<YamlValue> Entries(YamlValue? value) => YamlValue.AsList(value);
 }

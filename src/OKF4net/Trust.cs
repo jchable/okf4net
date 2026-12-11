@@ -27,12 +27,8 @@ public static class Trust
         => value is YamlMapping m ? StampFrom(m) : null;
 
     /// <summary>Parses <c>verified</c>: a bare <c>{by,at}</c> mapping normalizes to a one-element list (§5.2); a sequence reads each mapping entry; anything else is empty.</summary>
-    public static IReadOnlyList<Stamp> ParseVerified(YamlValue? value) => value switch
-    {
-        YamlMapping m => [StampFrom(m)],
-        YamlSequence seq => seq.Items.OfType<YamlMapping>().Select(StampFrom).ToList(),
-        _ => [],
-    };
+    public static IReadOnlyList<Stamp> ParseVerified(YamlValue? value) =>
+        YamlValue.AsList(value).OfType<YamlMapping>().Select(StampFrom).ToList();
 
     /// <summary>Derives the trust tier (§5.3): human actor ⇒ human-reviewed; else any verifier ⇒ machine-confirmed; empty ⇒ unverified.</summary>
     public static TrustTier DeriveTier(IReadOnlyList<Stamp> verified)

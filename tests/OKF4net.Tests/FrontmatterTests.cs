@@ -63,13 +63,11 @@ public class FrontmatterTests
     }
 
     [Fact]
-    public void Tags_is_empty_when_value_is_a_single_scalar_not_a_sequence()
+    public void Tags_reads_a_single_scalar_as_one_item()
     {
-        // Only a sequence value is treated as tags; any other shape
-        // (including a bare scalar) yields an empty list. A single scalar
-        // `tags` is therefore NOT treated as a one-element list.
+        // OKF v0.3 §11.2: a single scalar is one tag.
         var fm = Frontmatter.FromMapping(YamlValue.Parse("tags: solo\n").AsMapping()!);
-        Assert.Empty(fm.Tags);
+        Assert.Equal(new[] { "solo" }, fm.Tags);
     }
 
     [Fact]

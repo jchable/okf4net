@@ -26,16 +26,11 @@ public readonly record struct UsageWindow(string? From, string? To);
 /// <summary>Parses the §5.1 provenance frontmatter. Lenient: non-conforming shapes yield empty/default rather than throwing.</summary>
 public static class Provenance
 {
-    /// <summary>Parses the <c>sources</c> sequence; a non-sequence value yields an empty list.</summary>
+    /// <summary>Parses <c>sources</c> as a sequence or a single mapping (OKF v0.3 §11.2); empty and non-mapping entries are ignored.</summary>
     public static IReadOnlyList<Source> ParseSources(YamlValue? value)
     {
-        if (value is not YamlSequence seq)
-        {
-            return [];
-        }
-
         var list = new List<Source>();
-        foreach (var item in seq.Items)
+        foreach (var item in YamlValue.AsList(value))
         {
             if (item is not YamlMapping m)
             {

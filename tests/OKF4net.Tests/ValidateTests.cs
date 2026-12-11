@@ -1085,13 +1085,14 @@ public class ValidateTests
     }
 
     [Fact]
-    public void Executor_receipt_not_a_list_warns()
+    public void Executor_receipt_scalar_is_one_field_without_warning()
     {
         using var tmp = new TempDir();
         tmp.Write("c/comp.md",
             "---\ntype: Attested Computation\nruntime: bigquery\nexecutor: { receipt: nope }\n---\n# Computation\n\n```\nSELECT 1\n```\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
-        Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("executor.receipt is not a list") && d.Code == DiagnosticCode.ExecutorReceiptInvalid && d.Field == "executor.receipt");
+        // OKF v0.3 §10.2, §11.2: one receipt field is a list of one.
+        Assert.DoesNotContain(report.Diagnostics, d => d.Code == DiagnosticCode.ExecutorReceiptInvalid);
         Assert.True(report.IsConformant);
     }
 

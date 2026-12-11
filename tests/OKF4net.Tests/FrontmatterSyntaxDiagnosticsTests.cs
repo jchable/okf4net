@@ -107,6 +107,7 @@ public class FrontmatterSyntaxDiagnosticsTests
     [InlineData("resource: 1\n", "resource")]
     [InlineData("timestamp: 2026\n", "timestamp")]
     [InlineData("tags: [.nan]\n", "tags")]
+    [InlineData("tags: 1\n", "tags")] // v0.3 §11.2: a scalar is read as one tag
     [InlineData("status: 1\n", "status")]
     [InlineData("stale_after: 2026\n", "stale_after")]
     [InlineData("generated: {by: 1}\n", "generated.by")]
@@ -142,7 +143,6 @@ public class FrontmatterSyntaxDiagnosticsTests
     [InlineData("title: !!str 007\n")]
     [InlineData("title:\n")]
     [InlineData("title: [1]\n")]
-    [InlineData("tags: 1\n")] // not a list: Frontmatter.Tags reads nothing from it
     [InlineData("generated: 1\n")] // not a mapping: GeneratedMalformed's case
     [InlineData("okf_version: 1\n")] // read from the root index.md only
     [InlineData("count: 1\n")] // a producer's own key

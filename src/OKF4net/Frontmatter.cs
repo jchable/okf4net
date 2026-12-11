@@ -174,9 +174,8 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     public string? LastChangedAt => GeneratedAt ?? Timestamp;
 
     /// <summary>
-    /// The optional <c>tags</c> list. Non-scalar and empty elements are dropped; a
-    /// non-sequence <c>tags</c> value (including a bare scalar) yields an
-    /// empty list.
+    /// The optional <c>tags</c> list. A single scalar is one tag, never split
+    /// at commas (OKF v0.3 §11.2). Non-scalar and empty elements are dropped.
     /// </summary>
     public IReadOnlyList<string> Tags => YamlValue.AsStringList(Present(_map.Get("tags")));
 

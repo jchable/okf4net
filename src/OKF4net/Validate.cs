@@ -79,7 +79,7 @@ public enum DiagnosticCode
     /// <summary>A <c>sources</c> list entry is not a mapping.</summary>
     SourceEntryNotMapping,
 
-    /// <summary><c>sources</c> is not a list of entries.</summary>
+    /// <summary><c>sources</c> is neither a list of entries nor a single mapping.</summary>
     SourcesMalformed,
 
     /// <summary>A <c>sources</c> entry is missing its required <c>resource</c>.</summary>
@@ -159,7 +159,7 @@ public enum DiagnosticCode
     /// <summary>A §10 Attested Computation declares both an inline <c># Computation</c> fence and a <c>computation:</c> path.</summary>
     ComputationAmbiguous,
 
-    /// <summary>§10 <c>executor.receipt</c> is present but not a list of field names.</summary>
+    /// <summary>§10 <c>executor.receipt</c> is present but neither a list of field names nor a single scalar.</summary>
     ExecutorReceiptInvalid,
 
     /// <summary>§10 <c>attester.resource</c> is present but empty.</summary>
@@ -592,7 +592,7 @@ public static class BundleValidator
             var verifiedRaw = Frontmatter.Present(fm.Get("verified"));
             if (verifiedRaw is YamlSequence verifiedSeq)
             {
-                foreach (var item in verifiedSeq.Items)
+                foreach (var item in YamlValue.AsList(verifiedSeq))
                 {
                     if (item is not YamlMapping)
                     {
@@ -608,7 +608,7 @@ public static class BundleValidator
             var sourcesRaw = Frontmatter.Present(fm.Get("sources"));
             if (sourcesRaw is YamlSequence sourcesSeq)
             {
-                foreach (var item in sourcesSeq.Items)
+                foreach (var item in YamlValue.AsList(sourcesSeq))
                 {
                     if (item is not YamlMapping)
                     {
@@ -616,9 +616,9 @@ public static class BundleValidator
                     }
                 }
             }
-            else if (sourcesRaw is not null)
+            else if (sourcesRaw is not null and not YamlMapping)
             {
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "sources must be a list of entries", DiagnosticCode.SourcesMalformed, "sources"));
+                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "sources must be a list of entries or a single mapping", DiagnosticCode.SourcesMalformed, "sources"));
             }
 
             foreach (var src in fm.Sources)
@@ -752,9 +752,10 @@ public static class BundleValidator
                 }
 
                 if (Frontmatter.Present(fm.Get("executor")) is YamlMapping executorMap
-                    && Frontmatter.Present(executorMap.Get("receipt")) is not null and not YamlSequence)
+                    && Frontmatter.Present(executorMap.Get("receipt")) is { } receiptRaw and not YamlSequence
+                    && receiptRaw.AsDisplayString() is null)
                 {
-                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt is not a list of receipt field names", DiagnosticCode.ExecutorReceiptInvalid, "executor.receipt"));
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt is not a list of receipt field names or a single field name", DiagnosticCode.ExecutorReceiptInvalid, "executor.receipt"));
                 }
 
                 if (contract.Attester is { } attester && string.IsNullOrEmpty(attester.Resource))

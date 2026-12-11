@@ -57,13 +57,8 @@ public static class AttestedComputation
 
     private static IReadOnlyList<ComputationParameter> ParseParameters(YamlValue? value)
     {
-        if (value is not YamlSequence seq)
-        {
-            return [];
-        }
-
         var list = new List<ComputationParameter>();
-        foreach (var item in seq.Items)
+        foreach (var item in YamlValue.AsList(value))
         {
             if (item is not YamlMapping m)
             {
