@@ -381,7 +381,7 @@ public static class ConceptAudit
             {
                 Key = concept.Key,
                 LastVerifiedAt = LatestInstant(frontmatter.Verified.Select(stamp => stamp.At)),
-                LastChangedAt = LatestInstant([frontmatter.LastChangedAt]),
+                LastChangedAt = LatestInstant([frontmatter.LastChangedAt], legacy: frontmatter.GeneratedAt is null),
             };
 
             if (query.ReviewOutdatedOnly && !finding.IsReviewOutdated)
@@ -398,12 +398,21 @@ public static class ConceptAudit
     }
 
     /// <summary>The latest of the values that read as §5 timestamps (the shared seam, legacy forms included); null when none does.</summary>
-    private static DateTimeOffset? LatestInstant(IEnumerable<string?> raws)
+    private static DateTimeOffset? LatestInstant(IEnumerable<string?> raws, bool legacy = false)
     {
         DateTimeOffset? latest = null;
         foreach (var raw in raws)
         {
-            if (raw is not null && Internal.OkfTimestamp.TryParse(raw, out var instant, out _) && (latest is null || instant > latest))
+            if (raw is null)
+            {
+                continue;
+            }
+
+            // Appendix B fallback retains its old reading; §5 generated/verified values are strict.
+            var readable = legacy
+                ? Internal.OkfTimestamp.TryParseLegacy(raw, out var instant)
+                : Internal.OkfTimestamp.TryParse(raw, out instant);
+            if (readable && (latest is null || instant > latest))
             {
                 latest = instant;
             }

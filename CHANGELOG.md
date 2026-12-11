@@ -53,6 +53,19 @@ and this project adheres to
 
 ### Changed (breaking)
 
+- **OKF v0.3 §5 timestamps (lot 4).** The six timestamp keys now accept only
+  RFC 3339 date-time values with an offset or full dates (midnight UTC).
+  Lowercase `t`/`z`, `-00:00`, leap seconds and offsets through `±23:59` are
+  accepted; fractional seconds beyond seven digits are truncated. Other
+  spellings and instants outside .NET's range produce a field-specific warning
+  and no instant. The legacy `timestamp` fallback keeps its previous reading.
+  **Migration:** replace offsetless date-times, missing seconds, comma fractions
+  and reduced/basic offsets with a full date or RFC 3339 date-time. Remove uses
+  of `Lifecycle.StaleAfterIsLegacyDate`; full dates are now conformant, and
+  `StaleAfterMalformed` identifies unreadable deadlines. `LegacyDateOnlyTimestamp`
+  and `NonIso8601Timestamp` remain enum members but are no longer emitted.
+  Invalid deadlines retain no deadline until lot 5; `OkfSpec.Version` stays `0.2`.
+
 - **Only non-reserved `.md` files with readable frontmatter and a non-empty `type` are
   concepts (OKF v0.3 §3.1–§3.2).** `Bundle.Concepts`, `Count`, `IsEmpty` and `Get` exclude
   the others, as do search, injected context, catalog, memory retrieval, audit and viewer

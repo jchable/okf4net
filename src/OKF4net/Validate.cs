@@ -1278,38 +1278,12 @@ public static class BundleValidator
     }
 
     /// <summary>
-    /// Whether <paramref name="s"/> is a §5-conformant timestamp: an ISO 8601
-    /// datetime carrying an explicit UTC offset (<c>2026-06-30T14:00:00Z</c>).
-    /// A bare date or a zoneless datetime is readable but not conformant --
-    /// <see cref="IsIso8601DateTime"/> stays the permissive check, this one is
-    /// the conformance check.
+    /// Whether the value is a representable RFC 3339 date-time with an offset or full date (OKF v0.3 §5).
     /// </summary>
-    /// <remarks>
-    /// Exposed for callers outside this assembly -- producers deciding whether
-    /// a value they are about to write is already §5-conformant, and consumers
-    /// wanting the same verdict the validator reaches -- so the rule is not
-    /// spelled a second time elsewhere. It has no caller inside this repository:
-    /// the validator reads the richer four-way form from the internal
-    /// <c>OkfTimestamp.Classify</c> directly, since it must tell "legacy" from
-    /// "misspelled" from "unreadable", which a bool cannot carry.
-    /// </remarks>
     /// <param name="s">The raw frontmatter value.</param>
     public static bool IsConformantInstant(string s) => OkfTimestamp.IsConformant(s);
 
-    /// <summary>
-    /// Checks one §5 timestamp-valued key: unreadable values get
-    /// <paramref name="invalidCode"/>, readable-but-legacy ones get
-    /// <see cref="DiagnosticCode.LegacyDateOnlyTimestamp"/>, readable-but-not-ISO-8601
-    /// ones get <see cref="DiagnosticCode.NonIso8601Timestamp"/>, and the §5 form
-    /// is silent. All six §5 timestamp keys go through here — <c>stale_after</c>
-    /// via <see cref="Lifecycle"/>, plus <c>generated.at</c>, <c>verified[].at</c>,
-    /// <c>sources[].last_modified</c>, and both <c>usage_window</c> bounds in
-    /// either position (the shared, top-level sibling and a per-entry
-    /// <c>sources[].usage_window</c> override, §5.1) — so a value cannot be
-    /// rejected in one field and accepted in another, the four forms cannot
-    /// swap places between fields, and the two <c>usage_window</c> positions
-    /// cannot classify the same raw value differently.
-    /// </summary>
+    /// <summary>Checks every §5 timestamp position with the shared parser and its field-specific warning code.</summary>
     private static void CheckTemporal(
         List<Diagnostic> diagnostics,
         Concept concept,
@@ -1318,27 +1292,9 @@ public static class BundleValidator
         string field,
         DiagnosticCode invalidCode)
     {
-        var form = OkfTimestamp.Classify(raw, out _);
-        switch (form)
+        if (!OkfTimestamp.TryParse(raw, out _))
         {
-            case TimestampForm.Unreadable:
-                // Deliberately says only that the value could not be read, not
-                // that it is not ISO 8601: the readability gate is
-                // DateTimeOffset.TryParse, which cannot read several genuine
-                // ISO 8601 spellings (the wholly-basic 20260630T140000Z, leap
-                // seconds, week and ordinal dates). They land here, and calling
-                // them "not an ISO-8601 datetime" would be false of them.
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"{label} could not be read as a timestamp: {DebugQuote.Quote(raw)}", invalidCode, field));
-                break;
-            case TimestampForm.LegacyDateOnly:
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"{label} {DebugQuote.Quote(raw)} is a legacy date-only value; §5 wants an ISO-8601 datetime with an explicit UTC offset", DiagnosticCode.LegacyDateOnlyTimestamp, field));
-                break;
-            case TimestampForm.NonIso8601:
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"{label} {DebugQuote.Quote(raw)} is not an ISO-8601 spelling; §5 wants an ISO-8601 datetime with an explicit UTC offset", DiagnosticCode.NonIso8601Timestamp, field));
-                break;
-            case TimestampForm.Conformant:
-            default:
-                break;
+            diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"{label} {DebugQuote.Quote(raw)} is not an RFC 3339 date-time with an offset or a full date (§5)", invalidCode, field));
         }
     }
 
