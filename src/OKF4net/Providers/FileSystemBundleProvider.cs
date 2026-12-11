@@ -10,10 +10,11 @@ namespace OKF4net.Providers;
 /// (<see cref="WriteAsync"/> commits each object atomically, issue #157).
 /// <see cref="EnumerateAsync"/> is eager — the walk completes inside the call — so no
 /// deferred storage access exists; every directory passes the STRICT guard before it
-/// is listed, a dot directory is neither entered nor counted (OKF v0.3 §3.2), and every other
-/// entry counts before reparse points are skipped (never followed) and names sorted. Dot files are
-/// listed like any other object: the core leaves them out of the bundle, and a scope's erasure must
-/// still see its temporaries, also through a host's own decorator. With a confinement boundary the
+/// is listed, and every entry counts before reparse points are skipped (never followed) and
+/// names sorted. Dot directories and files are included, also through a host's own decorator,
+/// so scope erasure sees every object. Bundle loading and versioning use an internal walk that
+/// does not enter or count dot directories (OKF v0.3 §3.2); a host decorator using only the public
+/// listing counts them against MaxEntries. With a confinement boundary the
 /// chain boundary→root is re-checked before every storage access. Versions are SHA-256
 /// of content; the bundle token is a digest of the listing (name, length, mtime),
 /// deliberately weak and never used for pinning. A key is matched against the stored names
@@ -23,7 +24,7 @@ namespace OKF4net.Providers;
 /// walk examined (link or not, length, last-write time) is examined once (<c>IProviderScope.BeginScope</c>);
 /// nothing is kept past it.
 /// </summary>
-public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, IRawBundleListing
+public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, IPrunedBundleListing
 {
     private static readonly StringComparison PathComparison = StringComparison.Ordinal;
 
@@ -200,15 +201,15 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
         SyncAsyncEnumerable.Create(() => EnumerateCore(prefix, limits), ct);
 
-    IAsyncEnumerable<BundleListing> IRawBundleListing.EnumerateRawAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
-        SyncAsyncEnumerable.Create(() => EnumerateCore(prefix, limits, includeDotNames: true), ct);
+    IAsyncEnumerable<BundleListing> IPrunedBundleListing.EnumeratePrunedAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        SyncAsyncEnumerable.Create(() => EnumerateCore(prefix, limits, includeDotNames: false), ct);
 
-    /// <summary>Whether a name of <paramref name="dir"/> counts toward the entry bound of a walk: all but a dot directory.</summary>
+    /// <summary>Whether a name of <paramref name="dir"/> counts toward the entry bound: every name for storage, all but dot directories for a pruned bundle walk.</summary>
     private static bool Counted(string dir, string name, bool includeDotNames) =>
         includeDotNames || !BundleNames.HasDotSegment(name) || !Directory.Exists(Path.Combine(dir, name));
 
     /// <summary>The synchronous body of <see cref="EnumerateAsync"/>: the listing is materialized, then handed out one name at a time.</summary>
-    internal IEnumerable<BundleListing> EnumerateCore(BundleKey? prefix, BundleLimits limits, bool includeDotNames = false)
+    internal IEnumerable<BundleListing> EnumerateCore(BundleKey? prefix, BundleLimits limits, bool includeDotNames = true)
     {
         ArgumentNullException.ThrowIfNull(limits);
         CheckBoundary();
@@ -1872,7 +1873,8 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// hands each entry to <paramref name="visit"/>. Before listing any directory it re-checks
     /// the boundary and the directory itself STRICTly (a directory replaced by a junction
     /// since the parent was listed is refused, not entered). Every entry a listing returns is
-    /// counted before the reparse-point skip and before sorting. Inside a scope
+    /// counted before the reparse-point skip and before sorting, except dot directories in a
+    /// pruned bundle walk. Inside a scope
     /// (<see cref="IProviderScope.BeginScope"/>) the sorted names of each listed directory are
     /// kept, and a directory the scope already listed is not listed again: its kept names are
     /// counted the same way and visited after the same guards, so the second walk of a load

@@ -829,9 +829,9 @@ public sealed class Bundle
         var keyByteBound = KeyByteBound(provider, limits);
         var strip = under is null ? null : under + "/";
         var prefixDepth = under?.Segments.Count ?? 0;
-        var listings = includeDotNames && provider is IRawBundleListing rawProvider
-            ? rawProvider.EnumerateRawAsync(under, limits, ct)
-            : provider.EnumerateAsync(under, limits, ct);
+        var listings = includeDotNames
+            ? provider.EnumerateAsync(under, limits, ct)
+            : EnumerateForBundle(provider, under, limits, ct);
         await foreach (var listing in listings.WithCancellation(ct).ConfigureAwait(false))
         {
             if (++count > limits.MaxEntries)
@@ -870,6 +870,15 @@ public sealed class Bundle
 
         return (treeInput, overLength);
     }
+
+    /// <summary>
+    /// Uses the provider's pruned listing when available (OKF v0.3 §3.2 rule 4), otherwise
+    /// its public listing. Callers still apply their own bounds and dot-name filtering.
+    /// </summary>
+    internal static IAsyncEnumerable<BundleListing> EnumerateForBundle(IBundleProvider provider, BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        provider is IPrunedBundleListing pruned
+            ? pruned.EnumeratePrunedAsync(prefix, limits, ct)
+            : provider.EnumerateAsync(prefix, limits, ct);
 
     /// <summary>
     /// The longest name, in UTF-8 bytes, that a listing of <paramref name="provider"/> admits as a

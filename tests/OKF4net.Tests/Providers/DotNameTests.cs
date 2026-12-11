@@ -61,8 +61,12 @@ public class DotNameTests
         Assert.Equal(1, Bundle.Load(Path.Combine(tmp.Path, ".knowledge")).Count);
     }
 
-    [Fact]
-    public async Task A_large_dot_directory_trips_no_bound()
+    [Theory]
+    [InlineData("filesystem")]
+    [InlineData("readonly")]
+    [InlineData("prefixed")]
+    [InlineData("typeonly")]
+    public async Task A_large_dot_directory_trips_no_bound(string wrapper)
     {
         using var tmp = new TempDir();
         tmp.Write("a.md", Doc);
@@ -71,11 +75,98 @@ public class DotNameTests
             tmp.Write($".git/deep/tree/{i}.md", Doc);
         }
 
-        var provider = new FileSystemBundleProvider(tmp.Path);
-        provider.BeforeWalkEntersDirectory = path => Assert.DoesNotContain(".git", path, StringComparison.Ordinal);
-        var limits = new BundleLimits { MaxEntries = 5, MaxDepth = 1, MaxKeyBytes = 10 };
+        var filesystem = new FileSystemBundleProvider(wrapper == "prefixed" ? Path.GetDirectoryName(tmp.Path)! : tmp.Path);
+        filesystem.BeforeWalkEntersDirectory = path => Assert.DoesNotContain(".git", path, StringComparison.Ordinal);
+        IBundleProvider provider = wrapper switch
+        {
+            "readonly" => filesystem.AsReadOnly(),
+            "prefixed" => new PrefixedBundleProvider(filesystem, BundleKey.Parse(Path.GetFileName(tmp.Path))),
+            "typeonly" => new TypeOnlyFailuresProvider(filesystem),
+            _ => filesystem,
+        };
+        var limits = wrapper == "prefixed"
+            ? new BundleLimits { MaxEntries = 5, MaxDepth = 2 }
+            : new BundleLimits { MaxEntries = 5, MaxDepth = 1, MaxKeyBytes = 10 };
         Assert.Equal(1, (await Bundle.LoadAsync(provider, new BundleLoadOptions { Limits = limits })).Count);
         await provider.GetVersionAsync(limits, default);
+    }
+
+    [Fact]
+    public async Task A_host_decorator_counts_dot_directories_but_does_not_load_dot_concepts()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", Doc);
+        for (var i = 0; i < 10; i++)
+        {
+            tmp.Write($".git/{i}.md", Doc);
+        }
+
+        var provider = new PlainHostDecorator(new FileSystemBundleProvider(tmp.Path));
+        Assert.Equal(1, (await Bundle.LoadAsync(provider)).Count);
+        var error = await Assert.ThrowsAsync<BundleLoadException>(async () => await Bundle.LoadAsync(provider,
+            new BundleLoadOptions { Limits = new BundleLimits { MaxEntries = 5 } }));
+        Assert.Equal(BundleBound.Entries, Assert.IsType<BundleLimitExceededException>(error.InnerException).Bound);
+    }
+
+    [Fact]
+    public async Task Public_listing_includes_dot_directories_also_under_a_dot_prefix()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", Doc);
+        tmp.Write(".x/y.md", Doc);
+        tmp.Write("sub/.z/deep.md", Doc);
+        var provider = new FileSystemBundleProvider(tmp.Path);
+        var all = new List<string>();
+        await foreach (var listing in provider.EnumerateAsync(null, BundleLimits.Default, default))
+        {
+            all.Add(listing.RawName);
+        }
+
+        Assert.Equal(new[] { ".x/y.md", "a.md", "sub/.z/deep.md" }, all);
+        var underDot = new List<string>();
+        await foreach (var listing in provider.EnumerateAsync(BundleKey.Parse(".x"), BundleLimits.Default, default))
+        {
+            underDot.Add(listing.RawName);
+        }
+
+        Assert.Equal(new[] { ".x/y.md" }, underDot);
+    }
+
+    [Fact]
+    public async Task Erasing_a_scope_through_a_plain_host_decorator_removes_every_object()
+    {
+        using var tmp = new TempDir();
+        var scope = new KnowledgeAccessScope(tenantId: "acme", userId: "alice");
+        var prefix = MemoryPath.For(MemoryTier.User, scope);
+        string[] names = ["memory/d.md", ".okf-write-0123456789abcdef0123456789abcdef.tmp", ".x/y.md", "sub/.z/deep.md"];
+        foreach (var name in names)
+        {
+            tmp.Write(prefix + "/" + name, Doc);
+        }
+
+        var provider = new PlainHostDecorator(new FileSystemBundleProvider(tmp.Path));
+        var store = new FileMemoryStore(new Dictionary<MemoryTier, IBundleProvider> { [MemoryTier.User] = provider });
+        var result = await store.DeleteScopeAsync(scope, MemoryTier.User);
+
+        Assert.Null(result.Error);
+        var report = Assert.Single(result.Tiers).Report;
+        Assert.Empty(report.Failed);
+        Assert.Equal(names.Length, report.Deleted.Count);
+        Assert.Empty(Directory.EnumerateFiles(tmp.Path, "*", SearchOption.AllDirectories));
+    }
+
+    private sealed class PlainHostDecorator(IBundleProvider inner) : IBundleProvider
+    {
+        public string Id => inner.Id;
+        public string Location => inner.Location;
+        public BundleProviderCapabilities Capabilities => inner.Capabilities;
+        public BundleKeyConstraints NativeConstraints => inner.NativeConstraints;
+        public ValueTask<BundleVersion> GetVersionAsync(BundleLimits limits, CancellationToken ct) => inner.GetVersionAsync(limits, ct);
+        public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) => inner.EnumerateAsync(prefix, limits, ct);
+        public ValueTask<BundleObject> ReadAsync(BundleKey key, BundleObjectVersion? expected, CancellationToken ct) => inner.ReadAsync(key, expected, ct);
+        public ValueTask<bool> ExistsAsync(BundleKey key, CancellationToken ct) => inner.ExistsAsync(key, ct);
+        public ValueTask<BundleObjectVersion> WriteAsync(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition, CancellationToken ct) => inner.WriteAsync(key, content, condition, ct);
+        public ValueTask DeleteAsync(BundleKey key, BundleWriteCondition condition, CancellationToken ct) => inner.DeleteAsync(key, condition, ct);
     }
 
     [Fact]

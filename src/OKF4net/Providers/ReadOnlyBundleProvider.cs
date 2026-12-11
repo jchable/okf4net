@@ -7,7 +7,7 @@ namespace OKF4net.Providers;
 /// (<see cref="IBundleChangeNotifier"/>, so <see cref="BundleRefreshPolicy.Notify"/> still works over the downgrade). The constructor
 /// alone returns a decorator that does not forward change signals.
 /// </summary>
-public class ReadOnlyBundleProvider : IBundleProvider, IProviderScope, IRawBundleListing
+public class ReadOnlyBundleProvider : IBundleProvider, IProviderScope, IPrunedBundleListing
 {
     private readonly IBundleProvider _inner;
 
@@ -35,8 +35,8 @@ public class ReadOnlyBundleProvider : IBundleProvider, IProviderScope, IRawBundl
     /// <inheritdoc/>
     public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) => _inner.EnumerateAsync(prefix, limits, ct);
 
-    IAsyncEnumerable<BundleListing> IRawBundleListing.EnumerateRawAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
-        _inner is IRawBundleListing raw ? raw.EnumerateRawAsync(prefix, limits, ct) : _inner.EnumerateAsync(prefix, limits, ct);
+    IAsyncEnumerable<BundleListing> IPrunedBundleListing.EnumeratePrunedAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        _inner is IPrunedBundleListing pruned ? pruned.EnumeratePrunedAsync(prefix, limits, ct) : _inner.EnumerateAsync(prefix, limits, ct);
 
     /// <inheritdoc/>
     public ValueTask<BundleObject> ReadAsync(BundleKey key, BundleObjectVersion? expected, CancellationToken ct) => _inner.ReadAsync(key, expected, ct);

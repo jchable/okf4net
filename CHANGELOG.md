@@ -72,13 +72,14 @@ and this project adheres to
   and `okf_browse` reports a dot directory as not found. Computation and attester resources
   there cannot be read or run. **Migration:** move intended knowledge and resources to
   non-dot paths and update references. A dot-named bundle root still works. Dot objects
-  bypass depth and key-length bounds, but S3 and embedded-resource listings still count them
+  bypass the core's depth and key-length bounds, but S3, embedded-resource listings and a
+  host's own filesystem decorator still count them
   against `MaxEntries`; keep large `.git/` trees outside those bundle prefixes.
-- **`FileSystemBundleProvider.EnumerateAsync` no longer lists dot directories or their
-  contents**, including when accessed through `IBundleProvider`; dot files are still listed.
-  Its version token ignores dot names, so changes there no longer trigger a version-based
-  reload. **Migration:** use a storage listing of your own if you need that inventory.
-  `FileMemoryStore.DeleteScopeAsync` still erases dot objects and temporaries.
+- **`FileSystemBundleProvider`'s version token ignores dot names**, so changes there no
+  longer trigger a version-based reload. Loading through it or an in-library wrapper prunes
+  dot directories; its public `EnumerateAsync` keeps listing all storage objects.
+  `FileMemoryStore.DeleteScopeAsync` still erases dot objects and temporaries, including
+  through a host's own decorator.
 - **Generated `index.md` files list concepts and omit non-concepts and `log.md`.**
   A subdirectory whose `.md` files are all non-concepts or reserved is omitted unless it has
   its own `index.md`; an assets-only subdirectory with no `.md` files stays listed. Existing
@@ -410,6 +411,9 @@ and this project adheres to
 
 ### Fixed
 
+- `okf index` names a root `index.md` left unchanged because its frontmatter could not be
+  read, parsed or edited, including an empty or comment-only block (OKF v0.3 §4), even
+  when subdirectory indexes were regenerated. Its exit code is unchanged.
 - `OkfDocument.Serialize` dropped a trailing Unicode space (no-break space, NEL, U+2028, U+3000,
   …) of the last frontmatter value, and `okf fmt`, `WriteConcept` and the index writer wrote
   through it; it is kept now. A body that ends with a lone CR is ended with a CRLF, so the CR

@@ -206,10 +206,10 @@ public static class IndexGenerator
 
     /// <summary>
     /// <see cref="RegenerateIndexesWith(string, Synthesize)"/>, also giving the reason a root
-    /// <c>index.md</c> whose first non-blank line only looks like a fence, or whose frontmatter
-    /// the edit refuses, was left as it is, or <see langword="null"/> when none was: the
-    /// <c>string</c> overloads skip it silently, and <c>okf index</c> says why when it wrote
-    /// nothing. The reason names index.md and its cause, never the file's content.
+    /// <c>index.md</c> was left as it is (a read, parse or edit refusal, or a first non-blank
+    /// line that only looks like a fence), or <see langword="null"/> when none was: the
+    /// <c>string</c> overloads skip it silently, and <c>okf index</c> always says why.
+    /// The reason names index.md and its cause, never the file's content.
     /// </summary>
     internal static IReadOnlyList<string> RegenerateIndexesWith(string bundleRoot, Synthesize synthesize, out string? rootLeft)
     {
@@ -290,8 +290,8 @@ public static class IndexGenerator
     /// and every other failure propagates, ending the run; <c>relativeDir</c> uses the OS
     /// separator. Otherwise every per-directory failure becomes a <see cref="BundleWriteFailure"/>
     /// and the run goes on; <c>relativeDir</c> uses <c>/</c>. In <paramref name="legacy"/> mode,
-    /// <paramref name="onRootLeft"/> receives the reason a root <c>index.md</c> whose first
-    /// non-blank line only looks like a fence, or whose frontmatter the edit refuses, was skipped
+    /// <paramref name="onRootLeft"/> receives the reason a root <c>index.md</c> that could not be
+    /// read, parsed or edited, or whose first non-blank line only looks like a fence, was skipped
     /// (the report does not carry it).
     /// </summary>
     internal static BundleWriteReport Regenerate(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, Action<string>? onRootLeft = null)
@@ -338,8 +338,8 @@ public static class IndexGenerator
 
     /// <summary>
     /// The regeneration, as <see cref="Regenerate"/> describes it. In <paramref name="legacy"/>
-    /// mode, <paramref name="onRootLeft"/> receives the reason a root <c>index.md</c> whose first
-    /// non-blank line only looks like a fence, or whose frontmatter the edit refuses, was skipped
+    /// mode, <paramref name="onRootLeft"/> receives the reason a root <c>index.md</c> that could not be
+    /// read, parsed or edited, or whose first non-blank line only looks like a fence, was skipped
     /// (the report does not carry it).
     /// </summary>
     internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct, Action<string>? onRootLeft = null)
@@ -507,8 +507,8 @@ public static class IndexGenerator
     /// <see langword="null"/> once written; otherwise the reason it was not, or an empty
     /// string for a silent skip (<paramref name="legacy"/>: a key the policy refuses, a provider
     /// refusal, an unreadable root, a root the frontmatter edit refuses). In <paramref name="legacy"/>
-    /// mode every other failure is thrown, and the reason a root whose first non-blank line only
-    /// looks like a fence, or a root the edit refuses, is skipped goes to <paramref name="onRootLeft"/>.
+    /// mode every other failure is thrown. A root skipped because of a read, parse or edit
+    /// refusal, or a first non-blank line that only looks like a fence, is reported to <paramref name="onRootLeft"/>.
     /// </summary>
     private static async ValueTask<string?> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, string body, bool legacy, bool synchronous, Action<string>? onRootLeft, CancellationToken ct)
     {
@@ -524,7 +524,7 @@ public static class IndexGenerator
         {
             try
             {
-                var (current, unreadable, fenceLookalike) = await ReadCurrentIndexAsync(provider, key, isRoot, limits, ct).ConfigureAwait(false);
+                var (current, unreadable) = await ReadCurrentIndexAsync(provider, key, isRoot, limits, ct).ConfigureAwait(false);
                 if (unreadable is not null)
                 {
                     // A pre-existing root index.md that fails to read or parse (locked by
@@ -532,7 +532,7 @@ public static class IndexGenerator
                     // line only looks like a fence, is left untouched rather than silently overwritten
                     // frontmatter-free, so a transient read failure or a stray blank can never
                     // drop the okf_version marker okf-mcp's discovery relies on.
-                    if (legacy && fenceLookalike)
+                    if (legacy)
                     {
                         onRootLeft?.Invoke(unreadable);
                     }
@@ -618,10 +618,9 @@ public static class IndexGenerator
     /// a comment, indented, or after a byte-order mark; or a later such line, after blank lines,
     /// opening lines that hold an <c>okf_version</c> key; OKF v0.3 §4, rulings R20, R33 and R39),
     /// which a rewrite would turn into body text, <c>okf_version</c> included. The reason names
-    /// that line and its cause, never the file's content; <c>FenceLookalike</c> is set for that
-    /// last case only.
+    /// that line and its cause, never the file's content.
     /// </summary>
-    private static async ValueTask<((BundleObjectVersion Version, (string Text, OkfDocument Document)? Root)? Current, string? Unreadable, bool FenceLookalike)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
+    private static async ValueTask<((BundleObjectVersion Version, (string Text, OkfDocument Document)? Root)? Current, string? Unreadable)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
     {
         try
         {
@@ -630,7 +629,7 @@ public static class IndexGenerator
                 var obj = await provider.ReadAsync(key, null, ct).ConfigureAwait(false);
                 try
                 {
-                    return ((obj.Version, null), null, false);
+                    return ((obj.Version, null), null);
                 }
                 finally
                 {
@@ -642,18 +641,18 @@ public static class IndexGenerator
             var document = OkfDocument.Parse(read.Text);
             if (document.DemotedOkfVersionProblem() is { } lookalike)
             {
-                return (null, "the existing index.md was left as it is: " + lookalike, true);
+                return (null, "the existing index.md was left as it is: " + lookalike);
             }
 
-            return ((read.Version, (read.Text, document)), null, false);
+            return ((read.Version, (read.Text, document)), null);
         }
         catch (BundleObjectNotFoundException)
         {
-            return (null, null, false);
+            return (null, null);
         }
         catch (Exception e) when (isRoot && e is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException or DocumentParseException)
         {
-            return (null, "the existing index.md could not be read or parsed, so it was left as it is", false);
+            return (null, "the existing index.md could not be read or parsed, so it was left as it is");
         }
     }
 

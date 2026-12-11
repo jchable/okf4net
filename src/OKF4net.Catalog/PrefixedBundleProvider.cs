@@ -26,7 +26,7 @@ namespace OKF4net.Catalog;
 /// over-long, exactly as a name past the bound in an ordinary bundle (never read, a parse
 /// problem for a concept, its ancestors still seen by the tree validation).</para>
 /// </remarks>
-internal sealed class PrefixedBundleProvider : IBundleProvider, IProviderScope, IReservedKeyBytes
+internal sealed class PrefixedBundleProvider : IBundleProvider, IProviderScope, IReservedKeyBytes, IPrunedBundleListing
 {
     private readonly IBundleProvider _inner;
     private readonly BundleKey _prefix;
@@ -75,7 +75,7 @@ internal sealed class PrefixedBundleProvider : IBundleProvider, IProviderScope, 
         ArgumentNullException.ThrowIfNull(limits);
         var entries = new List<string>();
         var count = 0;
-        await foreach (var listing in EnumerateAsync(null, limits, ct).WithCancellation(ct).ConfigureAwait(false))
+        await foreach (var listing in EnumerateCore(null, limits, ct, prune: true).WithCancellation(ct).ConfigureAwait(false))
         {
             if (++count > limits.MaxEntries)
             {
@@ -127,7 +127,13 @@ internal sealed class PrefixedBundleProvider : IBundleProvider, IProviderScope, 
     }
 
     /// <inheritdoc/>
-    public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct)
+    public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        EnumerateCore(prefix, limits, ct, prune: false);
+
+    IAsyncEnumerable<BundleListing> IPrunedBundleListing.EnumeratePrunedAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        EnumerateCore(prefix, limits, ct, prune: true);
+
+    private IAsyncEnumerable<BundleListing> EnumerateCore(BundleKey? prefix, BundleLimits limits, CancellationToken ct, bool prune)
     {
         BundleKey start;
         if (prefix is null)
@@ -143,7 +149,10 @@ internal sealed class PrefixedBundleProvider : IBundleProvider, IProviderScope, 
             return SyncAsyncEnumerable.Create<BundleListing>(static () => [], ct);
         }
 
-        return Strip(_inner.EnumerateAsync(start, limits, ct), limits, ct);
+        var listings = prune && _inner is IPrunedBundleListing pruned
+            ? pruned.EnumeratePrunedAsync(start, limits, ct)
+            : _inner.EnumerateAsync(start, limits, ct);
+        return Strip(listings, limits, ct);
     }
 
     /// <inheritdoc/>

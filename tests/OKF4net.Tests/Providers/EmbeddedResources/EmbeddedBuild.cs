@@ -147,7 +147,7 @@ internal static class EmbeddedBuild
         var provider = new FileSystemBundleProvider(bundleDir);
         var result = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
         // Embedding keeps every storage object; bundle membership is decided at load time (§3.2).
-        var listing = ((IRawBundleListing)provider).EnumerateRawAsync(null, BundleLimits.Default, CancellationToken.None).GetAsyncEnumerator();
+        var listing = provider.EnumerateAsync(null, BundleLimits.Default, CancellationToken.None).GetAsyncEnumerator();
         try
         {
             while (listing.MoveNextAsync().AsTask().GetAwaiter().GetResult())

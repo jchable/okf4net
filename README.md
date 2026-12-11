@@ -579,10 +579,13 @@ A subdirectory is listed when it contains a concept at any depth, has its own
 `index.md`, or holds assets with no `.md` files at all. An existing index in a
 directory without concepts is left untouched. Dot names below the root (`.git`,
 `.github`, `.env`) are outside the bundle for loading, validation, indexes and
-resource reads; the root itself may start with a dot. The filesystem provider
-does not enter dot directories or include dot names in its version token.
-S3 and embedded-resource listings still count dot objects against `MaxEntries`;
-dot names bypass depth and key-length bounds. Memory-scope erasure still removes
+resource reads; the root itself may start with a dot. Loading through the filesystem
+provider or its in-library wrappers does not enter dot directories, and its version
+token ignores dot names. Its public `EnumerateAsync` still lists every storage object,
+including dot directories' contents, so erasure also works through a host's decorator.
+S3, embedded-resource listings and a host's own filesystem decorator still count
+dot objects against `MaxEntries`; the core skips their depth and key-length bounds.
+Memory-scope erasure still removes
 dot objects and temporaries. A root `index.md` that declares `okf_version` is
 edited, not written again: the
 `okf_version` entry keeps its bytes (number spelling, quotes, its comment),
@@ -594,8 +597,10 @@ removed entry holding an anchor that an alias uses) the whole frontmatter is
 emitted again, `okf_version`'s value kept. A root whose frontmatter cannot be
 edited that way (a whole re-emission under a tag the emitter cannot write, on
 the root or on `okf_version`) is left as it is: the report names `index.md` with the exception type,
-and `okf index` and `okf_regenerate_indexes` skip it and say why when they
-wrote nothing. Every other `index.md`, and a root without `okf_version`, is the
+and `okf index` says why even when other indexes were written. It also names a root
+that could not be read or parsed, including empty or comment-only frontmatter.
+`okf_regenerate_indexes` says why when it wrote nothing. Every other `index.md`,
+and a readable root without `okf_version`, is the
 listing alone.
 `IndexGenerator.RegenerateIndexes(path)` and `okf index`
 go through a `FileSystemBundleProvider` and keep their return values and

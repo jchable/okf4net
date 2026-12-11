@@ -2379,7 +2379,7 @@ public sealed class OkfBundleTools
 
         try
         {
-            await foreach (var listing in bundle.Provider.EnumerateAsync(prefix, bundle.Options.Limits, ct).WithCancellation(ct).ConfigureAwait(false))
+            await foreach (var listing in Bundle.EnumerateForBundle(bundle.Provider, prefix, bundle.Options.Limits, ct).WithCancellation(ct).ConfigureAwait(false))
             {
                 if (listing.RawName.StartsWith(under, StringComparison.Ordinal) && !BundleNames.HasDotSegment(listing.RawName))
                 {
