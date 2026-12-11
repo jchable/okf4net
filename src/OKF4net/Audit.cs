@@ -131,11 +131,13 @@ public sealed class AuditReport
         IReadOnlyDictionary<TrustTier, int> trustCounts,
         IReadOnlyDictionary<ConceptStatus, int> statusCounts,
         int staleCount,
-        IReadOnlyList<AuditFinding> findings)
+        IReadOnlyList<AuditFinding> findings,
+        int nonConceptFileCount = 0)
     {
         EvaluatedAt = evaluatedAt;
         AsOf = asOf;
         ConceptCount = conceptCount;
+        NonConceptFileCount = nonConceptFileCount;
         TrustCounts = trustCounts;
         StatusCounts = statusCounts;
         StaleCount = staleCount;
@@ -159,6 +161,9 @@ public sealed class AuditReport
 
     /// <summary>The number of concepts in the bundle (not in the selection).</summary>
     public int ConceptCount { get; }
+
+    /// <summary>The number of non-reserved Markdown files skipped as non-concepts in the whole bundle (v0.3 §3.2).</summary>
+    public int NonConceptFileCount { get; }
 
     /// <summary>Concept counts per trust tier over the whole bundle; all three keys are always present.</summary>
     public IReadOnlyDictionary<TrustTier, int> TrustCounts { get; }
@@ -389,7 +394,7 @@ public static class ConceptAudit
 
         findings.Sort(static (a, b) => a.Id.CompareTo(b.Id));
 
-        return new AuditReport(now, asOf, bundle.Count, trustCounts, statusCounts, staleCount, findings);
+        return new AuditReport(now, asOf, bundle.Count, trustCounts, statusCounts, staleCount, findings, bundle.NonConceptFiles.Count);
     }
 
     /// <summary>The latest of the values that read as §5 timestamps (the shared seam, legacy forms included); null when none does.</summary>

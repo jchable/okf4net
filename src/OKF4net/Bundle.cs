@@ -87,9 +87,16 @@ public sealed record Concept(ConceptId Id, string Path, OkfDocument Document)
 }
 
 /// <summary>
-/// A cross-link from one concept to another, after resolution (§6.1).
+/// An internal link from a concept, after resolution (v0.3 §6.1).
 /// </summary>
-public sealed record ResolvedLink(ConceptId Target, bool Exists, string Text, string Raw);
+public sealed record ResolvedLink(ConceptId Target, bool Exists, string Text, string Raw)
+{
+    /// <summary>
+    /// The target is an existing non-concept or reserved Markdown file (OKF v0.3 §6.1).
+    /// Such a link is valid but is not a graph edge; <see cref="Exists"/> still means a concept exists.
+    /// </summary>
+    public bool TargetIsNonConceptFile { get; init; }
+}
 
 /// <summary>
 /// Loading and traversing an OKF *bundle*: a directory tree of markdown
@@ -437,7 +444,8 @@ public sealed class Bundle
                         {
                             nonConceptFiles.Add(new NonConceptFile(key, NonConceptReason.NotUtf8));
                             objectVersions[key] = e.Version;
-                            estimate += SnapshotMemory.OfObject(e.ByteCount) + SnapshotMemory.OfName(key, provider.Location);
+                            estimate += SnapshotMemory.OfObject(e.ByteCount) + SnapshotMemory.OfName(key, provider.Location)
+                                + SnapshotMemory.OfNonConceptFiles(1);
                             if (ceiling is { } unreadable && estimate > unreadable)
                             {
                                 throw Translate(new BundleMemoryCeilingExceededException(unreadable, estimate), null);
@@ -479,6 +487,12 @@ public sealed class Bundle
                                 DisplacedFenceCause = document.DisplacedFirstLineFenceCause(),
                                 FenceHasTrailingBlanks = document.FirstLineIsFenceWithTrailingBlanks(),
                             });
+                            estimate += SnapshotMemory.OfNonConceptFiles(1);
+                            if (ceiling is { } classified && estimate > classified)
+                            {
+                                throw Translate(new BundleMemoryCeilingExceededException(classified, estimate), null);
+                            }
+
                             break;
                         }
 
@@ -515,7 +529,9 @@ public sealed class Bundle
             index[concepts[i].Id] = i;
         }
 
-        var (outbound, backlinks) = BuildGraph(concepts, index, scannedLinks);
+        var nonConceptKeys = nonConceptFiles.Select(f => f.Key).Concat(indexKeys).Concat(logKeys)
+            .Select(k => k.ToString()[..^3]).ToHashSet(StringComparer.Ordinal);
+        var (outbound, backlinks) = BuildGraph(concepts, index, scannedLinks, nonConceptKeys);
         var okfVersion = await ComputeOkfVersionAsync(provider, limits, indexKeys, chunk, ct).ConfigureAwait(false);
 
         // One path order for every problem, whatever stage found it (a bound, the tree
@@ -1145,7 +1161,8 @@ public sealed class Bundle
 
     /// <summary>
     /// All broken internal links in the bundle, as (source, raw target)
-    /// pairs. Broken links are permitted by the spec (§6.1) — this is
+    /// pairs, excluding existing non-concept and reserved Markdown files.
+    /// Broken links are permitted by the spec (v0.3 §6.1) — this is
     /// informational.
     /// </summary>
     public IReadOnlyList<(ConceptId Source, string RawTarget)> BrokenLinks()
@@ -1155,7 +1172,7 @@ public sealed class Bundle
         {
             foreach (var link in LinksFrom(id))
             {
-                if (!link.Exists)
+                if (!link.Exists && !link.TargetIsNonConceptFile)
                 {
                     result.Add((id, link.Raw));
                 }
@@ -1659,7 +1676,8 @@ public sealed class Bundle
     internal static (Dictionary<ConceptId, List<ResolvedLink>> Outbound, Dictionary<ConceptId, List<ConceptId>> Backlinks) BuildGraph(
         List<Concept> concepts,
         Dictionary<ConceptId, int> index,
-        List<IReadOnlyList<ConceptLink>>? scannedLinks = null)
+        List<IReadOnlyList<ConceptLink>>? scannedLinks = null,
+        HashSet<string>? nonConceptKeys = null)
     {
         var outbound = new Dictionary<ConceptId, List<ResolvedLink>>();
         var backlinks = new Dictionary<ConceptId, List<ConceptId>>();
@@ -1700,7 +1718,10 @@ public sealed class Bundle
                     entry.Add(c.Id);
                 }
 
-                resolved.Add(new ResolvedLink(target, exists, link.Text, link.Target));
+                resolved.Add(new ResolvedLink(target, exists, link.Text, link.Target)
+                {
+                    TargetIsNonConceptFile = !exists && nonConceptKeys?.Contains(target.ToString()) == true,
+                });
             }
 
             outbound[c.Id] = resolved;

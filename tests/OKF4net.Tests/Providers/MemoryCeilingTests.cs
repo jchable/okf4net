@@ -153,7 +153,8 @@ public class MemoryCeilingTests
 
         var unbounded = Bundle.Load(store);
 
-        Assert.Equal(SnapshotMemory.OfObject(bytes.Length) + SnapshotMemory.OfName(BundleKey.Parse("n000.md"), store.Location), unbounded.EstimatedMemoryBytes);
+        Assert.Equal(SnapshotMemory.OfObject(bytes.Length) + SnapshotMemory.OfName(BundleKey.Parse("n000.md"), store.Location)
+            + SnapshotMemory.OfNonConceptFiles(1), unbounded.EstimatedMemoryBytes);
         var bounded = Bundle.Load(store, new BundleLoadOptions { MemoryCeilingBytes = unbounded.EstimatedMemoryBytes });
         Assert.Equal(0, bounded.Count);
         Assert.Single(bounded.NonConceptFiles);

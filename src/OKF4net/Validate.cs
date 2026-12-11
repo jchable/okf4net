@@ -290,6 +290,9 @@ public enum DiagnosticCode
     /// YAML 1.2 with the core schema all the same (v0.3 §4).
     /// </summary>
     YamlVersionDirective,
+
+    /// <summary>A non-concept Markdown file is not valid UTF-8 and has no exact opening frontmatter fence (v0.3 §3.2).</summary>
+    NotUtf8,
 }
 
 /// <summary>
@@ -487,7 +490,9 @@ public static class BundleValidator
                 _ => throw new InvalidOperationException("Unknown non-concept reason"),
             };
             diagnostics.Add(new Diagnostic(Severity.Warning, path, null,
-                $"skipping non-concept Markdown file: {reason}", DiagnosticCode.MissingType, "type")
+                $"skipping non-concept Markdown file: {reason}",
+                file.Reason == NonConceptReason.NotUtf8 ? DiagnosticCode.NotUtf8 : DiagnosticCode.MissingType,
+                file.Reason == NonConceptReason.NotUtf8 ? null : "type")
             { Key = file.Key });
             if (file.DisplacedFenceCause is { } fenceCause)
             {
@@ -513,19 +518,6 @@ public static class BundleValidator
             // is stamped once, at the end of the iteration (no display path is inverted).
             var firstOfConcept = diagnostics.Count;
             var fm = concept.Document.Frontmatter;
-            if (!concept.Document.HasConformantType)
-            {
-                diagnostics.Add(new Diagnostic(
-                    Severity.Warning,
-                    concept.Path,
-                    concept.Id,
-                    "missing required frontmatter field `type`",
-                    DiagnosticCode.MissingType,
-                    "type")
-                { Key = concept.Key });
-                continue;
-            }
-
             CheckFrontmatterSyntax(concept.Document, concept.Path, concept.Id, TextFields.NonTextScalars(fm.AsMapping()), diagnostics);
 
             if (concept.Key is { } conceptKey && notPortable.TryGetValue(conceptKey, out var portabilityReason))

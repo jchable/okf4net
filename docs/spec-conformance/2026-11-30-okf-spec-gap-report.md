@@ -268,6 +268,8 @@ A `.md` file with no frontmatter, or no `type`, is NOT a concept; consumers skip
 
 - **Closed** (2026-12-11, lot 3, v0.3 §3.2). Re-run on `<P>/nonconcept` (one metric, untyped README/AGENTS/SKILL, and `empty/e.md` with `type: ""`): `okf info`, `okf validate`, `okf graph`, `okf audit` and `okf index <P>/nonconcept` all exit 0. Counts/audit contain only the metric; its links to README and SKILL are the two broken edges, and README's outgoing link is absent. The generated index lists only the metric and omits the non-concept-only directory. `okf verify <P>/nonconcept README --by human:probe` still refuses (exit 1). Tests: `NonConceptFileTests.Files_without_frontmatter_or_type_are_not_concepts`, `NonConceptToolTests.A_non_concept_reaches_no_search_context_catalog_memory_audit_graph_or_viewer_output`, and the index tests cited above.
 
+- **Update** (2026-12-11, lot 3 review §8). The earlier broken-edge observation is superseded: existing non-concept links remain in totals but are neither broken nor graph edges. Info/audit reports now show the skipped-file count only when nonzero; filtered CLI lists stay unchanged (`NonConceptLinkTests`, `NonConceptCountTests`).
+
 <a id="row-3-2-3"></a>
 
 #### 3.2-3 — Diverges-Superseded — Critical
@@ -285,6 +287,8 @@ A `.md` file without frontmatter or without `type` does not affect conformance.
 - Note: a bundle with an ordinary `README.md`/`AGENTS.md`/`CONTRIBUTING.md`/`SKILL.md` is rejected, exactly the case §3.2 names. Closing touches `BundleValidator`, `DiagnosticCode.MissingType` (public), `ValidateTests.cs`/`CliTests.cs` (no `.out` snapshot contains the message, per grep) and the UTF-8 abort for non-concept files.
 
 - **Closed** (2026-12-11, lot 3, v0.3 §3.2, §11.1). Re-run: `okf validate <P>/nonconcept` gives 1 concept, 0 errors, 4 non-concept warnings (exit 0). `okf validate <P>/utf --json`, with Latin-1 README bytes `63 61 66 E9` and UTF-16 SKILL bytes `FF FE 61 00`, gives 0 concepts, 0 errors, 2 `MissingType` warnings, conformant (exit 0). Control: invalid UTF-8 after an exact `---` plus LF still aborts `okf validate <P>/utf-fenced` (exit 1). Tests: `NonConceptFileTests.A_non_utf8_file_without_an_opening_fence_is_skipped`, `A_non_utf8_file_with_an_opening_fence_still_aborts`, `A_bundle_of_non_concepts_only_is_conformant`.
+
+- **Update** (2026-12-11, lot 3 review §8). Non-UTF-8 non-concepts now receive the appended `NotUtf8` diagnostic with no field, superseding the `MissingType` observation above (`NonConceptDiagnosticTests`); other non-concepts keep `MissingType`.
 
 <a id="row-3-2-4"></a>
 
@@ -1364,6 +1368,8 @@ A link refers to a concept only when its target minus `#fragment` resolves to a 
 ```
 - Evidence: `okf graph <P>\p2-links` and `p6-misc`: extensionless `[noext](sub/b)` and `[ext-less](x)` give concept edges although no such file exists; `README.md` (no frontmatter) gives `a -> README`; `img/logo.png`, `sub` (directory), `sub/index.md` and `log.md` are listed as broken (`-x`, plus `[info] ... does not resolve to a concept`). `sub/` (trailing slash) is correctly ignored.
 - Note: Resolution works on concept ids, not files: `x` and `x.md` are the same target, and any dotted non-`.md` name becomes a "missing concept", which the viewer draws as a ghost and `viewer.js:510-515` renders as a broken link with its `href` removed (viewer part read, not probed). Changes would touch `ConceptLink.Resolve`, `BuildGraph`, `ResolvedLink` consumers, `info` counts, `graph` output (goldens `graph.dot`/`info.out` use only `/….md` links) and okfgen, whose body links are all extensionless (see Inventory); the README.md case also depends on 3.2-2 (group A).
+
+- **Update** (2026-12-11, lot 3 review §8, v0.3 §6.1). Existing non-concepts and root/nested `index.md`/`log.md` links are valid but neither broken nor edges/ghosts. Agent details mark them "not a concept"; viewer body anchors are inactive with that title, without broken styling (`NonConceptLinkTests`, executable viewer harness). Missing/unparseable targets stay broken. This row remains open for assets, directories and extensionless resolution (lot 6).
 
 <a id="row-6-1-3"></a>
 

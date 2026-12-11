@@ -63,6 +63,14 @@ internal static class SnapshotMemory
     internal const long PerLinkBytes = 350;
 
     /// <summary>
+    /// A retained non-concept classification and its list slot, besides the key already charged by
+    /// <see cref="OfName"/>. The calibration isolates the actual list with keys kept alive separately:
+    /// 5,000 files retain 265,240 bytes on Windows x64, 53.05 per file, rounded up to 54.
+    /// The text/name lower bound remains charged; discarded documents deliberately make it conservative.
+    /// </summary>
+    internal const long PerNonConceptFileBytes = 54;
+
+    /// <summary>
     /// The cost of one node written out in the frontmatter's text, besides its bytes: a value object, its slot in the
     /// collection that holds it, a string's header. Set from the dearest scalar measured, a list of two-character
     /// strings (<c>[ab,ab,...]</c>, three bytes each): 65.76 bytes per node once the other terms are taken out, so 66.
@@ -171,6 +179,9 @@ internal static class SnapshotMemory
 
     /// <summary>The estimate for the links of one concept.</summary>
     internal static long OfLinks(int count) => PerLinkBytes * count;
+
+    /// <summary>The retained classifications of non-concepts (lot 3 design §8.5).</summary>
+    internal static long OfNonConceptFiles(int count) => PerNonConceptFileBytes * count;
 
     /// <summary>The estimate for one concept object of <paramref name="utf8Bytes"/> bytes.</summary>
     internal static long OfObject(long utf8Bytes) => PerObjectBytes + (PerUtf8Byte * Math.Max(0, utf8Bytes));

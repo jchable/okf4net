@@ -199,6 +199,17 @@ check("a raw <form>/formaction is not rendered", () => {
   assert(!body.innerHTML.toLowerCase().includes("formaction"), "formaction text leaked into output");
 });
 
+check("an existing non-concept is labelled without broken styling or navigation", () => {
+  const body = renderBody("[read](README.md#café)", {
+    "README.md#café": { href: "README.html#café", exists: false, nonConcept: true }
+  });
+  const a = body.querySelector("a");
+  assert(a.textContent === "read", "the link text was lost");
+  assert(!a.hasAttribute("href"), "a non-concept must not navigate to an ungenerated page");
+  assert(!a.classList.contains("broken"), "a valid non-concept link was styled as broken");
+  assert(a.getAttribute("title") === "not a concept: README.md#caf%C3%A9", "missing non-concept label");
+});
+
 check("a raw <object data=javascript:...> is not rendered", () => {
   const body = renderBody('<object data="javascript:alert(1)"></object>');
   assert(body.querySelectorAll("object").length === 0, "an <object> element reached the page");
@@ -2871,9 +2882,9 @@ checkAsync("the generated v2 index ranks the types, points each concept at its t
     total += t.count;
   });
   assert(total === idx.concepts.length, `type counts add up to ${total}, not ${idx.concepts.length}`);
-  // The fixture exercises the empty type and the shared "other" slot.
-  assert(types.some((t) => t.name === "" && t.slot === 5), "the fixture lost its untyped concept");
-  assert(types.filter((t) => t.slot === 5).length >= 3, "the fixture no longer puts several types in the other slot");
+  // OKF v0.3 §3.2: the untyped file is not a concept; typed overflow still shares "other".
+  assert(!types.some((t) => t.name === ""), "an untyped file entered the concept index");
+  assert(types.filter((t) => t.slot === 5).length >= 2, "the fixture no longer puts several types in the other slot");
   for (const c of idx.concepts) {
     assert(types[c.typeIndex] && types[c.typeIndex].name === c.type, `${c.id}: typeIndex ${c.typeIndex} does not name "${c.type}"`);
     assert(typeof c.description === "string" && Array.from(c.description).length <= 200, `${c.id}: description of ${Array.from(c.description).length} code points`);

@@ -100,7 +100,8 @@ public class NonConceptFileTests
         Assert.Equal(BundleKey.Parse("README.md"), file.Key);
         Assert.Equal(NonConceptReason.NotUtf8, file.Reason);
         var diagnostic = Assert.Single(BundleValidator.Validate(bundle).Diagnostics, d => d.Key == file.Key);
-        Assert.Equal(DiagnosticCode.MissingType, diagnostic.Code);
+        Assert.Equal(DiagnosticCode.NotUtf8, diagnostic.Code);
+        Assert.Null(diagnostic.Field);
         Assert.Equal(Severity.Warning, diagnostic.Severity);
     }
 
@@ -216,7 +217,7 @@ public class NonConceptFileTests
         var expected = SnapshotMemory.OfObject(bytes.Length) + SnapshotMemory.OfName(BundleKey.Parse("a.md"), provider.Location)
             + SnapshotMemory.OfText(text) + SnapshotMemory.OfName(BundleKey.Parse("b.md"), provider.Location)
             + SnapshotMemory.OfText("---\ntype: T\n---\n") + SnapshotMemory.OfName(BundleKey.Parse("z.md"), provider.Location)
-            + SnapshotMemory.OfFrontmatter(concept.Document);
+            + SnapshotMemory.OfFrontmatter(concept.Document) + SnapshotMemory.OfNonConceptFiles(2);
         Assert.Equal(expected, bundle.EstimatedMemoryBytes);
     }
 }

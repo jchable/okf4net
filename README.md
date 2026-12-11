@@ -121,9 +121,13 @@ extensive test suite, including snapshot comparisons of the CLI's output.
 - **Permissive loading.** `Bundle.Load` collects frontmatter parse failures in
   `ParseProblems` and keeps going. `Concepts`, `Count`, `IsEmpty` and `Get` see
   only concepts; `NonConceptFiles` records other non-reserved `.md` keys and
-  reasons (`NoFrontmatter`, `NoType`, `NotUtf8`). Links to them resolve to no
-  concept. Invalid UTF-8 without an exact opening `---` followed by CR or LF
-  is a non-concept warning; with that opening, it still aborts the load.
+  reasons (`NoFrontmatter`, `NoType`, `NotUtf8`). Links to existing non-concepts and
+  reserved Markdown files are valid, neither broken nor graph edges (v0.3 §6.1).
+  `ResolvedLink.TargetIsNonConceptFile` distinguishes them; `Exists` still means a concept exists.
+  Invalid UTF-8 without an exact opening `---` followed by CR or LF
+  produces a `NotUtf8` warning with no field; with that opening, it still aborts the load.
+  `info` and audit reports (including JSON and `okf_audit`) show `nonConceptFileCount`
+  (`non-concepts` in text) only when nonzero; filtered CLI audit lists are unchanged.
 - **Two levels of validation.** `OkfDocument.ValidateConformance()` checks
   concept eligibility (a non-empty `type`, v0.3 §3.2), not bundle conformance.
   `OkfDocument.Validate()` is the stricter producer-side check: `type`, `title` and `description`
@@ -393,7 +397,8 @@ frontmatter builds beyond its own bytes (the nodes its text writes out, their
 collections and mapping entries, the nodes its aliases copy and the collections
 among those, and the tags its values keep: `[{},{},…]` takes about thirty times
 its text, and a kilobyte of YAML can copy 100 000 nodes), calibrated against
-retained bytes. It
+retained bytes. Non-concepts retain only their keys and classifications, which are
+counted too; their discarded text remains conservatively charged. It
 is an approximation, not a heap measurement. A host can bound it with
 `BundleLoadOptions.MemoryCeilingBytes` (no ceiling by default). A load that would
 exceed the ceiling is refused with `BundleMemoryCeilingExceededException`, inside

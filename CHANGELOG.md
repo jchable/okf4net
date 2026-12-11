@@ -46,12 +46,19 @@ and this project adheres to
   `tests/yaml-test-suite/`, as test data the new YAML reader is judged by. No package or binary
   carries it; `NOTICE` records it.
 
+- `okf info`, audit reports, their JSON (`nonConceptFileCount`) and `okf_audit` report
+  skipped non-concept files only when nonzero; filtered CLI audit lists stay unchanged.
+  `AuditReport.NonConceptFileCount` exposes the bundle-wide count. Memory estimates and
+  ceilings now include calibrated retained classification storage as well as keys/text.
+
 ### Changed (breaking)
 
 - **Only non-reserved `.md` files with readable frontmatter and a non-empty `type` are
   concepts (OKF v0.3 §3.1–§3.2).** `Bundle.Concepts`, `Count`, `IsEmpty` and `Get` exclude
   the others, as do search, injected context, catalog, memory retrieval, audit and viewer
-  output. Links to them resolve to no concept. **Migration:** add frontmatter with a
+  output. Links to existing non-concepts and reserved Markdown files are valid but
+  contribute neither broken links nor graph edges (v0.3 §6.1); `ResolvedLink.TargetIsNonConceptFile`
+  distinguishes them while `Exists` still means a concept exists. **Migration:** add frontmatter with a
   non-empty `type` to documents meant as knowledge; use `NonConceptFiles` for the rest.
 - **`DiagnosticCode.MissingType` is a warning, not an error (v0.3 §3.2, §11.1).**
   A non-concept receives no concept-level checks; opening-fence and key-portability warnings
@@ -60,7 +67,8 @@ and this project adheres to
   or trailing-blank opening fences on intended concepts. `ValidateConformance()` and
   `okf parse` still check for a non-empty `type`; use `BundleValidator` for bundle conformance.
 - **Non-UTF-8 Markdown without an exact opening `---` followed by CR or LF no longer
-  aborts loading.** It is reported as `NotUtf8`, with a `MissingType` warning; a file with
+  aborts loading.** It is reported as `NonConceptReason.NotUtf8`, with the appended
+  `DiagnosticCode.NotUtf8` warning and no field; a file with
   that opening still aborts. **Migration:** convert such files to UTF-8 before making them
   concepts or repairing them through agent tools (v0.3 §3.2).
 - **`OkfDocument.Parse` refuses an empty or comment-only frontmatter block** with

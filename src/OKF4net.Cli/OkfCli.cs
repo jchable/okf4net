@@ -867,6 +867,11 @@ public static class OkfCli
         }
 
         stdout.Write($"concepts:   {bundle.Count}\n");
+        if (bundle.NonConceptFiles.Count > 0)
+        {
+            stdout.Write($"non-concepts: {bundle.NonConceptFiles.Count}\n");
+        }
+
         stdout.Write($"index.md:   {bundle.IndexKeys.Count}\n");
         stdout.Write($"log.md:     {bundle.LogKeys.Count}\n");
 
@@ -983,6 +988,11 @@ public static class OkfCli
         {
             foreach (var link in bundle.LinksFrom(c.Id))
             {
+                if (link.TargetIsNonConceptFile)
+                {
+                    continue;
+                }
+
                 var style = link.Exists ? "" : " [style=dashed, color=red]";
                 stdout.Write($"  {DebugQuote.Quote(c.Id.ToString())} -> {DebugQuote.Quote(link.Target.ToString())}{style};\n");
             }
@@ -1001,7 +1011,7 @@ public static class OkfCli
     {
         foreach (var c in bundle.Concepts)
         {
-            var links = bundle.LinksFrom(c.Id);
+            var links = bundle.LinksFrom(c.Id).Where(l => !l.TargetIsNonConceptFile).ToList();
             if (links.Count == 0)
             {
                 continue;
