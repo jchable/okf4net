@@ -54,17 +54,88 @@ and this project adheres to
 ### Changed (breaking)
 
 - **OKF v0.3 §5 timestamps (lot 4).** The six timestamp keys now accept only
-  RFC 3339 date-time values with an offset or full dates (midnight UTC).
+  RFC 3339 date-time values with an offset or full dates (midnight UTC):
+  `generated.at`, `verified[].at`, `stale_after`, `sources[].last_modified`,
+  `usage_window.from` and `usage_window.to` (including per-source windows).
   Lowercase `t`/`z`, `-00:00`, leap seconds and offsets through `±23:59` are
   accepted; fractional seconds beyond seven digits are truncated. Other
   spellings and instants outside .NET's range produce a field-specific warning
   and no instant. The legacy `timestamp` fallback keeps its previous reading.
   **Migration:** replace offsetless date-times, missing seconds, comma fractions
-  and reduced/basic offsets with a full date or RFC 3339 date-time. Remove uses
+  and reduced/basic offsets, space-separated and unpadded dates, and surrounding
+  whitespace with a full date or RFC 3339 date-time. `BundleValidator.IsConformantInstant`
+  now follows these two forms; `IsIso8601DateTime` remains the permissive legacy check. Remove uses
   of `Lifecycle.StaleAfterIsLegacyDate`; full dates are now conformant, and
   `StaleAfterMalformed` identifies unreadable deadlines. `LegacyDateOnlyTimestamp`
   and `NonIso8601Timestamp` remain enum members but are no longer emitted.
   Invalid deadlines retain no deadline until lot 5; `OkfSpec.Version` stays `0.2`.
+
+- **Empty values read as absent (OKF v0.3 §11.2, lot 4).** Typed accessors and
+  validation treat `null`, `""` and `[]` as an absent spec-defined key, including
+  subkeys; `{}`, `0` and `false` are not absent under this rule. Text accessors
+  now return `null` for empty text, empty titles use the file-stem fallback,
+  empty tags create no search/filter/viewer facet, and empty `status` and
+  `stale_after` mean stable and no deadline. An Attested Computation with an
+  empty `resource` receives the same recommended-field exemption as an absent
+  resource. Empty `okf_version` is no declared version and no longer marks a
+  bundle for `okf-mcp` auto-discovery. **Migration:** handle `null` instead of
+  empty strings in typed projections; use `Frontmatter.Get`/`AsMapping` to
+  inspect the original value. Declare a non-empty `okf_version` for discovery.
+  Reading preserves stored YAML and extension values.
+
+- **One item is a list of one (OKF v0.3 §11.2, §10.2, lot 4).** `tags`,
+  `sources`, `verified`, `parameters` and `executor.receipt` accept a singleton;
+  empty items inside lists are ignored. `tags: sales, emea` is one tag, never
+  split at the comma. Single source mappings now participate in path and
+  footnote checks; single parameters are bound and required inputs enforced.
+  A scalar `executor.receipt: job_id` now refuses a result lacking `job_id`.
+  Accepted singletons no longer receive `SourcesMalformed`/`ExecutorReceiptInvalid`;
+  numeric/boolean singleton text fields receive the same `ScalarNotText` warning
+  as list items. **Migration:** use an explicit YAML list for multiple tags,
+  supply required singleton parameters, and return declared scalar receipt
+  fields. Account for the newly visible values in search, filters, audit and
+  viewer projections; no read rewrites the singleton into a stored list.
+
+- **Incomplete entries are ignored (OKF v0.3 §5.1–§5.2, §10.2, §11.2, lot 4).**
+  `Verified` omits events missing `by` or `at`; `Sources` omits entries missing
+  `resource`, so reader-produced `Source.Resource` is never empty; the
+  computation contract's `Parameters` omits `ComputationParameter` entries
+  missing `name` or `type`, and non-mapping entries. These lists can be shorter,
+  trust can fall, and a dropped source id no longer satisfies a footnote.
+  The new init-only `AttestedComputationContract.HasIgnoredParameters` member
+  records non-empty ignored parameter entries; `AttestationOrchestrator.Capture`
+  refuses such a computation before any runtime runs. **Migration:** repair
+  missing fields rather than indexing typed lists by raw YAML positions, and
+  handle the refusal before running a computation. Empty list items alone do
+  not set the flag. Writers retain ignored entries; verification appends after
+  an incomplete same-actor entry instead of replacing it. `generated` without
+  `by` still warns and keeps its `at`, so dropping it cannot make an older review
+  appear current (the approved reading in the conformance report).
+
+- **A present non-boolean `parameters[].required` means required (OKF v0.3
+  §10.2, §11.2, lot 4).** This includes quoted `"false"` and `"true"`; absence
+  (including `null`, `""`, `[]`) still defaults to false. **Migration:** use YAML
+  booleans `true`/`false`, or supply the required parameter; previously these
+  malformed flags silently made the parameter optional.
+
+- **General actor schemes (OKF v0.3 §7, lot 4).** `ActorKind.Team` and
+  `ActorKind.Other` are appended. A colon before any slash selects
+  `<scheme>:<id>`: the scheme is non-empty without whitespace, the id is
+  non-empty and opaque. Thus `svc:a/b` is now `Other`, `Id="a/b"`, with null
+  `Producer`/`Version`, instead of producer `svc:a`, version `b`; `x/y:z` is
+  still a producer. Only exact lowercase `human:` gives human-reviewed;
+  `team:` and other schemes, including `Human:`, are non-human. `okf verify`,
+  `okf_verify` and `RecordVerifications` accept every well-formed actor subject
+  to their existing input-safety checks. **Migration:** update enum switches,
+  use `Id` for scheme actors and keep `human:` for individual reviewers.
+
+- **New warning codes (lot 4):** `DiagnosticCode.VerifiedMissingAt`,
+  `ComputationParameterMissingType`, `ComputationParameterRequiredNotBoolean`
+  and `SourceInvalidAuthor` are appended. Missing verification/parameter keys
+  and malformed source authors now warn without rejecting the bundle (OKF
+  v0.3 §7, §10.2, §11.2). **Migration:** update exhaustive diagnostic handlers
+  and warning expectations. `NotUtf8` belongs to lot 3; it is not a new
+  lot 4 code.
 
 - **Only non-reserved `.md` files with readable frontmatter and a non-empty `type` are
   concepts (OKF v0.3 §3.1–§3.2).** `Bundle.Concepts`, `Count`, `IsEmpty` and `Get` exclude
