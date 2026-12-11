@@ -9,6 +9,23 @@ namespace OKF4net.Tests;
 /// </summary>
 public class RecordVerificationTests
 {
+    [Theory]
+    [InlineData("team:finance-fpa")]
+    [InlineData("svc:a/b")]
+    [InlineData("svc:abc 123")]
+    [InlineData("Human:ada")]
+    [InlineData("x/y:z")]
+    public void Verify_accepts_any_well_formed_actor(string by)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("example.md", "---\ntype: Note\n---\nBody.\n");
+        var result = WriterOver(tmp).RecordVerifications(["example"], by);
+        Assert.True(result.Recorded, result.Message);
+        var fm = OkfDocument.Parse(Read(tmp, "example.md")).Frontmatter;
+        Assert.Equal(by, Assert.Single(fm.Verified).By!.Value.Raw);
+        Assert.Equal(TrustTier.MachineConfirmed, fm.TrustTier);
+    }
+
     private const string Fm = "---\ntype: Metric\ntitle: Daily Active Users\n";
 
     private static BundleConceptWriter WriterOver(TempDir tmp) =>

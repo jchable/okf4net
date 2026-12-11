@@ -16,6 +16,37 @@ namespace OKF4net.Tests;
 public class IncompleteEntryTests
 {
     [Theory]
+    [InlineData("year")]
+    [InlineData("[year]")]
+    [InlineData("[year, {name: valid, type: integer}]")]
+    public void A_non_mapping_parameter_warns_about_its_missing_name_and_type(string value)
+    {
+        var bundle = Load($"parameters: {value}");
+        Assert.True(Concept(bundle).Document.Frontmatter.ComputationContract.HasIgnoredParameters);
+        Warning(bundle, "ComputationParameterMissingName");
+        Warning(bundle, "ComputationParameterMissingType");
+    }
+
+    [Fact]
+    public void Every_contract_with_ignored_parameters_draws_a_parameter_warning()
+    {
+        // §11.2: cover each YAML value kind, nested lists, missing/empty fields,
+        // and a valid neighbour so one good entry cannot hide an ignored one.
+        string[] entries = ["year", "42", "1.5", "true", "[year]", "{}", "{name: year}", "{type: integer}",
+            "{name: [], type: integer}", "{name: year, type: null}", "{name: {}, type: integer}", "{name: year, type: [integer]}"];
+        foreach (var entry in entries)
+        {
+            foreach (var value in new[] { entry, $"[{entry}]", $"[null, '', [], {entry}, {{name: valid, type: integer}}]" })
+            {
+                var bundle = Load($"parameters: {value}");
+                Assert.True(Concept(bundle).Document.Frontmatter.ComputationContract.HasIgnoredParameters, value);
+                Assert.Contains(BundleValidator.Validate(bundle).Diagnostics,
+                    d => d.Severity == Severity.Warning && d.Code is DiagnosticCode.ComputationParameterMissingName or DiagnosticCode.ComputationParameterMissingType);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("{by: 'human:ada'}", "VerifiedMissingAt")]
     [InlineData("{at: 2026-01-01}", "VerifiedMissingBy")]
     [InlineData("{by: 'human:ada', at: null}", "VerifiedMissingAt")]

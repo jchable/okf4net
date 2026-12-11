@@ -5,6 +5,19 @@ namespace OKF4net.Tests;
 
 public class TrustTests
 {
+    [Theory]
+    [InlineData("team:finance-fpa")]
+    [InlineData("svc:a/b")]
+    [InlineData("svc:abc 123")]
+    [InlineData("Human:ada")]
+    [InlineData("x/y:z")]
+    public void Team_and_other_schemes_are_machine_confirmed(string raw)
+    {
+        var verified = Trust.ParseVerified(Yaml($"by: '{raw}'\nat: 2026-12-11\n"));
+        Assert.True(Assert.Single(verified).By!.Value.IsWellFormed);
+        Assert.Equal(TrustTier.MachineConfirmed, Trust.DeriveTier(verified));
+    }
+
     private static YamlValue Yaml(string s) => YamlValue.Parse(s);
 
     [Fact]

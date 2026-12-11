@@ -15,6 +15,36 @@ namespace OKF4net.Tests;
 /// </summary>
 public class ValidateTests
 {
+    [Theory]
+    [InlineData("bob")]
+    [InlineData(":x")]
+    [InlineData("x:")]
+    [InlineData("a b:c/d")]
+    public void A_malformed_source_author_is_warned(string author)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("example.md", $"---\ntype: Note\nsources: {{resource: 'https://example.com', author: '{author}'}}\n---\nBody.\n");
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code.ToString() == "SourceInvalidAuthor");
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.Equal("sources.author", diagnostic.Field);
+        Assert.True(report.IsConformant);
+    }
+
+    [Theory]
+    [InlineData("team:finance-fpa")]
+    [InlineData("svc:a/b")]
+    [InlineData("svc:abc 123")]
+    [InlineData("Human:ada")]
+    [InlineData("x/y:z")]
+    public void Every_actor_field_accepts_well_formed_schemes(string actor)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("example.md", $"---\ntype: Note\ngenerated: {{by: '{actor}', at: 2026-12-11}}\nverified: {{by: '{actor}', at: 2026-12-11}}\nsources: {{resource: 'https://example.com', author: '{actor}'}}\n---\nBody.\n");
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+        Assert.DoesNotContain(report.Diagnostics, d => d.Code is DiagnosticCode.GeneratedInvalidActor or DiagnosticCode.VerifiedInvalidActor || d.Code.ToString() == "SourceInvalidAuthor");
+    }
+
     [Fact]
     public void ToString_ignores_Code_and_Field()
     {

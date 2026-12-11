@@ -302,6 +302,9 @@ public enum DiagnosticCode
 
     /// <summary>A present <c>required</c> flag is not a boolean; the parameter is treated as required (v0.3 §10.2).</summary>
     ComputationParameterRequiredNotBoolean,
+
+    /// <summary>A <c>sources[].author</c> value is not a well-formed actor (v0.3 §7).</summary>
+    SourceInvalidAuthor,
 }
 
 /// <summary>
@@ -647,6 +650,11 @@ public static class BundleValidator
                     CheckTemporal(diagnostics, concept, lastModified, "source last_modified", "sources.last_modified", DiagnosticCode.SourceInvalidLastModified);
                 }
 
+                if (Frontmatter.Present(mapping.Get("author"))?.AsDisplayString() is { } author && !Actor.Parse(author).IsWellFormed)
+                {
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"source author is not a valid §7 actor: {DebugQuote.Quote(author)}", DiagnosticCode.SourceInvalidAuthor, "sources.author"));
+                }
+
                 if (Provenance.ParseUsageWindow(Frontmatter.Present(mapping.Get("usage_window"))) is { } suw)
                 {
                     if (suw.From is { } suf)
@@ -743,19 +751,22 @@ public static class BundleValidator
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation missing required 'runtime'", DiagnosticCode.ComputationMissingRuntime, "runtime"));
                 }
 
-                foreach (var parameter in YamlValue.AsList(fm.Get("parameters")).OfType<YamlMapping>())
+                foreach (var item in YamlValue.AsList(fm.Get("parameters")))
                 {
-                    if (Frontmatter.Present(parameter.Get("name"))?.AsDisplayString() is null)
+                    // v0.3 §11.2: a non-mapping entry lacks both required fields,
+                    // and must explain why HasIgnoredParameters prevents execution.
+                    var parameter = item as YamlMapping;
+                    if (Frontmatter.Present(parameter?.Get("name"))?.AsDisplayString() is null)
                     {
                         diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter entry missing 'name'", DiagnosticCode.ComputationParameterMissingName, "parameters"));
                     }
 
-                    if (Frontmatter.Present(parameter.Get("type"))?.AsDisplayString() is null)
+                    if (Frontmatter.Present(parameter?.Get("type"))?.AsDisplayString() is null)
                     {
                         diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter entry missing 'type'", DiagnosticCode.ComputationParameterMissingType, "parameters"));
                     }
 
-                    if (Frontmatter.Present(parameter.Get("required")) is not null and not YamlBool)
+                    if (Frontmatter.Present(parameter?.Get("required")) is not null and not YamlBool)
                     {
                         diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter 'required' is not a boolean; treated as required", DiagnosticCode.ComputationParameterRequiredNotBoolean, "parameters.required"));
                     }

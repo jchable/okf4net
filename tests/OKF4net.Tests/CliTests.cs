@@ -15,6 +15,25 @@ namespace OKF4net.Tests;
 /// </summary>
 public class CliTests
 {
+    [Theory]
+    [InlineData("team:finance-fpa")]
+    [InlineData("svc:a/b")]
+    [InlineData("svc:abc 123")]
+    [InlineData("Human:ada")]
+    [InlineData("x/y:z")]
+    public void Verify_accepts_any_well_formed_actor(string by)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("example.md", "---\ntype: Note\n---\nBody.\n");
+        var result = Run("verify", tmp.Path, "example", "--by", by, "--at", "2026-12-11T00:00:00Z");
+        Assert.Equal(0, result.Code);
+        Assert.Empty(result.Err);
+        Assert.Equal($"recorded example  {by}  2026-12-11T00:00:00Z\n", result.Out);
+        var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "example.md"))).Frontmatter;
+        Assert.Equal(by, Assert.Single(fm.Verified).By!.Value.Raw);
+        Assert.Equal(TrustTier.MachineConfirmed, fm.TrustTier);
+    }
+
     // `dotnet test` runs with the current directory set to the test
     // assembly's output folder (bin/Debug/net10.0), not the repo root, so
     // the fixture path is resolved relative to the repo root (located by

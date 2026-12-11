@@ -56,7 +56,8 @@ public class FrontmatterSyntaxDiagnosticsTests
         Assert.Equal((int)DiagnosticCode.NotUtf8 + 1, (int)DiagnosticCode.VerifiedMissingAt);
         Assert.Equal((int)DiagnosticCode.VerifiedMissingAt + 1, (int)DiagnosticCode.ComputationParameterMissingType);
         Assert.Equal((int)DiagnosticCode.ComputationParameterMissingType + 1, (int)DiagnosticCode.ComputationParameterRequiredNotBoolean);
-        Assert.Equal(DiagnosticCode.ComputationParameterRequiredNotBoolean, Enum.GetValues<DiagnosticCode>().Max());
+        Assert.Equal((int)DiagnosticCode.ComputationParameterRequiredNotBoolean + 1, (int)DiagnosticCode.SourceInvalidAuthor);
+        Assert.Equal(DiagnosticCode.SourceInvalidAuthor, Enum.GetValues<DiagnosticCode>().Max());
     }
 
     [Fact]
