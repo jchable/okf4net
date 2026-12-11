@@ -128,15 +128,15 @@ public sealed class OkfBundleTools
     /// <summary>The session's observation registry; a test seam.</summary>
     internal ObservationRegistry Observations => _observations;
 
-    private const string ReadConceptDescription = "Read one concept from the OKF bundle: its frontmatter (a yaml block that okf_write_concept accepts as is), body, outgoing links and backlinks.";
+    private const string ReadConceptDescription = "Read one concept from the OKF bundle: its frontmatter (a yaml block that okf_write_concept accepts as is), body, outgoing links and backlinks. For an existing non-concept, show why and its stored text; only a complete read permits rewriting it. Non-UTF-8 files cannot be rewritten through this tool.";
     private const string ConceptIdDescription = "The concept id, e.g. 'tables/orders'.";
-    private const string WriteConceptDescription = "Create or update a concept document. The frontmatter must contain non-empty type, title and description (producer-grade validation is enforced before writing).";
+    private const string WriteConceptDescription = "Create or update a concept document. First read the target with okf_read_concept, including an existing non-concept; a file whose text cannot be shown cannot be rewritten through this tool. The frontmatter must contain non-empty type, title and description (producer-grade validation is enforced before writing).";
     private const string WriteConceptIdDescription = "The concept id (path without .md), e.g. 'tables/refunds'.";
     private const string FrontmatterYamlDescription = "Frontmatter as YAML 1.2, without the '---' delimiters; nested maps and lists keep their structure (e.g. the frontmatter block okf_read_concept shows, as is).";
     private const string BodyDescription = "The markdown body.";
-    private const string GetComputationDescription = "Read an Attested Computation's §10 contract (runtime, parameters, executor, attester) and its sanctioned computation source (inline code, or the text of a referenced file).";
+    private const string GetComputationDescription = "Read an Attested Computation's §10 contract (runtime, parameters, executor, attester) and its sanctioned computation source (inline code, or the text of a referenced file). An existing non-concept is reported with its reason; use okf_read_concept to read its stored text.";
     private const string ComputationIdDescription = "The concept id, e.g. 'computations/monthly-revenue'.";
-    private const string RunComputationDescription = "Run an Attested Computation (§10.5: bind, execute, attest, gate on staleness) via the configured attestation runtime, and return the resulting outcome (displayable, verdict, receipt, reasons).";
+    private const string RunComputationDescription = "Run an Attested Computation (§10.5: bind, execute, attest, gate on staleness) via the configured attestation runtime, and return the resulting outcome (displayable, verdict, receipt, reasons). An existing non-concept is refused with its reason.";
     private const string ParameterValuesDescription = "Parameter values for this run, by name (§10.3: values only, never computation code).";
 
     /// <summary>
@@ -473,6 +473,8 @@ public sealed class OkfBundleTools
     /// bundle whose first load fails) — those are reported as a plain-text
     /// message instead. A reload that fails keeps the previous image served
     /// (<see cref="BundleHandle.IsStale"/>, <see cref="BundleHandle.LastLoadError"/>).
+    /// An existing non-concept is reported with its reason (OKF v0.3 §3.2); the exposed
+    /// <c>okf_read_concept</c> tool also shows its stored text before permitting a rewrite.
     /// </summary>
     /// <param name="conceptId">The concept id, e.g. <c>tables/orders</c>.</param>
     [Description(ReadConceptDescription)]
@@ -491,8 +493,8 @@ public sealed class OkfBundleTools
 
     /// <summary>
     /// <c>okf_read_concept</c>: <see cref="ReadConcept"/>, then the observation (spec §5.4):
-    /// the whole concept shown at its version, or the key shown absent. Recorded here, at the
-    /// presentation boundary, never in the public method a host or an <c>OkfContextProvider</c>
+    /// the whole concept or non-concept's stored text shown at its version, or the key shown absent.
+    /// Recorded here, at the presentation boundary, never in the public method a host or an <c>OkfContextProvider</c>
     /// calls (D5). A rendering whose frontmatter could not be shown (<see cref="AppendFrontmatterBlock"/>)
     /// is partial and records nothing (ruling R35). Internal so that tests reach the exposed function
     /// without the AI plumbing.
@@ -518,14 +520,14 @@ public sealed class OkfBundleTools
 
     /// <summary>
     /// <see cref="ReadConcept"/>, reporting what the rendering showed: the key
-    /// with its version when the whole concept was rendered, the
+    /// with its version when the whole concept or stored text was rendered,
     /// the key alone when the id parsed and nothing exists under it (shown
     /// absent), neither otherwise (an invalid id, a bundle that failed to load, an object that
     /// exists without a known version). An object that exists but is no concept (a parse
-    /// failure) is never reported absent to the observation: with <paramref name="describeUnreadable"/>
+    /// failure or a §3.2 non-concept) is never reported absent to the observation: with <paramref name="describeUnreadable"/>
     /// (the model-facing <c>okf_read_concept</c>) it is described in the message and shown with
-    /// its version; without it (the public method, whose text is what it always was) the message
-    /// is the plain not-found one and nothing is reported.
+    /// its version; without it (the public method), a §3.2 non-concept is described without
+    /// its stored text, a parse failure keeps the not-found message, and neither records an observation.
     /// </summary>
     private async Task<(string Result, BundleKey? Key, BundleObjectVersion? Version)> ReadConceptCoreAsync(string conceptId, bool describeUnreadable, CancellationToken ct)
     {
@@ -549,11 +551,11 @@ public sealed class OkfBundleTools
                 var missingKey = id.ToKey();
                 if (!describeUnreadable)
                 {
-                    return ConceptNotFoundMessage(conceptId);
+                    return NonConceptMessage(bundle, missingKey) ?? ConceptNotFoundMessage(conceptId);
                 }
 
                 // An object that exists but did not become a concept (an unterminated
-                // frontmatter fence, invalid YAML, an oversized file, a bundle index or log)
+                // frontmatter fence, invalid YAML, a §3.2 non-concept, an oversized file, a bundle index or log)
                 // is NOT absent: recording it absent would make the write a MustNotExist
                 // that the storage refuses ("already exists"), and the re-read would say
                 // "not found" again, for ever. Where the image holds a version of the
@@ -615,6 +617,12 @@ public sealed class OkfBundleTools
                 if (bundle.IndexKeys.Contains(missingKey) || bundle.LogKeys.Contains(missingKey))
                 {
                     return ModelTextBuilder.Message($"'{id}' is not a concept: that name is a bundle index or log file.");
+                }
+
+                if (NonConceptMessage(bundle, missingKey) is { } nonConcept)
+                {
+                    // No version to condition a rewrite on: never record a known non-concept absent.
+                    return nonConcept;
                 }
 
                 shownKey = missingKey;
@@ -683,10 +691,29 @@ public sealed class OkfBundleTools
     /// </summary>
     private static string UnreadableReason(Bundle bundle, BundleKey key)
     {
+        if (bundle.NonConceptFiles.FirstOrDefault(file => key.Equals(file.Key)) is { } nonConcept)
+        {
+            return NonConceptReasonText(nonConcept.Reason) + ". ";
+        }
+
         var problem = bundle.ParseProblems.FirstOrDefault(p => key.Equals(p.Key));
         var reason = problem is null ? "its content is not a valid OKF document" : ModelText.Fold(problem.Error).TrimEnd();
         return reason.EndsWith('.') ? reason + " " : reason + ". ";
     }
+
+    /// <summary>OKF v0.3 §3.2: an existing non-concept is never described as absent (lot 3 design §4.4).</summary>
+    private static string? NonConceptMessage(Bundle bundle, BundleKey key) =>
+        bundle.NonConceptFiles.FirstOrDefault(file => key.Equals(file.Key)) is { } nonConcept
+            ? ModelTextBuilder.Message($"File '{key}' exists but is not a concept: {NonConceptReasonText(nonConcept.Reason)}. Use okf_read_concept to inspect it.")
+            : null;
+
+    private static string NonConceptReasonText(NonConceptReason reason) => reason switch
+    {
+        NonConceptReason.NoFrontmatter => "it has no frontmatter",
+        NonConceptReason.NoType => "its frontmatter has no non-empty type",
+        NonConceptReason.NotUtf8 => "it is not valid UTF-8",
+        _ => "its content is not a valid OKF document",
+    };
 
     /// <summary>
     /// Browses the bundle via its <c>index.md</c> files (progressive
@@ -838,9 +865,14 @@ public sealed class OkfBundleTools
                 return BuildBundleGraphSummary(bundle);
             }
 
-            if (!ConceptId.TryParse(conceptId, out var id) || bundle.Get(id) is null)
+            if (!ConceptId.TryParse(conceptId, out var id))
             {
                 return ConceptNotFoundMessage(conceptId);
+            }
+
+            if (bundle.Get(id) is null)
+            {
+                return NonConceptMessage(bundle, id.ToKey()) ?? ConceptNotFoundMessage(conceptId);
             }
 
             return BuildConceptGraphDetail(bundle, id);
@@ -1070,7 +1102,7 @@ public sealed class OkfBundleTools
 
     /// <summary>
     /// <c>okf_write_concept</c>: <see cref="WriteConcept"/> conditioned on what this session
-    /// observed (spec §4, §5.4, D1). A whole-concept observation at version v writes with
+    /// observed (spec §4, §5.4, D1). A whole-concept or complete stored-text observation at version v writes with
     /// <see cref="BundleWriteCondition.IfMatch"/>; an absent observation creates with
     /// <see cref="BundleWriteCondition.MustNotExist"/>; anything else — never read in full,
     /// only shown by <c>okf_get_computation</c>, injected by a context provider (D5), or
@@ -1613,7 +1645,7 @@ public sealed class OkfBundleTools
     /// null/blank/malformed/unknown concept id, a concept that is not an
     /// Attested Computation, an unresolved or unreadable computation file, or
     /// a bundle whose first load fails) — those are reported as a plain-text
-    /// message instead.
+    /// message instead. An existing §3.2 non-concept is reported with its reason and records no observation.
     /// </summary>
     /// <param name="conceptId">The concept id, e.g. <c>computations/monthly-revenue</c>.</param>
     [Description(GetComputationDescription)]
@@ -1685,9 +1717,14 @@ public sealed class OkfBundleTools
         var result = await RunToolAsync(async () =>
         {
             var bundle = await GetBundleAsync(ct).ConfigureAwait(false);
-            if (!ConceptId.TryParse(conceptId, out var id) || bundle.Get(id) is not { } concept)
+            if (!ConceptId.TryParse(conceptId, out var id))
             {
                 return ConceptNotFoundMessage(conceptId);
+            }
+
+            if (bundle.Get(id) is not { } concept)
+            {
+                return NonConceptMessage(bundle, id.ToKey()) ?? ConceptNotFoundMessage(conceptId);
             }
 
             var fm = concept.Document.Frontmatter;
@@ -1789,6 +1826,7 @@ public sealed class OkfBundleTools
     /// observation, but captures the sanctioned code and the pinned attester
     /// the same way and invalidates the handle after a refusal the image may
     /// be behind on, so that its next call starts from a fresh survey.
+    /// An existing §3.2 non-concept is refused with its reason before the runtime is called.
     ///
     /// This is the only tool here that hands control to host-plugged code
     /// (<c>IParameterBinder</c>/<c>IComputationExecutor</c>/<c>IAttester</c>),
@@ -1919,6 +1957,11 @@ public sealed class OkfBundleTools
         {
             var bundle = await GetBundleAsync(cancellationToken).ConfigureAwait(false);
             var id = ConceptId.Parse(conceptId);
+            if (NonConceptMessage(bundle, id.ToKey()) is { } nonConcept)
+            {
+                return nonConcept;
+            }
+
             AttestationOutcome outcome;
             if (bundle.Get(id) is not { } concept || !concept.Document.Frontmatter.IsAttestedComputation)
             {
