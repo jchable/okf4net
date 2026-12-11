@@ -229,39 +229,26 @@ public class ValidateTests
     }
 
     /// <summary>
-    /// The limit of S4.1-8's carve-out: it suppresses the warning for an
-    /// ABSENT `resource` key only. §4.1's sentence licenses absence
-    /// ("**Absent** for concepts that describe abstract ideas rather than
-    /// physical resources") -- it does not license declaring the key with a
-    /// value that is not the "URI that uniquely identifies the underlying
-    /// asset" §4.1 specifies. An empty string, an explicit null, an empty
-    /// list and an empty mapping are each a malformed value, not an expression
-    /// of abstractness, so they keep warning exactly as they do for
-    /// `title`/`description`/`tags`
-    /// (see <see cref="Empty_recommended_field_values_are_also_warnings"/>).
-    ///
-    /// `false` and `0` are in here because
-    /// <see cref="OKF4net.Yaml.YamlValue.IsEmptyValue"/> is a falsiness test,
-    /// not an emptiness test: a carve-out that skipped the value check
-    /// entirely swallowed those too, and no reading of "absent" covers
-    /// `resource: 0`.
+    /// OKF v0.3 §11.2: null, empty text and an empty list count as absent,
+    /// including for the §4.1 abstract-computation resource exemption.
+    /// Empty mappings, false and zero remain present and keep their warning.
     /// </summary>
     [Theory]
-    [InlineData("resource: \"\"")]
-    [InlineData("resource: null")]
-    [InlineData("resource:")]
-    [InlineData("resource: []")]
-    [InlineData("resource: {}")]
-    [InlineData("resource: false")]
-    [InlineData("resource: 0")]
-    public void An_attested_computation_is_still_warned_for_a_present_but_empty_resource(string resourceLine)
+    [InlineData("resource: \"\"", false)]
+    [InlineData("resource: null", false)]
+    [InlineData("resource:", false)]
+    [InlineData("resource: []", false)]
+    [InlineData("resource: {}", true)]
+    [InlineData("resource: false", true)]
+    [InlineData("resource: 0", true)]
+    public void An_attested_computation_warns_only_for_a_present_unusable_resource(string resourceLine, bool warns)
     {
         using var tmp = new TempDir();
         tmp.Write("c/rev.md", $"---\ntype: Attested Computation\nruntime: bigquery\ntitle: T\ndescription: D\ntags: [x]\n{resourceLine}\n---\n# Computation\n\n```sql\nSELECT 1\n```\n");
         var bundle = Bundle.Load(tmp.Path);
         var report = BundleValidator.Validate(bundle);
 
-        Assert.Contains(report.Of(Severity.Warning), d => d.Field == "resource" && d.Code == DiagnosticCode.MissingRecommendedField);
+        Assert.Equal(warns, report.Of(Severity.Warning).Any(d => d.Field == "resource" && d.Code == DiagnosticCode.MissingRecommendedField));
     }
 
     /// <summary>
@@ -633,7 +620,6 @@ public class ValidateTests
     [InlineData("generated: human:me\n")]
     [InlineData("generated: [human:me]\n")]
     [InlineData("generated:\n  - by: human:me\n")]
-    [InlineData("generated: ''\n")]
     public void Generated_not_a_mapping_warns_but_stays_conformant(string generated)
     {
         // #271: Trust.ParseGenerated reads only a mapping, so before this code a
@@ -650,6 +636,7 @@ public class ValidateTests
     [Theory]
     [InlineData("")]               // absent
     [InlineData("generated:\n")]   // explicit null, like `verified:`
+    [InlineData("generated: ''\n")] // empty text is absent (v0.3 §11.2)
     [InlineData("generated: {by: 'human:me', at: '2026-07-27T00:00:00Z'}\n")]
     [InlineData("generated: {at: '2026-07-27T00:00:00Z'}\n")] // GeneratedMissingBy's case, not this one
     public void Generated_absent_null_or_mapping_is_not_malformed(string generated)
@@ -661,7 +648,7 @@ public class ValidateTests
     [Theory]
     [InlineData("generated: {by: , at: '2026-07-27T00:00:00Z'}\n", DiagnosticCode.GeneratedMissingBy)]
     [InlineData("generated: {by: [human:me], at: '2026-07-27T00:00:00Z'}\n", DiagnosticCode.GeneratedMissingBy)]
-    [InlineData("generated: {by: '', at: '2026-07-27T00:00:00Z'}\n", DiagnosticCode.GeneratedInvalidActor)]
+    [InlineData("generated: {by: '', at: '2026-07-27T00:00:00Z'}\n", DiagnosticCode.GeneratedMissingBy)] // v0.3 §11.2
     public void Generated_mapping_without_a_usable_by_is_already_reported(string generated, DiagnosticCode expected)
     {
         // #271 (b): a mapping with no non-empty `by` was already covered by the existing

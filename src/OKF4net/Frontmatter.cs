@@ -13,6 +13,12 @@ namespace OKF4net;
 /// top, rather than deserializing into a fixed shape that would drop unknown
 /// keys.
 /// </summary>
+/// <remarks>
+/// OKF v0.3 §11.2: typed readers treat null, empty text and empty lists as
+/// absent, including subfields. Optional text accessors return null for
+/// empty text. <see cref="Get"/> and <see cref="AsMapping"/> keep
+/// the original values for edits and round trips.
+/// </remarks>
 public sealed class Frontmatter : IEquatable<Frontmatter>
 {
     /// <summary>
@@ -28,7 +34,7 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// <summary>
     /// The §4.1 recommended keys <paramref name="frontmatter"/> is expected to
     /// carry: <see cref="RecommendedFields"/>, minus <c>resource</c> for an
-    /// Attested Computation that declares no <c>resource</c> key at all.
+    /// Attested Computation whose <c>resource</c> is absent under §11.2.
     ///
     /// §4.1 recommends <c>resource</c> but qualifies it in the same breath:
     /// "Absent for concepts that describe abstract ideas rather than physical
@@ -39,20 +45,13 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// type vocabulary open (S4.1-2), so nothing syntactic decides "abstract"
     /// in general -- see S4.1-8.
     ///
-    /// Keyed on the key being genuinely ABSENT, and deliberately read via
-    /// <see cref="Get"/> rather than a value check, so the exemption covers
-    /// only the form §4.1 licenses. A declared <c>resource</c> whose value is
-    /// unusable (<c>resource: ""</c>, <c>resource:</c>, <c>resource: null</c>,
-    /// <c>resource: []</c>, <c>resource: {}</c>, and -- since
-    /// <see cref="YamlValue.IsEmptyValue"/> is a falsiness test, not an emptiness
-    /// test -- <c>resource: false</c>, <c>resource: 0</c>) is a malformed value,
-    /// not a statement of abstractness, and keeps warning exactly as it does for
-    /// title/description/tags: the carve-out moves one axis only (key
-    /// presence) and never suppresses the value check.
+    /// OKF v0.3 §11.2 treats null, an empty string and an empty list as an
+    /// absent key, so these also receive the exemption. Other unusable values
+    /// (<c>{}</c>, <c>false</c>, <c>0</c>) keep the recommended-field warning.
     /// </summary>
     /// <param name="frontmatter">The document's frontmatter.</param>
     public static IReadOnlyList<string> RecommendedFieldsFor(Frontmatter frontmatter) =>
-        frontmatter.IsAttestedComputation && frontmatter.Get("resource") is null
+        frontmatter.IsAttestedComputation && Present(frontmatter.Get("resource")) is null
             ? Array.AsReadOnly(RecommendedFields.Where(f => f != "resource").ToArray())
             : RecommendedFields;
 
@@ -92,29 +91,40 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// <summary>Raw value for an arbitrary key (including producer extensions).</summary>
     public YamlValue? Get(string key) => _map.Get(key);
 
+    /// <summary>
+    /// OKF v0.3 §11.2 rule 1: null, an empty string and an empty list read as
+    /// an absent key. Unlike IsEmptyValue, this keeps empty mappings, zero and
+    /// false present. It never changes the stored mapping or a producer extension.
+    /// </summary>
+    internal static YamlValue? Present(YamlValue? value) => value switch
+    {
+        null or YamlNull or YamlString { Value.Length: 0 } or YamlSequence { Items.Count: 0 } => null,
+        _ => value,
+    };
+
     /// <summary>Sets a raw value for a key, preserving position if it already exists.</summary>
     public void Set(string key, YamlValue value) => _map.Insert(key, value);
 
     /// <summary>The **required** <c>type</c> field (§4.1). <c>null</c> if absent or not a scalar.</summary>
-    public string? Type => _map.Get("type")?.AsDisplayString();
+    public string? Type => Present(_map.Get("type"))?.AsDisplayString();
 
     /// <summary>The optional <c>title</c> field.</summary>
-    public string? Title => _map.Get("title")?.AsDisplayString();
+    public string? Title => Present(_map.Get("title"))?.AsDisplayString();
 
     /// <summary>The optional one-line <c>description</c>.</summary>
-    public string? Description => _map.Get("description")?.AsDisplayString();
+    public string? Description => Present(_map.Get("description"))?.AsDisplayString();
 
     /// <summary>The optional <c>resource</c> URI for the underlying asset.</summary>
-    public string? Resource => _map.Get("resource")?.AsDisplayString();
+    public string? Resource => Present(_map.Get("resource"))?.AsDisplayString();
 
     /// <summary>The optional ISO-8601 <c>timestamp</c> of last meaningful change.</summary>
-    public string? Timestamp => _map.Get("timestamp")?.AsDisplayString();
+    public string? Timestamp => Present(_map.Get("timestamp"))?.AsDisplayString();
 
     /// <summary>The §5.1 provenance sources (frontmatter field only; empty if the field is absent or malformed).</summary>
-    public IReadOnlyList<Source> Sources => Provenance.ParseSources(_map.Get("sources"));
+    public IReadOnlyList<Source> Sources => Provenance.ParseSources(Present(_map.Get("sources")));
 
     /// <summary>The §5.1 <c>usage_window</c> sibling of <c>sources</c>, if present.</summary>
-    public UsageWindow? UsageWindow => Provenance.ParseUsageWindow(_map.Get("usage_window"));
+    public UsageWindow? UsageWindow => Provenance.ParseUsageWindow(Present(_map.Get("usage_window")));
 
     /// <summary>
     /// The <c>usage_window</c> framing <paramref name="source"/>'s <c>usage_count</c>
@@ -136,10 +146,10 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     public UsageWindow? EffectiveUsageWindow(Source source) => source.UsageWindow ?? this.UsageWindow;
 
     /// <summary>The §5.2 <c>generated</c> stamp, if present.</summary>
-    public Stamp? Generated => Trust.ParseGenerated(_map.Get("generated"));
+    public Stamp? Generated => Trust.ParseGenerated(Present(_map.Get("generated")));
 
     /// <summary>The §5.2 <c>verified</c> stamps (a bare mapping normalizes to one element).</summary>
-    public IReadOnlyList<Stamp> Verified => Trust.ParseVerified(_map.Get("verified"));
+    public IReadOnlyList<Stamp> Verified => Trust.ParseVerified(Present(_map.Get("verified")));
 
     /// <summary>The §5.3 trust tier derived from <see cref="Verified"/>.</summary>
     public TrustTier TrustTier => Trust.DeriveTier(Verified);
@@ -148,7 +158,7 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     // The static factory is namespace-qualified because this property shares
     // its name with the Lifecycle type (the C# "Color Color" case) — qualifying
     // keeps the static call unambiguous.
-    public Lifecycle Lifecycle => OKF4net.Lifecycle.From(_map.Get("status")?.AsDisplayString(), _map.Get("stale_after")?.AsDisplayString());
+    public Lifecycle Lifecycle => OKF4net.Lifecycle.From(Present(_map.Get("status"))?.AsDisplayString(), Present(_map.Get("stale_after"))?.AsDisplayString());
 
     /// <summary><c>true</c> if <see cref="Type"/> is exactly <c>"Attested Computation"</c> (§10, ordinal comparison).</summary>
     public bool IsAttestedComputation =>
@@ -164,11 +174,11 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     public string? LastChangedAt => GeneratedAt ?? Timestamp;
 
     /// <summary>
-    /// The optional <c>tags</c> list. Non-scalar elements are dropped; a
+    /// The optional <c>tags</c> list. Non-scalar and empty elements are dropped; a
     /// non-sequence <c>tags</c> value (including a bare scalar) yields an
     /// empty list.
     /// </summary>
-    public IReadOnlyList<string> Tags => YamlValue.AsStringList(_map.Get("tags"));
+    public IReadOnlyList<string> Tags => YamlValue.AsStringList(Present(_map.Get("tags")));
 
     /// <summary>
     /// The keys present that are not well-known OKF fields — i.e. the

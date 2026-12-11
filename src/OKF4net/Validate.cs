@@ -532,7 +532,7 @@ public static class BundleValidator
 
             foreach (var field in Frontmatter.RecommendedFieldsFor(fm))
             {
-                var value = fm.Get(field);
+                var value = Frontmatter.Present(fm.Get(field));
 
                 if (value is null || value.IsEmptyValue)
                 {
@@ -549,7 +549,7 @@ public static class BundleValidator
             // §5.2: `generated` is a `{ by, at }` mapping. Trust.ParseGenerated reads
             // nothing else, so any other non-null shape is reported here rather than
             // dropped silently (#271), as VerifiedMalformed does for `verified`.
-            if (fm.Get("generated") is not null and not YamlNull and not YamlMapping)
+            if (Frontmatter.Present(fm.Get("generated")) is not null and not YamlMapping)
             {
                 diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "generated must be a `{by, at}` mapping", DiagnosticCode.GeneratedMalformed, "generated"));
             }
@@ -589,7 +589,7 @@ public static class BundleValidator
                 }
             }
 
-            var verifiedRaw = fm.Get("verified");
+            var verifiedRaw = Frontmatter.Present(fm.Get("verified"));
             if (verifiedRaw is YamlSequence verifiedSeq)
             {
                 foreach (var item in verifiedSeq.Items)
@@ -600,12 +600,12 @@ public static class BundleValidator
                     }
                 }
             }
-            else if (verifiedRaw is not null and not YamlNull and not YamlMapping)
+            else if (verifiedRaw is not null and not YamlMapping)
             {
                 diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "verified must be a `{by, at}` mapping or a list of them", DiagnosticCode.VerifiedMalformed, "verified"));
             }
 
-            var sourcesRaw = fm.Get("sources");
+            var sourcesRaw = Frontmatter.Present(fm.Get("sources"));
             if (sourcesRaw is YamlSequence sourcesSeq)
             {
                 foreach (var item in sourcesSeq.Items)
@@ -616,7 +616,7 @@ public static class BundleValidator
                     }
                 }
             }
-            else if (sourcesRaw is not null and not YamlNull)
+            else if (sourcesRaw is not null)
             {
                 diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "sources must be a list of entries", DiagnosticCode.SourcesMalformed, "sources"));
             }
@@ -685,8 +685,8 @@ public static class BundleValidator
                 }
             }
 
-            var statusRaw = fm.Get("status");
-            if (statusRaw is not null && statusRaw is not YamlNull && statusRaw.AsDisplayString() is null)
+            var statusRaw = Frontmatter.Present(fm.Get("status"));
+            if (statusRaw is not null && statusRaw.AsDisplayString() is null)
             {
                 diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "status is not a scalar `draft|stable|deprecated`", DiagnosticCode.StatusNotScalar, "status"));
             }
@@ -694,7 +694,7 @@ public static class BundleValidator
             var lc = fm.Lifecycle;
             if (!lc.StatusIsKnown)
             {
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"unknown status {DebugQuote.Quote(fm.Get("status")!.AsDisplayString() ?? string.Empty)}; treated as stable", DiagnosticCode.StatusUnknown, "status"));
+                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"unknown status {DebugQuote.Quote(statusRaw!.AsDisplayString() ?? string.Empty)}; treated as stable", DiagnosticCode.StatusUnknown, "status"));
             }
 
             if (lc.StaleAfterRaw is { } staleAfterRaw)
@@ -751,8 +751,8 @@ public static class BundleValidator
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "computation specified both inline and via 'computation:'", DiagnosticCode.ComputationAmbiguous, "computation"));
                 }
 
-                if (fm.Get("executor") is YamlMapping executorMap
-                    && executorMap.Get("receipt") is not null and not YamlNull and not YamlSequence)
+                if (Frontmatter.Present(fm.Get("executor")) is YamlMapping executorMap
+                    && Frontmatter.Present(executorMap.Get("receipt")) is not null and not YamlSequence)
                 {
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt is not a list of receipt field names", DiagnosticCode.ExecutorReceiptInvalid, "executor.receipt"));
                 }
@@ -1105,7 +1105,7 @@ public static class BundleValidator
                     "okf_version"));
             }
 
-            var declaredVersion = doc.Frontmatter.Get("okf_version")?.AsDisplayString();
+            var declaredVersion = Frontmatter.Present(doc.Frontmatter.Get("okf_version"))?.AsDisplayString();
             if (declaredVersion is not null && !string.Equals(declaredVersion, OkfSpec.Version, StringComparison.Ordinal))
             {
                 diagnostics.Add(new Diagnostic(

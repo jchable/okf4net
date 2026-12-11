@@ -100,15 +100,15 @@ public class LifecycleTests
     }
 
     [Theory]
-    [InlineData("not-a-date")]
-    [InlineData("2026-13-01T00:00:00Z")]
-    [InlineData("2026-07-01T25:00:00Z")]
-    [InlineData("")]
-    public void Genuinely_malformed_stale_after_is_still_rejected(string raw)
+    [InlineData("not-a-date", true)]
+    [InlineData("2026-13-01T00:00:00Z", true)]
+    [InlineData("2026-07-01T25:00:00Z", true)]
+    [InlineData("", false)] // OKF v0.3 §11.2: empty is absent, not malformed.
+    public void Malformed_stale_after_is_rejected_but_empty_is_absent(string raw, bool malformed)
     {
         var lc = Lifecycle.From(null, raw);
 
-        Assert.True(lc.StaleAfterMalformed);
+        Assert.Equal(malformed, lc.StaleAfterMalformed);
         Assert.Null(lc.StaleAfter);
         Assert.Null(lc.StaleAfterDate);
         Assert.False(lc.IsStale(Utc(2030, 1, 1)));

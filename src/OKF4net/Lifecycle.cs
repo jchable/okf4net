@@ -43,19 +43,21 @@ public readonly record struct Lifecycle(ConceptStatus Status, bool StatusIsKnown
     public bool IsStale(DateTimeOffset now) => StaleAfter is { } d && now >= d;
 
     /// <summary>Builds a <see cref="Lifecycle"/> from raw <c>status</c> and <c>stale_after</c> display strings.</summary>
-    /// <param name="statusRaw">The raw <c>status</c> value, or null when absent.</param>
-    /// <param name="staleAfterRaw">The raw <c>stale_after</c> value, or null when absent.</param>
+    /// <param name="statusRaw">The raw <c>status</c> value; null or empty means absent (§11.2).</param>
+    /// <param name="staleAfterRaw">The raw <c>stale_after</c> value; null or empty means absent (§11.2).</param>
     public static Lifecycle From(string? statusRaw, string? staleAfterRaw)
     {
         var (status, known) = statusRaw switch
         {
-            null => (ConceptStatus.Stable, true),
+            null or "" => (ConceptStatus.Stable, true),
             "draft" => (ConceptStatus.Draft, true),
             "stable" => (ConceptStatus.Stable, true),
             "deprecated" => (ConceptStatus.Deprecated, true),
             _ => (ConceptStatus.Stable, false),
         };
 
+        // The public string-based factory follows the same §11.2 empty-string rule.
+        staleAfterRaw = staleAfterRaw is "" ? null : staleAfterRaw;
         var instant = staleAfterRaw is not null && OkfTimestamp.TryParse(staleAfterRaw, out var parsed)
             ? (DateTimeOffset?)parsed
             : null;

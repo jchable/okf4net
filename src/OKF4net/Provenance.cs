@@ -42,15 +42,15 @@ public static class Provenance
                 continue;
             }
 
-            var author = m.Get("author")?.AsDisplayString();
+            var author = Frontmatter.Present(m.Get("author"))?.AsDisplayString();
             list.Add(new Source(
-                Id: m.Get("id")?.AsDisplayString(),
-                Resource: m.Get("resource")?.AsDisplayString() ?? "",
-                Title: m.Get("title")?.AsDisplayString(),
+                Id: Frontmatter.Present(m.Get("id"))?.AsDisplayString(),
+                Resource: Frontmatter.Present(m.Get("resource"))?.AsDisplayString() ?? "",
+                Title: Frontmatter.Present(m.Get("title"))?.AsDisplayString(),
                 Author: author is null ? null : Actor.Parse(author),
-                UsageCount: m.Get("usage_count")?.AsInt(),
-                LastModified: m.Get("last_modified")?.AsDisplayString(),
-                UsageWindow: ParseUsageWindow(m.Get("usage_window"))));
+                UsageCount: Frontmatter.Present(m.Get("usage_count"))?.AsInt(),
+                LastModified: Frontmatter.Present(m.Get("last_modified"))?.AsDisplayString(),
+                UsageWindow: ParseUsageWindow(Frontmatter.Present(m.Get("usage_window")))));
         }
 
         return list;
@@ -58,7 +58,7 @@ public static class Provenance
 
     /// <summary>Parses the <c>usage_window</c> mapping; a non-mapping value yields null.</summary>
     public static UsageWindow? ParseUsageWindow(YamlValue? value)
-        => value is YamlMapping m ? new UsageWindow(m.Get("from")?.AsDisplayString(), m.Get("to")?.AsDisplayString()) : null;
+        => value is YamlMapping m ? new UsageWindow(Frontmatter.Present(m.Get("from"))?.AsDisplayString(), Frontmatter.Present(m.Get("to"))?.AsDisplayString()) : null;
 
     /// <summary>
     /// Serializes §5.1 provenance sources to the <see cref="YamlSequence"/> <see cref="ParseSources"/>

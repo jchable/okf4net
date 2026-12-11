@@ -47,11 +47,11 @@ public static class AttestedComputation
     /// </summary>
     public static AttestedComputationContract Project(YamlMapping map)
     {
-        var runtime = map.Get("runtime")?.AsDisplayString();
-        var parameters = ParseParameters(map.Get("parameters"));
-        var computationPath = map.Get("computation")?.AsDisplayString();
-        var executor = ParseExecutor(map.Get("executor"));
-        var attester = ParseAttester(map.Get("attester"));
+        var runtime = Frontmatter.Present(map.Get("runtime"))?.AsDisplayString();
+        var parameters = ParseParameters(Frontmatter.Present(map.Get("parameters")));
+        var computationPath = Frontmatter.Present(map.Get("computation"))?.AsDisplayString();
+        var executor = ParseExecutor(Frontmatter.Present(map.Get("executor")));
+        var attester = ParseAttester(Frontmatter.Present(map.Get("attester")));
         return new AttestedComputationContract(runtime, parameters, computationPath, executor, attester);
     }
 
@@ -70,9 +70,9 @@ public static class AttestedComputation
                 continue;
             }
 
-            var name = m.Get("name")?.AsDisplayString() ?? "";
-            var type = m.Get("type")?.AsDisplayString();
-            var required = m.Get("required")?.AsBool() ?? false;
+            var name = Frontmatter.Present(m.Get("name"))?.AsDisplayString() ?? "";
+            var type = Frontmatter.Present(m.Get("type"))?.AsDisplayString();
+            var required = Frontmatter.Present(m.Get("required"))?.AsBool() ?? false;
             list.Add(new ComputationParameter(name, type, required));
         }
 
@@ -86,13 +86,13 @@ public static class AttestedComputation
             return null;
         }
 
-        var resource = m.Get("resource")?.AsDisplayString();
-        var receipt = ParseStringList(m.Get("receipt"));
+        var resource = Frontmatter.Present(m.Get("resource"))?.AsDisplayString();
+        var receipt = ParseStringList(Frontmatter.Present(m.Get("receipt")));
         return new Executor(resource, receipt);
     }
 
     private static Attester? ParseAttester(YamlValue? value)
-        => value is YamlMapping m ? new Attester(m.Get("resource")?.AsDisplayString()) : null;
+        => value is YamlMapping m ? new Attester(Frontmatter.Present(m.Get("resource"))?.AsDisplayString()) : null;
 
     private static IReadOnlyList<string> ParseStringList(YamlValue? value) => YamlValue.AsStringList(value);
 }

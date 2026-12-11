@@ -47,8 +47,8 @@ public static class Trust
 
     private static Stamp StampFrom(YamlMapping m)
     {
-        var by = m.Get("by")?.AsDisplayString();
-        var at = m.Get("at")?.AsDisplayString();
+        var by = Frontmatter.Present(m.Get("by"))?.AsDisplayString();
+        var at = Frontmatter.Present(m.Get("at"))?.AsDisplayString();
         return new Stamp(by is null ? null : Actor.Parse(by), at);
     }
 }

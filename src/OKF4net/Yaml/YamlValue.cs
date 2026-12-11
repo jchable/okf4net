@@ -90,11 +90,11 @@ public abstract class YamlValue
     /// Coerces <paramref name="value"/> to a list of strings: <c>[]</c> unless
     /// it is a <see cref="YamlSequence"/>, in which case each element is
     /// rendered via <see cref="AsDisplayString"/> and non-scalar (<c>null</c>)
-    /// elements are dropped.
+    /// elements and empty values (OKF v0.3 §11.2) are dropped.
     /// </summary>
     internal static IReadOnlyList<string> AsStringList(YamlValue? value)
         => value is YamlSequence seq
-            ? seq.Items.Select(v => v.AsDisplayString()).Where(s => s is not null).Select(s => s!).ToList()
+            ? seq.Items.Select(v => Frontmatter.Present(v)?.AsDisplayString()).Where(s => s is not null).Select(s => s!).ToList()
             : [];
 
     /// <summary>
