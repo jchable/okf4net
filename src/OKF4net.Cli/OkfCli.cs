@@ -160,6 +160,7 @@ public static class OkfCli
             "Record a review of one or more concepts (§5.2).",
             ["--by", "--at"], ["--dry-run"],
             ["    --by <actor>     Who is recording the review (required)",
+             "                     <scheme>:<id> or <producer>/<version> (§7); only human: gives human-reviewed trust",
              "    --at <ts>        UTC timestamp yyyy-MM-ddTHH:mm:ssZ (default: now)",
              "    --dry-run        Show what would be recorded, write nothing"],
             CmdVerify,

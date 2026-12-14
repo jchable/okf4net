@@ -148,5 +148,6 @@ public static class OkfBundleDiscovery
 
     private static bool DeclaresOkfVersion(string indexText) =>
         OkfDocument.TryParse(indexText, out var doc, out _)
-        && doc.Frontmatter.Get("okf_version")?.AsDisplayString() is not null;
+        // OKF v0.3 §11.2: an empty string is absent, not a bundle marker.
+        && doc.Frontmatter.Get("okf_version")?.AsDisplayString() is { Length: > 0 };
 }

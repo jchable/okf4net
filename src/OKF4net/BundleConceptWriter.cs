@@ -227,7 +227,7 @@ public sealed class BundleConceptWriter
 
     private Action? _beforeLateReparseCheckForTest;
 
-    /// <summary>When true, <see cref="WriteConcept(string, string, string)"/> stamps a <c>generated</c> block (§5.2) if the caller omitted one. Off by default so only opt-in producer paths (the Agents write tool) auto-stamp.</summary>
+    /// <summary>When true, <see cref="WriteConcept(string, string, string)"/> stamps a <c>generated</c> block (§5.2) if absent under v0.3 §11.2. Off by default so only opt-in producer paths (the Agents write tool) auto-stamp.</summary>
     internal bool AutoStampGenerated { get; set; }
 
     /// <summary>
@@ -1977,7 +1977,8 @@ public sealed class BundleConceptWriter
     /// Returns the <c>verified</c> sequence with <paramref name="by"/>'s stamp
     /// added, or replaced at its existing position. <see cref="YamlSequence"/>
     /// is immutable, so the list is rebuilt; only the FIRST entry matching the
-    /// actor is replaced — a permissive reader accepts duplicates, and when
+    /// actor with both required fields is replaced (v0.3 §11.2); incomplete
+    /// entries remain untouched. A permissive reader accepts duplicates, and when
     /// <paramref name="existing"/> is already a sequence (or the single-entry
     /// mapping shape it is normalized into) this writer never deletes an
     /// entry it is not replacing. A malformed <c>verified</c> value that is
@@ -2027,6 +2028,9 @@ public sealed class BundleConceptWriter
         for (var i = 0; i < items.Count; i++)
         {
             if (items[i] is YamlMapping mapping
+                // v0.3 §11.2 rule 3: an incomplete entry is ignored on read,
+                // but must survive a write, even when it names this same actor.
+                && Frontmatter.Present(mapping.Get("at"))?.AsDisplayString() is not null
                 && string.Equals(mapping.Get("by")?.AsDisplayString(), by, StringComparison.Ordinal))
             {
                 if (HoldsTag(mapping))
@@ -2387,18 +2391,18 @@ public sealed class BundleConceptWriter
     }
 
     /// <summary>
-    /// When <see cref="AutoStampGenerated"/> is on and <paramref name="map"/> has no <c>generated</c>
-    /// key of its own, stamps a <c>generated: { by, at }</c> block (§5.2) into it **in place** — the
+    /// When <see cref="AutoStampGenerated"/> is on and <c>generated</c> in <paramref name="map"/>
+    /// is absent under v0.3 §11.2, stamps a <c>generated: { by, at }</c> block (§5.2) into it **in place** — the
     /// single stamping decision shared by the string-based <see cref="WriteConcept(string, string, string)"/>
     /// path (via <see cref="ParseFrontmatterAndMaybeStamp"/>, on a freshly parsed, caller-invisible
     /// mapping) and the <see cref="Frontmatter"/>-based <see cref="WriteConcept(string, Frontmatter, string)"/>
     /// overload (which passes a defensive copy — see that overload's remarks — precisely so this
     /// in-place mutation never reaches the caller's own <see cref="Frontmatter"/> object). No-op when
-    /// the flag is off or a <c>generated</c> key is already present.
+    /// the flag is off or a non-absent <c>generated</c> value is present, including an empty mapping.
     /// </summary>
     private void MaybeStampGenerated(YamlMapping map)
     {
-        if (AutoStampGenerated && !map.ContainsKey("generated"))
+        if (AutoStampGenerated && Frontmatter.Present(map.Get("generated")) is null)
         {
             var generated = new YamlMapping();
             generated.Insert("by", new YamlString(ProducerActor));

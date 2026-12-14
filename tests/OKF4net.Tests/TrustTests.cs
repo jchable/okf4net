@@ -5,6 +5,19 @@ namespace OKF4net.Tests;
 
 public class TrustTests
 {
+    [Theory]
+    [InlineData("team:finance-fpa")]
+    [InlineData("svc:a/b")]
+    [InlineData("svc:abc 123")]
+    [InlineData("Human:ada")]
+    [InlineData("x/y:z")]
+    public void Team_and_other_schemes_are_machine_confirmed(string raw)
+    {
+        var verified = Trust.ParseVerified(Yaml($"by: '{raw}'\nat: 2026-12-11\n"));
+        Assert.True(Assert.Single(verified).By!.Value.IsWellFormed);
+        Assert.Equal(TrustTier.MachineConfirmed, Trust.DeriveTier(verified));
+    }
+
     private static YamlValue Yaml(string s) => YamlValue.Parse(s);
 
     [Fact]
@@ -43,7 +56,7 @@ public class TrustTests
     public void ParseVerified_sequence_reads_each_entry()
     {
         var v = Trust.ParseVerified(Yaml("- by: human:ada\n- by: bot/1\n"));
-        Assert.Equal(2, v.Count);
+        Assert.Empty(v); // v0.3 §11.2: both entries lack at.
     }
 
     [Fact]
@@ -53,14 +66,14 @@ public class TrustTests
     [Fact]
     public void DeriveTier_human_beats_machine()
     {
-        var v = Trust.ParseVerified(Yaml("- by: bot/1\n- by: human:ada\n"));
+        var v = Trust.ParseVerified(Yaml("- by: bot/1\n  at: 2026-01-01\n- by: human:ada\n  at: 2026-01-01\n"));
         Assert.Equal(TrustTier.HumanReviewed, Trust.DeriveTier(v));
     }
 
     [Fact]
     public void DeriveTier_machine_confirmed_when_only_non_human()
     {
-        var v = Trust.ParseVerified(Yaml("- by: bot/1\n"));
+        var v = Trust.ParseVerified(Yaml("- by: bot/1\n  at: 2026-01-01\n"));
         Assert.Equal(TrustTier.MachineConfirmed, Trust.DeriveTier(v));
     }
 }

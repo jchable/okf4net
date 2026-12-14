@@ -168,6 +168,15 @@ the same two regimes as every other snapshot.
 
 ## Revision log
 
+## v0.3 lot 4: RFC 3339 dates (2026-12-11)
+
+Approved in the lot 4 values design §8 and implementation plan Task 1:
+hand-edited `golden/validate-computation.out` to remove the two legacy date-only
+warnings for `sources[].last_modified` and `stale_after`, and changed
+`5 warning(s)` to `3 warning(s)`. OKF v0.3 §5 accepts full dates as midnight
+UTC. No snapshot was regenerated, no other snapshot changed, and no input
+bundle was edited. The conformant verdict and exit code remain unchanged.
+
 ## v0.3 lot 3: generated indexes (2026-12-10)
 
 Maintainer arbitration on 2026-12-10 (lot 3 design §6): remove the whole

@@ -15,6 +15,24 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfVerifyToolTests
 {
+    [Theory]
+    [InlineData("team:finance-fpa")]
+    [InlineData("svc:a/b")]
+    [InlineData("svc:abc 123")]
+    [InlineData("Human:ada")]
+    [InlineData("x/y:z")]
+    public async Task Verify_accepts_any_well_formed_actor(string by)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("example.md", "---\ntype: Note\n---\nBody.\n");
+        var function = ToolsOver(tmp).GetTools().OfType<AIFunction>().Single(f => f.Name == "okf_verify");
+        var result = await function.InvokeAsync(new AIFunctionArguments { ["conceptIds"] = "example", ["by"] = by });
+        Assert.Equal($"recorded example  {by}  2026-08-28T09:14:00Z\n", Assert.IsType<System.Text.Json.JsonElement>(result).GetString());
+        var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "example.md"))).Frontmatter;
+        Assert.Equal(by, Assert.Single(fm.Verified).By!.Value.Raw);
+        Assert.Equal(TrustTier.MachineConfirmed, fm.TrustTier);
+    }
+
     private static OkfBundleTools ToolsOver(TempDir tmp) =>
         new(tmp.Path) { UtcNow = () => new DateTime(2026, 8, 28, 9, 14, 0, DateTimeKind.Utc) };
 

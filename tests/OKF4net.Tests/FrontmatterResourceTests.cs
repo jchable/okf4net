@@ -8,6 +8,28 @@ namespace OKF4net.Tests;
 
 public class FrontmatterResourceTests
 {
+    // v0.3 §6.2 and §11.2: diagnostics identify positions in the stored list.
+    [Theory]
+    [InlineData("[{resource: [a, b]}, {resource: 0}]", "sources[1].resource", "0")]
+    [InlineData("[null, {}, '', [], {resource: missing.md}, {resource: []}, {resource: other.md}]", "sources[4].resource", "missing.md")]
+    [InlineData("{resource: missing.md}", "sources[0].resource", "missing.md")]
+    public void Source_path_labels_keep_the_original_list_position(string sources, string field, string path)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c.md", $"---\ntype: Note\nsources: {sources}\n---\nBody.\n");
+        var bundle = Bundle.Load(tmp.Path);
+        var resources = Assert.Single(bundle.Concepts).Document.FrontmatterResources();
+        Assert.Contains(resources, r => r.Field == field && r.RawPath == path);
+        var diagnostics = BundleValidator.Validate(bundle).Diagnostics;
+        Assert.Contains(diagnostics, d => d.Code == DiagnosticCode.FrontmatterPathMissing
+            && d.Field == field && d.Message.Contains(field, StringComparison.Ordinal));
+        if (sources.Contains("other.md", StringComparison.Ordinal))
+        {
+            Assert.Contains(resources, r => r.Field == "sources[6].resource" && r.RawPath == "other.md");
+            Assert.Contains(diagnostics, d => d.Code == DiagnosticCode.FrontmatterPathMissing && d.Field == "sources[6].resource");
+        }
+    }
+
     [Fact]
     public void Enumerates_and_classifies_the_five_path_valued_fields()
     {

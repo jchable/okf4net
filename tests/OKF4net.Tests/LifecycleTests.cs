@@ -50,7 +50,6 @@ public class LifecycleTests
         var lc = Lifecycle.From(null, "2026-06-30T14:00:00Z");
 
         Assert.False(lc.StaleAfterMalformed);
-        Assert.False(lc.StaleAfterIsLegacyDate);
         Assert.Equal(Utc(2026, 6, 30, 14, 0, 0), lc.StaleAfter);
         Assert.True(lc.IsStale(Utc(2026, 6, 30, 14, 0, 0)));   // §5.5 boundary is inclusive
         Assert.True(lc.IsStale(Utc(2026, 7, 1)));
@@ -62,19 +61,16 @@ public class LifecycleTests
     {
         // 2026-06-30T14:00:00+02:00 is 12:00Z, so 13:00Z is already past it.
         var lc = Lifecycle.From(null, "2026-06-30T14:00:00+02:00");
-
-        Assert.False(lc.StaleAfterIsLegacyDate);
         Assert.True(lc.IsStale(Utc(2026, 6, 30, 13, 0, 0)));
         Assert.False(lc.IsStale(Utc(2026, 6, 30, 11, 0, 0)));
     }
 
     [Fact]
-    public void Legacy_date_only_stale_after_still_parses_and_is_flagged()
+    public void Date_only_stale_after_parses_without_being_malformed()
     {
         var lc = Lifecycle.From(null, "2026-07-01");
 
         Assert.False(lc.StaleAfterMalformed);
-        Assert.True(lc.StaleAfterIsLegacyDate);
         Assert.Equal(Utc(2026, 7, 1), lc.StaleAfter);
         Assert.Equal(new DateOnly(2026, 7, 1), lc.StaleAfterDate);
     }
@@ -104,31 +100,28 @@ public class LifecycleTests
     }
 
     [Theory]
-    [InlineData("not-a-date")]
-    [InlineData("2026-13-01T00:00:00Z")]
-    [InlineData("2026-07-01T25:00:00Z")]
-    [InlineData("")]
-    public void Genuinely_malformed_stale_after_is_still_rejected(string raw)
+    [InlineData("not-a-date", true)]
+    [InlineData("2026-13-01T00:00:00Z", true)]
+    [InlineData("2026-07-01T25:00:00Z", true)]
+    [InlineData("", false)] // OKF v0.3 §11.2: empty is absent, not malformed.
+    public void Malformed_stale_after_is_rejected_but_empty_is_absent(string raw, bool malformed)
     {
         var lc = Lifecycle.From(null, raw);
 
-        Assert.True(lc.StaleAfterMalformed);
-        Assert.False(lc.StaleAfterIsLegacyDate);
+        Assert.Equal(malformed, lc.StaleAfterMalformed);
         Assert.Null(lc.StaleAfter);
         Assert.Null(lc.StaleAfterDate);
         Assert.False(lc.IsStale(Utc(2030, 1, 1)));
     }
 
     [Fact]
-    public void A_datetime_without_an_offset_is_treated_as_UTC_and_flagged_legacy()
+    public void A_datetime_without_an_offset_is_malformed_and_has_no_instant()
     {
-        // §5 requires an explicit offset. We still read it (permissive, §11),
-        // assume UTC, and flag it so the validator can warn.
+        // OKF v0.3 §5 requires an offset on a date-time.
         var lc = Lifecycle.From(null, "2026-07-01T12:00:00");
 
-        Assert.False(lc.StaleAfterMalformed);
-        Assert.True(lc.StaleAfterIsLegacyDate);
-        Assert.Equal(Utc(2026, 7, 1, 12, 0, 0), lc.StaleAfter);
+        Assert.True(lc.StaleAfterMalformed);
+        Assert.Null(lc.StaleAfter);
     }
 
     [Fact]
@@ -137,7 +130,32 @@ public class LifecycleTests
         var lc = Lifecycle.From(null, null);
 
         Assert.False(lc.StaleAfterMalformed);
-        Assert.False(lc.StaleAfterIsLegacyDate);
         Assert.Null(lc.StaleAfterDate);
+    }
+
+    [Fact]
+    public void The_legacy_timestamp_key_is_read_as_before()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c.md", "---\ntype: T\ntimestamp: 2026-05-28T00:00:00\n---\n");
+        var finding = Assert.Single(ConceptAudit.Run(Bundle.Load(tmp.Path)).Findings);
+        Assert.Equal(Utc(2026, 5, 28), finding.LastChangedAt);
+    }
+
+    [Fact]
+    public void An_offsetless_stale_after_warns_and_renders_without_an_instant()
+    {
+        using var tmp = new TempDir();
+        const string raw = "2026-06-30T14:00:00";
+        tmp.Write("index.md", "---\nokf_version: '0.2'\n---\n");
+        tmp.Write("c.md", $"---\ntype: T\nstale_after: {raw}\n---\n");
+        var bundle = Bundle.Load(tmp.Path);
+        Assert.Contains(BundleValidator.Validate(bundle).Diagnostics, d => d.Code == DiagnosticCode.StaleAfterInvalid);
+        var finding = Assert.Single(ConceptAudit.Run(bundle).Findings);
+        Assert.True(finding.Lifecycle.StaleAfterMalformed);
+        Assert.Null(finding.Lifecycle.StaleAfter);
+        Assert.False(finding.IsStale); // Invalid means never fresh only in lot 5.
+        var page = Assert.Single(OKF4net.Viewer.SiteModel.Build(bundle).Pages);
+        Assert.Contains(page.Frontmatter, entry => entry.Key == "stale_after" && entry.Value == raw);
     }
 }

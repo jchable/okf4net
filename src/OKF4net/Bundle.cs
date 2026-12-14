@@ -1238,7 +1238,7 @@ public sealed class Bundle
             return null;
         }
 
-        return doc.Frontmatter.Get("okf_version")?.AsDisplayString();
+        return Frontmatter.Present(doc.Frontmatter.Get("okf_version"))?.AsDisplayString();
     }
 
     /// <summary>

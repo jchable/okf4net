@@ -53,7 +53,12 @@ public class FrontmatterSyntaxDiagnosticsTests
         var first = (int)DiagnosticCode.GeneratedMalformed + 1;
         Assert.Equal(Enumerable.Range(first, NewCodes.Length), NewCodes.Select(c => (int)c));
         Assert.Equal((int)DiagnosticCode.YamlVersionDirective + 1, (int)DiagnosticCode.NotUtf8);
-        Assert.Equal(DiagnosticCode.NotUtf8, Enum.GetValues<DiagnosticCode>().Max());
+        Assert.Equal((int)DiagnosticCode.NotUtf8 + 1, (int)DiagnosticCode.VerifiedMissingAt);
+        Assert.Equal((int)DiagnosticCode.VerifiedMissingAt + 1, (int)DiagnosticCode.ComputationParameterMissingType);
+        Assert.Equal((int)DiagnosticCode.ComputationParameterMissingType + 1, (int)DiagnosticCode.ComputationParameterRequiredNotBoolean);
+        Assert.Equal((int)DiagnosticCode.ComputationParameterRequiredNotBoolean + 1, (int)DiagnosticCode.SourceInvalidAuthor);
+        Assert.Equal((int)DiagnosticCode.SourceInvalidAuthor + 1, (int)DiagnosticCode.ActorSchemeCaseVariant);
+        Assert.Equal(DiagnosticCode.ActorSchemeCaseVariant, Enum.GetValues<DiagnosticCode>().Max());
     }
 
     [Fact]
@@ -107,6 +112,7 @@ public class FrontmatterSyntaxDiagnosticsTests
     [InlineData("resource: 1\n", "resource")]
     [InlineData("timestamp: 2026\n", "timestamp")]
     [InlineData("tags: [.nan]\n", "tags")]
+    [InlineData("tags: 1\n", "tags")] // v0.3 §11.2: a scalar is read as one tag
     [InlineData("status: 1\n", "status")]
     [InlineData("stale_after: 2026\n", "stale_after")]
     [InlineData("generated: {by: 1}\n", "generated.by")]
@@ -142,7 +148,6 @@ public class FrontmatterSyntaxDiagnosticsTests
     [InlineData("title: !!str 007\n")]
     [InlineData("title:\n")]
     [InlineData("title: [1]\n")]
-    [InlineData("tags: 1\n")] // not a list: Frontmatter.Tags reads nothing from it
     [InlineData("generated: 1\n")] // not a mapping: GeneratedMalformed's case
     [InlineData("okf_version: 1\n")] // read from the root index.md only
     [InlineData("count: 1\n")] // a producer's own key

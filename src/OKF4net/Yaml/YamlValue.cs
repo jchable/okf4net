@@ -87,15 +87,44 @@ public abstract class YamlValue
     public YamlMapping? AsMapping() => this as YamlMapping;
 
     /// <summary>
-    /// Coerces <paramref name="value"/> to a list of strings: <c>[]</c> unless
-    /// it is a <see cref="YamlSequence"/>, in which case each element is
-    /// rendered via <see cref="AsDisplayString"/> and non-scalar (<c>null</c>)
-    /// elements are dropped.
+    /// Reads an OKF list (v0.3 §11.2): one item is a list of one, and empty
+    /// values, including list items, are ignored. The stored YAML is unchanged.
+    /// </summary>
+    internal static IEnumerable<YamlValue> AsList(YamlValue? value)
+        => AsIndexedList(value).Select(item => item.Value);
+
+    /// <summary>Reads an OKF list while retaining each item's zero-based position before filtering.</summary>
+    internal static IEnumerable<(int Index, YamlValue Value)> AsIndexedList(YamlValue? value)
+    {
+        if (Frontmatter.Present(value) is not { } present)
+        {
+            yield break;
+        }
+
+        if (present is YamlSequence sequence)
+        {
+            for (var i = 0; i < sequence.Items.Count; i++)
+            {
+                var item = sequence.Items[i];
+                if (Frontmatter.Present(item) is not null)
+                {
+                    yield return (i, item);
+                }
+            }
+        }
+        else
+        {
+            yield return (0, present);
+        }
+    }
+
+    /// <summary>
+    /// Reads an OKF list of strings, accepting a single scalar as one item
+    /// without splitting it (v0.3 §11.2). Each item is rendered via
+    /// <see cref="AsDisplayString"/>; non-scalars and empty values are dropped.
     /// </summary>
     internal static IReadOnlyList<string> AsStringList(YamlValue? value)
-        => value is YamlSequence seq
-            ? seq.Items.Select(v => v.AsDisplayString()).Where(s => s is not null).Select(s => s!).ToList()
-            : [];
+        => AsList(value).Select(v => v.AsDisplayString()).OfType<string>().ToList();
 
     /// <summary>
     /// True for null, an empty string, an empty sequence, an empty mapping,

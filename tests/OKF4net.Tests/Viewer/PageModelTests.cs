@@ -118,17 +118,17 @@ public class PageModelTests
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("   ")]
-    [InlineData("human:   ")]
-    public void An_empty_or_whitespace_verifier_is_absent_but_the_tier_and_date_stand(string by)
+    [InlineData("", null)] // OKF v0.3 §11.2: empty by reads like a missing by.
+    [InlineData("   ", "2026-06-01")]
+    [InlineData("human:   ", "2026-06-01")]
+    public void An_empty_verifier_reads_like_missing_while_whitespace_keeps_its_date(string by, string? date)
     {
         using var tmp = new TempDir();
         var head = Page(tmp, $"type: Note\ntitle: T\nverified:\n  - {{ by: \"{by}\", at: \"2026-06-01T08:00:00Z\" }}\n").Head!;
 
         Assert.Null(head.Verifier);
-        Assert.Equal("2026-06-01", head.VerifiedDate);
-        Assert.Equal(by.StartsWith("human:", StringComparison.Ordinal) ? "human-reviewed" : "machine-confirmed", head.Trust);
+        Assert.Equal(date, head.VerifiedDate);
+        Assert.Equal(by.Length == 0 ? "unverified" : by.StartsWith("human:", StringComparison.Ordinal) ? "human-reviewed" : "machine-confirmed", head.Trust);
     }
 
     [Fact]
@@ -146,7 +146,7 @@ public class PageModelTests
         using var tmp = new TempDir();
         var head = Page(tmp, "type: Note\ntitle: T\nverified: { at: \"2026-07-01\" }\n").Head!;
 
-        Assert.Equal("machine-confirmed", head.Trust);
+        Assert.Equal("unverified", head.Trust);
         Assert.Null(head.Verifier);
         Assert.Null(head.VerifiedDate);
         Assert.Equal(0, head.MoreVerifications);
@@ -160,7 +160,8 @@ public class PageModelTests
 
         using var other = new TempDir();
         var head = Page(other, "type: Note\ntitle: T\nverified:\n  - { by: \"human:alice\" }\n").Head!;
-        Assert.Equal("alice", head.Verifier);
+        Assert.Null(head.Verifier); // v0.3 §11.2: the incomplete event is ignored.
+        Assert.Equal("unverified", head.Trust);
         Assert.Null(head.VerifiedDate);
     }
 

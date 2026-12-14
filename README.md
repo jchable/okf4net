@@ -133,6 +133,36 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   `OkfDocument.Validate()` is the stricter producer-side check: `type`, `title` and `description`
   (`Frontmatter.RequiredKeys`). `timestamp` is a legacy §13.1 field since the
   v0.2 bump and is not required.
+- **Value reading (OKF v0.3 §5, §11.2; lot 4).** Typed accessors treat `null`,
+  `""` and `[]` as absent, including subkeys; raw `Frontmatter.Get`/`AsMapping`
+  keep them for inspection and editing. Empty titles use the file stem. Empty
+  `status` means stable and empty `stale_after` means no deadline. `{}` is not
+  absent. `tags`, `sources`, `verified`, `parameters` and `executor.receipt`
+  accept one item as a list of one and ignore empty list items. A scalar
+  `tags: sales, emea` is one tag; write `[sales, emea]` for two.
+  Verification entries without `by` or `at`, sources without `resource`, and
+  parameters without `name` or `type` are ignored with warnings. Typed lists
+  can therefore be shorter than the stored lists, and incomplete verification
+  events no longer raise trust. Writers retain ignored entries. `generated`
+  without `by` warns but keeps its change date so older reviews do not appear
+  current merely because an actor is missing.
+- **Dates (OKF v0.3 §5; lot 4).** `generated.at`, `verified[].at`, `stale_after`,
+  `sources[].last_modified`, and `usage_window.from`/`to` (also per-source)
+  accept a full date (`2026-06-30`, midnight UTC) or RFC 3339 date-time with
+  seconds and an offset (`2026-06-30T14:00:00Z`). Lowercase `t`/`z`, leap seconds
+  and offsets through `±23:59` are accepted; fractions beyond seven digits
+  are truncated. Other spellings warn and yield no instant. The legacy
+  `timestamp` fallback keeps its tolerant reading. Until lot 5, previously
+  tolerated `stale_after`, `generated.at` and `verified[].at` values that are
+  now unreadable have no instant. The "concept is stale" signal and the
+  viewer's stale chip can disappear; the "review outdated" audit filter and
+  flag can stop identifying a concept, and `lastVerifiedAt` can become earlier
+  or null. `StalePolicy.Strict` can admit an otherwise attested value whose
+  deadline is unreadable (the orchestrator reports freshness `Unknown`).
+  The validator does warn with the field's invalid-date code. Lot 5 closes
+  these gaps (conformance rows 5.5-5 and 5.2-x).
+  **Do not release `dev` between lot 4 and lot 5.** See [migration notes](CHANGELOG.md#unreleased)
+  for the changed public APIs; `OkfSpec.Version` remains `"0.2"`.
 - **YAML 1.2, core schema.** Frontmatter is read as YAML 1.2 (revision
   1.2.2) with the core schema, the reading OKF v0.3 §4 fixes, by the library's
   own reader. The reader follows the YAML grammar, and the public
@@ -821,13 +851,14 @@ an archived report can be told apart from an unpinned run down to the second,
 not just the day.
 
 `okf verify <bundle> <id>… --by <actor>` records a review (§5.2): it adds — or,
-for a repeat review from the same actor, replaces — a `{ by, at }` entry in
+for an existing complete entry from the same actor, replaces — a `{ by, at }` entry in
 each named concept's `verified` list. It is the verb that answers what
 `okf audit` asks about trust: audit finds concepts a human has never reviewed
 (`--trust unverified` / `unverified,machine-confirmed`), verify records that
 the review happened, and — for a `human:` actor — the reviewed concept
-clears that trust-filtered selection. A `process:` or `<producer>/<version>` actor is accepted
-symmetrically (§7), but only moves the concept from `unverified` to
+clears that trust-filtered selection. A `team:`, `process:`, other `<scheme>:<id>`
+or `<producer>/<version>` actor is also accepted (v0.3 §7), but only moves
+the concept from `unverified` to
 `machine-confirmed` (§5.3), which `--trust unverified,machine-confirmed`
 still selects. Verification only moves the trust dimension (§5.3) — it never
 touches `stale_after`, so a concept just reviewed can still show up in
@@ -838,6 +869,12 @@ from standard input, so the two verbs compose into one line:
 ```sh
 okf audit bundles/acme_retail --trust unverified | cut -d' ' -f1 | okf verify bundles/acme_retail --by human:ada -
 ```
+
+A colon before the first slash selects the scheme form: `svc:a/b` has the
+opaque id `a/b`, while `x/y:z` is producer `x`, version `y:z`. Schemes are
+case-sensitive; `Human:ada` is non-human. A scheme must be non-empty without
+whitespace, and its id must be non-empty. The existing input-safety checks
+still apply to verification writes.
 
 An empty stream there is "nothing to do", not an error: `okf audit` exits 0
 printing nothing when the worklist is empty, and `okf verify -` on that
@@ -1281,6 +1318,14 @@ attest → gate on the verdict and `stale_after` — always returning an
 `AttestationOutcome` (errors-as-data, never throwing for an expected
 failure). §10.6: a verdict is never written back to the bundle — attestation
 is per-run, not stored provenance.
+
+Under v0.3 §10.2 and §11.2 (lot 4), a single parameter mapping is enforced
+like a one-item list. Parameters without `name` or `type`, and non-empty
+non-mapping entries, set `ComputationContract.HasIgnoredParameters`;
+`Capture` refuses to run until those entries are repaired. A non-boolean
+`required` value (even `"false"`) warns and means required; an absent or empty
+flag defaults to false. A scalar `executor.receipt: job_id` requires that
+field in the returned receipt just as `[job_id]` does.
 
 ```csharp
 using OKF4net;

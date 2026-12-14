@@ -15,6 +15,36 @@ namespace OKF4net.Tests;
 /// </summary>
 public class ValidateTests
 {
+    [Theory]
+    [InlineData("bob")]
+    [InlineData(":x")]
+    [InlineData("x:")]
+    [InlineData("a b:c/d")]
+    public void A_malformed_source_author_is_warned(string author)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("example.md", $"---\ntype: Note\nsources: {{resource: 'https://example.com', author: '{author}'}}\n---\nBody.\n");
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code.ToString() == "SourceInvalidAuthor");
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.Equal("sources.author", diagnostic.Field);
+        Assert.True(report.IsConformant);
+    }
+
+    [Theory]
+    [InlineData("team:finance-fpa")]
+    [InlineData("svc:a/b")]
+    [InlineData("svc:abc 123")]
+    [InlineData("Human:ada")]
+    [InlineData("x/y:z")]
+    public void Every_actor_field_accepts_well_formed_schemes(string actor)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("example.md", $"---\ntype: Note\ngenerated: {{by: '{actor}', at: 2026-12-11}}\nverified: {{by: '{actor}', at: 2026-12-11}}\nsources: {{resource: 'https://example.com', author: '{actor}'}}\n---\nBody.\n");
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+        Assert.DoesNotContain(report.Diagnostics, d => d.Code is DiagnosticCode.GeneratedInvalidActor or DiagnosticCode.VerifiedInvalidActor || d.Code.ToString() == "SourceInvalidAuthor");
+    }
+
     [Fact]
     public void ToString_ignores_Code_and_Field()
     {
@@ -229,39 +259,26 @@ public class ValidateTests
     }
 
     /// <summary>
-    /// The limit of S4.1-8's carve-out: it suppresses the warning for an
-    /// ABSENT `resource` key only. §4.1's sentence licenses absence
-    /// ("**Absent** for concepts that describe abstract ideas rather than
-    /// physical resources") -- it does not license declaring the key with a
-    /// value that is not the "URI that uniquely identifies the underlying
-    /// asset" §4.1 specifies. An empty string, an explicit null, an empty
-    /// list and an empty mapping are each a malformed value, not an expression
-    /// of abstractness, so they keep warning exactly as they do for
-    /// `title`/`description`/`tags`
-    /// (see <see cref="Empty_recommended_field_values_are_also_warnings"/>).
-    ///
-    /// `false` and `0` are in here because
-    /// <see cref="OKF4net.Yaml.YamlValue.IsEmptyValue"/> is a falsiness test,
-    /// not an emptiness test: a carve-out that skipped the value check
-    /// entirely swallowed those too, and no reading of "absent" covers
-    /// `resource: 0`.
+    /// OKF v0.3 §11.2: null, empty text and an empty list count as absent,
+    /// including for the §4.1 abstract-computation resource exemption.
+    /// Empty mappings, false and zero remain present and keep their warning.
     /// </summary>
     [Theory]
-    [InlineData("resource: \"\"")]
-    [InlineData("resource: null")]
-    [InlineData("resource:")]
-    [InlineData("resource: []")]
-    [InlineData("resource: {}")]
-    [InlineData("resource: false")]
-    [InlineData("resource: 0")]
-    public void An_attested_computation_is_still_warned_for_a_present_but_empty_resource(string resourceLine)
+    [InlineData("resource: \"\"", false)]
+    [InlineData("resource: null", false)]
+    [InlineData("resource:", false)]
+    [InlineData("resource: []", false)]
+    [InlineData("resource: {}", true)]
+    [InlineData("resource: false", true)]
+    [InlineData("resource: 0", true)]
+    public void An_attested_computation_warns_only_for_a_present_unusable_resource(string resourceLine, bool warns)
     {
         using var tmp = new TempDir();
         tmp.Write("c/rev.md", $"---\ntype: Attested Computation\nruntime: bigquery\ntitle: T\ndescription: D\ntags: [x]\n{resourceLine}\n---\n# Computation\n\n```sql\nSELECT 1\n```\n");
         var bundle = Bundle.Load(tmp.Path);
         var report = BundleValidator.Validate(bundle);
 
-        Assert.Contains(report.Of(Severity.Warning), d => d.Field == "resource" && d.Code == DiagnosticCode.MissingRecommendedField);
+        Assert.Equal(warns, report.Of(Severity.Warning).Any(d => d.Field == "resource" && d.Code == DiagnosticCode.MissingRecommendedField));
     }
 
     /// <summary>
@@ -633,7 +650,6 @@ public class ValidateTests
     [InlineData("generated: human:me\n")]
     [InlineData("generated: [human:me]\n")]
     [InlineData("generated:\n  - by: human:me\n")]
-    [InlineData("generated: ''\n")]
     public void Generated_not_a_mapping_warns_but_stays_conformant(string generated)
     {
         // #271: Trust.ParseGenerated reads only a mapping, so before this code a
@@ -650,6 +666,7 @@ public class ValidateTests
     [Theory]
     [InlineData("")]               // absent
     [InlineData("generated:\n")]   // explicit null, like `verified:`
+    [InlineData("generated: ''\n")] // empty text is absent (v0.3 §11.2)
     [InlineData("generated: {by: 'human:me', at: '2026-07-27T00:00:00Z'}\n")]
     [InlineData("generated: {at: '2026-07-27T00:00:00Z'}\n")] // GeneratedMissingBy's case, not this one
     public void Generated_absent_null_or_mapping_is_not_malformed(string generated)
@@ -661,7 +678,7 @@ public class ValidateTests
     [Theory]
     [InlineData("generated: {by: , at: '2026-07-27T00:00:00Z'}\n", DiagnosticCode.GeneratedMissingBy)]
     [InlineData("generated: {by: [human:me], at: '2026-07-27T00:00:00Z'}\n", DiagnosticCode.GeneratedMissingBy)]
-    [InlineData("generated: {by: '', at: '2026-07-27T00:00:00Z'}\n", DiagnosticCode.GeneratedInvalidActor)]
+    [InlineData("generated: {by: '', at: '2026-07-27T00:00:00Z'}\n", DiagnosticCode.GeneratedMissingBy)] // v0.3 §11.2
     public void Generated_mapping_without_a_usable_by_is_already_reported(string generated, DiagnosticCode expected)
     {
         // #271 (b): a mapping with no non-empty `by` was already covered by the existing
@@ -763,7 +780,7 @@ public class ValidateTests
     {
         var r = ValidateConcept(
             "type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nsources:\n  - resource: https://x\n    last_modified: not-a-date\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("source last_modified could not be read as a timestamp") && d.Code == DiagnosticCode.SourceInvalidLastModified && d.Field == "sources.last_modified");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("source last_modified ") && d.Message.Contains("is not an RFC 3339 date-time with an offset or a full date (§5)") && d.Code == DiagnosticCode.SourceInvalidLastModified && d.Field == "sources.last_modified");
         Assert.True(r.IsConformant);
     }
 
@@ -1098,13 +1115,14 @@ public class ValidateTests
     }
 
     [Fact]
-    public void Executor_receipt_not_a_list_warns()
+    public void Executor_receipt_scalar_is_one_field_without_warning()
     {
         using var tmp = new TempDir();
         tmp.Write("c/comp.md",
             "---\ntype: Attested Computation\nruntime: bigquery\nexecutor: { receipt: nope }\n---\n# Computation\n\n```\nSELECT 1\n```\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
-        Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("executor.receipt is not a list") && d.Code == DiagnosticCode.ExecutorReceiptInvalid && d.Field == "executor.receipt");
+        // OKF v0.3 §10.2, §11.2: one receipt field is a list of one.
+        Assert.DoesNotContain(report.Diagnostics, d => d.Code == DiagnosticCode.ExecutorReceiptInvalid);
         Assert.True(report.IsConformant);
     }
 
@@ -1139,7 +1157,7 @@ public class ValidateTests
     public void Generated_invalid_date_warns()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\ngenerated: {by: 'human:bob', at: 'not-a-date'}\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("generated.at could not be read as a timestamp") && d.Code == DiagnosticCode.GeneratedInvalidDate && d.Field == "generated.at");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("generated.at ") && d.Message.Contains("is not an RFC 3339 date-time with an offset or a full date (§5)") && d.Code == DiagnosticCode.GeneratedInvalidDate && d.Field == "generated.at");
     }
 
     [Fact]
@@ -1153,7 +1171,7 @@ public class ValidateTests
     public void Verified_invalid_date_warns()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nverified:\n  - by: 'human:bob'\n    at: 'not-a-date'\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("verified.at could not be read as a timestamp") && d.Code == DiagnosticCode.VerifiedInvalidDate && d.Field == "verified.at");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("verified.at ") && d.Message.Contains("is not an RFC 3339 date-time with an offset or a full date (§5)") && d.Code == DiagnosticCode.VerifiedInvalidDate && d.Field == "verified.at");
     }
 
     [Fact]
@@ -1167,14 +1185,14 @@ public class ValidateTests
     public void Usage_window_invalid_from_warns()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nusage_window: {from: 'not-a-date', to: '2026-07-27'}\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("usage_window from could not be read as a timestamp") && d.Code == DiagnosticCode.UsageWindowInvalidFrom && d.Field == "usage_window.from");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("usage_window from ") && d.Message.Contains("is not an RFC 3339 date-time with an offset or a full date (§5)") && d.Code == DiagnosticCode.UsageWindowInvalidFrom && d.Field == "usage_window.from");
     }
 
     [Fact]
     public void Usage_window_invalid_to_warns()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nusage_window: {from: '2026-07-27', to: 'not-a-date'}\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("usage_window to could not be read as a timestamp") && d.Code == DiagnosticCode.UsageWindowInvalidTo && d.Field == "usage_window.to");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("usage_window to ") && d.Message.Contains("is not an RFC 3339 date-time with an offset or a full date (§5)") && d.Code == DiagnosticCode.UsageWindowInvalidTo && d.Field == "usage_window.to");
     }
 
     [Fact]
@@ -1190,7 +1208,7 @@ public class ValidateTests
     public void Stale_after_invalid_date_warns()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nstale_after: 'not-a-date'\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("stale_after could not be read as a timestamp") && d.Code == DiagnosticCode.StaleAfterInvalid && d.Field == "stale_after");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("stale_after ") && d.Message.Contains("is not an RFC 3339 date-time with an offset or a full date (§5)") && d.Code == DiagnosticCode.StaleAfterInvalid && d.Field == "stale_after");
     }
 
     [Fact]
@@ -1210,40 +1228,39 @@ public class ValidateTests
     }
 
     [Fact]
-    public void A_legacy_date_only_stale_after_warns_but_still_parses()
+    public void A_date_only_stale_after_produces_no_warning()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nstale_after: '2099-01-01'\n");
 
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.StaleAfterInvalid);
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "stale_after");
     }
 
     [Fact]
-    public void A_zoneless_datetime_stale_after_warns_as_legacy()
+    public void A_zoneless_datetime_stale_after_warns_as_invalid()
     {
-        // §5 wants an explicit offset; a bare datetime is read as UTC and flagged.
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nstale_after: '2099-01-01T12:00:00'\n");
 
         Assert.Contains(r.Of(Severity.Warning),
-            d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "stale_after");
+            d => d.Code == DiagnosticCode.StaleAfterInvalid && d.Field == "stale_after");
     }
 
     [Fact]
-    public void A_legacy_date_only_generated_at_warns()
+    public void A_date_only_generated_at_produces_no_warning()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\ngenerated:\n  by: tool:okfgen\n  at: '2026-01-01'\n");
 
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "generated.at");
     }
 
     [Fact]
-    public void A_legacy_date_only_verified_at_warns()
+    public void A_date_only_verified_at_produces_no_warning()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nverified:\n  - { by: human:ada, at: '2026-01-01' }\n");
 
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "verified.at");
     }
 
@@ -1268,7 +1285,7 @@ public class ValidateTests
     [Theory]
     [InlineData("2026-06-30T14:00:00Z", true)]
     [InlineData("2026-06-30T14:00:00+02:00", true)]
-    [InlineData("2026-06-30", false)]
+    [InlineData("2026-06-30", true)]
     [InlineData("2026-06-30T14:00:00", false)]
     [InlineData("not-a-date", false)]
     public void IsConformantInstant_recognises_only_the_section_5_form(string raw, bool expected)
@@ -1290,13 +1307,13 @@ public class ValidateTests
     }
 
     [Fact]
-    public void A_legacy_date_only_last_modified_warns_as_legacy_not_invalid()
+    public void A_date_only_last_modified_produces_no_warning()
     {
         var r = ValidateConcept(
             "type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nsources:\n  - resource: https://x\n    last_modified: '2026-06-30'\n");
 
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.SourceInvalidLastModified);
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "sources.last_modified");
     }
 
@@ -1322,15 +1339,15 @@ public class ValidateTests
     }
 
     [Fact]
-    public void A_legacy_date_only_usage_window_warns_once_per_bound()
+    public void A_date_only_usage_window_produces_no_warning()
     {
         var r = ValidateConcept(
             "type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nusage_window: {from: '2026-06-01', to: '2026-06-30'}\n");
 
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.UsageWindowInvalidFrom);
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "usage_window.from");
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "usage_window.to");
     }
 
@@ -1372,27 +1389,26 @@ public class ValidateTests
     }
 
     [Fact]
-    public void A_legacy_date_only_per_entry_usage_window_from_warns_as_legacy()
+    public void A_date_only_per_entry_usage_window_from_produces_no_warning()
     {
         var r = ValidateConcept(
             "type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\n" +
             "sources:\n  - resource: https://x\n    usage_window: {from: '2026-01-01'}\n");
 
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.UsageWindowInvalidFrom);
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "sources.usage_window.from");
     }
 
     [Fact]
-    public void A_non_iso8601_spelling_per_entry_usage_window_from_warns_not_legacy_not_invalid()
+    public void A_non_rfc3339_spelling_per_entry_usage_window_from_warns_as_invalid()
     {
         var r = ValidateConcept(
             "type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\n" +
             "sources:\n  - resource: https://x\n    usage_window: {from: '2026-1-1T00:00:00Z'}\n");
 
         Assert.Contains(r.Of(Severity.Warning),
-            d => d.Code == DiagnosticCode.NonIso8601Timestamp && d.Field == "sources.usage_window.from");
-        Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.UsageWindowInvalidFrom);
+            d => d.Code == DiagnosticCode.UsageWindowInvalidFrom && d.Field == "sources.usage_window.from");
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
@@ -1411,7 +1427,7 @@ public class ValidateTests
         // ("usage_window from could not be read…") is a suffix of this one, so
         // a substring check would pass with either label.
         Assert.Contains(r.Of(Severity.Warning),
-            d => d.Message == "source usage_window from could not be read as a timestamp: \"not-a-date\"");
+            d => d.Message == "source usage_window from \"not-a-date\" is not an RFC 3339 date-time with an offset or a full date (§5)");
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
@@ -1437,7 +1453,7 @@ public class ValidateTests
         // for the `from` wording leaves the whole suite green, and a bad `to`
         // bound then reports a message naming `from`.
         Assert.Contains(r.Of(Severity.Warning),
-            d => d.Message == "source usage_window to could not be read as a timestamp: \"not-a-date\"");
+            d => d.Message == "source usage_window to \"not-a-date\" is not an RFC 3339 date-time with an offset or a full date (§5)");
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
@@ -1482,87 +1498,59 @@ public class ValidateTests
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
-    // A value that carries an explicit UTC offset and parses, but is not
-    // spelled ISO 8601 (unpadded month/day, a lowercase designator, a
-    // basic-format offset, ...), used to pass every one of these fields
-    // silently -- neither malformed nor legacy. It now gets its own code,
-    // distinct from both, across all six §5 keys.
+    // OKF v0.3 §5: only RFC 3339 date-time and full-date forms are readable.
 
     [Fact]
-    public void A_non_iso8601_spelling_stale_after_warns_not_legacy_not_invalid()
+    public void A_non_rfc3339_spelling_stale_after_warns_as_invalid()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nstale_after: '2026-6-3T14:00:00Z'\n");
 
         Assert.Contains(r.Of(Severity.Warning),
-            d => d.Message.Contains("stale_after \"2026-6-3T14:00:00Z\" is not an ISO-8601 spelling")
-                 && d.Code == DiagnosticCode.NonIso8601Timestamp && d.Field == "stale_after");
-        Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.StaleAfterInvalid);
+            d => d.Message.Contains("stale_after \"2026-6-3T14:00:00Z\" is not an RFC 3339 date-time with an offset or a full date (§5)")
+                 && d.Code == DiagnosticCode.StaleAfterInvalid && d.Field == "stale_after");
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
     [Fact]
-    public void A_non_iso8601_spelling_generated_at_warns_not_legacy_not_invalid()
+    public void A_lowercase_z_generated_at_produces_no_warning()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\ngenerated:\n  by: tool:okfgen\n  at: '2026-06-30T14:00:00z'\n");
 
-        Assert.Contains(r.Of(Severity.Warning),
-            d => d.Message.Contains("generated.at \"2026-06-30T14:00:00z\" is not an ISO-8601 spelling")
-                 && d.Code == DiagnosticCode.NonIso8601Timestamp && d.Field == "generated.at");
+        Assert.DoesNotContain(r.Diagnostics, d => d.Field == "generated.at");
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.GeneratedInvalidDate);
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
     [Fact]
-    public void A_non_iso8601_spelling_last_modified_warns_not_legacy_not_invalid()
+    public void A_basic_offset_last_modified_warns_as_invalid()
     {
         var r = ValidateConcept(
             "type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nsources:\n  - resource: https://x\n    last_modified: '2026-06-30T14:00:00+0200'\n");
 
         Assert.Contains(r.Of(Severity.Warning),
-            d => d.Message.Contains("source last_modified \"2026-06-30T14:00:00+0200\" is not an ISO-8601 spelling")
-                 && d.Code == DiagnosticCode.NonIso8601Timestamp && d.Field == "sources.last_modified");
-        Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.SourceInvalidLastModified);
+            d => d.Message.Contains("source last_modified \"2026-06-30T14:00:00+0200\" is not an RFC 3339 date-time with an offset or a full date (§5)")
+                 && d.Code == DiagnosticCode.SourceInvalidLastModified && d.Field == "sources.last_modified");
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
     [Fact]
-    public void StaleAfterIsLegacyDate_is_false_for_a_non_iso8601_spelling_while_the_validator_still_warns()
+    public void A_non_rfc3339_stale_after_is_malformed_and_warns()
     {
-        // Public API: StaleAfterIsLegacyDate documents exactly "bare date, or
-        // datetime with no offset" -- 2026-6-3T14:00:00Z is neither (it carries
-        // an explicit Z offset, just spelled with an unpadded month/day), so
-        // widening it to also cover NonIso8601 would repeat the mislabelling
-        // fixed in 65b7d9b. The validator still warns, just under a different code.
         var lc = Lifecycle.From(null, "2026-6-3T14:00:00Z");
-        Assert.False(lc.StaleAfterIsLegacyDate);
-        Assert.False(lc.StaleAfterMalformed);
+        Assert.True(lc.StaleAfterMalformed);
+        Assert.Null(lc.StaleAfter);
 
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nstale_after: '2026-6-3T14:00:00Z'\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.NonIso8601Timestamp && d.Field == "stale_after");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.StaleAfterInvalid && d.Field == "stale_after");
     }
 
     [Fact]
-    public void An_unreadable_value_is_not_told_it_is_not_iso8601()
+    public void An_unreadable_value_names_the_two_rfc3339_forms()
     {
-        // The Unreadable bucket is defined by what DateTimeOffset.TryParse can
-        // read, not by what ISO 8601 permits: the wholly-basic form used here,
-        // plus leap seconds, week dates and ordinal dates, are all genuine ISO
-        // 8601 datetimes with an explicit UTC offset that the BCL parser refuses
-        // (pinned in
-        // OkfTimestampTests.Iso8601_forms_the_bcl_parser_cannot_read_are_Unreadable).
-        // Reporting them as "not an ISO-8601 datetime" would be false, so the
-        // message states only that the value could not be read. The code is
-        // unchanged; only the wording is constrained.
-        //
-        // The input must be a form ISO 8601 genuinely permits, or this test
-        // proves nothing: it previously used end-of-day 24:00, which ISO 8601
-        // allows only inside a time interval and forbids for a single time point
-        // (§4.2.3 NOTE 3) -- so the premise did not hold for the one value the
-        // test was built on.
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nstale_after: '20200630T140000Z'\n");
 
         var d = Assert.Single(r.Of(Severity.Warning), x => x.Code == DiagnosticCode.StaleAfterInvalid);
-        Assert.Equal("stale_after could not be read as a timestamp: \"20200630T140000Z\"", d.Message);
+        Assert.Equal("stale_after \"20200630T140000Z\" is not an RFC 3339 date-time with an offset or a full date (§5)", d.Message);
         Assert.DoesNotContain("ISO", d.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -2259,5 +2247,43 @@ public class ValidateTests
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
 
         Assert.DoesNotContain(report.Diagnostics, d => d.Code == DiagnosticCode.CitationMissingSourceId);
+    }
+
+    [Theory]
+    [InlineData("stale_after", "stale_after: VALUE", DiagnosticCode.StaleAfterInvalid)]
+    [InlineData("generated.at", "generated: {by: 'human:ada', at: VALUE}", DiagnosticCode.GeneratedInvalidDate)]
+    [InlineData("verified.at", "verified: [{by: 'human:ada', at: VALUE}]", DiagnosticCode.VerifiedInvalidDate)]
+    [InlineData("sources.last_modified", "sources: [{resource: 'https://x', last_modified: VALUE}]", DiagnosticCode.SourceInvalidLastModified)]
+    [InlineData("usage_window.from", "usage_window: {from: VALUE}", DiagnosticCode.UsageWindowInvalidFrom)]
+    [InlineData("usage_window.to", "usage_window: {to: VALUE}", DiagnosticCode.UsageWindowInvalidTo)]
+    [InlineData("sources.usage_window.from", "sources: [{resource: 'https://x', usage_window: {from: VALUE}}]", DiagnosticCode.UsageWindowInvalidFrom)]
+    [InlineData("sources.usage_window.to", "sources: [{resource: 'https://x', usage_window: {to: VALUE}}]", DiagnosticCode.UsageWindowInvalidTo)]
+    public void A_date_only_value_draws_no_warning(string field, string yaml, DiagnosticCode code)
+    {
+        foreach (var value in new[] { "2099-01-01", "'2099-01-01'" })
+        {
+            var r = ValidateConcept("type: T\n" + yaml.Replace("VALUE", value) + "\n");
+            Assert.DoesNotContain(r.Diagnostics, d => d.Field == field || d.Code == code);
+            Assert.DoesNotContain(r.Diagnostics, d => d.Code is DiagnosticCode.LegacyDateOnlyTimestamp or DiagnosticCode.NonIso8601Timestamp);
+        }
+    }
+
+    [Theory]
+    [InlineData("stale_after", "stale_after", "stale_after: VALUE", DiagnosticCode.StaleAfterInvalid)]
+    [InlineData("generated.at", "generated.at", "generated: {by: 'human:ada', at: VALUE}", DiagnosticCode.GeneratedInvalidDate)]
+    [InlineData("verified.at", "verified.at", "verified: [{by: 'human:ada', at: VALUE}]", DiagnosticCode.VerifiedInvalidDate)]
+    [InlineData("sources.last_modified", "source last_modified", "sources: [{resource: 'https://x', last_modified: VALUE}]", DiagnosticCode.SourceInvalidLastModified)]
+    [InlineData("usage_window.from", "usage_window from", "usage_window: {from: VALUE}", DiagnosticCode.UsageWindowInvalidFrom)]
+    [InlineData("usage_window.to", "usage_window to", "usage_window: {to: VALUE}", DiagnosticCode.UsageWindowInvalidTo)]
+    [InlineData("sources.usage_window.from", "source usage_window from", "sources: [{resource: 'https://x', usage_window: {from: VALUE}}]", DiagnosticCode.UsageWindowInvalidFrom)]
+    [InlineData("sources.usage_window.to", "source usage_window to", "sources: [{resource: 'https://x', usage_window: {to: VALUE}}]", DiagnosticCode.UsageWindowInvalidTo)]
+    public void An_unreadable_value_warns_with_the_field_code(string field, string label, string yaml, DiagnosticCode code)
+    {
+        const string raw = "2026-06-30T14:00:00";
+        var r = ValidateConcept("type: T\n" + yaml.Replace("VALUE", "'" + raw + "'") + "\n");
+        var d = Assert.Single(r.Diagnostics, d => d.Field == field);
+        Assert.Equal(Severity.Warning, d.Severity);
+        Assert.Equal(code, d.Code);
+        Assert.Equal($"{label} \"{raw}\" is not an RFC 3339 date-time with an offset or a full date (§5)", d.Message);
     }
 }
