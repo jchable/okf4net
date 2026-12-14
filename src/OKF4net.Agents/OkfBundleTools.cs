@@ -1205,7 +1205,7 @@ public sealed class OkfBundleTools
             return VerifyControlCharacterMessage;
         }
 
-        if (ids.Count == 0 || by is null || !Actor.Parse(by).IsWellFormed)
+        if (ids.Count == 0 || by is null || !VerificationActor.IsValid(by))
         {
             return VerifyUsageMessage;
         }
