@@ -650,7 +650,7 @@ public static class OkfCli
             throw new CliOperationException("--by must not contain control, bidirectional or invisible format characters");
         }
 
-        if (!Actor.Parse(by).IsWellFormed)
+        if (!VerificationActor.IsValid(by))
         {
             throw new CliOperationException($"--by is not a well-formed §7 actor: \"{by}\"");
         }

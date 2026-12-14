@@ -1115,7 +1115,7 @@ public sealed class BundleConceptWriter
     /// lands — a reviewed diff — not the tool that wrote it.
     /// </summary>
     /// <param name="conceptIds">Concept ids (paths without <c>.md</c>); each must already exist.</param>
-    /// <param name="by">The §7 actor recording the review; must be well-formed.</param>
+    /// <param name="by">The §7 actor recording the review; must be well-formed with a visible id or visible producer and version.</param>
     /// <param name="at">
     /// Timestamp in the library's own UTC shape (<c>yyyy-MM-ddTHH:mm:ssZ</c>);
     /// null uses <see cref="UtcNow"/>.
@@ -1187,10 +1187,10 @@ public sealed class BundleConceptWriter
             return Failed("Error: a §7 actor must not contain control, bidirectional or invisible format characters.");
         }
 
-        // Strict on input, permissive on read: `human:` with no id promotes the
-        // tier (Actor.IsHuman ignores well-formedness), so it must never be
-        // written here even though a parser would accept it.
-        if (by is null || !Actor.Parse(by).IsWellFormed)
+        // Strict on input, permissive on read: an empty or invisible id names
+        // nobody (v0.3 §7), but Actor.IsHuman still promotes its tier on read.
+        // The CLI and tool share this write-only check for their early feedback.
+        if (by is null || !VerificationActor.IsValid(by))
         {
             return Failed($"Error: '{by}' is not a well-formed §7 actor.");
         }
