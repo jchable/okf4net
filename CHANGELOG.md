@@ -361,6 +361,9 @@ and this project adheres to
 
 ### Fixed
 
+- Security: `okf-mcp` now ships `System.Text.Json` 11.0.1 (through `Microsoft.Extensions.Hosting` 11.0.1).
+  The 11.0.0 bundled in the `OKF4net.Mcp` 0.8.0 package has two denial-of-service advisories,
+  CVE-2026-128145 (GHSA-jhxf-6qff-p2jg) and CVE-2026-136570 (GHSA-mr7c-36pq-2g89).
 - `OkfDocument.Serialize` dropped a trailing Unicode space (no-break space, NEL, U+2028, U+3000,
   …) of the last frontmatter value, and `okf fmt`, `WriteConcept` and the index writer wrote
   through it; it is kept now. A body that ends with a lone CR is ended with a CRLF, so the CR
