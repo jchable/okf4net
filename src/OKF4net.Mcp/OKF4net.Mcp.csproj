@@ -34,7 +34,7 @@
 
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
     <!-- Loaded by AWSSDK.Core at run time, never called from here: without them an assume-role or
          SSO profile fails with "Assembly AWSSDK.SecurityToken could not be found". Kept at the
          versions that ask for the AWSSDK.Core the S3 provider is gated on (4.1.0); raising any of
