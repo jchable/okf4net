@@ -198,6 +198,48 @@ public class BundleConceptWriterTests
         Assert.Contains("v2", body, StringComparison.Ordinal);
     }
 
+    // v0.3 §11.2 rule 1: empty generated values are absent; even an empty mapping is present.
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("\"\"", true)]
+    [InlineData("~", true)]
+    [InlineData("[]", true)]
+    [InlineData("{}", false)]
+    [InlineData("{by: 'human:ada', at: '2026-01-01'}", false)]
+    public void Auto_stamp_generated_uses_the_shared_absence_rule(string? value, bool absent)
+    {
+        foreach (var useFrontmatter in new[] { false, true })
+        {
+            foreach (var autoStamp in new[] { false, true })
+            {
+                using var tmp = new TempDir();
+                var writer = new BundleConceptWriter(tmp.Path)
+                {
+                    AutoStampGenerated = autoStamp,
+                    UtcNow = () => new DateTime(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc),
+                };
+                var yaml = ValidFrontmatter + (value is null ? "" : $"generated: {value}\n");
+                var fm = Frontmatter.FromMapping((YamlMapping)YamlValue.Parse(yaml));
+                var original = fm.AsMapping().ToYamlString();
+                var result = useFrontmatter
+                    ? writer.WriteConcept("note", fm, "Body.\n")
+                    : writer.WriteConcept("note", yaml, "Body.\n");
+                Assert.StartsWith("Written", result);
+                var written = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "note.md"))).Frontmatter;
+                Assert.Equal(original, fm.AsMapping().ToYamlString());
+                if (autoStamp && absent)
+                {
+                    Assert.Equal(BundleConceptWriter.DefaultProducerActor, written.Generated?.By?.Raw);
+                    Assert.Equal("2026-12-11T00:00:00Z", written.GeneratedAt);
+                }
+                else
+                {
+                    Assert.Equal(fm.Get("generated"), written.Get("generated"));
+                }
+            }
+        }
+    }
+
     [Fact]
     public void WriteConcept_Frontmatter_overload_auto_stamps_without_mutating_the_callers_frontmatter()
     {

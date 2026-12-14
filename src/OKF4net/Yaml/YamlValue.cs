@@ -91,6 +91,10 @@ public abstract class YamlValue
     /// values, including list items, are ignored. The stored YAML is unchanged.
     /// </summary>
     internal static IEnumerable<YamlValue> AsList(YamlValue? value)
+        => AsIndexedList(value).Select(item => item.Value);
+
+    /// <summary>Reads an OKF list while retaining each item's zero-based position before filtering.</summary>
+    internal static IEnumerable<(int Index, YamlValue Value)> AsIndexedList(YamlValue? value)
     {
         if (Frontmatter.Present(value) is not { } present)
         {
@@ -99,17 +103,18 @@ public abstract class YamlValue
 
         if (present is YamlSequence sequence)
         {
-            foreach (var item in sequence.Items)
+            for (var i = 0; i < sequence.Items.Count; i++)
             {
+                var item = sequence.Items[i];
                 if (Frontmatter.Present(item) is not null)
                 {
-                    yield return item;
+                    yield return (i, item);
                 }
             }
         }
         else
         {
-            yield return present;
+            yield return (0, present);
         }
     }
 

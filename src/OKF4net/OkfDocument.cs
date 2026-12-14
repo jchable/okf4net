@@ -698,10 +698,13 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
         AddIfPresent("resource", Frontmatter.Resource);
 
-        var sources = Frontmatter.Sources;
-        for (var i = 0; i < sources.Count; i++)
+        // v0.3 §6.2/§11.2: a path label names the stored position, including ignored entries.
+        foreach (var (index, item) in YamlValue.AsIndexedList(Frontmatter.Get("sources")))
         {
-            AddIfPresent($"sources[{i}].resource", sources[i].Resource);
+            if (item is YamlMapping mapping)
+            {
+                AddIfPresent($"sources[{index}].resource", Frontmatter.Present(mapping.Get("resource"))?.AsDisplayString());
+            }
         }
 
         var contract = Frontmatter.ComputationContract;

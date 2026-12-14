@@ -21,8 +21,8 @@ public enum ConceptStatus
 /// Parsing is lenient — an unknown status resolves to <see cref="ConceptStatus.Stable"/> with
 /// <see cref="StatusIsKnown"/> false, and a malformed <c>stale_after</c> leaves
 /// <see cref="StaleAfter"/> null with <see cref="StaleAfterMalformed"/> true.
-/// The validator does not read either flag: it classifies <see cref="StaleAfterRaw"/>
-/// directly through the shared §5 seam (<see cref="OkfTimestamp.Classify"/>),
+/// For date diagnostics the validator parses <see cref="StaleAfterRaw"/>
+/// directly through the shared §5 seam (<see cref="OkfTimestamp.TryParse"/>),
 /// the same way it does for the other five §5 timestamp keys.
 /// </summary>
 /// <remarks>

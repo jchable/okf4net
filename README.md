@@ -152,9 +152,16 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   seconds and an offset (`2026-06-30T14:00:00Z`). Lowercase `t`/`z`, leap seconds
   and offsets through `±23:59` are accepted; fractions beyond seven digits
   are truncated. Other spellings warn and yield no instant. The legacy
-  `timestamp` fallback keeps its tolerant reading. Until lot 5, an unreadable
-  non-empty `stale_after` still has no effective deadline; full trust-currency
-  and freshness conformance remain open. See [migration notes](CHANGELOG.md#unreleased)
+  `timestamp` fallback keeps its tolerant reading. Until lot 5, previously
+  tolerated `stale_after`, `generated.at` and `verified[].at` values that are
+  now unreadable have no instant. The "concept is stale" signal and the
+  viewer's stale chip can disappear; the "review outdated" audit filter and
+  flag can stop identifying a concept, and `lastVerifiedAt` can become earlier
+  or null. `StalePolicy.Strict` can admit an otherwise attested value whose
+  deadline is unreadable (the orchestrator reports freshness `Unknown`).
+  The validator does warn with the field's invalid-date code. Lot 5 closes
+  these gaps (conformance rows 5.5-5 and 5.2-x).
+  **Do not release `dev` between lot 4 and lot 5.** See [migration notes](CHANGELOG.md#unreleased)
   for the changed public APIs; `OkfSpec.Version` remains `"0.2"`.
 - **YAML 1.2, core schema.** Frontmatter is read as YAML 1.2 (revision
   1.2.2) with the core schema, the reading OKF v0.3 §4 fixes, by the library's

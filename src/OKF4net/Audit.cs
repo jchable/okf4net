@@ -397,7 +397,7 @@ public static class ConceptAudit
         return new AuditReport(now, asOf, bundle.Count, trustCounts, statusCounts, staleCount, findings, bundle.NonConceptFiles.Count);
     }
 
-    /// <summary>The latest of the values that read as §5 timestamps (the shared seam, legacy forms included); null when none does.</summary>
+    /// <summary>The latest readable instant through the shared timestamp reader; null when none reads. Uses strict v0.3 §5 forms unless <paramref name="legacy"/> selects the Appendix B <c>timestamp</c> fallback.</summary>
     private static DateTimeOffset? LatestInstant(IEnumerable<string?> raws, bool legacy = false)
     {
         DateTimeOffset? latest = null;

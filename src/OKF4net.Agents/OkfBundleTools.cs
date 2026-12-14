@@ -2653,6 +2653,12 @@ public sealed class OkfBundleTools
             }
         }
 
+        // v0.3 §11.2, lot 4 design §6: explain the execution gate even for a partial list.
+        if (contract.HasIgnoredParameters)
+        {
+            text.Line($"- ignored parameter entries: execution refused; repair their name and type before running");
+        }
+
         text.Line($"- computation: {(string.IsNullOrEmpty(contract.ComputationPath) ? "(inline)" : contract.ComputationPath)}");
 
         if (contract.Executor is { } executor)

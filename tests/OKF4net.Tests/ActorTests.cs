@@ -3,6 +3,48 @@ namespace OKF4net.Tests;
 
 public class ActorTests
 {
+    // v0.3 §7: casing selects a different, non-human scheme; warn without rejecting it.
+    [Theory]
+    [InlineData("Human:ada", true)]
+    [InlineData("HUMAN:ada", true)]
+    [InlineData("Team:ada", true)]
+    [InlineData("TEAM:ada", true)]
+    [InlineData("Process:ada", true)]
+    [InlineData("PROCESS:ada", true)]
+    [InlineData("human:ada", false)]
+    [InlineData("team:ada", false)]
+    [InlineData("process:ada", false)]
+    [InlineData("custom:ada", false)]
+    [InlineData("tool/Human:ada", false)]
+    public void Case_variant_schemes_warn_in_all_actor_fields_without_changing_trust(string raw, bool warns)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c.md", $"---\ntype: Note\ntitle: Note\ndescription: Example\n"
+            + $"generated: {{by: '{raw}', at: '2026-01-01'}}\n"
+            + $"verified: [{{by: '{raw}', at: '2026-01-02'}}]\n"
+            + $"sources: [{{resource: 'https://example.com', author: '{raw}'}}]\n---\nBody.\n");
+        var bundle = Bundle.Load(tmp.Path);
+        var fm = Assert.Single(bundle.Concepts).Document.Frontmatter;
+        Assert.True(Actor.Parse(raw).IsWellFormed);
+        Assert.Equal(raw == "human:ada" ? TrustTier.HumanReviewed : TrustTier.MachineConfirmed, fm.TrustTier);
+        var diagnostics = BundleValidator.Validate(bundle).Diagnostics
+            .Where(d => d.Code.ToString() == "ActorSchemeCaseVariant").ToArray();
+        Assert.Equal(warns ? 3 : 0, diagnostics.Length);
+        if (warns)
+        {
+            Assert.Equal(new[] { "generated.by", "sources.author", "verified.by" }, diagnostics.Select(d => d.Field).Order());
+            Assert.All(diagnostics, d =>
+            {
+                Assert.Equal(Severity.Warning, d.Severity);
+                Assert.Contains("different scheme", d.Message);
+                Assert.Contains("non-human", d.Message);
+            });
+        }
+
+        Assert.DoesNotContain(BundleValidator.Validate(bundle).Diagnostics,
+            d => d.Code is DiagnosticCode.GeneratedInvalidActor or DiagnosticCode.VerifiedInvalidActor or DiagnosticCode.SourceInvalidAuthor);
+    }
+
     // OKF v0.3 §7: the first colon wins only when it precedes the first slash.
     [Theory]
     [InlineData("team:finance-fpa", "Team", "finance-fpa", null, null)]

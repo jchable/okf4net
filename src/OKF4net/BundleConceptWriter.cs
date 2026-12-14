@@ -227,7 +227,7 @@ public sealed class BundleConceptWriter
 
     private Action? _beforeLateReparseCheckForTest;
 
-    /// <summary>When true, <see cref="WriteConcept(string, string, string)"/> stamps a <c>generated</c> block (§5.2) if the caller omitted one. Off by default so only opt-in producer paths (the Agents write tool) auto-stamp.</summary>
+    /// <summary>When true, <see cref="WriteConcept(string, string, string)"/> stamps a <c>generated</c> block (§5.2) if absent under v0.3 §11.2. Off by default so only opt-in producer paths (the Agents write tool) auto-stamp.</summary>
     internal bool AutoStampGenerated { get; set; }
 
     /// <summary>
@@ -2391,18 +2391,18 @@ public sealed class BundleConceptWriter
     }
 
     /// <summary>
-    /// When <see cref="AutoStampGenerated"/> is on and <paramref name="map"/> has no <c>generated</c>
-    /// key of its own, stamps a <c>generated: { by, at }</c> block (§5.2) into it **in place** — the
+    /// When <see cref="AutoStampGenerated"/> is on and <c>generated</c> in <paramref name="map"/>
+    /// is absent under v0.3 §11.2, stamps a <c>generated: { by, at }</c> block (§5.2) into it **in place** — the
     /// single stamping decision shared by the string-based <see cref="WriteConcept(string, string, string)"/>
     /// path (via <see cref="ParseFrontmatterAndMaybeStamp"/>, on a freshly parsed, caller-invisible
     /// mapping) and the <see cref="Frontmatter"/>-based <see cref="WriteConcept(string, Frontmatter, string)"/>
     /// overload (which passes a defensive copy — see that overload's remarks — precisely so this
     /// in-place mutation never reaches the caller's own <see cref="Frontmatter"/> object). No-op when
-    /// the flag is off or a <c>generated</c> key is already present.
+    /// the flag is off or a non-absent <c>generated</c> value is present, including an empty mapping.
     /// </summary>
     private void MaybeStampGenerated(YamlMapping map)
     {
-        if (AutoStampGenerated && !map.ContainsKey("generated"))
+        if (AutoStampGenerated && Frontmatter.Present(map.Get("generated")) is null)
         {
             var generated = new YamlMapping();
             generated.Insert("by", new YamlString(ProducerActor));

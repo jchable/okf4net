@@ -68,7 +68,16 @@ and this project adheres to
   of `Lifecycle.StaleAfterIsLegacyDate`; full dates are now conformant, and
   `StaleAfterMalformed` identifies unreadable deadlines. `LegacyDateOnlyTimestamp`
   and `NonIso8601Timestamp` remain enum members but are no longer emitted.
-  Invalid deadlines retain no deadline until lot 5; `OkfSpec.Version` stays `0.2`.
+  **Interim limitation until lot 5:** a previously tolerated `stale_after`,
+  `generated.at` or `verified[].at` that is now unreadable has no instant.
+  The "concept is stale" signal and the viewer's stale chip can disappear;
+  the "review outdated" audit filter and flag can stop identifying a concept,
+  and `lastVerifiedAt` can become earlier or null. `StalePolicy.Strict` can
+  admit an otherwise attested value whose deadline is unreadable: the
+  orchestrator reports freshness `Unknown`. The validator does warn with the
+  field's invalid-date code. Lot 5 closes these gaps (conformance rows 5.5-5
+  and 5.2-x). **Do not release `dev` between lot 4 and lot 5.**
+  `OkfSpec.Version` stays `0.2`.
 
 - **Empty values read as absent (OKF v0.3 §11.2, lot 4).** Typed accessors and
   validation treat `null`, `""` and `[]` as an absent spec-defined key, including
@@ -130,9 +139,11 @@ and this project adheres to
   use `Id` for scheme actors and keep `human:` for individual reviewers.
 
 - **New warning codes (lot 4):** `DiagnosticCode.VerifiedMissingAt`,
-  `ComputationParameterMissingType`, `ComputationParameterRequiredNotBoolean`
-  and `SourceInvalidAuthor` are appended. Missing verification/parameter keys
-  and malformed source authors now warn without rejecting the bundle (OKF
+  `ComputationParameterMissingType`, `ComputationParameterRequiredNotBoolean`,
+  `SourceInvalidAuthor` and `ActorSchemeCaseVariant` are appended. Case variants
+  of `human`, `team` or `process` warn that they are different, non-human schemes;
+  they remain well formed and keep their trust tier. Missing verification/parameter keys
+  and malformed source authors also warn without rejecting the bundle (OKF
   v0.3 §7, §10.2, §11.2). **Migration:** update exhaustive diagnostic handlers
   and warning expectations. `NotUtf8` belongs to lot 3; it is not a new
   lot 4 code.

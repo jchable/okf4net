@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // the obsolete synchronous tool methods are the subject (#152): kept one version, bridged over a provider that completes synchronously
+using Microsoft.Extensions.AI;
 using OKF4net.Agents;
 using OKF4net.Attestation;
 
@@ -15,6 +16,44 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfWriteToolsTests
 {
+    // v0.3 §11.2 rule 1, through the actual model-facing write tool.
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("\"\"", true)]
+    [InlineData("~", true)]
+    [InlineData("[]", true)]
+    [InlineData("{}", false)]
+    [InlineData("{by: 'human:ada', at: '2026-01-01'}", false)]
+    public async Task Write_tool_auto_stamp_generated_uses_the_shared_absence_rule(string? value, bool absent)
+    {
+        using var tmp = new TempDir();
+        var tools = new OkfBundleTools(tmp.Path)
+        {
+            UtcNow = () => new DateTime(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc),
+        };
+        var functions = tools.GetTools(OkfToolMode.ReadWrite).OfType<AIFunction>().ToDictionary(f => f.Name);
+        var yaml = ValidFrontmatter + (value is null ? "" : $"generated: {value}\n");
+        tmp.Write("note.md", $"---\n{yaml}---\nBefore.\n");
+        await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "note" });
+        var result = await functions["okf_write_concept"].InvokeAsync(new AIFunctionArguments
+        {
+            ["conceptId"] = "note",
+            ["frontmatterYaml"] = yaml,
+            ["body"] = "Body.\n",
+        });
+        Assert.StartsWith("Written", result!.ToString());
+        var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "note.md"))).Frontmatter;
+        if (absent)
+        {
+            Assert.Equal(BundleConceptWriter.DefaultProducerActor, fm.Generated?.By?.Raw);
+            Assert.Equal("2026-12-11T00:00:00Z", fm.GeneratedAt);
+        }
+        else
+        {
+            Assert.Equal(OKF4net.Yaml.YamlValue.Parse(value!), fm.Get("generated"));
+        }
+    }
+
     private const string ValidFrontmatter =
         "type: BigQuery Table\n"
         + "title: Refunds\n"
