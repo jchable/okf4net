@@ -419,6 +419,9 @@ and this project adheres to
 
 ### Fixed
 
+- Security: `okf-mcp` now ships `System.Text.Json` 11.0.1 (through `Microsoft.Extensions.Hosting` 11.0.1).
+  The 11.0.0 bundled in the `OKF4net.Mcp` 0.8.0 package has two denial-of-service advisories,
+  CVE-2026-128145 (GHSA-jhxf-6qff-p2jg) and CVE-2026-136570 (GHSA-mr7c-36pq-2g89).
 - `okf index` names a root `index.md` left unchanged because its frontmatter could not be
   read, parsed or edited, including an empty or comment-only block (OKF v0.3 §4), even
   when subdirectory indexes were regenerated. Its exit code is unchanged.
