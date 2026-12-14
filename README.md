@@ -48,10 +48,10 @@ validate a bundle through the provider API ·
 
 ## What OKF is
 
-- A **bundle** is a directory tree of UTF-8 markdown files (the unit of
-  distribution).
-- A **concept** is one markdown document: a YAML **frontmatter** block delimited
-  by `---`, followed by a markdown **body**.
+- A **bundle** is a directory tree holding UTF-8 markdown concepts and other
+  files (the unit of distribution).
+- A **concept** is a non-reserved `.md` file with a readable YAML **frontmatter**
+  mapping containing a non-empty `type`, followed by a markdown **body**.
 - A **concept id** is the file's path within the bundle with `.md` removed
   (`tables/users.md` → `tables/users`).
 - Concepts **cross-link** via ordinary markdown links — absolute
@@ -59,9 +59,10 @@ validate a bundle through the provider API ·
 - `index.md` files provide directory listings for *progressive disclosure*;
   `log.md` files record date-grouped change history. Both are **reserved**
   filenames.
-- The only hard requirement for **conformance** is a non-empty `type` field on
-  every concept; consumers must otherwise be permissive (unknown types, unknown
-  keys, broken links, and missing optional fields are all tolerated).
+- **Conformance** requires frontmatter blocks to parse as YAML mappings and
+  reserved files to follow their structure. Other `.md` files without a non-empty
+  `type` are skipped with a warning (v0.3 §3.2, §11.1); unknown types and keys,
+  broken links and missing optional fields are tolerated.
 
 See [mapping to the spec](#mapping-to-the-spec) below for the section-by-section
 mapping, or the longer
@@ -117,12 +118,19 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   ordered mapping and layers typed getters (`Type`, `Title`, `Tags`, …) on
   top. This satisfies the spec's requirement that consumers preserve unknown
   keys when round-tripping.
-- **Permissive loading.** `Bundle.Load` never aborts on a bad concept file; it
-  collects parse failures in `ParseProblems` and keeps going. Broken
-  cross-links are retained as graph edges to non-existent concepts.
-- **Two levels of validation.** `OkfDocument.ValidateConformance()` enforces
-  only what §11 requires (a non-empty `type`). `OkfDocument.Validate()` is the
-  stricter producer-side check: `type`, `title` and `description`
+- **Permissive loading.** `Bundle.Load` collects frontmatter parse failures in
+  `ParseProblems` and keeps going. `Concepts`, `Count`, `IsEmpty` and `Get` see
+  only concepts; `NonConceptFiles` records other non-reserved `.md` keys and
+  reasons (`NoFrontmatter`, `NoType`, `NotUtf8`). Links to existing non-concepts and
+  reserved Markdown files are valid, neither broken nor graph edges (v0.3 §6.1).
+  `ResolvedLink.TargetIsNonConceptFile` distinguishes them; `Exists` still means a concept exists.
+  Invalid UTF-8 without an exact opening `---` followed by CR or LF
+  produces a `NotUtf8` warning with no field; with that opening, it still aborts the load.
+  `info` and audit reports (including JSON and `okf_audit`) show `nonConceptFileCount`
+  (`non-concepts` in text) only when nonzero; filtered CLI audit lists are unchanged.
+- **Two levels of validation.** `OkfDocument.ValidateConformance()` checks
+  concept eligibility (a non-empty `type`, v0.3 §3.2), not bundle conformance.
+  `OkfDocument.Validate()` is the stricter producer-side check: `type`, `title` and `description`
   (`Frontmatter.RequiredKeys`). `timestamp` is a legacy §13.1 field since the
   v0.2 bump and is not required.
 - **YAML 1.2, core schema.** Frontmatter is read as YAML 1.2 (revision
@@ -140,9 +148,9 @@ extensive test suite, including snapshot comparisons of the CLI's output.
 
   *What is read.*
   - The text between the two fences is one YAML document whose root is a
-    mapping. A block that is empty, or holds only comments and blank lines, is
-    an empty frontmatter. A root that is null (`~`, `null`, `--- # nothing`) or
-    is not a mapping, and a second document, are errors.
+    mapping. An empty or comment-only block, a null root (`~`, `null`,
+    `--- # nothing`), a non-mapping root and a second document are errors.
+    Write `{}` for an empty mapping; without `type`, it is a non-concept.
   - Everything YAML 1.2 allows inside it: anchors and aliases (an alias is a
     copy of the anchored value), tags, flow collections and quoted scalars over
     several lines, complex `?` keys, compact sequences (`- - x`), every escape
@@ -272,7 +280,7 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   *Fences.* A fence is a line that is exactly `---`, ended by LF, CRLF or a
   lone CR (v0.3 §4). A first line that is `---` followed by spaces or tabs
   opens no frontmatter; `okf validate` flags it with a warning next to the
-  missing-`type` error, as it does an indented or BOM-prefixed first line. As
+  `MissingType` warning, as it does an indented or BOM-prefixed first line. As
   a closing line it does not close the block, and the error names its file
   line. An indented `---` inside the block is YAML content, valid or not by the
   grammar. A file whose line breaks are all lone CRs has a frontmatter, and its
@@ -389,7 +397,8 @@ frontmatter builds beyond its own bytes (the nodes its text writes out, their
 collections and mapping entries, the nodes its aliases copy and the collections
 among those, and the tags its values keep: `[{},{},…]` takes about thirty times
 its text, and a kilobyte of YAML can copy 100 000 nodes), calibrated against
-retained bytes. It
+retained bytes. Non-concepts retain only their keys and classifications, which are
+counted too; their discarded text remains conservatively charged. It
 is an approximation, not a heap measurement. A host can bound it with
 `BundleLoadOptions.MemoryCeilingBytes` (no ceiling by default). A load that would
 exceed the ceiling is refused with `BundleMemoryCeilingExceededException`, inside
@@ -570,13 +579,20 @@ conditions.
 does, writes each `index.md` conditioned on the version it read (or on its
 absence), retries a conflict like the writer, and returns a
 `BundleWriteReport` — the `index.md` keys written, in order, and those it could
-not write, with why. A directory is referenced by its parent's index only when
-a file lies under it: an empty directory is not, a directory holding only
-non-`.md` files is. A file or directory below the bundle root whose name starts
-with a dot (`.git`, `.github`) takes no part: it is neither listed nor indexed,
-and an `index.md` already inside one is left as it is. This is regeneration
-only — loading and `okf validate` still read the `.md` files there. A root
-`index.md` that declares `okf_version` is edited, not written again: the
+not write, with why. Indexes list concepts, excluding non-concepts and `log.md`.
+A subdirectory is listed when it contains a concept at any depth, has its own
+`index.md`, or holds assets with no `.md` files at all. An existing index in a
+directory without concepts is left untouched. Dot names below the root (`.git`,
+`.github`, `.env`) are outside the bundle for loading, validation, indexes and
+resource reads; the root itself may start with a dot. Loading through the filesystem
+provider or its in-library wrappers does not enter dot directories, and its version
+token ignores dot names. Its public `EnumerateAsync` still lists every storage object,
+including dot directories' contents, so erasure also works through a host's decorator.
+S3, embedded-resource listings and a host's own filesystem decorator still count
+dot objects against `MaxEntries`; the core skips their depth and key-length bounds.
+Memory-scope erasure still removes
+dot objects and temporaries. A root `index.md` that declares `okf_version` is
+edited, not written again: the
 `okf_version` entry keeps its bytes (number spelling, quotes, its comment),
 the root mapping keeps its tag, the listing takes the file's line breaks, and
 every other key is removed; a comment on a removed key's lines goes with it,
@@ -586,8 +602,10 @@ removed entry holding an anchor that an alias uses) the whole frontmatter is
 emitted again, `okf_version`'s value kept. A root whose frontmatter cannot be
 edited that way (a whole re-emission under a tag the emitter cannot write, on
 the root or on `okf_version`) is left as it is: the report names `index.md` with the exception type,
-and `okf index` and `okf_regenerate_indexes` skip it and say why when they
-wrote nothing. Every other `index.md`, and a root without `okf_version`, is the
+and `okf index` says why even when other indexes were written. It also names a root
+that could not be read or parsed, including empty or comment-only frontmatter.
+`okf_regenerate_indexes` says why when it wrote nothing. Every other `index.md`,
+and a readable root without `okf_version`, is the
 listing alone.
 `IndexGenerator.RegenerateIndexes(path)` and `okf index`
 go through a `FileSystemBundleProvider` and keep their return values and
@@ -828,7 +846,7 @@ under `set -e` on a healthy bundle. Naming no concept at all
 (`okf verify <bundle>`) is still an error — that is the mistyped-`validate`
 case, and it stays loud.
 
-Every named concept is checked for existence and §11 conformance before
+Every named concept is checked for existence and a non-empty `type` before
 anything is written, so a batch is rejected as a whole at that stage; a
 mid-batch I/O failure can still leave the concepts already written stamped
 (`okf verify` lists the concepts it wrote before it stopped). `--dry-run` prints what
@@ -1087,12 +1105,16 @@ creates one only after a read showed it absent. A read records nothing when
 it could not show the frontmatter (`(frontmatter not shown: …)`: past the
 display limit, or holding a tag only a `%TAG` directive can write), and says
 the concept cannot be rewritten through the tool. A file that exists but is
-no concept (invalid YAML, a duplicate key, an unterminated fence, a bound
-passed) is shown as stored, in a fenced `text` block, a CRLF as a line feed
+no concept (missing frontmatter or missing/empty `type`, invalid YAML, a duplicate
+key, an unterminated fence, a bound passed) is shown as stored, in a fenced `text`
+block, a CRLF as a line feed
 and every invisible, bidi or control character other than a tab as a visible
 `\u{XXXX}`, and only then may it be repaired; a text longer than 4 MiB, or one
-that changed since the load, authorises nothing. What the tools show is
-limited to 4 MiB of emitted frontmatter per concept read, and the tag
+that changed since the load, authorises nothing. A non-UTF-8 file cannot be
+shown or rewritten through the tool. Public `OkfBundleTools.ReadConcept`
+reports a non-concept's existence and reason, without its stored text or an
+observation. What the tools show is limited to 4 MiB of emitted frontmatter per
+concept read, and the tag
 characters U+E0000–U+E007F are written as escapes in `okf_read_concept`'s
 frontmatter block (`\UXXXXXXXX`) and in the `index.md` text `okf_browse`
 shows (`\u{XXXX}`).

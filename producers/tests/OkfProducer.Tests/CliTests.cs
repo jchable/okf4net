@@ -1432,11 +1432,11 @@ public class CliTests
     public void The_validate_verb_exits_one_on_a_bundle_that_is_not_conformant()
     {
         // The other side of the ternary, so inverting it fails one of the two rather than neither.
-        // A concept with no `type` is the one thing §11 hard-requires, so this is an error and not a
-        // warning -- warnings leave the bundle conformant and would not separate the branches.
+        // A frontmatter block that is not a mapping breaks §11.1, so this is an error and not a warning
+        // (a missing `type` is only a warning, §3.2) -- warnings would not separate the branches.
         using var workspace = NewWorkspace(out var repo, out var bundle);
         Assert.Equal(0, Run("generate", "--repo", repo, "--out", bundle).ExitCode);
-        File.WriteAllText(Path.Combine(bundle, "broken.md"), "---\ntitle: t\n---\n\nbody\n");
+        File.WriteAllText(Path.Combine(bundle, "broken.md"), "---\n- not a mapping\n---\n\nbody\n");
 
         var result = Run("validate", "--okf", bundle);
 

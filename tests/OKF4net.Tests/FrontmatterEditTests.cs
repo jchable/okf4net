@@ -253,11 +253,13 @@ public class FrontmatterEditTests
     }
 
     [Fact]
-    public void An_empty_block_takes_new_keys_just_before_the_closing_fence()
+    public void An_empty_block_has_no_base()
     {
+        // OKF v0.3 §4: Parse refuses a block with no mapping, so the existing NoBase rule applies.
         var result = FrontmatterEdit.Apply("---\n# only a comment\n---\nbody\n", Map(("type", "T")), "body");
-        Assert.Equal(EditGrain.EntryAdded, result.Coarsest);
-        Assert.Equal("---\n# only a comment\ntype: T\n---\nbody\n", result.Text);
+        Assert.Equal(EditGrain.NoBase, result.Coarsest);
+        Assert.Equal("---\ntype: T\n---\n\nbody\n", result.Text);
+        Assert.Equal(0, result.UnannouncedEscalations);
     }
 
     [Fact]

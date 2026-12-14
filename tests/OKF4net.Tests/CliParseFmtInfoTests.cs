@@ -189,6 +189,69 @@ public class CliParseFmtInfoTests
         Assert.Equal(Root, File.ReadAllText(rootPath));
     }
 
+    /// <summary>OKF v0.3 §4 and lot 3 §4.6: a refused root is named even when other indexes are written.</summary>
+    [Theory]
+    [InlineData("empty", false)]
+    [InlineData("empty", true)]
+    [InlineData("comments", false)]
+    [InlineData("comments", true)]
+    [InlineData("yaml", false)]
+    [InlineData("yaml", true)]
+    [InlineData("utf8", false)]
+    [InlineData("utf8", true)]
+    [InlineData("locked", false)]
+    [InlineData("locked", true)]
+    [InlineData("fence", false)]
+    [InlineData("fence", true)]
+    [InlineData("edit", false)]
+    [InlineData("edit", true)]
+    public void Index_reports_every_refused_root_also_when_a_subdirectory_is_written(string kind, bool withSubdirectory)
+    {
+        using var tmp = new TempDir();
+        var root = kind switch
+        {
+            "comments" => "---\n# private comment\n---\n# Old\n",
+            "yaml" => "---\nokf_version: [broken\n---\n# Old\n",
+            "fence" => "--- \nokf_version: \"0.2\"\n---\n# Old\n",
+            "edit" => "---\n%TAG !e! foo\n--- !e!bar\n{okf_version: \"0.3\", extra: 1}\n---\n",
+            _ => "---\n---\n# Old\n",
+        };
+        var rootPath = tmp.Write("index.md", root);
+        if (kind == "utf8")
+        {
+            File.WriteAllBytes(rootPath, [.. "---\nokf_version: "u8, 0xFF, .. "\n---\n# Old\n"u8]);
+        }
+
+        var original = File.ReadAllBytes(rootPath);
+        const string Concept = "---\ntype: Note\ntitle: A\ndescription: a.\n---\nBody.\n";
+        tmp.Write("a.md", Concept);
+        if (withSubdirectory)
+        {
+            tmp.Write("sub/b.md", Concept);
+        }
+
+        (int Code, string Out, string Err) result;
+        using (var locked = kind == "locked" ? new FileStream(rootPath, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+        {
+            result = Run("index", tmp.Path);
+        }
+
+        var reason = kind switch
+        {
+            "fence" => "the existing index.md was left as it is: line 1 has spaces or tabs after `---`, so it opens no frontmatter; fix line 1 first",
+            "edit" => "the existing index.md was left as it is: its frontmatter could not be edited to keep okf_version alone (YamlEmitException)",
+            _ => "the existing index.md could not be read or parsed, so it was left as it is",
+        };
+        var expected = withSubdirectory
+            ? $"wrote {Path.Combine(tmp.Path, "sub", "index.md")}\n\n1 index file(s) regenerated.\n{reason}\n"
+            : $"no index files written: {reason}\n";
+        Assert.Equal(0, result.Code);
+        Assert.Empty(result.Err);
+        Assert.Equal(expected, result.Out);
+        Assert.Equal(original, File.ReadAllBytes(rootPath));
+        Assert.Equal(withSubdirectory, File.Exists(Path.Combine(tmp.Path, "sub", "index.md")));
+    }
+
     [Fact]
     public void Fmt_normalises_spelling_and_keeps_values()
     {

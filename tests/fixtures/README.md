@@ -168,6 +168,15 @@ the same two regimes as every other snapshot.
 
 ## Revision log
 
+## v0.3 lot 3: generated indexes (2026-12-10)
+
+Maintainer arbitration on 2026-12-10 (lot 3 design §6): remove the whole
+`# Other` section from `golden/index-input/index.md` (its heading and its only
+entry, `* [log](log.md)`), by hand, without regenerating the snapshot. This is
+a semantic change: OKF v0.3 §3.1 reserves `log.md`, and design §4.5 excludes it
+from generated indexes. No input bundle is changed. `IndexTests.Regenerate_does_not_list_a_reserved_log` pins the new
+expectation directly.
+
 ## v0.1 → v0.2 bump (2026-07-28)
 
 The OKF spec bump from v0.1 to v0.2 (provenance §5.1, trust §5.2/§5.3,

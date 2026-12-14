@@ -28,6 +28,54 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     /// <summary>The estimate stays within this factor of the measured retained bytes, either way.</summary>
     private const double Tolerance = 1.25;
 
+    [SkippableFact]
+    public void Non_concept_classifications_have_a_calibrated_retained_cost()
+    {
+        SkipOnMacOS();
+        const int Count = 5_000;
+        var provider = new InMemoryBundleProvider();
+        var baseline = 0L;
+        for (var i = 0; i < Count; i++)
+        {
+            var name = $"area{i % 20:D2}/c{i:D5}.md";
+            provider.Add(name, "Body.\n");
+            baseline += SnapshotMemory.OfText("Body.\n") + SnapshotMemory.OfName(BundleKey.Parse(name), provider.Location);
+        }
+
+        _ = LoadClassificationsHeld(provider, out _, out _, out _);
+        var smallest = long.MaxValue;
+        var estimate = 0L;
+        for (var i = 0; i < Repetitions; i++)
+        {
+            var image = LoadClassificationsHeld(provider, out var keys, out estimate, out var held);
+            var released = GC.GetTotalMemory(forceFullCollection: true);
+            Assert.False(image.IsAlive);
+            smallest = Math.Min(smallest, held - released);
+            GC.KeepAlive(keys); // keys already charged by OfName: isolate records and their list storage
+        }
+
+        output.WriteLine($"non-concept classifications: {smallest:N0} B, {(double)smallest / Count:F2} B per file; extra estimate {estimate - baseline:N0} B");
+        Assert.InRange((double)(estimate - baseline) / smallest, 1 / Tolerance, Tolerance);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference LoadClassificationsHeld(InMemoryBundleProvider provider, out BundleKey[] keys, out long estimate, out long held)
+    {
+        var files = LoadClassifications(provider, out estimate);
+        keys = files.Select(f => f.Key).ToArray();
+        held = GC.GetTotalMemory(forceFullCollection: true);
+        GC.KeepAlive(files);
+        return new WeakReference(files);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IReadOnlyList<NonConceptFile> LoadClassifications(InMemoryBundleProvider provider, out long estimate)
+    {
+        var bundle = Bundle.Load(provider);
+        estimate = bundle.EstimatedMemoryBytes;
+        return bundle.NonConceptFiles;
+    }
+
     public static TheoryData<string, int, int, int> Shapes => new()
     {
         { "tiny", 2_000, 120, 1 },
@@ -46,23 +94,30 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     }
 
     /// <summary>
-    /// Many concepts with no frontmatter and a one-line body: what is left is the fixed cost of a concept
-    /// (the output gives it per concept), one of the two shapes that bracket
-    /// <see cref="SnapshotMemory.PerObjectBytes"/> with the tiny ordinary shape above, which says how it was set.
-    /// It reads 1.09 on Windows.
+    /// Non-concepts keep only their classification (OKF v0.3 §3.2, lot 3 design §4.1).
+    /// The load charges their text, names and classifications, but retains no document: this estimate is
+    /// deliberately conservative and no longer calibrates the fixed cost of a concept.
     /// </summary>
     [SkippableFact]
-    public void The_fixed_cost_of_a_concept_without_frontmatter_stays_within_its_tolerance()
+    public void Non_concepts_charge_text_names_and_classifications_and_do_not_underestimate_retained_bytes()
     {
         SkipOnMacOS();
 
         var provider = new InMemoryBundleProvider();
+        var expected = 0L;
         for (var i = 0; i < 5_000; i++)
         {
-            provider.Add($"area{i % 20:D2}/c{i:D5}.md", $"Body {i}.\n");
+            var key = BundleKey.Parse($"area{i % 20:D2}/c{i:D5}.md");
+            var text = $"Body {i}.\n";
+            provider.Add(key.ToString(), text);
+            expected += SnapshotMemory.OfText(text) + SnapshotMemory.OfName(key, provider.Location) + SnapshotMemory.OfNonConceptFiles(1);
         }
 
-        AssertWithinTolerance("no frontmatter", provider, ("concept", 5_000, n => n * SnapshotMemory.PerObjectBytes));
+        var bundle = Bundle.Load(provider);
+        Assert.Empty(bundle.Concepts);
+        Assert.Equal(5_000, bundle.NonConceptFiles.Count);
+        Assert.Equal(expected, bundle.EstimatedMemoryBytes);
+        Assert.True(Ratio("non-concepts", provider, null) >= 1 / Tolerance);
     }
 
     /// <summary>

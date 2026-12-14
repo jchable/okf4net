@@ -10,6 +10,10 @@ and this project adheres to
 
 ### Added
 
+- `Bundle.NonConceptFiles` lists skipped non-reserved `.md` files as `NonConceptFile`
+  records (`Key`, `Reason`: `NonConceptReason.NoFrontmatter`, `NoType`, `NotUtf8`).
+  **Migration:** use this list to inspect files no longer returned by `Concepts` or `Get`;
+  their parsed documents are not retained (OKF v0.3 §3.2).
 - New package `OKF4net.Catalog.S3`: a `catalog.json` source may name `"provider": "s3"`. The host declares named connections (endpoint or region, credentials or anonymous access, and every option bearing on where credentials go); a manifest chooses only a `connection`, a `bucket`, a `prefix` and a `displayName`, and anything else is `IllegalSetting`. The factory reuses one provider per configuration and releases them all when disposed (#239).
 - New package `OKF4net.Catalog.EmbeddedResources`: a `catalog.json` source may name `"provider": "embedded"`, served from the assemblies the host hands to the factory, with the settings `prefix` and `assembly`. A manifest never names an assembly to load (#236).
 - `okf-mcp` serves a bundle from Amazon S3 or an S3-compatible store: the bundle root may be `s3://<bucket>[/<prefix>]`, configured by the `OKF_MCP_S3_*` variables, with credentials from the AWS SDK's default chain (SSO profiles included, after `aws sso login`). An S3 bundle is read-only, and asking to write to one is a startup error. It is checked for changes at most every 60 seconds by default. The tool package now carries the AWS SDK assemblies, about 1 MB more to download (#238).
@@ -42,8 +46,62 @@ and this project adheres to
   `tests/yaml-test-suite/`, as test data the new YAML reader is judged by. No package or binary
   carries it; `NOTICE` records it.
 
+- `okf info`, audit reports, their JSON (`nonConceptFileCount`) and `okf_audit` report
+  skipped non-concept files only when nonzero; filtered CLI audit lists stay unchanged.
+  `AuditReport.NonConceptFileCount` exposes the bundle-wide count. Memory estimates and
+  ceilings now include calibrated retained classification storage as well as keys/text.
+
 ### Changed (breaking)
 
+- **Only non-reserved `.md` files with readable frontmatter and a non-empty `type` are
+  concepts (OKF v0.3 §3.1–§3.2).** `Bundle.Concepts`, `Count`, `IsEmpty` and `Get` exclude
+  the others, as do search, injected context, catalog, memory retrieval, audit and viewer
+  output. Links to existing non-concepts and reserved Markdown files are valid but
+  contribute neither broken links nor graph edges (v0.3 §6.1); `ResolvedLink.TargetIsNonConceptFile`
+  distinguishes them while `Exists` still means a concept exists. **Migration:** add frontmatter with a
+  non-empty `type` to documents meant as knowledge; use `NonConceptFiles` for the rest.
+- **`DiagnosticCode.MissingType` is a warning, not an error (v0.3 §3.2, §11.1).**
+  A non-concept receives no concept-level checks; opening-fence and key-portability warnings
+  remain. A bundle of only non-concepts validates with exit 0. **Migration:** check warnings
+  if your pipeline requires every `.md` file to be a concept, and fix BOM-prefixed, indented
+  or trailing-blank opening fences on intended concepts. `ValidateConformance()` and
+  `okf parse` still check for a non-empty `type`; use `BundleValidator` for bundle conformance.
+- **Non-UTF-8 Markdown without an exact opening `---` followed by CR or LF no longer
+  aborts loading.** It is reported as `NonConceptReason.NotUtf8`, with the appended
+  `DiagnosticCode.NotUtf8` warning and no field; a file with
+  that opening still aborts. **Migration:** convert such files to UTF-8 before making them
+  concepts or repairing them through agent tools (v0.3 §3.2).
+- **`OkfDocument.Parse` refuses an empty or comment-only frontmatter block** with
+  `DocumentParseException` (`Frontmatter must be a YAML mapping`, v0.3 §4, §11.1).
+  Validation reports `UnparseableDocument`, or `UnparseableIndex` for an index.
+  **Migration:** write `{}` for an empty mapping, remove the block, or add `type` for a concept.
+- **Dot-named files and directories below the root are outside the bundle (v0.3 §3.2).**
+  Loading skips them; resource resolution reports `Missing`, resource reads report absence,
+  and `okf_browse` reports a dot directory as not found. Computation and attester resources
+  there cannot be read or run. **Migration:** move intended knowledge and resources to
+  non-dot paths and update references. A dot-named bundle root still works. Dot objects
+  bypass the core's depth and key-length bounds, but S3, embedded-resource listings and a
+  host's own filesystem decorator still count them
+  against `MaxEntries`; keep large `.git/` trees outside those bundle prefixes.
+- **`FileSystemBundleProvider`'s version token ignores dot names**, so changes there no
+  longer trigger a version-based reload. Loading through it or an in-library wrapper prunes
+  dot directories; its public `EnumerateAsync` keeps listing all storage objects.
+  `FileMemoryStore.DeleteScopeAsync` still erases dot objects and temporaries, including
+  through a host's own decorator.
+- **Generated `index.md` files list concepts and omit non-concepts and `log.md`.**
+  A subdirectory whose `.md` files are all non-concepts or reserved is omitted unless it has
+  its own `index.md`; an assets-only subdirectory with no `.md` files stays listed. Existing
+  indexes without concepts beneath them are left untouched. **Migration:** regenerate
+  indexes to remove old entries; add `type` to intended concepts, and maintain any index
+  kept in a directory without concepts yourself (v0.3 §3.1–§3.2).
+- **Agent tools report an existing non-concept with its reason instead of “not found”.**
+  This also applies to public `OkfBundleTools.ReadConcept`, graph and computation methods.
+  `okf_read_concept` shows stored text and records the complete read needed by
+  `okf_write_concept`; a non-UTF-8 file cannot be shown or rewritten by the tool. Public
+  `ReadConcept` reports the reason without showing stored text or recording an observation.
+  **Migration:** read the target with the tool before repairing it; hosts can inspect
+  `NonConceptFiles` rather than infer absence from a message. The host's
+  `BundleConceptWriter.WriteConcept` remains free to overwrite the named file.
 - **Frontmatter is read as YAML 1.2 with the core schema (OKF v0.3 §4), by a new reader (#324).**
   The subset parser is gone. The reader follows the YAML 1.2.2 grammar and is judged by
   yaml-test-suite: every one of its 402 cases reads as the suite records, every valid case
@@ -94,7 +152,7 @@ and this project adheres to
     that ends the frontmatter keeps its last line break.
   - **A null root is refused.** A block whose document is `~`, `null` or an explicit empty
     document (`--- # nothing`) is `Frontmatter must be a YAML mapping`; before, it was an empty
-    frontmatter. An empty block, or one of comments only, is unchanged. A second document in
+    frontmatter. Empty or comment-only blocks are now refused too (see above). A second document in
     the block is refused.
   - **Resource bounds**, the only refusals of valid YAML, each per document and named in its
     message: nesting deeper than 1 000 collections, in the text or in the value as aliases
@@ -107,8 +165,8 @@ and this project adheres to
   - `YamlParseException` messages all change. `YamlValue.Parse` refuses a second document and
     duplicate keys, and keeps its other contract (no document gives `YamlNull.Instance`).
 - **A frontmatter fence is a line that is exactly `---` (OKF v0.3 §4, #324).** A first line of
-  `---` followed by spaces or tabs opens nothing: the file has no frontmatter (so no `type`, an
-  error for a concept) and `okf validate` adds a `FrontmatterFenceTrailingBlanks` warning. As a
+  `---` followed by spaces or tabs opens nothing: the file is a non-concept (`MissingType`
+  warning) and `okf validate` adds a `FrontmatterFenceTrailingBlanks` warning. As a
   closing line it does not close: ``Unterminated YAML frontmatter block (file line N is `---`
   followed by spaces or tabs, which does not close the frontmatter)``. An indented `---` inside
   the block is YAML content, no longer the "indented frontmatter fence" error (`title: T` then
@@ -364,6 +422,9 @@ and this project adheres to
 - Security: `okf-mcp` now ships `System.Text.Json` 11.0.1 (through `Microsoft.Extensions.Hosting` 11.0.1).
   The 11.0.0 bundled in the `OKF4net.Mcp` 0.8.0 package has two denial-of-service advisories,
   CVE-2026-128145 (GHSA-jhxf-6qff-p2jg) and CVE-2026-136570 (GHSA-mr7c-36pq-2g89).
+- `okf index` names a root `index.md` left unchanged because its frontmatter could not be
+  read, parsed or edited, including an empty or comment-only block (OKF v0.3 §4), even
+  when subdirectory indexes were regenerated. Its exit code is unchanged.
 - `OkfDocument.Serialize` dropped a trailing Unicode space (no-break space, NEL, U+2028, U+3000,
   …) of the last frontmatter value, and `okf fmt`, `WriteConcept` and the index writer wrote
   through it; it is kept now. A body that ends with a lone CR is ended with a CRLF, so the CR

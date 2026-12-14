@@ -104,7 +104,10 @@ public static class SiteModel
         var title = DisplayTitle(concept);
 
         var links = bundle.LinksFrom(concept.Id)
-            .Select(l => new ViewerLink(l.Raw, RelativeHref(concept.Id, l.Target) + FragmentOf(l.Raw), l.Exists))
+            .Select(l => new ViewerLink(l.Raw, RelativeHref(concept.Id, l.Target) + FragmentOf(l.Raw), l.Exists)
+            {
+                TargetIsNonConceptFile = l.TargetIsNonConceptFile,
+            })
             .ToList();
 
         var backlinks = bundle.Backlinks(concept.Id)

@@ -117,14 +117,15 @@ public class BundleTests
     }
 
     [Fact]
-    public void Missing_type_is_a_conformance_error()
+    public void Missing_type_is_a_non_concept_warning()
     {
         using var tmp = new TempDir();
         tmp.Write("bad.md", "---\ntitle: No Type\n---\nbody\n");
         var bundle = Bundle.Load(tmp.Path);
         var report = BundleValidator.Validate(bundle);
-        Assert.False(report.IsConformant);
-        Assert.Contains(report.Of(Severity.Error), d => d.Message.Contains("type"));
+        Assert.True(report.IsConformant);
+        Assert.Empty(bundle.Concepts);
+        Assert.Equal(DiagnosticCode.MissingType, Assert.Single(report.Of(Severity.Warning)).Code);
     }
 
     [Fact]
@@ -194,14 +195,16 @@ public class BundleTests
     }
 
     [Fact]
-    public void Invalid_utf8_aborts_the_whole_load()
+    public void Invalid_utf8_without_an_opening_fence_is_a_non_concept()
     {
         // Regression: File.ReadAllText silently substitutes U+FFFD for
-        // invalid UTF-8 byte sequences instead of failing. The loader must
-        // instead surface an I/O error and abort the whole load.
+        // invalid UTF-8 byte sequences instead of failing. Under OKF v0.3 §3.2,
+        // a file without an opening fence is skipped, never decoded with replacement.
         using var tmp = new TempDir();
         File.WriteAllBytes(System.IO.Path.Combine(tmp.Path, "bad.md"), [0xC3, 0x28]);
-        Assert.Throws<BundleLoadException>(() => Bundle.Load(tmp.Path));
+        var bundle = Bundle.Load(tmp.Path);
+        Assert.True(bundle.IsEmpty);
+        Assert.Equal(NonConceptReason.NotUtf8, Assert.Single(bundle.NonConceptFiles).Reason);
     }
 
     [Fact]

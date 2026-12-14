@@ -19,7 +19,7 @@ namespace OKF4net.Catalog;
 /// <remarks>Only a host's provider is wrapped: a <see cref="FileSystemBundleProvider"/> is the
 /// library's own, and wrapping it would change the writer's lock key (derived from its root),
 /// which the writer shares with every other writer of that directory.</remarks>
-internal sealed class TypeOnlyFailuresProvider(IBundleProvider inner) : IBundleProvider, IProviderScope
+internal sealed class TypeOnlyFailuresProvider(IBundleProvider inner) : IBundleProvider, IProviderScope, IPrunedBundleListing
 {
     /// <summary>The provider this one wraps.</summary>
     internal IBundleProvider Inner { get; } = inner ?? throw new ArgumentNullException(nameof(inner));
@@ -53,12 +53,21 @@ internal sealed class TypeOnlyFailuresProvider(IBundleProvider inner) : IBundleP
     }
 
     /// <inheritdoc/>
-    public async IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, [EnumeratorCancellation] CancellationToken ct)
+    public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        EnumerateCore(prefix, limits, ct, prune: false);
+
+    IAsyncEnumerable<BundleListing> IPrunedBundleListing.EnumeratePrunedAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        EnumerateCore(prefix, limits, ct, prune: true);
+
+    private async IAsyncEnumerable<BundleListing> EnumerateCore(BundleKey? prefix, BundleLimits limits, [EnumeratorCancellation] CancellationToken ct, bool prune)
     {
         IAsyncEnumerator<BundleListing> enumerator;
         try
         {
-            enumerator = Inner.EnumerateAsync(prefix, limits, ct).GetAsyncEnumerator(ct);
+            var listings = prune && Inner is IPrunedBundleListing pruned
+                ? pruned.EnumeratePrunedAsync(prefix, limits, ct)
+                : Inner.EnumerateAsync(prefix, limits, ct);
+            enumerator = listings.GetAsyncEnumerator(ct);
         }
         catch (Exception e) when (Replacement(e, ct) is { } replacement)
         {

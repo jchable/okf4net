@@ -130,7 +130,7 @@ public class FrontmatterEnvelopeTests
     }
 
     [Fact]
-    public void A_null_root_is_refused_and_an_empty_block_is_not()
+    public void A_null_root_and_an_empty_block_are_refused()
     {
         foreach (var src in new[] { "---\n~\n---\n", "---\nnull\n---\n", "---\n- a\n---\n", "---\n--- # nothing\n---\n", "---\nplain text\n---\n" })
         {
@@ -140,9 +140,9 @@ public class FrontmatterEnvelopeTests
 
         foreach (var src in new[] { "---\n---\n", "---\n# c\n---\n", "---\n\n  \n# c\n---\n" })
         {
-            var doc = OkfDocument.Parse(src);
-            Assert.True(doc.HasFrontmatterBlock, src);
-            Assert.True(doc.Frontmatter.IsEmpty, src);
+            // OKF v0.3 §4: no node is not a mapping (lot 3 design §4.6).
+            var ex = Assert.Throws<DocumentParseException>(() => OkfDocument.Parse(src));
+            Assert.Equal("Frontmatter must be a YAML mapping", ex.Message);
         }
     }
 

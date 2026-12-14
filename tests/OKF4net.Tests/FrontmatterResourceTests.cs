@@ -343,7 +343,7 @@ public class FrontmatterResourceTests
     /// Only a whole first segment of <c>.</c> or <c>..</c> makes a path
     /// document-relative. A leading dot that is merely part of a directory name
     /// (<c>.hidden/</c>) is an ordinary bare path and so resolves from the
-    /// bundle root, like any other.
+    /// bundle root, like any other. It is nevertheless absent from the bundle (v0.3 §3.2).
     /// </summary>
     [Fact]
     public void Leading_dot_in_a_directory_name_is_not_the_document_relative_form()
@@ -356,8 +356,9 @@ public class FrontmatterResourceTests
         var concept = bundle.Concepts.Single(c => c.Id.ToString() == "c/comp");
 
         Assert.True(bundle.TryResolveResource(concept, ".hidden/x.sql", out var abs, out var status));
-        Assert.Equal(ResourceResolutionStatus.Resolved, status);
-        Assert.Equal("SELECT 'at the root'\n", bundle.ReadResourceText(abs!));
+        Assert.Equal(ResourceResolutionStatus.Missing, status);
+        Assert.Equal(Path.Combine(tmp.Path, ".hidden", "x.sql"), abs);
+        Assert.Throws<FileNotFoundException>(() => bundle.ReadResourceText(abs!));
     }
 
     /// <summary>

@@ -49,8 +49,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     public string Body { get; }
 
     /// <summary>
-    /// Whether <see cref="Parse"/> found a fenced frontmatter block, even an empty
-    /// one. <see langword="false"/> for a document parsed without one (then
+    /// Whether <see cref="Parse"/> read a fenced frontmatter mapping, even an empty
+    /// mapping (<c>{}</c>). <see langword="false"/> for a document parsed without one (then
     /// <see cref="Body"/> is the whole text) and for any document built by the
     /// constructor. Not part of <see cref="Equals(OkfDocument?)"/>.
     /// </summary>
@@ -430,15 +430,15 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// and closes at the next such line; a line ends at LF, CRLF or a lone CR.
     /// If the first line is not exactly <c>---</c>, the entire text is the body
     /// and the frontmatter is empty. The block between the fences, line breaks
-    /// included, is read as one YAML 1.2 stream with the core schema: no
-    /// document (empty, blanks and comments only) is an empty frontmatter, one
-    /// document whose root is a mapping is the frontmatter. Directives and
+    /// included, is read as one YAML 1.2 stream with the core schema: exactly one
+    /// document whose root is a mapping is the frontmatter (OKF v0.3 §4).
+    /// An empty block, or one holding only blanks and comments, is refused. Directives and
     /// document markers that are not a line of exactly <c>---</c> are YAML
     /// there, and so is an indented <c>---</c>.
     /// </summary>
     /// <exception cref="DocumentParseException">
     /// The frontmatter block is unterminated, holds more than one YAML document,
-    /// has a root that is not a mapping (a null root included), or is not valid
+    /// holds no YAML node, has a root that is not a mapping (a null root included), or is not valid
     /// YAML 1.2 or passes a bound of the reader (duplicate key, nesting depth,
     /// alias expansion, integer range, among others). When a line of the block
     /// is <c>---</c> followed by spaces or tabs, the unterminated, invalid-YAML and
@@ -478,7 +478,6 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
         var frontmatter = read switch
         {
-            { Root: null } => new Frontmatter(),
             { Value: YamlMapping m } => Frontmatter.FromMapping(m),
             _ => throw new DocumentParseException("Frontmatter must be a YAML mapping" + blankFence),
         };
@@ -586,19 +585,21 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     }
 
     /// <summary>
-    /// Spec-conformance validation (§11): the frontmatter must contain a
-    /// non-empty <c>type</c> field. Optional fields are not required.
+    /// Validates that this document qualifies as a concept (OKF v0.3 §3.2): its frontmatter
+    /// must contain a non-empty <c>type</c> field. Optional fields are not required.
+    /// A file that fails this check does not itself make a bundle non-conformant (§11.1).
     /// </summary>
     /// <exception cref="DocumentValidationException"><c>type</c> is missing or empty.</exception>
     public void ValidateConformance()
     {
-        var value = Frontmatter.Get("type");
-        var hasType = value is not null && !value.IsEmptyValue;
-        if (!hasType)
+        if (!HasConformantType)
         {
             throw new DocumentValidationException("Missing required frontmatter keys: type", ["type"]);
         }
     }
+
+    /// <summary>Whether the document carries a non-empty <c>type</c> (OKF v0.3 §3.2).</summary>
+    internal bool HasConformantType => Frontmatter.Get("type") is { IsEmptyValue: false };
 
     /// <summary>
     /// Extracts all inline markdown links from <see cref="Body"/>, skipping

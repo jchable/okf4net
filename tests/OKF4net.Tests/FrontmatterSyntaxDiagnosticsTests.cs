@@ -52,7 +52,8 @@ public class FrontmatterSyntaxDiagnosticsTests
         // New members are appended, never inserted: a consumer compares codes by value.
         var first = (int)DiagnosticCode.GeneratedMalformed + 1;
         Assert.Equal(Enumerable.Range(first, NewCodes.Length), NewCodes.Select(c => (int)c));
-        Assert.Equal(DiagnosticCode.YamlVersionDirective, Enum.GetValues<DiagnosticCode>().Max());
+        Assert.Equal((int)DiagnosticCode.YamlVersionDirective + 1, (int)DiagnosticCode.NotUtf8);
+        Assert.Equal(DiagnosticCode.NotUtf8, Enum.GetValues<DiagnosticCode>().Max());
     }
 
     [Fact]

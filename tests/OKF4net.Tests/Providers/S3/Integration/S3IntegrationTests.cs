@@ -110,22 +110,26 @@ public class S3IntegrationTests(StoreFixture fx, ITestOutputHelper output)
         }
 
         var bundle = await Bundle.LoadAsync(p); // Native policy: what the core rejects follows its base rules, the rest loads
-        output.WriteLine($"load: {bundle.Concepts.Count} concepts, {bundle.ParseProblems.Count} parse problems, {bundle.RejectedKeys.Count} rejected");
+        output.WriteLine($"load: {bundle.Concepts.Count} concepts, {bundle.NonConceptFiles.Count} non-concepts, {bundle.ParseProblems.Count} parse problems, {bundle.RejectedKeys.Count} rejected");
         foreach (var problem in bundle.ParseProblems)
         {
             output.WriteLine($"  problem '{problem.RawName}': {problem.Error}");
         }
 
-        Assert.NotEmpty(bundle.Concepts);
+        // The objects hold no frontmatter, so none is a concept (OKF v0.3 §3.2).
+        Assert.NotEmpty(bundle.NonConceptFiles);
 
         // Every Markdown name listed (the core's rule: ".md" alone is not one) is accounted for by the core, exactly once:
-        // a concept, or a local problem under its own raw name.
+        // a concept, a non-concept, or a local problem under its own raw name.
         var markdown = listed.Where(r => r.EndsWith(".md", StringComparison.Ordinal) && r != ".md").ToArray();
         Assert.Equal(14, markdown.Length);
         foreach (var raw in markdown)
         {
+            var accounted = bundle.Concepts.Count(c => c.Key is { } k && k.ToString() == raw)
+                + bundle.NonConceptFiles.Count(f => f.Key.ToString() == raw)
+                + bundle.ParseProblems.Count(x => x.RawName == raw);
             Assert.True(
-                bundle.Concepts.Any(c => c.Key is { } k && k.ToString() == raw) ^ bundle.ParseProblems.Any(x => x.RawName == raw),
+                accounted == 1,
                 string.Join(' ', raw.Select(ch => ((int)ch).ToString("X4", System.Globalization.CultureInfo.InvariantCulture))));
         }
 

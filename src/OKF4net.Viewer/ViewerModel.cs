@@ -64,7 +64,11 @@ public sealed record ViewerPageHead(
 /// </param>
 /// <param name="Href">The generated page's path, relative to the linking page.</param>
 /// <param name="Exists">Whether the target concept exists in the bundle.</param>
-public sealed record ViewerLink(string RawTarget, string Href, bool Exists);
+public sealed record ViewerLink(string RawTarget, string Href, bool Exists)
+{
+    /// <summary>An existing non-concept Markdown target, valid but with no generated concept page (OKF v0.3 §6.1).</summary>
+    public bool TargetIsNonConceptFile { get; init; }
+}
 
 /// <summary>One unparseable file, surfaced on the generated index page.</summary>
 /// <param name="Path">The offending file's display path (<see cref="Bundle.DisplayPath"/>: the location, then the name with the OS separator).</param>

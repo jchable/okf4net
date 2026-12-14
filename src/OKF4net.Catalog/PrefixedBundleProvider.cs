@@ -2,6 +2,7 @@
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using OKF4net.Internal;
 using OKF4net.Providers;
 
 namespace OKF4net.Catalog;
@@ -25,7 +26,7 @@ namespace OKF4net.Catalog;
 /// over-long, exactly as a name past the bound in an ordinary bundle (never read, a parse
 /// problem for a concept, its ancestors still seen by the tree validation).</para>
 /// </remarks>
-internal sealed class PrefixedBundleProvider : IBundleProvider, IProviderScope, IReservedKeyBytes
+internal sealed class PrefixedBundleProvider : IBundleProvider, IProviderScope, IReservedKeyBytes, IPrunedBundleListing
 {
     private readonly IBundleProvider _inner;
     private readonly BundleKey _prefix;
@@ -74,11 +75,18 @@ internal sealed class PrefixedBundleProvider : IBundleProvider, IProviderScope, 
         ArgumentNullException.ThrowIfNull(limits);
         var entries = new List<string>();
         var count = 0;
-        await foreach (var listing in EnumerateAsync(null, limits, ct).WithCancellation(ct).ConfigureAwait(false))
+        await foreach (var listing in EnumerateCore(null, limits, ct, prune: true).WithCancellation(ct).ConfigureAwait(false))
         {
             if (++count > limits.MaxEntries)
             {
                 throw new BundleLimitExceededException(BundleBound.Entries, limits.MaxEntries);
+            }
+
+            // Version lookup may read the object: dot names are outside the bundle (§3.2),
+            // so omit them before asking for their bytes, while still counting listed entries.
+            if (BundleNames.HasDotSegment(listing.RawName))
+            {
+                continue;
             }
 
             // Every field is length-prefixed: a version token is an opaque string and can hold
@@ -119,7 +127,13 @@ internal sealed class PrefixedBundleProvider : IBundleProvider, IProviderScope, 
     }
 
     /// <inheritdoc/>
-    public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct)
+    public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        EnumerateCore(prefix, limits, ct, prune: false);
+
+    IAsyncEnumerable<BundleListing> IPrunedBundleListing.EnumeratePrunedAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        EnumerateCore(prefix, limits, ct, prune: true);
+
+    private IAsyncEnumerable<BundleListing> EnumerateCore(BundleKey? prefix, BundleLimits limits, CancellationToken ct, bool prune)
     {
         BundleKey start;
         if (prefix is null)
@@ -135,7 +149,10 @@ internal sealed class PrefixedBundleProvider : IBundleProvider, IProviderScope, 
             return SyncAsyncEnumerable.Create<BundleListing>(static () => [], ct);
         }
 
-        return Strip(_inner.EnumerateAsync(start, limits, ct), limits, ct);
+        var listings = prune && _inner is IPrunedBundleListing pruned
+            ? pruned.EnumeratePrunedAsync(start, limits, ct)
+            : _inner.EnumerateAsync(start, limits, ct);
+        return Strip(listings, limits, ct);
     }
 
     /// <inheritdoc/>

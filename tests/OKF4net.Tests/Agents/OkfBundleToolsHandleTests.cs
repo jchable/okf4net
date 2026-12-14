@@ -208,6 +208,39 @@ public class OkfBundleToolsHandleTests
     }
 
     [Fact]
+    public async Task Browse_finds_an_asset_only_prefix_without_counting_its_dot_subtree()
+    {
+        // OKF v0.3 §3.2 rule 4: a dot directory is outside the bundle, also when
+        // proving a prefix that has no concept, index or log in the loaded image.
+        using var tmp = new TempDir();
+        tmp.Write("assets/logo.png", "png");
+        for (var i = 0; i < 10; i++)
+        {
+            tmp.Write($"assets/.git/objects/{i}", "object");
+        }
+
+        var provider = new FileSystemBundleProvider(tmp.Path);
+        var limits = new BundleLimits { MaxEntries = 5 };
+        using var handle = new BundleHandle(provider, new BundleLoadOptions { Limits = limits });
+        var tools = new OkfBundleTools(handle);
+        var bundle = await tools.GetBundleAsync(default);
+        Assert.Empty(bundle.Concepts);
+        Assert.Empty(bundle.IndexKeys);
+        Assert.Empty(bundle.LogKeys);
+
+        var error = await Assert.ThrowsAsync<BundleLimitExceededException>(async () =>
+        {
+            await foreach (var listing in provider.EnumerateAsync(BundleKey.Parse("assets"), limits, default))
+            {
+                _ = listing;
+            }
+        });
+        Assert.Equal(BundleBound.Entries, error.Bound);
+
+        Assert.StartsWith("# assets\n", await tools.BrowseAsync("assets"), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void An_index_the_provider_refuses_is_an_error_naming_the_key_and_not_the_generated_listing()
     {
         // The refusal is not "no such file": were it read as one (or swallowed), Browse

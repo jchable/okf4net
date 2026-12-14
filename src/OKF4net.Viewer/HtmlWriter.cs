@@ -817,8 +817,13 @@ public static class HtmlWriter
 
             links.Append(HtmlSafeJson.Quote(link.RawTarget))
                  .Append(":{\"href\":").Append(HtmlSafeJson.Quote(link.Href))
-                 .Append(",\"exists\":").Append(link.Exists ? "true" : "false")
-                 .Append('}');
+                 .Append(",\"exists\":").Append(link.Exists ? "true" : "false");
+            if (link.TargetIsNonConceptFile)
+            {
+                links.Append(",\"nonConcept\":true");
+            }
+
+            links.Append('}');
         }
 
         links.Append('}');

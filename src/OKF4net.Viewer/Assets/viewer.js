@@ -509,6 +509,9 @@
     var entry = map[key];
     if (entry.exists) {
       anchors[i].setAttribute("href", entry.href);
+    } else if (entry.nonConcept) {
+      anchors[i].removeAttribute("href");
+      anchors[i].setAttribute("title", "not a concept: " + raw);
     } else {
       anchors[i].removeAttribute("href");
       anchors[i].className = "broken";

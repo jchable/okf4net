@@ -867,6 +867,11 @@ public static class OkfCli
         }
 
         stdout.Write($"concepts:   {bundle.Count}\n");
+        if (bundle.NonConceptFiles.Count > 0)
+        {
+            stdout.Write($"non-concepts: {bundle.NonConceptFiles.Count}\n");
+        }
+
         stdout.Write($"index.md:   {bundle.IndexKeys.Count}\n");
         stdout.Write($"log.md:     {bundle.LogKeys.Count}\n");
 
@@ -922,8 +927,7 @@ public static class OkfCli
         if (written.Count == 0 && rootLeft is not null)
         {
             // The only index left as it is, rather than an empty bundle: the reason names
-            // index.md and its cause (the line that only looks like a fence, or the edit
-            // refused), never the file's content.
+            // index.md and its cause (read, parse, fence or edit refusal), never the file's content.
             stdout.Write($"no index files written: {rootLeft}\n");
         }
         else if (written.Count == 0)
@@ -938,6 +942,10 @@ public static class OkfCli
             }
 
             stdout.Write($"\n{written.Count} index file(s) regenerated.\n");
+            if (rootLeft is not null)
+            {
+                stdout.Write($"{rootLeft}\n");
+            }
         }
 
         return 0;
@@ -980,6 +988,11 @@ public static class OkfCli
         {
             foreach (var link in bundle.LinksFrom(c.Id))
             {
+                if (link.TargetIsNonConceptFile)
+                {
+                    continue;
+                }
+
                 var style = link.Exists ? "" : " [style=dashed, color=red]";
                 stdout.Write($"  {DebugQuote.Quote(c.Id.ToString())} -> {DebugQuote.Quote(link.Target.ToString())}{style};\n");
             }
@@ -998,7 +1011,7 @@ public static class OkfCli
     {
         foreach (var c in bundle.Concepts)
         {
-            var links = bundle.LinksFrom(c.Id);
+            var links = bundle.LinksFrom(c.Id).Where(l => !l.TargetIsNonConceptFile).ToList();
             if (links.Count == 0)
             {
                 continue;
