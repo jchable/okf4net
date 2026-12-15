@@ -515,9 +515,6 @@ and this project adheres to
 ### Fixed
 
 - Verification writes through `RecordVerifications`, `okf verify` and `okf_verify` reject actors whose id, producer or version has no visible character (OKF v0.3 §7); existing files retain their parsing and trust grading.
-- Security: `okf-mcp` now ships `System.Text.Json` 11.0.1 (through `Microsoft.Extensions.Hosting` 11.0.1).
-  The 11.0.0 bundled in the `OKF4net.Mcp` 0.8.0 package has two denial-of-service advisories,
-  CVE-2026-128145 (GHSA-jhxf-6qff-p2jg) and CVE-2026-136570 (GHSA-mr7c-36pq-2g89).
 - `okf index` names a root `index.md` left unchanged because its frontmatter could not be
   read, parsed or edited, including an empty or comment-only block (OKF v0.3 §4), even
   when subdirectory indexes were regenerated. Its exit code is unchanged.
@@ -579,6 +576,17 @@ and this project adheres to
 - `okf_write_concept`'s model-facing description of its `frontmatter` parameter says YAML 1.2
   instead of a YAML subset (#324); a host that caches tool schemas sees the new text.
 - Index regeneration (`okf index`, every `IndexGenerator` method, `okf_regenerate_indexes`) no longer enters files and directories whose names start with a dot. On a git working tree it wrote `index.md` files inside `.git/`, and one beside a branch whose name ends in `.md` made `git fsck` fail; it also wrote `.github/index.md` and listed `.github` in the root index. Such names below the bundle root are now neither listed, read nor indexed, and a bundle whose own root is a dot directory is indexed as before. Loading and `okf validate` are unchanged and still read the `.md` files there. An `index.md` an earlier version wrote under such a name is left in place: delete it by hand (under `.git/refs`, until you do, `git fsck` keeps failing). A subdirectory's index also stops listing its dot entries at the next regeneration. `okfgen` relied on the old listing: it wrote the empty `index.md` of a directory kept only for a writer's `.okf-write-*.tmp` files after regenerating the indexes, so the parent's index no longer listed that directory and the next `okf index` changed its output. This regression, caught by `okfgen`'s own test suite before any release, is fixed in `okfgen`, which now writes that index before the regeneration.
+
+## [0.8.1] - 2026-12-15
+
+A patch release with two fixes, one of them a security fix for `okf-mcp`. The other packages are rebuilt at 0.8.1 with
+the same contents as 0.8.0, apart from the S3 provider fix below.
+
+### Fixed
+
+- Security: `okf-mcp` now ships `System.Text.Json` 11.0.1 (through `Microsoft.Extensions.Hosting` 11.0.1).
+  The 11.0.0 bundled in the `OKF4net.Mcp` 0.8.0 package has two denial-of-service advisories,
+  CVE-2026-128145 (GHSA-jhxf-6qff-p2jg) and CVE-2026-136570 (GHSA-mr7c-36pq-2g89).
 
 - `OKF4net.Providers.S3`: a bundle can be read again with AWSSDK.S3 4.1.4 and later. From that version the SDK puts `?x-id=GetObject` on every read, and the provider's guard, which allowed a read no query at all, refused it as `RefusedHost`, so every load failed. A read now admits exactly that one parameter, spelled so and alone, and nothing else; a listing's allowlist and every other refusal are unchanged. Verified against RustFS at AWSSDK.S3 4.1.4.1 and at the 4.1.0 minimum.
 
@@ -5278,7 +5286,8 @@ host-scopeable long-term memory — all built on the same zero-dependency core.
 - Relicensed from Apache-2.0 to LGPL-3.0-or-later; Apache-2.0 attribution for
   upstream ported portions is preserved in `NOTICE` and `LICENSE.Apache-2.0`.
 
-[Unreleased]: https://github.com/jchable/okf4net/compare/v0.8.0...main
+[Unreleased]: https://github.com/jchable/okf4net/compare/v0.8.1...main
+[0.8.1]: https://github.com/jchable/okf4net/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/jchable/okf4net/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jchable/okf4net/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jchable/okf4net/compare/v0.5.0...v0.6.0
