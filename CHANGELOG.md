@@ -514,6 +514,7 @@ and this project adheres to
 
 ### Fixed
 
+- The filesystem provider's pruned walk counts the NAME of a dot directory toward `MaxEntries`: only its contents are exempt. A directory holding any number of empty `.hN` directories could otherwise bypass the bound and allocate without limit while loading or versioning (Copilot review of #340). The public listing is unchanged.
 - Verification writes through `RecordVerifications`, `okf verify` and `okf_verify` reject actors whose id, producer or version has no visible character (OKF v0.3 §7); existing files retain their parsing and trust grading.
 - `okf index` names a root `index.md` left unchanged because its frontmatter could not be
   read, parsed or edited, including an empty or comment-only block (OKF v0.3 §4), even

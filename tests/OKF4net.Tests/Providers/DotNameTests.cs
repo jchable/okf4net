@@ -92,6 +92,28 @@ public class DotNameTests
     }
 
     [Fact]
+    public async Task Many_empty_dot_directories_trip_the_entry_bound_of_a_load_and_of_a_version()
+    {
+        // Copilot, PR #340: the contents of a dot directory are never walked, but its NAME is
+        // still listed, sorted and examined, so the names count toward MaxEntries.
+        using var tmp = new TempDir();
+        tmp.Write("a.md", Doc);
+        for (var i = 0; i < 50; i++)
+        {
+            Directory.CreateDirectory(Path.Combine(tmp.Path, $".h{i}"));
+        }
+
+        var provider = new FileSystemBundleProvider(tmp.Path);
+        var limits = new BundleLimits { MaxEntries = 5 };
+        var load = await Assert.ThrowsAsync<BundleLoadException>(async () =>
+            await Bundle.LoadAsync(provider, new BundleLoadOptions { Limits = limits }));
+        Assert.Equal(BundleBound.Entries, Assert.IsType<BundleLimitExceededException>(load.InnerException).Bound);
+        var version = await Assert.ThrowsAsync<BundleLimitExceededException>(async () =>
+            await provider.GetVersionAsync(limits, default));
+        Assert.Equal(BundleBound.Entries, version.Bound);
+    }
+
+    [Fact]
     public async Task A_host_decorator_counts_dot_directories_but_does_not_load_dot_concepts()
     {
         using var tmp = new TempDir();
@@ -311,7 +333,7 @@ public class DotNameTests
             using var scope = ProviderScopes.Begin(provider);
             foreach (var raw in new[] { rawFirst, !rawFirst })
             {
-                var limits = raw ? BundleLimits.Default : new BundleLimits { MaxEntries = 1, MaxDepth = 1 };
+                var limits = raw ? BundleLimits.Default : new BundleLimits { MaxEntries = 2, MaxDepth = 1 }; // a.md and the NAME .x count; .x's contents never do
                 var (names, _) = await Bundle.ListNamesAsync(provider, limits, default, includeDotNames: raw);
                 Assert.Equal(raw ? new[] { ".x/y.md", "a.md" } : ["a.md"], names);
             }

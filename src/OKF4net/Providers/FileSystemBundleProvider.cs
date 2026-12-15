@@ -204,10 +204,6 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     IAsyncEnumerable<BundleListing> IPrunedBundleListing.EnumeratePrunedAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
         SyncAsyncEnumerable.Create(() => EnumerateCore(prefix, limits, includeDotNames: false), ct);
 
-    /// <summary>Whether a name of <paramref name="dir"/> counts toward the entry bound: every name for storage, all but dot directories for a pruned bundle walk.</summary>
-    private static bool Counted(string dir, string name, bool includeDotNames) =>
-        includeDotNames || !BundleNames.HasDotSegment(name) || !Directory.Exists(Path.Combine(dir, name));
-
     /// <summary>The synchronous body of <see cref="EnumerateAsync"/>: the listing is materialized, then handed out one name at a time.</summary>
     internal IEnumerable<BundleListing> EnumerateCore(BundleKey? prefix, BundleLimits limits, bool includeDotNames = true)
     {
@@ -1926,8 +1922,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
         if (memo is not null && memo.TryGet(dir, out var known, out facts))
         {
             // The memo keeps all storage names, so raw erasure and bundle walks can share
-            // a scope. Only counted names count, exactly as for a fresh walk (§3.2).
-            var included = known.Count(name => Counted(dir, name, includeDotNames));
+            // a scope. Every name counts, exactly as for a fresh walk: a dot directory's NAME is
+            // listed and examined, so only its contents are exempt (§3.2 rule 4; PR #340 review).
+            var included = known.Length;
             if (included > limits.MaxEntries - counter.Entries)
             {
                 throw new BundleLimitExceededException(BundleBound.Entries, limits.MaxEntries);
@@ -1943,7 +1940,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
             foreach (var full in Directory.EnumerateFileSystemEntries(dir))
             {
                 var name = Path.GetFileName(full);
-                if (Counted(dir, name, includeDotNames) && ++counter.Entries > limits.MaxEntries)
+                if (++counter.Entries > limits.MaxEntries)
                 {
                     throw new BundleLimitExceededException(BundleBound.Entries, limits.MaxEntries);
                 }
