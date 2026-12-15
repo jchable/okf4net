@@ -10,8 +10,8 @@ and this project adheres to
 
 ## [0.8.1] - 2026-12-15
 
-A security patch for `okf-mcp`. Nothing else changes: the other packages are rebuilt at 0.8.1 with the
-same contents as 0.8.0.
+A patch release with two fixes, one of them a security fix for `okf-mcp`. The other packages are rebuilt at 0.8.1 with
+the same contents as 0.8.0, apart from the S3 provider fix below.
 
 ### Fixed
 
