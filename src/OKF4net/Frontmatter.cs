@@ -151,14 +151,17 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// <summary>The §5.2 <c>verified</c> stamps (a bare mapping normalizes to one element).</summary>
     public IReadOnlyList<Stamp> Verified => Trust.ParseVerified(Present(_map.Get("verified")));
 
-    /// <summary>The §5.3 trust tier derived from <see cref="Verified"/>.</summary>
-    public TrustTier TrustTier => Trust.DeriveTier(Verified);
+    /// <summary>The current verification events, in document order (OKF v0.3 §5.3). <see cref="Verified"/> retains the complete history.</summary>
+    public IReadOnlyList<Stamp> CurrentVerified => Trust.CurrentEvents(Verified, Generated, Timestamp);
+
+    /// <summary>The OKF v0.3 §5.3 trust tier derived only from current events; historical reviews no longer raise the tier.</summary>
+    public TrustTier TrustTier => Trust.DeriveTier(Verified, Generated, Timestamp);
 
     /// <summary>The §5.4/§5.5 lifecycle (<c>status</c>, <c>stale_after</c>).</summary>
     // The static factory is namespace-qualified because this property shares
     // its name with the Lifecycle type (the C# "Color Color" case) — qualifying
     // keeps the static call unambiguous.
-    public Lifecycle Lifecycle => OKF4net.Lifecycle.From(Present(_map.Get("status"))?.AsDisplayString(), Present(_map.Get("stale_after"))?.AsDisplayString());
+    public Lifecycle Lifecycle => OKF4net.Lifecycle.From(_map.Get("status"), _map.Get("stale_after"));
 
     /// <summary><c>true</c> if <see cref="Type"/> is exactly <c>"Attested Computation"</c> (§10, ordinal comparison).</summary>
     public bool IsAttestedComputation =>

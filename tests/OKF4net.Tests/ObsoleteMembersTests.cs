@@ -88,6 +88,7 @@ public class ObsoleteMembersTests
     private static readonly string[] EarlierObsoleteMembers =
     [
         "OkfContextProviderOptions.MemoryDirectory",
+        "Trust.DeriveTier(IReadOnlyList`1)", // v0.3 lot 5: use the overload that considers generation.
     ];
 
     /// <summary>

@@ -625,6 +625,29 @@ public class ValidateTests
         return BundleValidator.Validate(Bundle.Load(tmp.Path), clock);
     }
 
+    [Fact]
+    public void The_validator_no_longer_says_treated_as_stable()
+    {
+        var report = ValidateConcept("type: T\nstatus: archived\n");
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.StatusUnknown);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.DoesNotContain("treated as stable", diagnostic.Message);
+        Assert.Contains("excluded", diagnostic.Message);
+        Assert.Contains("current knowledge", diagnostic.Message);
+    }
+
+    [Theory]
+    [InlineData("[2026-01-01]")]
+    [InlineData("{a: b}")]
+    [InlineData("{}")]
+    public void A_non_scalar_stale_after_is_warned_with_the_field_code(string yaml)
+    {
+        var report = ValidateConcept($"type: T\nstale_after: {yaml}\n");
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Field == "stale_after");
+        Assert.Equal(DiagnosticCode.StaleAfterInvalid, diagnostic.Code);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+    }
+
     private static bool HasWarning(ValidationReport r, string needle)
         => r.Of(Severity.Warning).Any(d => d.Message.Contains(needle, StringComparison.Ordinal));
 

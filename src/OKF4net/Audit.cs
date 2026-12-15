@@ -230,7 +230,7 @@ public static class AuditVocabulary
         }
     }
 
-    /// <summary>Parses a lifecycle status name (exact, ordinal). Unlike <see cref="Lifecycle.From"/>, an unknown name fails rather than resolving to stable.</summary>
+    /// <summary>Parses a lifecycle status name (exact, ordinal). Unlike <see cref="Lifecycle.From(string, string)"/>, an unknown name fails rather than producing <see cref="ConceptStatus.Unknown"/>.</summary>
     public static bool TryParseStatus(string text, out ConceptStatus status)
     {
         switch (text)

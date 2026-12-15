@@ -89,8 +89,8 @@ public class AbsentValueTests
     public void Empty_stale_after_and_status_are_absent()
     {
         var fm = OkfDocument.Parse("---\ntype: Note\nstatus: \"\"\nstale_after: \"\"\n---\n").Frontmatter;
-        Assert.Equal(Lifecycle.From(null, null), fm.Lifecycle);
-        Assert.Equal(Lifecycle.From(null, null), Lifecycle.From("", ""));
+        Assert.Equal(Lifecycle.From((string?)null, null), fm.Lifecycle);
+        Assert.Equal(Lifecycle.From((string?)null, null), Lifecycle.From("", ""));
         Assert.False(fm.Lifecycle.StaleAfterMalformed);
         Assert.True(fm.Lifecycle.StatusIsKnown);
         Assert.Equal(ConceptStatus.Stable, fm.Lifecycle.Status);

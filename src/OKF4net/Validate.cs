@@ -732,14 +732,18 @@ public static class BundleValidator
             }
 
             var lc = fm.Lifecycle;
-            if (!lc.StatusIsKnown)
+            if (!lc.StatusIsKnown && lc.StatusRaw is { } unknownStatus)
             {
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"unknown status {DebugQuote.Quote(statusRaw!.AsDisplayString() ?? string.Empty)}; treated as stable", DiagnosticCode.StatusUnknown, "status"));
+                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"unknown status {DebugQuote.Quote(unknownStatus)}; excluded from current knowledge filters (§5.4)", DiagnosticCode.StatusUnknown, "status"));
             }
 
             if (lc.StaleAfterRaw is { } staleAfterRaw)
             {
                 CheckTemporal(diagnostics, concept, staleAfterRaw, "stale_after", "stale_after", DiagnosticCode.StaleAfterInvalid);
+            }
+            else if (lc.StaleAfterIsNotScalar)
+            {
+                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "stale_after is not a scalar RFC 3339 date-time with an offset or a full date (§5)", DiagnosticCode.StaleAfterInvalid, "stale_after"));
             }
 
             if (lc.IsStale(now))
