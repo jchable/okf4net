@@ -273,7 +273,7 @@ autorité admise et le préfixe de chemin qui désigne le bucket :
 Le `PinningHandler` compare schéma, hôte et port de `RequestUri` à l'autorité
 admise **et** vérifie que le chemin brut (`AbsolutePath`, sans décodage) commence
 par le préfixe de la table, puis, pour une lecture, que la suite est exactement
-l'encodage attendu de `<prefix>/<key>`, et pour un listing, que la requête porte
+l'encodage attendu de `<prefix>/<key>` (sans query, sauf l'indication `?x-id=GetObject` que le SDK ajoute depuis AWSSDK.S3 4.1.4, admise seule, une fois, avec cette orthographe et sans fragment), et pour un listing, que la requête porte
 le `prefix` attendu. Tout écart lève, sans envoyer, une exception marquée
 (`Kind = RefusedHost`). Aucune redirection ne peut ainsi faire lire un autre
 bucket ou une autre clé, même vers une autorité qui serait admise pour une autre

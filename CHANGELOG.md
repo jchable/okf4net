@@ -8,6 +8,19 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-15
+
+A patch release with two fixes, one of them a security fix for `okf-mcp`. The other packages are rebuilt at 0.8.1 with
+the same contents as 0.8.0, apart from the S3 provider fix below.
+
+### Fixed
+
+- Security: `okf-mcp` now ships `System.Text.Json` 11.0.1 (through `Microsoft.Extensions.Hosting` 11.0.1).
+  The 11.0.0 bundled in the `OKF4net.Mcp` 0.8.0 package has two denial-of-service advisories,
+  CVE-2026-128145 (GHSA-jhxf-6qff-p2jg) and CVE-2026-136570 (GHSA-mr7c-36pq-2g89).
+
+- `OKF4net.Providers.S3`: a bundle can be read again with AWSSDK.S3 4.1.4 and later. From that version the SDK puts `?x-id=GetObject` on every read, and the provider's guard, which allowed a read no query at all, refused it as `RefusedHost`, so every load failed. A read now admits exactly that one parameter, spelled so and alone, and nothing else; a listing's allowlist and every other refusal are unchanged. Verified against RustFS at AWSSDK.S3 4.1.4.1 and at the 4.1.0 minimum.
+
 ## [0.8.0] - 2026-11-19
 
 The headline is bundle providers: the storage seam under `Bundle`, an
@@ -4697,7 +4710,8 @@ host-scopeable long-term memory — all built on the same zero-dependency core.
 - Relicensed from Apache-2.0 to LGPL-3.0-or-later; Apache-2.0 attribution for
   upstream ported portions is preserved in `NOTICE` and `LICENSE.Apache-2.0`.
 
-[Unreleased]: https://github.com/jchable/okf4net/compare/v0.8.0...main
+[Unreleased]: https://github.com/jchable/okf4net/compare/v0.8.1...main
+[0.8.1]: https://github.com/jchable/okf4net/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/jchable/okf4net/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jchable/okf4net/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jchable/okf4net/compare/v0.5.0...v0.6.0

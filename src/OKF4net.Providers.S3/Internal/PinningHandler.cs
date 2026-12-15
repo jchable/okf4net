@@ -12,7 +12,7 @@ namespace OKF4net.Providers.S3.Internal;
 /// <item>another scheme, host or port than the plan's one authority, in the URI or in an explicit Host header;</item>
 /// <item>a read whose RAW path (<see cref="Uri.AbsolutePath"/>, not decoded) is not exactly the plan's prefix followed
 /// by the expected key's encoding (<see cref="S3KeyCodec.EncodePath"/>, the encoding the SDK sends — gate G3), or
-/// which carries any query at all;</item>
+/// which carries any query but the SDK's operation name <c>x-id=GetObject</c> (AWSSDK.S3 4.1.4 and later), alone;</item>
 /// <item>a listing whose raw path is not the plan's prefix alone, or whose query is not drawn from
 /// <see cref="ListParameters"/> with each parameter at most once, <c>list-type=2</c> and <c>encoding-type=url</c>
 /// present, and a <c>prefix</c> (absent counting as empty) equal to the expected one once strictly decoded.</item>
@@ -246,12 +246,22 @@ internal sealed class PinningHandler(AddressingPlan plan) : DelegatingHandler
         return context.Operation switch
         {
             S3Operation.Read => context.ExpectedObjectS3Key is { } key
-                && uri.Query.Length == 0 && !uri.PathAndQuery.Contains('?', StringComparison.Ordinal)
+                && ReadQueryAdmitted(uri)
                 && string.Equals(uri.AbsolutePath, plan.PathPrefix + S3KeyCodec.EncodePath(key), StringComparison.Ordinal),
             _ => string.Equals(uri.AbsolutePath, plan.PathPrefix, StringComparison.Ordinal)
                 && context.ExpectedListPrefix is { } prefix
                 && ListQueryAdmitted(uri.Query, prefix),
         };
+    }
+
+    /// <summary>The one query a read may carry: the SDK's own operation name, which AWSSDK.S3 4.1.4 and later add (<c>?x-id=GetObject</c>, ignored by the store, selecting no object or version). Earlier SDKs send no query. Anything else, or this spelled any other way or repeated, is refused.</summary>
+    private static bool ReadQueryAdmitted(Uri uri)
+    {
+        var raw = uri.PathAndQuery;
+        var mark = raw.IndexOf('?', StringComparison.Ordinal);
+        return mark < 0
+            ? uri.Query.Length == 0
+            : string.Equals(raw[mark..], "?x-id=GetObject", StringComparison.Ordinal) && uri.Fragment.Length == 0;
     }
 
     private static bool ListQueryAdmitted(string query, string expectedPrefix)
