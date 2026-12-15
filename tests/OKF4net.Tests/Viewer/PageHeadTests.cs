@@ -109,18 +109,16 @@ public class PageHeadTests
     }
 
     [Fact]
-    public void An_untyped_unverified_page_shows_no_type_and_a_muted_trust_chip_without_glyph()
+    public void An_untyped_file_has_no_page()
     {
         using var src = new TempDir();
         using var dest = new TempDir();
         var site = Acme(src);
-        var page = Write(site, dest, "untyped.html");
+        HtmlWriter.Write(site, dest.Path);
 
-        Assert.Equal(5, SlotOf(site, "untyped"));
-        Assert.Contains("<span class=\"okf-chip okf-chip-type\"><span class=\"okf-chip-glyph\" data-okf-slot=\"5\"></span>(no type)</span>\n", page);
-        Assert.Contains("<span class=\"okf-chip okf-chip-trust okf-chip-unverified\">unverified</span>\n", page);
-        Assert.DoesNotContain("okf-chip-status", page);
-        Assert.DoesNotContain("okf-chip-stale", page);
+        // OKF v0.3 §3.2: non-concepts are absent from every concept consumer.
+        Assert.DoesNotContain(site.Index.Concepts, c => c.Id.ToString() == "untyped");
+        Assert.False(File.Exists(Path.Combine(dest.Path, "untyped.html")));
     }
 
     [Fact]

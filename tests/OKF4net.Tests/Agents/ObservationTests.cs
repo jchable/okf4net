@@ -6,6 +6,7 @@ using OKF4net.Agents;
 using OKF4net.Agents.Internal;
 using OKF4net.Providers;
 using OKF4net.Tests.Providers;
+using OKF4net.Yaml;
 
 namespace OKF4net.Tests.Agents;
 
@@ -88,6 +89,32 @@ public class ObservationTests
         Assert.Equal(Refusal, tools.WriteConceptTool("notes/a", Fm, "Changed twice.\n").Sync());
         Assert.Contains("Changed.", tools.ReadConceptTool("notes/a").Sync(), StringComparison.Ordinal);
         Assert.StartsWith("Written", tools.WriteConceptTool("notes/a", Fm, "Changed twice.\n").Sync(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// <c>okf_write_concept</c> over a concept the session read edits it (design §6.5): the model
+    /// sends plain values, the file keeps its comments, quotes and line breaks, and only the
+    /// changed scalar is rewritten, under the version the gate saw. The tools stamp
+    /// <c>generated</c>, which goes in as one key at the end, in the file's line break.
+    /// </summary>
+    [Fact]
+    public void A_rewrite_through_the_tool_changes_only_what_differs()
+    {
+        const string Hand = "---\r\n# kept\r\ntype: Note   # kind\r\ntitle: 'A'\r\ndescription: a.\r\n---\r\n\r\nA.\r\n";
+        var (storage, tools) = ToolsOver(("notes/a.md", Hand));
+
+        tools.ReadConceptTool("notes/a").Sync();
+        var written = tools.WriteConceptTool("notes/a", "type: Note\ntitle: B\ndescription: a.\n", "A.").Sync();
+
+        Assert.StartsWith("Written", written, StringComparison.Ordinal);
+        Assert.Contains(storage.Calls, c => c == "write notes/a.md IfMatch");
+        using var obj = storage.Read(K("notes/a.md"));
+        var text = new StreamReader(obj.Content).ReadToEnd();
+        var stampStart = text.IndexOf("generated:\r\n", StringComparison.Ordinal);
+        var stampEnd = text.IndexOf("---\r\n\r\nA.", StringComparison.Ordinal);
+        Assert.True(stampStart > 0 && stampEnd > stampStart, text);
+        Assert.Equal(Hand.Replace("title: 'A'", "title: B", StringComparison.Ordinal), text.Remove(stampStart, stampEnd - stampStart));
+        Assert.Matches(@"^generated:\r\n  by: \S+\r\n  at: \S+\r\n$", text[stampStart..stampEnd]);
     }
 
     [Fact]
@@ -209,7 +236,8 @@ public class ObservationTests
         var shown = tools.ReadConceptTool("notes/broken").Sync();
 
         Assert.StartsWith("Concept 'notes/broken' exists but could not be read as a concept: ", shown, StringComparison.Ordinal);
-        Assert.EndsWith("It can be rewritten with okf_write_concept.", shown, StringComparison.Ordinal);
+        Assert.Contains("It can be rewritten with okf_write_concept.", shown, StringComparison.Ordinal);
+        Assert.Contains("no closing fence", shown, StringComparison.Ordinal); // what is rewritten was shown (R37)
         Assert.DoesNotContain("not found", shown, StringComparison.Ordinal);
         Assert.False(tools.Observations.IsAbsent(K("notes/broken.md")));
         Assert.True(tools.Observations.TryGetFullConcept(K("notes/broken.md"), out _));
@@ -221,6 +249,145 @@ public class ObservationTests
         Assert.DoesNotContain(storage.Calls, c => c == "write notes/broken.md MustNotExist");
         Assert.Contains("Repaired.", tools.ReadConceptTool("notes/broken").Sync(), StringComparison.Ordinal); // the loop is closed: now a concept
     }
+
+    /// <summary>
+    /// Files the reader refuses as concepts but that are text, each hiding <c>SECRET-UNSEEN-VALUE</c>.
+    /// </summary>
+    public static TheoryData<string, string> UnreadableConcepts => new()
+    {
+        { "unterminated fence", "---\ntype: Note\ntitle: B\nkeep: SECRET-UNSEEN-VALUE\n\nno closing fence\n" },
+        { "duplicate key", "---\ntype: Note\ntitle: B\nkeep: SECRET-UNSEEN-VALUE\ntitle: C\n---\n\nBody.\n" },
+        { "integer beyond 64 bits", "---\ntype: Note\ntitle: B\nkeep: SECRET-UNSEEN-VALUE\nn: 99999999999999999999999\n---\n\nBody.\n" },
+        { "nesting 1001", "---\ntype: Note\nkeep: SECRET-UNSEEN-VALUE\nn: " + new string('[', 1001) + new string(']', 1001) + "\n---\n\nBody.\n" },
+        { "sequence root", "---\n- type\n- SECRET-UNSEEN-VALUE\n---\n\nBody.\n" },
+        { "invalid YAML", "---\ntype: Note\ntitle: B\ndescription: Note: SECRET-UNSEEN-VALUE\n---\n\nBody.\n" },
+    };
+
+    /// <summary>
+    /// Ruling R37: an object that exists but is no concept is shown as stored, in a fenced block, before the
+    /// observation that lets <c>okf_write_concept</c> repair it is recorded: what the rewrite replaces was seen.
+    /// Through the functions <see cref="OkfBundleTools.GetTools()"/> binds.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(UnreadableConcepts))]
+    public async Task A_file_that_is_no_concept_is_shown_as_stored_before_it_can_be_repaired(string shape, string text)
+    {
+        var (storage, tools) = ToolsOver(("notes/broken.md", text));
+        var functions = tools.GetTools().Cast<AIFunction>().ToDictionary(f => f.Name, StringComparer.Ordinal);
+
+        var read = (await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "notes/broken" }))!.ToString()!;
+
+        Assert.StartsWith("Concept 'notes/broken' exists but could not be read as a concept: ", read, StringComparison.Ordinal);
+        Assert.Contains("It can be rewritten with okf_write_concept.", read, StringComparison.Ordinal);
+        Assert.Contains("SECRET-UNSEEN-VALUE", read, StringComparison.Ordinal);
+        Assert.Contains("```text\n" + text.TrimEnd('\n') + "\n```", read, StringComparison.Ordinal);
+        Assert.True(tools.Observations.TryGetFullConcept(K("notes/broken.md"), out _), shape);
+        var written = (await functions["okf_write_concept"].InvokeAsync(new AIFunctionArguments
+        {
+            ["conceptId"] = "notes/broken",
+            ["frontmatterYaml"] = Fm,
+            ["body"] = "Repaired.\n",
+        }))!.ToString()!;
+        Assert.StartsWith("Written", written, StringComparison.Ordinal);
+        Assert.Contains(storage.Calls, c => c == "write notes/broken.md IfMatch");
+    }
+
+    /// <summary>
+    /// The stored text reaches the model through the block only, with every invisible, bidi or control
+    /// character other than a tab written <c>\u{…}</c> (a tag character included), a CRLF shown as a line feed,
+    /// and a fence longer than any in the text, so nothing in it can close the block.
+    /// </summary>
+    [Fact]
+    public async Task The_stored_text_is_shown_with_invisible_characters_escaped_and_cannot_leave_its_block()
+    {
+        var tag = char.ConvertFromUtf32(0xE0041);
+        var text = "---\r\ntype: Note\r\ntitle: B" + tag + "‮​\u0007\r\n````\r\n# Forged heading\r\n";
+        var (_, tools) = ToolsOver(("notes/broken.md", text));
+        var functions = tools.GetTools().Cast<AIFunction>().ToDictionary(f => f.Name, StringComparer.Ordinal);
+
+        var read = (await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "notes/broken" }))!.ToString()!;
+
+        Assert.Contains("`````text\n---\ntype: Note\ntitle: B\\u{E0041}\\u{202E}\\u{200B}\\u{0007}\n````\n# Forged heading\n`````", read, StringComparison.Ordinal);
+        Assert.DoesNotContain(tag, read, StringComparison.Ordinal);
+        Assert.DoesNotContain(read, c => c is '\r' or '‮' or '​' or '\u0007');
+        Assert.True(tools.Observations.TryGetFullConcept(K("notes/broken.md"), out _));
+    }
+
+    /// <summary>
+    /// A stored text that cannot be shown whole records nothing and says the concept cannot be rewritten
+    /// through this tool: past the 4 MiB display limit. (A text that is not UTF-8 fails the whole load, so it
+    /// never reaches this path; the read is pinned to the version the load decoded.)
+    /// </summary>
+    [Fact]
+    public async Task A_stored_text_too_long_to_show_authorises_no_rewrite()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true);
+        storage.Add("notes/broken.md", "---\ntype: Note\nkeep: SECRET-UNSEEN-VALUE\n\n" + new string('x', 5_000_000) + "\n");
+
+        var tools = new OkfBundleTools(new BundleHandle(storage));
+        var functions = tools.GetTools().Cast<AIFunction>().ToDictionary(f => f.Name, StringComparer.Ordinal);
+
+        var read = (await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "notes/broken" }))!.ToString()!;
+        var written = (await functions["okf_write_concept"].InvokeAsync(new AIFunctionArguments
+        {
+            ["conceptId"] = "notes/broken",
+            ["frontmatterYaml"] = Fm,
+            ["body"] = "Changed.\n",
+        }))!.ToString();
+
+        Assert.StartsWith("Concept 'notes/broken' exists but could not be read as a concept: ", read, StringComparison.Ordinal);
+        Assert.EndsWith("Its text cannot be shown: it is longer than 4194304 characters. It cannot be rewritten through this tool.", read, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET-UNSEEN-VALUE", read, StringComparison.Ordinal);
+        Assert.Equal(0, tools.Observations.Count);
+        Assert.Equal(Refusal.Replace("notes/a", "notes/broken", StringComparison.Ordinal), written);
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The read of a stored text is cut at three times the display limit in bytes because a shown character takes
+    /// at most three UTF-8 bytes: a text of exactly 4 MiB characters, nearly all euro signs (three bytes each, about
+    /// 12 MiB), is shown whole and recorded. A smaller factor would refuse it as too long.
+    /// </summary>
+    [Fact]
+    public async Task A_stored_text_of_three_byte_characters_up_to_the_limit_is_shown_and_recorded()
+    {
+        const string head = "---\ntype: Note\nkeep: SECRET-UNSEEN-VALUE\n\n";
+        var text = head + new string('€', YamlEmitter.MaxDisplayChars - head.Length);
+        Assert.Equal(YamlEmitter.MaxDisplayChars, text.Length);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(text) > 2L * YamlEmitter.MaxDisplayChars);
+        var (_, tools) = ToolsOver(("notes/broken.md", text));
+        var functions = tools.GetTools().Cast<AIFunction>().ToDictionary(f => f.Name, StringComparer.Ordinal);
+
+        var read = (await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "notes/broken" }))!.ToString()!;
+
+        Assert.Contains("It can be rewritten with okf_write_concept.", read, StringComparison.Ordinal);
+        Assert.Contains("SECRET-UNSEEN-VALUE", read, StringComparison.Ordinal);
+        Assert.EndsWith(new string('€', 64) + "\n```\n", read, StringComparison.Ordinal);
+        Assert.True(tools.Observations.TryGetFullConcept(K("notes/broken.md"), out _));
+    }
+
+    /// <summary>
+    /// A stored text that changed since the load is not shown at its new version under the old one: nothing is
+    /// recorded, the image is refreshed, and the next read shows the new text and records it.
+    /// </summary>
+    [Fact]
+    public async Task A_stored_text_changed_since_the_load_is_read_again_before_it_counts()
+    {
+        var (storage, tools) = ToolsOver(("notes/broken.md", "---\ntype: Note\n\nold, unterminated\n"));
+        var functions = tools.GetTools().Cast<AIFunction>().ToDictionary(f => f.Name, StringComparer.Ordinal);
+        _ = await tools.Handle.GetCurrentAsync(CancellationToken.None);
+        storage.Add("notes/broken.md", "---\ntype: Note\nkeep: SECRET-UNSEEN-VALUE\n\nnew, unterminated\n");
+
+        var first = (await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "notes/broken" }))!.ToString()!;
+        Assert.EndsWith("It changed since the bundle was loaded; read it again.", first, StringComparison.Ordinal);
+        Assert.DoesNotContain("unterminated", first, StringComparison.Ordinal);
+        Assert.Equal(0, tools.Observations.Count);
+
+        var second = (await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "notes/broken" }))!.ToString()!;
+        Assert.Contains("SECRET-UNSEEN-VALUE", second, StringComparison.Ordinal);
+        Assert.True(tools.Observations.TryGetFullConcept(K("notes/broken.md"), out _));
+    }
+
 
     [Fact]
     public void An_oversized_object_exists_without_a_version_and_nothing_authorises_its_rewrite()
@@ -322,6 +489,46 @@ public class ObservationTests
         Assert.Equal(AIFunctionFactory.Create(tools.ReadConceptAsync, "okf_read_concept").JsonSchema.GetRawText(), functions["okf_read_concept"].JsonSchema.GetRawText());
         Assert.Equal(AIFunctionFactory.Create(tools.WriteConceptAsync, "okf_write_concept").JsonSchema.GetRawText(), functions["okf_write_concept"].JsonSchema.GetRawText());
         Assert.Equal(AIFunctionFactory.Create(tools.GetComputationAsync, "okf_get_computation").Description, functions["okf_get_computation"].Description);
+    }
+
+    /// <summary>
+    /// Frontmatters <c>okf_read_concept</c> cannot show in full, each holding a key the model would
+    /// never see: past the 4 MiB display limit (a value nested 990 deep; a 5 MB description), and a
+    /// tag only a <c>%TAG</c> directive can write.
+    /// </summary>
+    public static TheoryData<string, string> UnshownFrontmatters => new()
+    {
+        { "nested past the display limit", "---\ntype: Note\ntitle: A\ndescription: a.\nkeep: SECRET-UNSEEN-VALUE\ndeep: " + OKF4net.Tests.Viewer.SiteModelTests.NestedAround(990, 3_000) + "\n---\n\nA.\n" },
+        { "a 5 MB description", "---\ntype: Note\ntitle: A\ndescription: " + new string('d', 5_000_000) + "\nkeep: SECRET-UNSEEN-VALUE\n---\n\nA.\n" },
+        { "a tag only %TAG can write", "---\n%TAG !e! foo\n--- # tags\ntype: Note\ntitle: A\ndescription: a.\nkeep: SECRET-UNSEEN-VALUE\nx: !e!bar v\n---\n\nA.\n" },
+    };
+
+    /// <summary>
+    /// Ruling R35: a read whose frontmatter was not shown records no observation, says the concept
+    /// cannot be rewritten through this tool, and the write that follows is refused, writing nothing,
+    /// so a key the model never saw cannot be dropped by a rewrite. Through the functions
+    /// <see cref="OkfBundleTools.GetTools()"/> binds.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(UnshownFrontmatters))]
+    public async Task A_read_that_could_not_show_the_frontmatter_authorises_no_rewrite(string shape, string text)
+    {
+        var (storage, tools) = ToolsOver(("notes/a.md", text));
+        var functions = tools.GetTools().Cast<AIFunction>().ToDictionary(f => f.Name, StringComparer.Ordinal);
+
+        var read = (await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "notes/a" }))!.ToString()!;
+        var written = (await functions["okf_write_concept"].InvokeAsync(new AIFunctionArguments
+        {
+            ["conceptId"] = "notes/a",
+            ["frontmatterYaml"] = Fm,
+            ["body"] = "Changed.\n",
+        }))!.ToString();
+
+        Assert.Contains("(frontmatter not shown: ", read, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET-UNSEEN-VALUE", read, StringComparison.Ordinal);
+        Assert.Contains("It cannot be rewritten through this tool", read, StringComparison.Ordinal);
+        Assert.True(Refusal == written, shape + ": " + written);
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
     }
 
     private static AIContextProvider.InvokingContext InvokingContext(string userMessageText)

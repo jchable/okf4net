@@ -40,7 +40,12 @@ internal sealed record InfoJsonResult(
     IReadOnlyDictionary<string, int> Types,
     int LinkCount,
     int BrokenLinkCount,
-    IReadOnlyList<ParseErrorJson> ParseErrors);
+    IReadOnlyList<ParseErrorJson> ParseErrors)
+{
+    /// <summary>Skipped non-reserved Markdown files; omitted from JSON when zero.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int NonConceptFileCount { get; init; }
+}
 
 /// <summary>The query <c>okf audit</c> applied, replayed for <c>--json</c> consumers.</summary>
 internal sealed record AuditQueryJson(bool Stale, IReadOnlyList<string>? Trust, string? Status, string? Type, bool ReviewOutdated);
@@ -92,7 +97,12 @@ internal sealed record AuditJsonResult(
     TrustCountsJson Trust,
     StatusCountsJson Status,
     int StaleCount,
-    IReadOnlyList<AuditFindingJson> Findings);
+    IReadOnlyList<AuditFindingJson> Findings)
+{
+    /// <summary>Skipped non-reserved Markdown files in the whole bundle; omitted from JSON when zero.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int NonConceptFileCount { get; init; }
+}
 
 /// <summary>
 /// Source-generated <see cref="JsonSerializerContext"/> for every
@@ -181,7 +191,10 @@ internal static class JsonOutput
             byType,
             totalLinks,
             bundle.BrokenLinks().Count,
-            parseErrors);
+            parseErrors)
+        {
+            NonConceptFileCount = bundle.NonConceptFiles.Count,
+        };
 
         stdout.Write(JsonSerializer.Serialize(result, CliJsonContext.Default.InfoJsonResult));
         stdout.Write("\n");
@@ -239,7 +252,10 @@ internal static class JsonOutput
                 report.StatusCounts[ConceptStatus.Stable],
                 report.StatusCounts[ConceptStatus.Deprecated]),
             report.StaleCount,
-            findings);
+            findings)
+        {
+            NonConceptFileCount = report.NonConceptFileCount,
+        };
 
         stdout.Write(JsonSerializer.Serialize(result, CliJsonContext.Default.AuditJsonResult));
         stdout.Write("\n");

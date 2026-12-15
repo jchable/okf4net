@@ -7,8 +7,8 @@ namespace OKF4net.Tests.Yaml;
 /// <summary>
 /// The emitter's two output rules (#189). The sharing rule
 /// (<c>YamlEmitter.MaxRepeatedOutputChars</c>): a value built in code may hold
-/// one collection, or one long string, in several places; the OKF YAML subset
-/// has no anchors or aliases, so each reuse is written in full, and the
+/// one collection, or one long string, in several places; the emitter writes
+/// no anchors or aliases, so each reuse is written in full, and the
 /// characters written for reuses are capped. The output rule
 /// (<c>YamlEmitter.MaxOutputChars</c>): no text is longer than a fixed bound.
 /// Ordinary reuse stays writable and round-trips; both limits are exact, and a
@@ -157,8 +157,12 @@ public class YamlEmitterSharingTests
 
     /// <summary>
     /// A long string used again as a mapping key counts too: two distinct
-    /// one-entry mappings whose keys share one .NET string. The second
-    /// mapping's line, <c>"  " + key + ": v\n"</c>, is n + 6 characters.
+    /// one-entry mappings whose keys share one .NET string. A key of n = 1 500
+    /// characters is longer than YAML allows an implicit key (1 024), so it is
+    /// written as an explicit key (design §6.4, point 4; porting rule (v)): each
+    /// mapping is <c>"  ? " + key + "\n"</c> (n + 5 characters, the line that
+    /// holds the key) then <c>"  : v\n"</c> (6), after the item's <c>"-\n"</c>.
+    /// The second mapping's key line, n + 5 characters, is what counts.
     /// </summary>
     [Fact]
     public void A_long_key_written_again_counts()
@@ -167,8 +171,8 @@ public class YamlEmitterSharingTests
         var key = new string('k', n);
         var value = new YamlSequence([OneEntry(key), OneEntry(key)]);
 
-        Assert.Equal(2 * (2 + n + 6), YamlEmitter.EmitWithLimits(value, n + 6, Large).Length);
-        var e = Assert.Throws<YamlEmitException>(() => YamlEmitter.EmitWithLimits(value, n + 5, Large));
+        Assert.Equal(2 * (2 + (n + 5) + 6), YamlEmitter.EmitWithLimits(value, n + 5, Large).Length);
+        var e = Assert.Throws<YamlEmitException>(() => YamlEmitter.EmitWithLimits(value, n + 4, Large));
         Assert.Equal(SharedRefusal, e.Message);
 
         static YamlMapping OneEntry(string key)

@@ -22,7 +22,8 @@ namespace OKF4net.Providers;
 /// </list>
 /// A validator that sets none of these flags needs no check, and none is made.
 /// <para><b>What it reads.</b> When names fold, one listing of the whole bundle
-/// (<see cref="IBundleProvider.EnumerateAsync"/> with no prefix): the children of every parent prefix
+/// (<see cref="Bundle.EnumerateForBundle"/> with no prefix, pruning dot directories when supported,
+/// OKF v0.3 §3.2 rule 4): the children of every parent prefix
 /// of the new key are in it, and so are the objects on and under its path. Otherwise one
 /// <see cref="IBundleProvider.ExistsAsync"/> per proper prefix and one listing under the key itself.
 /// Every listed entry counts against <see cref="BundleLimits.MaxEntries"/>, enforced here even
@@ -93,7 +94,7 @@ internal static class BundleTreeCheck
         var folded = segments.Select(validator.FoldSegment).ToArray();
         (int Level, int Kind, string Name)? found = null;
         var count = 0;
-        await foreach (var listing in provider.EnumerateAsync(null, limits, ct).WithCancellation(ct).ConfigureAwait(false))
+        await foreach (var listing in Bundle.EnumerateForBundle(provider, null, limits, ct).WithCancellation(ct).ConfigureAwait(false))
         {
             if (++count > limits.MaxEntries)
             {

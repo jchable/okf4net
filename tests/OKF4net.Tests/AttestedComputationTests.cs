@@ -46,15 +46,16 @@ public class AttestedComputationTests
     [Fact]
     public void Malformed_fields_never_throw_and_degrade()
     {
-        // runtime absent ; parameters entrée sans name ; executor.receipt non-liste
+        // runtime absent ; parameters entrée sans name ; executor.receipt scalaire
         var fm = Parse(
             "type: Attested Computation\n" +
             "parameters:\n  - { type: integer }\n" +
             "executor:\n  receipt: nope\n");
         var c = fm.ComputationContract;              // ne throw pas
         Assert.Null(c.Runtime);
-        Assert.Equal(string.Empty, c.Parameters[0].Name);   // name absent → ""
-        Assert.Empty(c.Executor!.Value.Receipt);            // receipt non-liste → []
+        Assert.Empty(c.Parameters); // v0.3 §11.2: name absent → ignored.
+        Assert.True(c.HasIgnoredParameters);
+        Assert.Equal(new[] { "nope" }, c.Executor!.Value.Receipt); // v0.3 §11.2: un élément vaut une liste
     }
 
     [Fact]

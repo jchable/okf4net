@@ -29,6 +29,10 @@ internal enum BlockKind
     /// A directory's <c>index.md</c> (<c>okf_browse</c>): info string
     /// <c>markdown</c>, after a literal line saying whose index it is, so that
     /// the file can neither pass for the tool's own text nor leave a fence open.
+    /// Written through <see cref="ModelTextBuilder.ShownStoredText"/>, as
+    /// <see cref="StoredText"/> is: a CRLF is a line feed, and every other character
+    /// <see cref="ModelText.Fold"/> would change, a tag character included, is a visible
+    /// <c>\u{XXXX}</c>.
     /// </summary>
     IndexText,
 
@@ -39,6 +43,15 @@ internal enum BlockKind
     /// <c>yaml</c>.
     /// </summary>
     Frontmatter,
+
+    /// <summary>
+    /// The text of an object that exists but is no concept, as stored (<c>okf_read_concept</c>, ruling
+    /// R37): info string <c>text</c>, written through <see cref="ModelTextBuilder.ShownStoredText"/>, so
+    /// a CRLF is a line feed and every other character <see cref="ModelText.Fold"/> would change
+    /// (a lone CR or another line terminator, a control, a bidi control, an invisible format
+    /// character, a tag character) is a visible <c>\u{XXXX}</c>; a tab and a line feed are kept.
+    /// </summary>
+    StoredText,
 }
 
 /// <summary>
@@ -76,6 +89,7 @@ internal sealed class ModelTextBuilder
 {
     private const string MarkdownInfo = "markdown";
     private const string YamlInfo = "yaml";
+    private const string TextInfo = "text";
     private const char Backslash = (char)92;
 
     /// <summary>
@@ -167,6 +181,7 @@ internal sealed class ModelTextBuilder
             BlockKind.ConceptBody or BlockKind.IndexText => MarkdownInfo,
             BlockKind.ComputationSource => string.Empty,
             BlockKind.Frontmatter => YamlInfo,
+            BlockKind.StoredText => TextInfo,
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "not a block kind"),
         };
 
@@ -175,9 +190,124 @@ internal sealed class ModelTextBuilder
             _text.Append('\n');
         }
 
-        AppendFenced(_text, text.TrimEnd('\n'), info);
+        AppendFenced(_text, (kind is BlockKind.StoredText or BlockKind.IndexText ? ShownStoredText(text) : text).TrimEnd('\n'), info);
         _text.Append('\n');
         return this;
+    }
+
+    /// <summary>
+    /// <paramref name="text"/> as a <see cref="BlockKind.StoredText"/> block shows it (ruling R37): a CRLF
+    /// becomes a line feed; a line feed and a tab are kept; every other character <see cref="ModelText.Fold"/>
+    /// would change — another line terminator (a lone CR, VT, FF, NEL, U+2028, U+2029), a control, a bidi
+    /// control, an invisible format character, a tag character U+E0000–U+E007F — is written <c>\u{XXXX}</c>
+    /// (its code point, at least four upper-case hex digits), so nothing invisible, reordering or
+    /// line-breaking reaches the model raw and each such character is still there to see. A literal
+    /// <c>\u{…}</c> in the text is shown as it is: the notation is for a reader, nothing parses it back.
+    /// </summary>
+    /// <param name="text">The stored text.</param>
+    internal static string ShownStoredText(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var sb = new StringBuilder(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            var (kind, codePoint) = StoredTextUnit(text, i);
+            switch (kind)
+            {
+                case StoredUnit.Kept:
+                    sb.Append(text[i]);
+                    break;
+                case StoredUnit.Escaped:
+                    sb.Append(@"\u{").Append(codePoint.ToString("X4", CultureInfo.InvariantCulture)).Append('}');
+                    break;
+            }
+
+            if (codePoint > char.MaxValue)
+            {
+                i++; // the low surrogate of the pair just written
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The length of <see cref="ShownStoredText"/>'s result, counted without building it, by the same
+    /// classification (<see cref="StoredTextUnit"/>), so the two cannot drift: the count stops at the first
+    /// character that takes it past <paramref name="stopAfter"/> and returns that count. A text past the display
+    /// limit is thus found at the cost of reading up to the limit, never of building its escaped form (about 67
+    /// allocated bytes per stored control byte, measured).
+    /// </summary>
+    /// <param name="text">The stored text.</param>
+    /// <param name="stopAfter">The length past which counting stops.</param>
+    internal static long ShownStoredTextLength(string text, long stopAfter)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        long length = 0;
+        for (var i = 0; i < text.Length && length <= stopAfter; i++)
+        {
+            var (kind, codePoint) = StoredTextUnit(text, i);
+            length += kind switch
+            {
+                StoredUnit.Kept => 1,
+                StoredUnit.Escaped => 3 + Math.Max(4, HexDigits(codePoint)) + 1, // \u{ digits }
+                _ => 0,
+            };
+
+            if (codePoint > char.MaxValue)
+            {
+                i++;
+            }
+        }
+
+        return length;
+
+        static int HexDigits(int value)
+        {
+            var digits = 1;
+            while ((value >>= 4) != 0)
+            {
+                digits++;
+            }
+
+            return digits;
+        }
+    }
+
+    /// <summary>What one position of a stored text becomes when shown (<see cref="StoredTextUnit"/>).</summary>
+    private enum StoredUnit
+    {
+        /// <summary>Written as it is.</summary>
+        Kept,
+
+        /// <summary>Not written: the CR of a CRLF, whose line feed is the line break.</summary>
+        Dropped,
+
+        /// <summary>Written <c>\u{XXXX}</c>.</summary>
+        Escaped,
+    }
+
+    /// <summary>
+    /// The one classification of <see cref="ShownStoredText"/> and <see cref="ShownStoredTextLength"/>: what
+    /// <c>text[i]</c> becomes, and its code point (above U+FFFF for a tag character, whose low surrogate the
+    /// caller then skips).
+    /// </summary>
+    private static (StoredUnit Kind, int CodePoint) StoredTextUnit(string text, int i)
+    {
+        var c = text[i];
+        if (ModelText.IsTagPair(text, i))
+        {
+            return (StoredUnit.Escaped, char.ConvertToUtf32(c, text[i + 1]));
+        }
+
+        if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+        {
+            return (StoredUnit.Dropped, c);
+        }
+
+        return c is '\n' or '\t' || ModelText.Classify(c) == ModelTextCharClass.Ordinary
+            ? (StoredUnit.Kept, c)
+            : (StoredUnit.Escaped, c);
     }
 
     /// <summary>

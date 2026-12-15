@@ -33,17 +33,17 @@ public class YamlParserTests
         Assert.Equal("it's here", YamlValue.Parse("'it''s here'").AsString());
     }
 
+    /// <summary>
+    /// Porting rule (iii): the old parser kept both entries and <c>Get</c> returned
+    /// the first. YAML refuses two equal keys in one mapping (design §5, decision 2),
+    /// on the line of the second, naming the first.
+    /// </summary>
     [Fact]
-    public void Duplicate_string_keys_are_all_preserved_first_match_wins_on_get()
+    public void Duplicate_string_keys_are_refused()
     {
-        // The block-mapping parser appends every entry unconditionally; it
-        // does not dedup like Mapping.Insert does. Get() then returns the
-        // FIRST match.
-        var v = YamlValue.Parse("type: foo\ntype: bar\n");
-        var m = v.AsMapping()!;
-        Assert.Equal("foo", m.Get("type")!.AsString());
-        Assert.Equal(2, m.Count);
-        Assert.Equal("type: foo\ntype: bar\n", v.ToYamlString());
+        var ex = Assert.Throws<YamlParseException>(() => YamlValue.Parse("type: foo\ntype: bar\n"));
+        Assert.Equal(2, ex.Line);
+        Assert.Equal("YAML error at line 2: duplicate mapping key \"type\" (first at line 1)", ex.Message);
     }
 
     [Fact]
@@ -53,7 +53,8 @@ public class YamlParserTests
         // float key is invisible to them, but Entries still yields it (raw,
         // typed). The emitter runs every key through scalar emission, so a
         // float key "1.50" re-emits as "1.5" (trailing zero dropped), same
-        // as any float scalar value.
+        // as any float scalar value. The value "y" is quoted: a YAML 1.1 reader
+        // would read it as true (design §6.4, point 1; porting rule (v)).
         var v = YamlValue.Parse("true: x\n1.50: y\n");
         var m = v.AsMapping()!;
         Assert.Null(m.Get("true"));
@@ -62,7 +63,7 @@ public class YamlParserTests
         Assert.Equal(2, entries.Count);
         Assert.IsType<YamlBool>(entries[0].Key);
         Assert.IsType<YamlFloat>(entries[1].Key);
-        Assert.Equal("true: x\n1.5: y\n", v.ToYamlString());
+        Assert.Equal("true: x\n1.5: \"y\"\n", v.ToYamlString());
     }
 
     [Fact]
@@ -176,14 +177,18 @@ public class YamlParserTests
         Assert.Equal(2, inner.Get("tags")!.AsSequence()!.Count);
     }
 
+    /// <summary>
+    /// Porting rule (iv): the old parser kept zero-padded codes and bare-exponent
+    /// forms as strings. The YAML 1.2 core schema (§10.3.2) reads <c>007</c> and
+    /// <c>08</c> as integers and <c>1e3</c> as a float; a string needs quotes.
+    /// </summary>
     [Fact]
-    public void Conservative_number_resolution()
+    public void Number_resolution_follows_the_core_schema()
     {
-        // Zero-padded codes stay strings (not coerced to ints).
-        Assert.Equal("007", YamlValue.Parse("007").AsString());
-        Assert.Equal("08", YamlValue.Parse("08").AsString());
-        // Bare-exponent forms stay strings; only point-bearing floats are floats.
-        Assert.Equal("1e3", YamlValue.Parse("1e3").AsString());
+        Assert.Equal(7L, YamlValue.Parse("007").AsInt());
+        Assert.Equal(8L, YamlValue.Parse("08").AsInt());
+        Assert.Equal(1000.0, Assert.IsType<YamlFloat>(YamlValue.Parse("1e3")).Value);
+        Assert.Equal("007", YamlValue.Parse("\"007\"").AsString());
         Assert.Equal(1500.0, Assert.IsType<YamlFloat>(YamlValue.Parse("1.5e3")).Value);
         Assert.Equal(0L, YamlValue.Parse("0").AsInt());
         Assert.Equal(-42L, YamlValue.Parse("-42").AsInt());
@@ -230,32 +235,34 @@ public class YamlParserTests
         Assert.Contains("nesting depth", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Porting rule (i): the old parser read a run of bare <c>-</c> lines as
+    /// sequences nested one in another and refused 5 000 of them past its nesting
+    /// limit. In YAML they are one flat sequence of 5 000 null items (YAML 1.2.2
+    /// §8.2.1: every entry of a block sequence sits at the same indentation). The
+    /// reader never recurses, so the length costs no stack.
+    /// </summary>
     [Fact]
-    public void Deeply_nested_block_sequence_throws_instead_of_overflowing_the_stack()
+    public void A_long_run_of_bare_dashes_is_one_flat_sequence()
     {
-        // The block parser's "indentation-relaxed" sequence style (list
-        // items at the SAME column as their parent, e.g. "tags:\n- a\n- b")
-        // is implemented by right-recursion: a bare "-" (empty item, i.e. a
-        // nested-null item) recurses ParseSequence -> ParseNested ->
-        // ParseSequence once per line. A long flat run of bare "-" lines
-        // must throw rather than overflow the stack.
         var text = string.Concat(Enumerable.Repeat("-\n", 5000));
-        var ex = Assert.Throws<YamlParseException>(() => YamlValue.Parse(text));
-        Assert.Contains("nesting depth", ex.Message, StringComparison.OrdinalIgnoreCase);
+        var items = YamlValue.Parse(text).AsSequence()!;
+        Assert.Equal(5000, items.Count);
+        Assert.All(items, item => Assert.Same(YamlNull.Instance, item));
     }
 
+    /// <summary>
+    /// Porting rule (i): the old parser split lines on LF only, so a lone CR stayed
+    /// inside the scalar <c>"doc\rtitle: foo"</c>. CR is a line break in YAML (YAML
+    /// 1.2.2 §5.4, design §6.1 "Fins de ligne"): the text is two entries.
+    /// </summary>
     [Fact]
-    public void Lone_carriage_return_stays_embedded_in_the_line()
+    public void A_lone_carriage_return_is_a_line_break()
     {
-        // LfLines splits only on '\n' (stripping one preceding '\r' when
-        // present, i.e. it understands "\r\n"). A lone '\r' NOT followed by
-        // '\n' is not a line terminator at all, so the whole input is a
-        // single line and "title: foo" is part of the scalar value rather
-        // than a second mapping entry.
-        var v = YamlValue.Parse("type: doc\rtitle: foo");
-        var m = v.AsMapping()!;
-        Assert.Single(m.Keys);
-        Assert.Equal("doc\rtitle: foo", m.Get("type")!.AsString());
+        var m = YamlValue.Parse("type: doc\rtitle: foo").AsMapping()!;
+        Assert.Equal(["type", "title"], m.Keys);
+        Assert.Equal("doc", m.Get("type")!.AsString());
+        Assert.Equal("foo", m.Get("title")!.AsString());
     }
 
     [Fact]
@@ -297,16 +304,17 @@ public class YamlParserTests
         Assert.Equal("next item", notes[1].AsString());
     }
 
+    /// <summary>
+    /// Porting rule (i): the old parser refused a <c>- </c> line that follows a plain
+    /// scalar value. In YAML it is a continuation line of that plain scalar: a
+    /// continuation may start with <c>-</c> (YAML 1.2.2 rule 134,
+    /// <c>s-ns-plain-next-line</c>; yaml-test-suite case AB8U), folded with a space.
+    /// </summary>
     [Fact]
-    public void Deeper_indented_sequence_item_after_a_plain_scalar_value_still_throws()
+    public void A_dash_line_after_a_plain_scalar_value_continues_it()
     {
-        // A block-sequence indicator ("- ") is reserved at the start of a
-        // line in block context -- it can never be folded into a plain
-        // scalar as literal text, even at a deeper indent. This must keep
-        // throwing (its pre-existing behavior) rather than silently
-        // corrupting the nested sequence into scalar text.
-        Assert.Throws<YamlParseException>(() =>
-            YamlValue.Parse("notes: Some notes here\n  - looks like a sequence item\n"));
+        var notes = YamlValue.Parse("notes: Some notes here\n  - looks like a sequence item\n").AsMapping()!.Get("notes")!;
+        Assert.Equal("Some notes here - looks like a sequence item", notes.AsString());
     }
 
     [Fact]
@@ -326,115 +334,156 @@ public class YamlParserTests
     [Fact]
     public void Quoted_and_flow_values_are_unaffected_by_continuation_folding()
     {
-        // Continuation folding is scoped to plain (unquoted, non-flow)
-        // scalars only -- a deeper-indented line after a quoted or flow
-        // value keeps throwing exactly as before: multi-line quoted/flow
-        // values are a distinct, unimplemented feature, not this bug.
+        // Continuation folding is for plain scalars only: a quoted scalar or a
+        // flow collection is a whole node once closed, so a deeper-indented
+        // line after it is not part of it, and YAML refuses it.
         Assert.Throws<YamlParseException>(() =>
             YamlValue.Parse("title: \"Some title\"\n  extra\n"));
         Assert.Throws<YamlParseException>(() =>
             YamlValue.Parse("tags: [a, b]\n  extra\n"));
     }
 
-    // ---- Unsupported YAML features: rejected, not read as strings ------------
-
-    private static readonly string[] FeatureWords = ["anchor", "alias", "tag", "directive", "document marker", "indented frontmatter fence"];
+    // ---- YAML features the old subset refused: read as YAML 1.2 now ----------
 
     /// <summary>
-    /// Each construct the README says the subset rejects. Before, most of these
-    /// parsed with the indicator kept as part of a plain string; a column-0
-    /// directive or marker line after a mapping entry failed, but with an
-    /// unrelated "expected 'key: value'" message.
+    /// A compact rendering of a value for the expectations below, independent of the
+    /// reader: a mapping <c>{k: v}</c>, a sequence <c>[a, b]</c>, a string in double
+    /// quotes, <c>~</c> for null, <c>int:1</c>; a tag follows its value as <c>&lt;!t&gt;</c>.
+    /// </summary>
+    private static string Show(YamlValue value)
+    {
+        var text = value switch
+        {
+            YamlMapping m => "{" + string.Join(", ", m.Entries.Select(e => Show(e.Key) + ": " + Show(e.Value))) + "}",
+            YamlSequence s => "[" + string.Join(", ", s.Items.Select(Show)) + "]",
+            YamlString s => "\"" + s.Value + "\"",
+            YamlNull => "~",
+            YamlInt i => "int:" + i.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            _ => value.GetType().Name,
+        };
+        return value.Tag is null ? text : text + "<" + value.Tag + ">";
+    }
+
+    /// <summary>
+    /// Porting rule (i). The old subset refused each of these with a message naming
+    /// the feature (anchor, tag, document marker, indented fence). Each is valid YAML
+    /// 1.2, read with the value the specification gives: an anchor is transparent
+    /// (YAML 1.2.2 §3.2.2.2), a core tag is applied and leaves no tag, any other tag
+    /// stays on the value (design §6.1 "Tags"), the non-specific tag <c>!</c> on an
+    /// empty scalar is the empty string, <c>...</c> ends the document (§9.1.4), and
+    /// an indented <c>---</c> is a plain scalar or its continuation (§7.3.3).
     /// </summary>
     [Theory]
-    [InlineData("k: &a v", 1, "anchor")]
-    [InlineData("k: *a", 1, "alias")]
-    [InlineData("k: !!str v", 1, "tag")]
-    [InlineData("k: !tag v", 1, "tag")]
-    [InlineData("- &a v", 1, "anchor")]
-    [InlineData("- *a", 1, "alias")]
-    [InlineData("[*a]", 1, "alias")]
-    [InlineData("{x: *a}", 1, "alias")]
-    [InlineData("&a k: v", 1, "anchor")]
-    [InlineData("%YAML 1.2", 1, "directive")]
-    [InlineData("...", 1, "document marker")]
-    [InlineData("type: T\nk: &a\n  b: 1\n", 2, "anchor")]
-    [InlineData("type: T\nk:\n  *a\n", 3, "alias")]
-    [InlineData("type: T\nitems:\n  - x\n  - !custom y\n", 4, "tag")]
-    [InlineData("type: T\nlist:\n- *a\n", 3, "alias")]
-    [InlineData("type: T\ntags: [a, &b c]\n", 2, "anchor")]
-    [InlineData("type: T\nm: {&k x: 1}\n", 2, "anchor")]
-    [InlineData("type: T\nk: !<tag:example.com,2000:x> v\n", 2, "tag")]
-    [InlineData("type: T\nk: !!str |\n  x\n", 2, "tag")]
-    [InlineData("type: T\nk: &a # comment\n", 2, "anchor")]
-    [InlineData("type: T\nk: !\n", 2, "tag")]
-    [InlineData("type: T\nk: *\n", 2, "alias")]
-    [InlineData("- k: *a\n", 1, "alias")]
-    [InlineData("- &a k: v\n", 1, "anchor")]
-    [InlineData("&a\n", 1, "anchor")]
-    [InlineData("type: T\n%TAG ! tag:example.com,2000:\n", 2, "directive")]
-    [InlineData("type: T\n...\n", 2, "document marker")]
-    [InlineData("type: T\n...  \n", 2, "document marker")]
-    [InlineData("type: T\n... # end\n", 2, "document marker")]
-    [InlineData("type: T\n---\nk: v\n", 2, "document marker")]
-    [InlineData("type: T\ndescription: |\n  kept\n%YAML 1.2\n", 4, "directive")]
-    [InlineData("type: T\ndescription: |\n...\n", 3, "document marker")]
-    [InlineData("type: T\ndescription: >\n  x\n&a: 1\n", 4, "anchor")]
-    [InlineData("type: T\nk: [[*a]]\n", 2, "alias")]
-    [InlineData("type: T\nk: {a: 1, *b : 2}\n", 2, "alias")]
-    [InlineData("type: T\nk:\t&a\n", 2, "anchor")]
-    [InlineData("type: T\n*a: v\n", 2, "alias")]
-    [InlineData("type: T\nitems:\n  - *a: v\n", 3, "alias")]
-    [InlineData("type: T\r\nk: !!str v\r\n", 2, "tag")]
-    [InlineData("title: T\n ---\n", 2, "indented frontmatter fence")]
-    [InlineData("title: T\n  ---  \n", 2, "indented frontmatter fence")]
-    [InlineData("outer:\n  a: 1\n  ---\n", 3, "indented frontmatter fence")]
-    [InlineData("tags:\n  - a\n  ---\n", 3, "indented frontmatter fence")]
-    [InlineData("tags: [a,\n  ---\n  b]\n", 2, "indented frontmatter fence")]
-    [InlineData("k:\n  ---\n", 2, "indented frontmatter fence")]
-    [InlineData("k: first\n  more\n  ---\n", 3, "indented frontmatter fence")]
-    [InlineData("k: \"a\"\n  ---\n", 2, "indented frontmatter fence")]
-    [InlineData("k: |\n\t---\n", 2, "indented frontmatter fence")]
-    [InlineData("title: T\n ---\n*a: b\n", 2, "indented frontmatter fence")]
-    [InlineData("title: T\n ---\n\n%YAML 1.2\n", 2, "indented frontmatter fence")]
-    [InlineData("k:\n  [a,\n  ---\n  b]\n", 3, "indented frontmatter fence")]
-    [InlineData("k:\n  {a: 1,\n  ---\n", 3, "indented frontmatter fence")]
-    [InlineData("k:\n  \"abc\n  ---\n", 3, "indented frontmatter fence")]
-    [InlineData("- [a,\n  ---\n", 2, "indented frontmatter fence")]
-    public void Unsupported_feature_is_rejected_with_its_line_and_name(string src, int line, string feature)
+    [InlineData("k: &a v", "{\"k\": \"v\"}")]
+    [InlineData("k: !!str v", "{\"k\": \"v\"}")]
+    [InlineData("k: !tag v", "{\"k\": \"v\"<!tag>}")]
+    [InlineData("- &a v", "[\"v\"]")]
+    [InlineData("&a k: v", "{\"k\": \"v\"}")]
+    [InlineData("...", "~")]
+    [InlineData("type: T\nk: &a\n  b: 1\n", "{\"type\": \"T\", \"k\": {\"b\": int:1}}")]
+    [InlineData("type: T\nitems:\n  - x\n  - !custom y\n", "{\"type\": \"T\", \"items\": [\"x\", \"y\"<!custom>]}")]
+    [InlineData("type: T\ntags: [a, &b c]\n", "{\"type\": \"T\", \"tags\": [\"a\", \"c\"]}")]
+    [InlineData("type: T\nm: {&k x: 1}\n", "{\"type\": \"T\", \"m\": {\"x\": int:1}}")]
+    [InlineData("type: T\nk: !<tag:example.com,2000:x> v\n", "{\"type\": \"T\", \"k\": \"v\"<tag:example.com,2000:x>}")]
+    [InlineData("type: T\nk: !!str |\n  x\n", "{\"type\": \"T\", \"k\": \"x\n\"}")]
+    [InlineData("type: T\nk: &a # comment\n", "{\"type\": \"T\", \"k\": ~}")]
+    [InlineData("type: T\nk: !\n", "{\"type\": \"T\", \"k\": \"\"}")]
+    [InlineData("- &a k: v\n", "[{\"k\": \"v\"}]")]
+    [InlineData("&a\n", "~")]
+    [InlineData("type: T\n...\n", "{\"type\": \"T\"}")]
+    [InlineData("type: T\n...  \n", "{\"type\": \"T\"}")]
+    [InlineData("type: T\n... # end\n", "{\"type\": \"T\"}")]
+    [InlineData("type: T\ndescription: |\n...\n", "{\"type\": \"T\", \"description\": \"\"}")]
+    [InlineData("type: T\nk:\t&a\n", "{\"type\": \"T\", \"k\": ~}")]
+    [InlineData("type: T\r\nk: !!str v\r\n", "{\"type\": \"T\", \"k\": \"v\"}")]
+    [InlineData("title: T\n ---\n", "{\"title\": \"T ---\"}")]
+    [InlineData("title: T\n  ---  \n", "{\"title\": \"T ---\"}")]
+    [InlineData("tags: [a,\n  ---\n  b]\n", "{\"tags\": [\"a\", \"--- b\"]}")]
+    [InlineData("k:\n  ---\n", "{\"k\": \"---\"}")]
+    [InlineData("k: first\n  more\n  ---\n", "{\"k\": \"first more ---\"}")]
+    [InlineData("k:\n  [a,\n  ---\n  b]\n", "{\"k\": [\"a\", \"--- b\"]}")]
+    public void A_feature_the_subset_refused_is_read_as_yaml(string src, string expected)
+    {
+        Assert.Equal(expected, Show(YamlValue.Parse(src)));
+    }
+
+    /// <summary>
+    /// Porting rule (ii). These stay refused, by the YAML grammar now rather than by
+    /// a feature ban, so the message and sometimes the line change: an alias to an
+    /// anchor the document does not define (YAML 1.2.2 §3.2.2.2), a directive not
+    /// followed by <c>---</c> or not after <c>...</c> (§9.2), a second document where
+    /// one is read, a plain scalar that cannot start or continue there, a tab used as
+    /// indentation (§6.1), and a flow collection or quoted scalar left open. Five
+    /// lines move: an indented <c>---</c> is now read as content, so the refusal is on
+    /// the line that really breaks the grammar (old lines 2, 2, 3, 3, 2 for the rows
+    /// that now report 3, 4, 4, 2, 3).
+    /// </summary>
+    [Theory]
+    [InlineData("k: *a", 1, "alias *a has no anchor")]
+    [InlineData("- *a", 1, "alias *a has no anchor")]
+    [InlineData("[*a]", 1, "alias *a has no anchor")]
+    [InlineData("{x: *a}", 1, "alias *a has no anchor")]
+    [InlineData("%YAML 1.2", 1, "directives must be followed by '---'")]
+    [InlineData("type: T\nk:\n  *a\n", 3, "alias *a has no anchor")]
+    [InlineData("type: T\nlist:\n- *a\n", 3, "alias *a has no anchor")]
+    [InlineData("type: T\nk: *\n", 2, "an alias must name an anchor after '*'")]
+    [InlineData("- k: *a\n", 1, "alias *a has no anchor")]
+    [InlineData("type: T\n%TAG ! tag:example.com,2000:\n", 2, "a directive must come after '...' ends the previous document")]
+    [InlineData("type: T\n---\nk: v\n", 2, "more than one YAML document")]
+    [InlineData("type: T\ndescription: |\n  kept\n%YAML 1.2\n", 4, "a directive must come after '...' ends the previous document")]
+    [InlineData("type: T\ndescription: >\n  x\n&a: 1\n", 4, "expected ':' after a mapping key on the same line")]
+    [InlineData("type: T\nk: [[*a]]\n", 2, "alias *a has no anchor")]
+    [InlineData("type: T\nk: {a: 1, *b : 2}\n", 2, "alias *b has no anchor")]
+    [InlineData("type: T\n*a: v\n", 2, "expected ':' after a mapping key on the same line")]
+    [InlineData("type: T\nitems:\n  - *a: v\n", 3, "alias *a: has no anchor")]
+    [InlineData("outer:\n  a: 1\n  ---\n", 3, "expected ':' after a mapping key on the same line")]
+    [InlineData("tags:\n  - a\n  ---\n", 3, "expected ':' after a mapping key on the same line")]
+    [InlineData("k: \"a\"\n  ---\n", 2, "expected a mapping key")]
+    [InlineData("k: |\n\t---\n", 2, "a tab character cannot indent a block scalar's line; indent with spaces")]
+    [InlineData("title: T\n ---\n*a: b\n", 3, "expected ':' after a mapping key on the same line")]
+    [InlineData("title: T\n ---\n\n%YAML 1.2\n", 4, "a directive must come after '...' ends the previous document")]
+    [InlineData("k:\n  {a: 1,\n  ---\n", 4, "a flow collection is not closed: its ']' or '}' is missing")]
+    [InlineData("k:\n  \"abc\n  ---\n", 2, "a quoted scalar is not closed")]
+    [InlineData("- [a,\n  ---\n", 3, "a flow collection is not closed: its ']' or '}' is missing")]
+    public void Invalid_yaml_is_refused_with_its_line(string src, int line, string message)
     {
         var ex = Assert.Throws<YamlParseException>(() => YamlValue.Parse(src));
         Assert.Equal(line, ex.Line);
-        Assert.Contains(feature, ex.Message, StringComparison.Ordinal);
-        foreach (var other in FeatureWords.Where(w => w != feature))
-        {
-            Assert.DoesNotContain(other, ex.Message, StringComparison.Ordinal);
-        }
+        Assert.Equal($"YAML error at line {line}: {message}", ex.Message);
     }
 
     /// <summary>
-    /// N2: <see cref="YamlValue.Parse"/> knows nothing about a file around its text, so
-    /// its indented-fence message carries no file line. Only
-    /// <see cref="OkfDocument.Parse"/> adds one.
+    /// Porting rule (i): the old parser refused an indented <c>---</c> with a message
+    /// naming a mistyped fence. A line inside the frontmatter is YAML content now
+    /// (design §6.3): here the continuation of a plain scalar.
     /// </summary>
     [Fact]
-    public void Direct_parse_fence_message_has_no_file_line()
+    public void An_indented_dash_line_is_yaml_content()
     {
-        var ex = Assert.Throws<YamlParseException>(() => YamlValue.Parse("title: T\n ---\n"));
-        Assert.Equal("YAML error at line 2: indented frontmatter fence: a `---` line must start at column 0 (§4)", ex.Message);
+        Assert.Equal("T ---", YamlValue.Parse("title: T\n ---\n").AsMapping()!.Get("title")!.AsString());
     }
 
-    /// <summary>The message names the feature; it never echoes the bundle's own text.</summary>
+    /// <summary>
+    /// A message never quotes the input, except a name the reader must point at: an
+    /// alias's name (cut at 40 characters and escaped, as the reader's other names).
+    /// Porting rule (ii) for the alias row, whose message used to name the feature
+    /// only. The anchor and tag rows of this test are valid YAML now (porting rule
+    /// (i)) and moved to <see cref="A_feature_the_subset_refused_is_read_as_yaml"/>.
+    /// </summary>
     [Theory]
-    [InlineData("k: &SentinelName v")]
-    [InlineData("k: *SentinelName")]
-    [InlineData("k: !SentinelName v")]
     [InlineData("%SentinelName")]
     [InlineData("... SentinelName")]
-    public void Unsupported_feature_message_does_not_quote_the_input(string src)
+    public void A_message_does_not_quote_the_input(string src)
     {
         var ex = Assert.Throws<YamlParseException>(() => YamlValue.Parse(src));
         Assert.DoesNotContain("SentinelName", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_alias_message_names_the_alias()
+    {
+        var ex = Assert.Throws<YamlParseException>(() => YamlValue.Parse("k: *SentinelName"));
+        Assert.Equal("YAML error at line 1: alias *SentinelName has no anchor", ex.Message);
     }
 
     /// <summary>
@@ -461,13 +510,11 @@ public class YamlParserTests
     [InlineData("k: first\n  &second\n  !third\n", "first &second !third")]
     [InlineData("k: first\n  %second\n  ...\n  --- x\n", "first %second ... --- x")]
     [InlineData("k: 50%", "50%")]
-    [InlineData("k: %foo", "%foo")]
     [InlineData("k: 100% done", "100% done")]
     [InlineData("k: |\n  ---\n  x\n", "---\nx\n")]
     [InlineData("k: >\n  a\n  ---\n", "a ---\n")]
     [InlineData("k: \"a\" # comment", "a")]
     [InlineData("k: 'a'   ", "a")]
-    [InlineData("k: \"a\"#comment", "a")]
     [InlineData("k: 'it''s' # c", "it's")]
     [InlineData("k: \"a \\\" b\" # c", "a \" b")]
     public void Indicators_outside_node_start_stay_strings(string src, string expected)
@@ -491,67 +538,110 @@ public class YamlParserTests
     }
 
     /// <summary>
-    /// H3 review M4: a directive is a column-0 line only. A value, sequence item or
-    /// flow item that starts with <c>%</c> is a plain string. This kills the mutant that
-    /// rejects <c>%</c> at the start of a node.
+    /// Porting rule (iii). The old subset read a node starting with <c>%</c> as a
+    /// plain string (only a column-0 line was a directive), and dropped nothing after
+    /// a closing quote followed by <c>#</c>. YAML 1.2 forbids both: <c>%</c> is an
+    /// indicator that cannot start a plain scalar (YAML 1.2.2 rule 126,
+    /// <c>ns-plain-first</c>), and a comment must be separated from what precedes it
+    /// by white space (rule 77). A <c>%</c> further in a scalar stays text.
     /// </summary>
-    [Fact]
-    public void A_node_starting_with_percent_is_a_string_not_a_directive()
+    [Theory]
+    [InlineData("k: %foo", 1, "'%' cannot start a plain scalar; put the value in quotes")]
+    [InlineData("seq:\n  - %x", 2, "'%' cannot start a plain scalar; put the value in quotes")]
+    [InlineData("seq2:\n- %y", 2, "'%' cannot start a plain scalar; put the value in quotes")]
+    [InlineData("flow: [%a]", 1, "'%' cannot start a plain scalar; put the value in quotes")]
+    [InlineData("map: {%k: v}", 1, "'%' cannot start a plain scalar; put the value in quotes")]
+    [InlineData("map: {k: %v}", 1, "'%' cannot start a plain scalar; put the value in quotes")]
+    [InlineData("k: \"a\"#comment", 1, "a comment must be separated from the content before it by white space")]
+    public void A_node_starting_with_percent_or_a_comment_glued_to_a_quote_is_refused(string src, int line, string message)
     {
-        var m = YamlValue.Parse("k: %foo\nratio: 50%\nseq:\n  - %x\nseq2:\n- %y\nflow: [%a, 50%]\nmap: {%k: %v}\n").AsMapping()!;
-        Assert.Equal("%foo", m.Get("k")!.AsString());
+        var ex = Assert.Throws<YamlParseException>(() => YamlValue.Parse(src));
+        Assert.Equal($"YAML error at line {line}: {message}", ex.Message);
+    }
+
+    [Fact]
+    public void A_percent_sign_after_a_scalars_first_character_is_text()
+    {
+        var m = YamlValue.Parse("ratio: 50%\nflow: [50%, a%b]\nmap: {k%: v%}\n").AsMapping()!;
         Assert.Equal("50%", m.Get("ratio")!.AsString());
-        Assert.Equal(new[] { "%x" }, m.Get("seq")!.AsSequence()!.Select(i => i.AsString()).ToArray());
-        Assert.Equal(new[] { "%y" }, m.Get("seq2")!.AsSequence()!.Select(i => i.AsString()).ToArray());
-        Assert.Equal(new[] { "%a", "50%" }, m.Get("flow")!.AsSequence()!.Select(i => i.AsString()).ToArray());
-        Assert.Equal("%v", m.Get("map")!.AsMapping()!.Get("%k")!.AsString());
+        Assert.Equal(new[] { "50%", "a%b" }, m.Get("flow")!.AsSequence()!.Select(i => i.AsString()).ToArray());
+        Assert.Equal("v%", m.Get("map")!.AsMapping()!.Get("k%")!.AsString());
     }
 
     /// <summary>
-    /// H3 review M1: a quoted scalar followed by anything other than whitespace or a
-    /// comment used to have that trailing text silently dropped (<c>k: "a" *b</c> read
-    /// as <c>"a"</c>). It is now rejected, like trailing content after a flow
-    /// collection. Round 2 (N3) pins two more inputs that used to drop text silently:
-    /// <c>k: "a": b</c> (read as <c>{k: "a"}</c>) and a JSON-style <c>"k":v</c> with no
-    /// space after the colon (read as the scalar <c>"k"</c>, where YAML reads
-    /// <c>{k: v}</c>).
+    /// Porting rule (ii): text after a closing quote is still refused, by the YAML
+    /// grammar (a quoted scalar is a whole node, YAML 1.2.2 §7.3), with the reader's
+    /// message, on the same line as before. Round 2 (N3) pinned two of these inputs:
+    /// <c>k: "a": b</c> and a JSON-style <c>"k":v</c> with no space after the colon,
+    /// which block context does not allow (rule 148 needs separation after <c>:</c>).
     /// </summary>
     [Theory]
-    [InlineData("k: \"a\" *b", 1)]
-    [InlineData("k: 'a' b", 1)]
-    [InlineData("k: \"a\"b", 1)]
-    [InlineData("k: 'it''s' x", 1)]
-    [InlineData("- \"a\" b\n", 1)]
-    [InlineData("list:\n- \"a\" b\n", 2)]
-    [InlineData("items:\n  - 'a' b\n", 2)]
-    [InlineData("\"a\" b", 1)]
-    [InlineData("type: T\n\"k\" x: v\n", 2)]
-    [InlineData("k:\n  \"a\" b\n", 2)]
-    [InlineData("k: \"a\": b", 1)]
-    [InlineData("\"k\":v", 1)]
-    [InlineData("- \"k\":v", 1)]
-    public void Content_after_a_quoted_scalar_is_rejected(string src, int line)
+    [InlineData("k: \"a\" *b", 1, "expected a mapping key")]
+    [InlineData("k: 'a' b", 1, "expected a mapping key")]
+    [InlineData("k: \"a\"b", 1, "expected a mapping key")]
+    [InlineData("k: 'it''s' x", 1, "expected a mapping key")]
+    [InlineData("- \"a\" b\n", 1, "expected '-' to start the next entry of a block sequence")]
+    [InlineData("list:\n- \"a\" b\n", 2, "expected a mapping key")]
+    [InlineData("items:\n  - 'a' b\n", 2, "expected '-' to start the next entry of a block sequence")]
+    [InlineData("\"a\" b", 1, "unexpected content after the end of the document; start a new document with '---'")]
+    [InlineData("type: T\n\"k\" x: v\n", 2, "expected a mapping key")]
+    [InlineData("k:\n  \"a\" b\n", 2, "expected a mapping key")]
+    [InlineData("k: \"a\": b", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
+    [InlineData("\"k\":v", 1, "unexpected content after the end of the document; start a new document with '---'")]
+    [InlineData("- \"k\":v", 1, "expected '-' to start the next entry of a block sequence")]
+    public void Content_after_a_quoted_scalar_is_rejected(string src, int line, string message)
     {
         var ex = Assert.Throws<YamlParseException>(() => YamlValue.Parse(src));
         Assert.Equal(line, ex.Line);
-        Assert.EndsWith("unexpected content after quoted scalar", ex.Message, StringComparison.Ordinal);
+        Assert.Equal($"YAML error at line {line}: {message}", ex.Message);
     }
 
     /// <summary>
-    /// Documented gap (README "A documented YAML subset", H3 review M1). These pin
-    /// what the docs say, not a desired behaviour. Constructs the subset does not parse
-    /// as YAML structure (compact nested sequences, flow-collection keys, <c>?</c>
-    /// complex keys) are read as plain strings, so an alias inside them is not
-    /// detected. Fixing a gap means updating the README sentence with this test.
+    /// T3 and T7 reviews: each message says what the input holds. A quoted key spread over
+    /// lines is not told to be put in quotes; a <c>:</c> that starts a line after a single value
+    /// is not called content after the end of the document; a value ending with <c>:</c> is not
+    /// said to hold <c>': '</c>; after a quoted value, a flow collection or an alias, a <c>:</c> is
+    /// never answered with "put the value in quotes". The messages never quote the input.
     /// </summary>
-    [Fact]
-    public void Documented_gap_structures_the_subset_does_not_parse_hide_indicators()
+    [Theory]
+    [InlineData("\"multi\n line\": x\n", 2, "an implicit mapping key must be on a single line; write it as an explicit key after '? ', or write the key on one line")]
+    [InlineData("multi\n line: x\n", 2, "an implicit mapping key must be on a single line; write it as an explicit key after '? ', or write the key on one line")]
+    [InlineData("SECRET\n: x\n", 2, "a ':' cannot start a line after the single value of a document; put a mapping key and its ':' on the same line")]
+    [InlineData("\"SECRET\"\n\n  : x\n", 3, "a ':' cannot start a line after the single value of a document; put a mapping key and its ':' on the same line")]
+    [InlineData("title: A:\n", 1, "a mapping value is not allowed here; if the value ends with ':', put the value in quotes")]
+    [InlineData("title: A:", 1, "a mapping value is not allowed here; if the value ends with ':', put the value in quotes")]
+    [InlineData("title: A:\tb\n", 1, "a mapping value is not allowed here; if the value holds ':' followed by a tab, put the value in quotes")]
+    [InlineData("title: A: b\n", 1, "a mapping value is not allowed here; if the value holds ': ', put the value in quotes")]
+    [InlineData("k: \"a\":\n", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
+    [InlineData("k: [a]:\n", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
+    [InlineData("k: [a]: b\n", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
+    [InlineData("k: &x a\nl: *x : b\n", 2, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
+    [InlineData("k: 'a':\tb\n", 1, "a mapping value is not allowed here; a ':' cannot follow this value on its key's line: remove it, or start a nested mapping on a new line")]
+    public void Messages_say_what_the_input_holds(string src, int line, string message)
     {
-        Assert.Equal("- *a", YamlValue.Parse("- - *a").AsSequence()![0].AsString());
-        Assert.Equal("- *a", YamlValue.Parse("k: - *a").AsMapping()!.Get("k")!.AsString());
-        Assert.Equal("v", YamlValue.Parse("[*a]: v").AsMapping()!.Get("[*a]")!.AsString());
-        Assert.Equal("? *a", YamlValue.Parse("? *a").AsString());
-        Assert.Equal("b", YamlValue.Parse("k: {? *a : b}").AsMapping()!.Get("k")!.AsMapping()!.Get("? *a")!.AsString());
+        var ex = Assert.Throws<YamlParseException>(() => YamlValue.Parse(src));
+        Assert.Equal($"YAML error at line {line}: {message}", ex.Message);
+        Assert.DoesNotContain("SECRET", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Porting rule (iii). The old subset did not parse these structures (compact
+    /// nested sequences, flow-collection keys, <c>?</c> complex keys) and read them as
+    /// plain strings, so the alias inside went undetected (a documented gap). The
+    /// reader parses them as YAML, finds the alias, and refuses it: the document
+    /// defines no anchor <c>a</c>. <c>k: - *a</c> is refused earlier, by the grammar:
+    /// a block sequence cannot start on its key's line.
+    /// </summary>
+    [Theory]
+    [InlineData("- - *a", "alias *a has no anchor")]
+    [InlineData("k: - *a", "a block sequence entry is not allowed here; start the sequence on a new line")]
+    [InlineData("[*a]: v", "alias *a has no anchor")]
+    [InlineData("? *a", "alias *a has no anchor")]
+    [InlineData("k: {? *a : b}", "alias *a has no anchor")]
+    public void Structures_the_subset_did_not_parse_are_read_and_their_alias_found(string src, string message)
+    {
+        var ex = Assert.Throws<YamlParseException>(() => YamlValue.Parse(src));
+        Assert.Equal("YAML error at line 1: " + message, ex.Message);
     }
 
     /// <summary>A quoted key or item followed by a colon or a comment is not trailing content.</summary>
@@ -568,24 +658,29 @@ public class YamlParserTests
     }
 
     /// <summary>
-    /// The emitter's key test: the line <c>key:</c> must split at the key's own
-    /// colon and give back the key itself. An earlier split (<c>a: b</c> splits
-    /// as <c>a</c>) and a trimmed key (<c> a</c>) count as not splitting there,
-    /// even though the line is still a mapping entry.
+    /// The emitter's key test, ported from the old parser's <c>SplitsAtKeyEnd</c>
+    /// (which no longer exists): a key is written plain only when the reader reads
+    /// <c>key: v</c> back as that key. An earlier split (<c>a: b</c>) and a trimmed
+    /// key (<c> a</c>) are quoted. YAML 1.2 reads an unclosed <c>[</c>, <c>{</c> or
+    /// quote inside a plain key as text, so those keys are plain now (porting rule (i)).
     /// </summary>
     [Theory]
     [InlineData("abc", true)]
     [InlineData("a[b]", true)]
     [InlineData("a\"b\"c", true)]
-    [InlineData("a[b", false)]
-    [InlineData("a{b", false)]
-    [InlineData("a\"b", false)]
-    [InlineData("a'b", false)]
+    [InlineData("a[b", true)]
+    [InlineData("a{b", true)]
+    [InlineData("a\"b", true)]
+    [InlineData("a'b", true)]
     [InlineData("a: b", false)]
     [InlineData(" a", false)]
     [InlineData("a ", false)]
-    public void SplitsAtKeyEnd_requires_the_split_at_the_keys_own_colon(string key, bool expected)
+    public void A_key_is_written_plain_only_when_it_reads_back_as_the_key(string key, bool plain)
     {
-        Assert.Equal(expected, YamlParser.SplitsAtKeyEnd(key));
+        var map = new YamlMapping();
+        map.Insert(key, new YamlString("v"));
+        var text = YamlEmitter.Emit(map);
+        Assert.Equal(plain, text.StartsWith(key + ": ", StringComparison.Ordinal));
+        Assert.Equal(map, YamlValue.Parse(text));
     }
 }

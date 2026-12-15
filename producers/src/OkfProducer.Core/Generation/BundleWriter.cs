@@ -327,8 +327,12 @@ public sealed class BundleWriter : IBundleWriter
         // So this is the most heavily gated of the writes reachable from here, not the ungated one.
         // The gates live in OKF4net rather than in this producer, which is the only sense in which
         // this call differs from the ones above.
-        IndexGenerator.RegenerateIndexes(outPath);
+        //
+        // The directories kept for writer temporaries get their index first: IndexGenerator skips
+        // every name starting with a dot, so a directory holding nothing else is listed only
+        // through that index (see IndexDirectoriesKeptForOrphans).
         IndexDirectoriesKeptForOrphans(outPath, orphansKept, notes);
+        IndexGenerator.RegenerateIndexes(outPath);
 
         return new WriteResult(written, failures)
         {
@@ -989,10 +993,13 @@ public sealed class BundleWriter : IBundleWriter
 
     /// <summary>
     /// Gives an <c>index.md</c> to each directory that holds a kept writer temporary, at any depth, and
-    /// got none from <c>IndexGenerator</c>. That generator lists every subdirectory holding a file --
-    /// a temporary counts -- and writes an index only where there is markdown below, so without this a
-    /// parent's index would link to a file that is not there. Run after it. An existing entry at that
-    /// name is never written over, and a path crossing a link is left alone.
+    /// has none. <c>IndexGenerator</c> skips every name starting with a dot (OKF v0.3 §3.2: such names
+    /// belong to a tool, and a temporary's does), so a directory holding only temporaries is no
+    /// subdirectory to it: its parent's index would not list the directory kept for them, and the
+    /// first <c>okf index</c> run after this producer, finding the index written here, would list it.
+    /// Run BEFORE the generator, so the generator sees that index, lists the directory in its parent
+    /// and leaves the index as it is (a directory with nothing to list gets no new one). An existing
+    /// entry at that name is never written over, and a path crossing a link is left alone.
     /// </summary>
     private static void IndexDirectoriesKeptForOrphans(string outPath, IReadOnlyCollection<string> orphans, List<string> notes)
     {
@@ -1050,7 +1057,7 @@ public sealed class BundleWriter : IBundleWriter
     /// one exception (#219): writer temporaries. A directory spent except for those loses its
     /// <c>index.md</c>, which would otherwise go on listing concepts that no longer exist; the
     /// directory and the temporaries stay, the run says so, and the climb goes on.
-    /// <see cref="IndexDirectoriesKeptForOrphans"/> gives it an empty index once the others are
+    /// <see cref="IndexDirectoriesKeptForOrphans"/> gives it an empty index before the others are
     /// regenerated.
     ///
     /// <para><b>Every directory the walk ascends through is resolved before it is deleted.</b> The

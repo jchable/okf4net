@@ -59,7 +59,7 @@ public static class SiteIndex
         {
             foreach (var link in bundle.LinksFrom(concept.Id))
             {
-                if (!link.Exists)
+                if (!link.Exists && !link.TargetIsNonConceptFile)
                 {
                     absent.Add(link.Target);
                 }
@@ -82,6 +82,11 @@ public static class SiteIndex
             var counts = new SortedDictionary<(bool ToGhost, int To), int>();
             foreach (var link in bundle.LinksFrom(ordered[from].Id))
             {
+                if (link.TargetIsNonConceptFile)
+                {
+                    continue;
+                }
+
                 var target = link.Target.ToString();
                 var key = link.Exists ? (false, position[target]) : (true, ghostPosition[target]);
                 counts[key] = counts.TryGetValue(key, out var n) ? n + 1 : 1;

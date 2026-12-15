@@ -3,6 +3,97 @@ namespace OKF4net.Tests;
 
 public class ActorTests
 {
+    // v0.3 §7: casing selects a different, non-human scheme; warn without rejecting it.
+    [Theory]
+    [InlineData("Human:ada", true)]
+    [InlineData("HUMAN:ada", true)]
+    [InlineData("Team:ada", true)]
+    [InlineData("TEAM:ada", true)]
+    [InlineData("Process:ada", true)]
+    [InlineData("PROCESS:ada", true)]
+    [InlineData("human:ada", false)]
+    [InlineData("team:ada", false)]
+    [InlineData("process:ada", false)]
+    [InlineData("custom:ada", false)]
+    [InlineData("tool/Human:ada", false)]
+    public void Case_variant_schemes_warn_in_all_actor_fields_without_changing_trust(string raw, bool warns)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c.md", $"---\ntype: Note\ntitle: Note\ndescription: Example\n"
+            + $"generated: {{by: '{raw}', at: '2026-01-01'}}\n"
+            + $"verified: [{{by: '{raw}', at: '2026-01-02'}}]\n"
+            + $"sources: [{{resource: 'https://example.com', author: '{raw}'}}]\n---\nBody.\n");
+        var bundle = Bundle.Load(tmp.Path);
+        var fm = Assert.Single(bundle.Concepts).Document.Frontmatter;
+        Assert.True(Actor.Parse(raw).IsWellFormed);
+        Assert.Equal(raw == "human:ada" ? TrustTier.HumanReviewed : TrustTier.MachineConfirmed, fm.TrustTier);
+        var diagnostics = BundleValidator.Validate(bundle).Diagnostics
+            .Where(d => d.Code.ToString() == "ActorSchemeCaseVariant").ToArray();
+        Assert.Equal(warns ? 3 : 0, diagnostics.Length);
+        if (warns)
+        {
+            Assert.Equal(new[] { "generated.by", "sources.author", "verified.by" }, diagnostics.Select(d => d.Field).Order());
+            Assert.All(diagnostics, d =>
+            {
+                Assert.Equal(Severity.Warning, d.Severity);
+                Assert.Contains("different scheme", d.Message);
+                Assert.Contains("non-human", d.Message);
+            });
+        }
+
+        Assert.DoesNotContain(BundleValidator.Validate(bundle).Diagnostics,
+            d => d.Code is DiagnosticCode.GeneratedInvalidActor or DiagnosticCode.VerifiedInvalidActor or DiagnosticCode.SourceInvalidAuthor);
+    }
+
+    // OKF v0.3 §7: the first colon wins only when it precedes the first slash.
+    [Theory]
+    [InlineData("team:finance-fpa", "Team", "finance-fpa", null, null)]
+    [InlineData("svc:a/b", "Other", "a/b", null, null)]
+    [InlineData("a:b/c", "Other", "b/c", null, null)]
+    [InlineData("svc:abc 123", "Other", "abc 123", null, null)]
+    [InlineData("svc:a:b", "Other", "a:b", null, null)]
+    [InlineData("Human:ada", "Other", "ada", null, null)]
+    [InlineData("agent:assistant/1.0", "Other", "assistant/1.0", null, null)]
+    [InlineData("x/y:z", "Producer", null, "x", "y:z")]
+    [InlineData("x/human:ada", "Producer", null, "x", "human:ada")]
+    public void Parses_every_scheme_form(string raw, string kind, string? id, string? producer, string? version)
+    {
+        var actor = Actor.Parse(raw);
+        Assert.True(actor.IsWellFormed);
+        Assert.Equal(raw, actor.Raw);
+        Assert.Equal(kind, actor.Kind.ToString());
+        Assert.Equal(id, actor.Id);
+        Assert.Equal(producer, actor.Producer);
+        Assert.Equal(version, actor.Version);
+        Assert.False(actor.IsHuman);
+    }
+
+    [Theory]
+    [InlineData(":x")]
+    [InlineData(":x/y")]
+    [InlineData("x:")]
+    [InlineData("team:")]
+    [InlineData("a b:c")]
+    [InlineData("a b:c/d")]
+    [InlineData("a\tb:c")]
+    [InlineData("a\u00a0b:c")]
+    public void Malformed_schemes_cannot_fall_back_to_producers(string raw)
+        => Assert.False(Actor.Parse(raw).IsWellFormed);
+
+    [Theory]
+    [InlineData("human:", "Human", true)]
+    [InlineData("team:", "Team", false)]
+    [InlineData("svc:", "Other", false)]
+    public void A_hundred_thousand_character_actor_is_classified(string prefix, string kind, bool human)
+    {
+        var raw = prefix + new string('a', 100_000 - prefix.Length);
+        var actor = Actor.Parse(raw);
+        Assert.True(actor.IsWellFormed);
+        Assert.Equal(kind, actor.Kind.ToString());
+        Assert.Equal(human, actor.IsHuman);
+        Assert.Equal(raw[prefix.Length..], actor.Id);
+    }
+
     [Fact]
     public void Human_prefix_is_human_and_well_formed()
     {

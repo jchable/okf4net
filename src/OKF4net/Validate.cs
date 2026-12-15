@@ -7,11 +7,11 @@ using OKF4net.Yaml;
 namespace OKF4net;
 
 /// <summary>
-/// Conformance checking against OKF v0.2 §11.
+/// Conformance checking against OKF v0.3 §11.1.
 ///
-/// A bundle is <b>conformant</b> if (1) every non-reserved <c>.md</c> file
-/// has a parseable frontmatter block, (2) every frontmatter has a non-empty
-/// <c>type</c>, and (3) reserved files follow their structure when present.
+/// A bundle is <b>conformant</b> if frontmatter blocks parse as mappings and
+/// reserved files follow their structure when present. Non-reserved Markdown files
+/// without a non-empty <c>type</c> are skipped with a warning (§3.2).
 /// Everything else is soft guidance: consumers MUST NOT reject a bundle for
 /// missing optional fields, unknown types/keys, broken links, or missing
 /// <c>index.md</c> files.
@@ -46,7 +46,7 @@ public enum DiagnosticCode
     /// <summary>A concept document's frontmatter could not be parsed.</summary>
     UnparseableDocument,
 
-    /// <summary>Frontmatter is missing the required <c>type</c> field (§11).</summary>
+    /// <summary>A non-concept Markdown file is skipped, with a warning (OKF v0.3 §3.2, §11.1).</summary>
     MissingType,
 
     /// <summary>Frontmatter is missing a recommended field (<c>title</c>/<c>description</c>/<c>resource</c>/<c>tags</c>).</summary>
@@ -79,7 +79,7 @@ public enum DiagnosticCode
     /// <summary>A <c>sources</c> list entry is not a mapping.</summary>
     SourceEntryNotMapping,
 
-    /// <summary><c>sources</c> is not a list of entries.</summary>
+    /// <summary><c>sources</c> is neither a list of entries nor a single mapping.</summary>
     SourcesMalformed,
 
     /// <summary>A <c>sources</c> entry is missing its required <c>resource</c>.</summary>
@@ -87,30 +87,30 @@ public enum DiagnosticCode
 
     /// <summary>
     /// A <c>sources</c> entry's <c>last_modified</c> could not be read as a
-    /// timestamp at all. The legacy <c>YYYY-MM-DD</c> form is read, and warns
-    /// as <see cref="LegacyDateOnlyTimestamp"/> instead.
+    /// v0.3 §5 timestamp. A full date is accepted as midnight UTC without warning;
+    /// other accepted values are RFC 3339 date-times with an offset.
     /// </summary>
     SourceInvalidLastModified,
 
     /// <summary>
-    /// A <c>usage_window</c> <c>from</c> bound could not be read as a timestamp
-    /// at all -- either the shared, top-level <c>usage_window.from</c> or a
+    /// A <c>usage_window</c> <c>from</c> bound could not be read as a v0.3 §5 timestamp
+    /// -- either the shared, top-level <c>usage_window.from</c> or a
     /// <c>sources[].usage_window.from</c> per-entry override (§5.1); the
     /// <see cref="Diagnostic.Field"/> (<c>usage_window.from</c> vs.
     /// <c>sources.usage_window.from</c>) tells the two positions apart. The
-    /// legacy <c>YYYY-MM-DD</c> form is read, and warns as
-    /// <see cref="LegacyDateOnlyTimestamp"/> instead.
+    /// full-date form is accepted as midnight UTC without warning, as are
+    /// RFC 3339 date-times with an offset.
     /// </summary>
     UsageWindowInvalidFrom,
 
     /// <summary>
-    /// A <c>usage_window</c> <c>to</c> bound could not be read as a timestamp
-    /// at all -- either the shared, top-level <c>usage_window.to</c> or a
+    /// A <c>usage_window</c> <c>to</c> bound could not be read as a v0.3 §5 timestamp
+    /// -- either the shared, top-level <c>usage_window.to</c> or a
     /// <c>sources[].usage_window.to</c> per-entry override (§5.1); the
     /// <see cref="Diagnostic.Field"/> (<c>usage_window.to</c> vs.
     /// <c>sources.usage_window.to</c>) tells the two positions apart. The
-    /// legacy <c>YYYY-MM-DD</c> form is read, and warns as
-    /// <see cref="LegacyDateOnlyTimestamp"/> instead.
+    /// full-date form is accepted as midnight UTC without warning, as are
+    /// RFC 3339 date-times with an offset.
     /// </summary>
     UsageWindowInvalidTo,
 
@@ -124,17 +124,16 @@ public enum DiagnosticCode
     StaleAfterInvalid,
 
     /// <summary>
-    /// A timestamp-valued key uses the legacy date-only form (or a datetime
-    /// with no explicit offset) instead of the §5 ISO 8601 datetime with an
-    /// explicit UTC offset. Read as a fallback, like the §13.1 legacy fields.
+    /// Retained for compatibility; no longer emitted since v0.3 lot 4.
+    /// Full dates are conformant (midnight UTC); date-times without an offset
+    /// receive the field's invalid-date diagnostic and yield no instant.
     /// </summary>
     LegacyDateOnlyTimestamp,
 
     /// <summary>
-    /// A timestamp-valued key carries an explicit UTC offset and parses, but
-    /// its spelling is not ISO 8601 (§5: "Every timestamp-valued key in OKF
-    /// is an ISO 8601 datetime with an explicit UTC offset"). Still read as
-    /// the parsed instant (§11); only the spelling is flagged.
+    /// Retained for compatibility; no longer emitted since v0.3 lot 4.
+    /// Spellings outside the two v0.3 §5 forms receive the field's invalid-date
+    /// diagnostic and yield no instant.
     /// </summary>
     NonIso8601Timestamp,
 
@@ -159,7 +158,7 @@ public enum DiagnosticCode
     /// <summary>A §10 Attested Computation declares both an inline <c># Computation</c> fence and a <c>computation:</c> path.</summary>
     ComputationAmbiguous,
 
-    /// <summary>§10 <c>executor.receipt</c> is present but not a list of field names.</summary>
+    /// <summary>§10 <c>executor.receipt</c> is present but neither a list of field names nor a single scalar.</summary>
     ExecutorReceiptInvalid,
 
     /// <summary>§10 <c>attester.resource</c> is present but empty.</summary>
@@ -231,7 +230,7 @@ public enum DiagnosticCode
     /// leading spaces or tabs are removed. §4 delimits the frontmatter with <c>---</c>
     /// "on its own line", read here as column 0 (<see cref="OkfDocument.Parse"/>), so
     /// the file has no frontmatter. A <see cref="Severity.Warning"/> naming the likely
-    /// cause, reported next to the <see cref="MissingType"/> error it explains.
+    /// cause, reported next to the <see cref="MissingType"/> warning it explains.
     /// </summary>
     FrontmatterFenceNotAtColumn0,
 
@@ -255,6 +254,59 @@ public enum DiagnosticCode
     /// <c>verified:</c>; a mapping that lacks <c>by</c> is <see cref="GeneratedMissingBy"/>.
     /// </summary>
     GeneratedMalformed,
+
+    /// <summary>
+    /// The first line is <c>---</c> followed by spaces or tabs, so it is not the opening fence
+    /// (v0.3 §4: "a line that is exactly <c>---</c>") and the file has no frontmatter. Reported
+    /// for a non-concept and for the bundle-root <c>index.md</c>. A first line that also starts with
+    /// blanks or a byte-order mark is <see cref="FrontmatterFenceNotAtColumn0"/> instead.
+    /// </summary>
+    FrontmatterFenceTrailingBlanks,
+
+    /// <summary>
+    /// A value read as text (<c>type</c>, <c>title</c>, a tag, an actor, <c>okf_version</c>, ...)
+    /// is written so that YAML 1.2 reads a number or a boolean: v0.3 §4, "Producers SHOULD quote
+    /// values that look like numbers or booleans". The text read may differ from the text written
+    /// (<c>007</c> is read as <c>7</c>). One finding per value, <see cref="Diagnostic.Field"/>
+    /// naming its field.
+    /// </summary>
+    ScalarNotText,
+
+    /// <summary>
+    /// The frontmatter carries a tag outside the YAML 1.2 core schema (v0.3 §4: "Producers SHOULD
+    /// NOT use custom YAML tags"). One finding per distinct tag of a document.
+    /// </summary>
+    CustomYamlTag,
+
+    /// <summary>
+    /// The frontmatter has a <c>&lt;&lt;</c> key. The YAML 1.2 core schema (v0.3 §4) has no merge
+    /// key: <c>&lt;&lt;</c> is an ordinary key, and nothing is merged. One finding per document.
+    /// </summary>
+    MergeKey,
+
+    /// <summary>
+    /// The frontmatter has a <c>%YAML</c> directive of a version other than 1.2. It is read as
+    /// YAML 1.2 with the core schema all the same (v0.3 §4).
+    /// </summary>
+    YamlVersionDirective,
+
+    /// <summary>A non-concept Markdown file is not valid UTF-8 and has no exact opening frontmatter fence (v0.3 §3.2).</summary>
+    NotUtf8,
+
+    /// <summary>A <c>verified</c> entry is missing its required <c>at</c> (v0.3 §11.2 rule 3).</summary>
+    VerifiedMissingAt,
+
+    /// <summary>A parameter is missing its required <c>type</c> (v0.3 §10.2, §11.2 rule 3).</summary>
+    ComputationParameterMissingType,
+
+    /// <summary>A present <c>required</c> flag is not a boolean; the parameter is treated as required (v0.3 §10.2).</summary>
+    ComputationParameterRequiredNotBoolean,
+
+    /// <summary>A <c>sources[].author</c> value is not a well-formed actor (v0.3 §7).</summary>
+    SourceInvalidAuthor,
+
+    /// <summary>A well-formed actor uses a case variant of a defined scheme, which is a different, non-human scheme (v0.3 §7).</summary>
+    ActorSchemeCaseVariant,
 }
 
 /// <summary>
@@ -355,6 +407,12 @@ public static class BundleValidator
 {
     private const string IndexFilename = "index.md";
 
+    /// <summary>The tag of YAML 1.1's merge key, which the core schema does not have.</summary>
+    private const string MergeTag = "tag:yaml.org,2002:merge";
+
+    /// <summary>How many characters of a custom tag a message shows before cutting it.</summary>
+    private const int ShownTagLength = 80;
+
     /// <summary>
     /// Validates a loaded bundle against §11, returning all findings.
     /// </summary>
@@ -433,37 +491,48 @@ public static class BundleValidator
             }
         }
 
-        // (2) Every concept must carry a non-empty `type`; recommended fields are
-        // soft guidance.
+        // OKF v0.3 §3.2 / §11.1: non-concepts do not affect conformance and receive no
+        // concept checks. Only the opening-fence hints and portability warnings survive.
+        foreach (var file in bundle.NonConceptFiles)
+        {
+            var path = BundleDisplayPath.Compose(bundle.Location, file.Key);
+            var reason = file.Reason switch
+            {
+                NonConceptReason.NoFrontmatter => "no frontmatter",
+                NonConceptReason.NoType => "missing or empty frontmatter field `type`",
+                NonConceptReason.NotUtf8 => "not valid UTF-8 and no opening frontmatter fence",
+                _ => throw new InvalidOperationException("Unknown non-concept reason"),
+            };
+            diagnostics.Add(new Diagnostic(Severity.Warning, path, null,
+                $"skipping non-concept Markdown file: {reason}",
+                file.Reason == NonConceptReason.NotUtf8 ? DiagnosticCode.NotUtf8 : DiagnosticCode.MissingType,
+                file.Reason == NonConceptReason.NotUtf8 ? null : "type")
+            { Key = file.Key });
+            if (file.DisplacedFenceCause is { } fenceCause)
+            {
+                diagnostics.Add(new Diagnostic(Severity.Warning, path, null,
+                    $"line 1 looks like a frontmatter fence but {fenceCause}, so the file has no frontmatter (§4)",
+                    DiagnosticCode.FrontmatterFenceNotAtColumn0)
+                { Key = file.Key });
+            }
+
+            if (file.FenceHasTrailingBlanks)
+            {
+                diagnostics.Add(new Diagnostic(Severity.Warning, path, null,
+                    "line 1 is `---` followed by spaces or tabs, so the file has no frontmatter (v0.3 §4)",
+                    DiagnosticCode.FrontmatterFenceTrailingBlanks)
+                { Key = file.Key });
+            }
+        }
+
+        // (2) Recommended fields of concepts are soft guidance.
         foreach (var concept in bundle.Concepts)
         {
             // Every finding added below is about this concept, under its own path: its key
             // is stamped once, at the end of the iteration (no display path is inverted).
             var firstOfConcept = diagnostics.Count;
             var fm = concept.Document.Frontmatter;
-            if (!HasConformantType(concept.Document))
-            {
-                diagnostics.Add(new Diagnostic(
-                    Severity.Error,
-                    concept.Path,
-                    concept.Id,
-                    "missing required frontmatter field `type`",
-                    DiagnosticCode.MissingType,
-                    "type"));
-            }
-
-            // A spec-neutral hint for the likeliest cause of the error above: a first
-            // line that would be the opening fence but is indented or behind a BOM, so
-            // OkfDocument.Parse read the file as having no frontmatter (§4).
-            if (concept.Document.DisplacedFirstLineFenceCause() is { } fenceCause)
-            {
-                diagnostics.Add(new Diagnostic(
-                    Severity.Warning,
-                    concept.Path,
-                    concept.Id,
-                    $"line 1 looks like a frontmatter fence but {fenceCause}, so the file has no frontmatter (§4)",
-                    DiagnosticCode.FrontmatterFenceNotAtColumn0));
-            }
+            CheckFrontmatterSyntax(concept.Document, concept.Path, concept.Id, TextFields.NonTextScalars(fm.AsMapping()), diagnostics);
 
             if (concept.Key is { } conceptKey && notPortable.TryGetValue(conceptKey, out var portabilityReason))
             {
@@ -477,7 +546,7 @@ public static class BundleValidator
 
             foreach (var field in Frontmatter.RecommendedFieldsFor(fm))
             {
-                var value = fm.Get(field);
+                var value = Frontmatter.Present(fm.Get(field));
 
                 if (value is null || value.IsEmptyValue)
                 {
@@ -494,7 +563,7 @@ public static class BundleValidator
             // §5.2: `generated` is a `{ by, at }` mapping. Trust.ParseGenerated reads
             // nothing else, so any other non-null shape is reported here rather than
             // dropped silently (#271), as VerifiedMalformed does for `verified`.
-            if (fm.Get("generated") is not null and not YamlNull and not YamlMapping)
+            if (Frontmatter.Present(fm.Get("generated")) is not null and not YamlMapping)
             {
                 diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "generated must be a `{by, at}` mapping", DiagnosticCode.GeneratedMalformed, "generated"));
             }
@@ -510,6 +579,10 @@ public static class BundleValidator
                 {
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"generated.by is not a valid §7 actor: {DebugQuote.Quote(g.By.Value.Raw)}", DiagnosticCode.GeneratedInvalidActor, "generated.by"));
                 }
+                else
+                {
+                    CheckActorScheme(diagnostics, concept, g.By.Value, "generated.by");
+                }
 
                 if (g.At is { } gat)
                 {
@@ -517,8 +590,10 @@ public static class BundleValidator
                 }
             }
 
-            foreach (var stamp in fm.Verified)
+            // Validate raw mappings: typed accessors omit incomplete entries (§11.2).
+            foreach (var mapping in YamlValue.AsList(fm.Get("verified")).OfType<YamlMapping>())
             {
+                var stamp = Trust.ParseGenerated(mapping)!.Value;
                 if (stamp.By is null)
                 {
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "verified entry is missing `by`", DiagnosticCode.VerifiedMissingBy, "verified.by"));
@@ -527,17 +602,25 @@ public static class BundleValidator
                 {
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"verified.by is not a valid §7 actor: {DebugQuote.Quote(stamp.By.Value.Raw)}", DiagnosticCode.VerifiedInvalidActor, "verified.by"));
                 }
+                else
+                {
+                    CheckActorScheme(diagnostics, concept, stamp.By.Value, "verified.by");
+                }
 
                 if (stamp.At is { } vat)
                 {
                     CheckTemporal(diagnostics, concept, vat, "verified.at", "verified.at", DiagnosticCode.VerifiedInvalidDate);
                 }
+                else
+                {
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "verified entry is missing `at`", DiagnosticCode.VerifiedMissingAt, "verified.at"));
+                }
             }
 
-            var verifiedRaw = fm.Get("verified");
+            var verifiedRaw = Frontmatter.Present(fm.Get("verified"));
             if (verifiedRaw is YamlSequence verifiedSeq)
             {
-                foreach (var item in verifiedSeq.Items)
+                foreach (var item in YamlValue.AsList(verifiedSeq))
                 {
                     if (item is not YamlMapping)
                     {
@@ -545,15 +628,15 @@ public static class BundleValidator
                     }
                 }
             }
-            else if (verifiedRaw is not null and not YamlNull and not YamlMapping)
+            else if (verifiedRaw is not null and not YamlMapping)
             {
                 diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "verified must be a `{by, at}` mapping or a list of them", DiagnosticCode.VerifiedMalformed, "verified"));
             }
 
-            var sourcesRaw = fm.Get("sources");
+            var sourcesRaw = Frontmatter.Present(fm.Get("sources"));
             if (sourcesRaw is YamlSequence sourcesSeq)
             {
-                foreach (var item in sourcesSeq.Items)
+                foreach (var item in YamlValue.AsList(sourcesSeq))
                 {
                     if (item is not YamlMapping)
                     {
@@ -561,24 +644,36 @@ public static class BundleValidator
                     }
                 }
             }
-            else if (sourcesRaw is not null and not YamlNull)
+            else if (sourcesRaw is not null and not YamlMapping)
             {
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "sources must be a list of entries", DiagnosticCode.SourcesMalformed, "sources"));
+                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "sources must be a list of entries or a single mapping", DiagnosticCode.SourcesMalformed, "sources"));
             }
 
-            foreach (var src in fm.Sources)
+            foreach (var mapping in YamlValue.AsList(sourcesRaw).OfType<YamlMapping>())
             {
-                if (src.Resource.Length == 0)
+                if (Frontmatter.Present(mapping.Get("resource"))?.AsDisplayString() is null)
                 {
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "source entry is missing required `resource`", DiagnosticCode.SourceMissingResource, "sources.resource"));
                 }
-
-                if (src.LastModified is { } lastModified)
+                if (Frontmatter.Present(mapping.Get("last_modified"))?.AsDisplayString() is { } lastModified)
                 {
                     CheckTemporal(diagnostics, concept, lastModified, "source last_modified", "sources.last_modified", DiagnosticCode.SourceInvalidLastModified);
                 }
 
-                if (src.UsageWindow is { } suw)
+                if (Frontmatter.Present(mapping.Get("author"))?.AsDisplayString() is { } author)
+                {
+                    var actor = Actor.Parse(author);
+                    if (!actor.IsWellFormed)
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"source author is not a valid §7 actor: {DebugQuote.Quote(author)}", DiagnosticCode.SourceInvalidAuthor, "sources.author"));
+                    }
+                    else
+                    {
+                        CheckActorScheme(diagnostics, concept, actor, "sources.author");
+                    }
+                }
+
+                if (Provenance.ParseUsageWindow(Frontmatter.Present(mapping.Get("usage_window"))) is { } suw)
                 {
                     if (suw.From is { } suf)
                     {
@@ -630,8 +725,8 @@ public static class BundleValidator
                 }
             }
 
-            var statusRaw = fm.Get("status");
-            if (statusRaw is not null && statusRaw is not YamlNull && statusRaw.AsDisplayString() is null)
+            var statusRaw = Frontmatter.Present(fm.Get("status"));
+            if (statusRaw is not null && statusRaw.AsDisplayString() is null)
             {
                 diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "status is not a scalar `draft|stable|deprecated`", DiagnosticCode.StatusNotScalar, "status"));
             }
@@ -639,7 +734,7 @@ public static class BundleValidator
             var lc = fm.Lifecycle;
             if (!lc.StatusIsKnown)
             {
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"unknown status {DebugQuote.Quote(fm.Get("status")!.AsDisplayString() ?? string.Empty)}; treated as stable", DiagnosticCode.StatusUnknown, "status"));
+                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"unknown status {DebugQuote.Quote(statusRaw!.AsDisplayString() ?? string.Empty)}; treated as stable", DiagnosticCode.StatusUnknown, "status"));
             }
 
             if (lc.StaleAfterRaw is { } staleAfterRaw)
@@ -674,11 +769,24 @@ public static class BundleValidator
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation missing required 'runtime'", DiagnosticCode.ComputationMissingRuntime, "runtime"));
                 }
 
-                foreach (var parameter in contract.Parameters)
+                foreach (var item in YamlValue.AsList(fm.Get("parameters")))
                 {
-                    if (parameter.Name.Length == 0)
+                    // v0.3 §11.2: a non-mapping entry lacks both required fields,
+                    // and must explain why HasIgnoredParameters prevents execution.
+                    var parameter = item as YamlMapping;
+                    if (Frontmatter.Present(parameter?.Get("name"))?.AsDisplayString() is null)
                     {
                         diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter entry missing 'name'", DiagnosticCode.ComputationParameterMissingName, "parameters"));
+                    }
+
+                    if (Frontmatter.Present(parameter?.Get("type"))?.AsDisplayString() is null)
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter entry missing 'type'", DiagnosticCode.ComputationParameterMissingType, "parameters"));
+                    }
+
+                    if (Frontmatter.Present(parameter?.Get("required")) is not null and not YamlBool)
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter 'required' is not a boolean; treated as required", DiagnosticCode.ComputationParameterRequiredNotBoolean, "parameters.required"));
                     }
                 }
 
@@ -696,10 +804,11 @@ public static class BundleValidator
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "computation specified both inline and via 'computation:'", DiagnosticCode.ComputationAmbiguous, "computation"));
                 }
 
-                if (fm.Get("executor") is YamlMapping executorMap
-                    && executorMap.Get("receipt") is not null and not YamlNull and not YamlSequence)
+                if (Frontmatter.Present(fm.Get("executor")) is YamlMapping executorMap
+                    && Frontmatter.Present(executorMap.Get("receipt")) is { } receiptRaw and not YamlSequence
+                    && receiptRaw.AsDisplayString() is null)
                 {
-                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt is not a list of receipt field names", DiagnosticCode.ExecutorReceiptInvalid, "executor.receipt"));
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt is not a list of receipt field names or a single field name", DiagnosticCode.ExecutorReceiptInvalid, "executor.receipt"));
                 }
 
                 if (contract.Attester is { } attester && string.IsNullOrEmpty(attester.Resource))
@@ -757,6 +866,25 @@ public static class BundleValidator
         }
 
         return new ValidationReport(diagnostics);
+    }
+
+    // v0.3 §7: other schemes remain valid and non-human, including case variants.
+    private static void CheckActorScheme(List<Diagnostic> diagnostics, Concept concept, Actor actor, string field)
+    {
+        if (actor.Kind != ActorKind.Other)
+        {
+            return;
+        }
+
+        var scheme = actor.Raw.AsSpan(0, actor.Raw.IndexOf(':'));
+        if (scheme.Equals("human", StringComparison.OrdinalIgnoreCase)
+            || scheme.Equals("team", StringComparison.OrdinalIgnoreCase)
+            || scheme.Equals("process", StringComparison.OrdinalIgnoreCase))
+        {
+            diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id,
+                $"{field} uses a case variant of a defined §7 scheme: {DebugQuote.Quote(actor.Raw)}; it is a different scheme, non-human",
+                DiagnosticCode.ActorSchemeCaseVariant, field));
+        }
     }
 
     /// <summary>
@@ -834,13 +962,6 @@ public static class BundleValidator
         // reading this repo chose (docs/spec-conformance/, S6.2-1), and the
         // hint says so rather than telling a producer the spec settled it.
         return $" — a file exists at {siblingKey}; a bare path resolves from the bundle root (this implementation's reading of §6.2) — write ./{resource.RawPath} for the concept-relative form";
-    }
-
-    /// <summary>Non-throwing check that the concept carries a conformant <c>type</c> (§11), without relying on exceptions for control flow.</summary>
-    private static bool HasConformantType(OkfDocument document)
-    {
-        var value = document.Frontmatter.Get("type");
-        return value is not null && !value.IsEmptyValue;
     }
 
     // §4.2's conventional headings this heuristic watches for, each with the words that
@@ -1019,6 +1140,15 @@ public static class BundleValidator
         CheckIndexEntryDescriptions(bundle, key, path, doc.Body, diagnostics);
         CheckIndexEntriesAreLinks(path, doc.Body, diagnostics);
 
+        // The bundle-root index.md is the one index that may have frontmatter, so the one
+        // whose frontmatter syntax is checked. Before the early return below: a `---` line
+        // followed by blanks, and a `%YAML` directive, can leave the frontmatter empty.
+        var isRoot = key.Segments.Count == 1;
+        if (isRoot)
+        {
+            CheckFrontmatterSyntax(doc, path, null, TextFields.NonTextRootIndexScalars(doc.Frontmatter.AsMapping()), diagnostics);
+        }
+
         if (doc.Frontmatter.IsEmpty)
         {
             return;
@@ -1026,7 +1156,6 @@ public static class BundleValidator
 
         // Frontmatter is only permitted in the bundle-root index.md, and only
         // to declare `okf_version` (§12).
-        var isRoot = key.Segments.Count == 1;
         if (!isRoot)
         {
             diagnostics.Add(new Diagnostic(
@@ -1038,8 +1167,7 @@ public static class BundleValidator
         }
         else
         {
-            var onlyVersion = doc.Frontmatter.AsMapping().Keys.All(k => k == "okf_version");
-            if (!onlyVersion)
+            if (!DeclaresOnlyOkfVersion(doc.Frontmatter.AsMapping()))
             {
                 diagnostics.Add(new Diagnostic(
                     Severity.Error,
@@ -1050,7 +1178,7 @@ public static class BundleValidator
                     "okf_version"));
             }
 
-            var declaredVersion = doc.Frontmatter.Get("okf_version")?.AsDisplayString();
+            var declaredVersion = Frontmatter.Present(doc.Frontmatter.Get("okf_version"))?.AsDisplayString();
             if (declaredVersion is not null && !string.Equals(declaredVersion, OkfSpec.Version, StringComparison.Ordinal))
             {
                 diagnostics.Add(new Diagnostic(
@@ -1063,6 +1191,115 @@ public static class BundleValidator
             }
         }
     }
+
+    /// <summary>
+    /// The warnings about how a frontmatter is written (v0.3 §4, design 2026-11-30 lot 2 §6.7),
+    /// the same for a concept and for the bundle-root <c>index.md</c>; <paramref name="nonText"/>
+    /// is the file's own list of numbers and booleans read as text. All warnings: none changes the
+    /// verdict. Every piece of bundle text a message shows is escaped or is a number or a boolean,
+    /// so a finding stays one line.
+    /// </summary>
+    private static void CheckFrontmatterSyntax(
+        OkfDocument document,
+        string path,
+        ConceptId? concept,
+        IEnumerable<(string Field, YamlValue Value)> nonText,
+        List<Diagnostic> diagnostics)
+    {
+        void Warn(DiagnosticCode code, string message, string? field = null) =>
+            diagnostics.Add(new Diagnostic(Severity.Warning, path, concept, message, code, field));
+
+        if (document.FirstLineIsFenceWithTrailingBlanks())
+        {
+            Warn(DiagnosticCode.FrontmatterFenceTrailingBlanks, "line 1 is `---` followed by spaces or tabs, so the file has no frontmatter (v0.3 §4)");
+        }
+
+        // The version is digits, a dot and digits; the reader refused any major but 1.
+        if (document.YamlVersionDirective is { } version && version[(version.IndexOf('.') + 1)..].TrimStart('0') != "2")
+        {
+            var declared = YamlKeyComparer.Escape(version, YamlKeyComparer.ShownKeyLength);
+            Warn(DiagnosticCode.YamlVersionDirective, $"the frontmatter declares `%YAML {declared}`; it is read as YAML 1.2 with the core schema (v0.3 §4)");
+        }
+
+        var (customTags, hasMergeKey) = SurveyTagsAndMergeKeys(document.Frontmatter.AsMapping());
+        foreach (var tag in customTags)
+        {
+            // A tag's %XX escapes can spell any character, line breaks included.
+            Warn(DiagnosticCode.CustomYamlTag, $"the frontmatter carries the custom YAML tag \"{YamlKeyComparer.Escape(tag, ShownTagLength)}\", which producers SHOULD NOT use (v0.3 §4)");
+        }
+
+        if (hasMergeKey)
+        {
+            Warn(DiagnosticCode.MergeKey, "the YAML 1.2 core schema has no merge key: `<<` is read as an ordinary key (v0.3 §4)");
+        }
+
+        foreach (var (field, value) in nonText)
+        {
+            var kind = value is YamlBool ? "boolean" : "number";
+            // A float never displays in scientific notation: cut one that runs to hundreds of digits.
+            var shown = YamlKeyComparer.Escape(value.AsDisplayString()!, YamlKeyComparer.ShownKeyLength);
+            Warn(DiagnosticCode.ScalarNotText, $"`{field}` is read as the {kind} {shown}, not as text; put the value in quotes to keep it as written (v0.3 §4)", field);
+        }
+    }
+
+    /// <summary>
+    /// One pass over a frontmatter, keys included: its distinct tags outside the core schema, in
+    /// document order, and whether any mapping has a <c>&lt;&lt;</c> key (untagged, or tagged as
+    /// YAML 1.1's merge key). An explicit stack, never a recursion: values nest up to the
+    /// reader's bound, and keys can be collections. Each collection is entered once, so the walk
+    /// is linear and ends on a value built in code that shares or holds itself.
+    /// </summary>
+    private static (IReadOnlyList<string> CustomTags, bool HasMergeKey) SurveyTagsAndMergeKeys(YamlMapping frontmatter)
+    {
+        var tags = new List<string>();
+        var hasMergeKey = false;
+
+        // By reference first: the copies aliases make share one tag string, which is then
+        // hashed once however many nodes carry it. By text second, for the report.
+        var seenInstances = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var seenTags = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<YamlValue>();
+        pending.Push(frontmatter);
+        while (pending.TryPop(out var value))
+        {
+            if (value.Tag is { } tag && seenInstances.Add(tag) && seenTags.Add(tag))
+            {
+                tags.Add(tag);
+            }
+
+            // Children are pushed last first, so they are visited in document order.
+            if (value is YamlSequence sequence && seenInstances.Add(sequence))
+            {
+                for (var i = sequence.Items.Count - 1; i >= 0; i--)
+                {
+                    pending.Push(sequence.Items[i]);
+                }
+            }
+            else if (value is YamlMapping mapping && seenInstances.Add(mapping))
+            {
+                var entries = mapping.Entries;
+                for (var i = entries.Count - 1; i >= 0; i--)
+                {
+                    hasMergeKey |= entries[i].Key is YamlString { Value: "<<", Tag: null or MergeTag };
+                    pending.Push(entries[i].Value);
+                    pending.Push(entries[i].Key);
+                }
+            }
+        }
+
+        return (tags, hasMergeKey);
+    }
+
+    /// <summary>
+    /// Whether a root <c>index.md</c> frontmatter declares nothing but
+    /// <c>okf_version</c> (§12), as far as its string keys go: a non-string key
+    /// is not looked at. A tagged string key is another key than
+    /// <c>okf_version</c> whatever its text, and <see cref="YamlMapping.Keys"/>
+    /// does not list it, so it is looked for in the entries.
+    /// </summary>
+    internal static bool DeclaresOnlyOkfVersion(YamlMapping frontmatter) =>
+        frontmatter.Keys.All(k => k == "okf_version")
+        && !frontmatter.Entries.Any(e => e.Key is YamlString { Tag: not null });
 
     /// <summary>Checks one <c>log.md</c> (§9).</summary>
     private static async ValueTask ValidateLogAsync(Bundle bundle, BundleKey key, List<Diagnostic> diagnostics, CancellationToken ct)
@@ -1114,38 +1351,12 @@ public static class BundleValidator
     }
 
     /// <summary>
-    /// Whether <paramref name="s"/> is a §5-conformant timestamp: an ISO 8601
-    /// datetime carrying an explicit UTC offset (<c>2026-06-30T14:00:00Z</c>).
-    /// A bare date or a zoneless datetime is readable but not conformant --
-    /// <see cref="IsIso8601DateTime"/> stays the permissive check, this one is
-    /// the conformance check.
+    /// Whether the value is a representable RFC 3339 date-time with an offset or full date (OKF v0.3 §5).
     /// </summary>
-    /// <remarks>
-    /// Exposed for callers outside this assembly -- producers deciding whether
-    /// a value they are about to write is already §5-conformant, and consumers
-    /// wanting the same verdict the validator reaches -- so the rule is not
-    /// spelled a second time elsewhere. It has no caller inside this repository:
-    /// the validator reads the richer four-way form from the internal
-    /// <c>OkfTimestamp.Classify</c> directly, since it must tell "legacy" from
-    /// "misspelled" from "unreadable", which a bool cannot carry.
-    /// </remarks>
     /// <param name="s">The raw frontmatter value.</param>
     public static bool IsConformantInstant(string s) => OkfTimestamp.IsConformant(s);
 
-    /// <summary>
-    /// Checks one §5 timestamp-valued key: unreadable values get
-    /// <paramref name="invalidCode"/>, readable-but-legacy ones get
-    /// <see cref="DiagnosticCode.LegacyDateOnlyTimestamp"/>, readable-but-not-ISO-8601
-    /// ones get <see cref="DiagnosticCode.NonIso8601Timestamp"/>, and the §5 form
-    /// is silent. All six §5 timestamp keys go through here — <c>stale_after</c>
-    /// via <see cref="Lifecycle"/>, plus <c>generated.at</c>, <c>verified[].at</c>,
-    /// <c>sources[].last_modified</c>, and both <c>usage_window</c> bounds in
-    /// either position (the shared, top-level sibling and a per-entry
-    /// <c>sources[].usage_window</c> override, §5.1) — so a value cannot be
-    /// rejected in one field and accepted in another, the four forms cannot
-    /// swap places between fields, and the two <c>usage_window</c> positions
-    /// cannot classify the same raw value differently.
-    /// </summary>
+    /// <summary>Checks every §5 timestamp position with the shared parser and its field-specific warning code.</summary>
     private static void CheckTemporal(
         List<Diagnostic> diagnostics,
         Concept concept,
@@ -1154,27 +1365,9 @@ public static class BundleValidator
         string field,
         DiagnosticCode invalidCode)
     {
-        var form = OkfTimestamp.Classify(raw, out _);
-        switch (form)
+        if (!OkfTimestamp.TryParse(raw, out _))
         {
-            case TimestampForm.Unreadable:
-                // Deliberately says only that the value could not be read, not
-                // that it is not ISO 8601: the readability gate is
-                // DateTimeOffset.TryParse, which cannot read several genuine
-                // ISO 8601 spellings (the wholly-basic 20260630T140000Z, leap
-                // seconds, week and ordinal dates). They land here, and calling
-                // them "not an ISO-8601 datetime" would be false of them.
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"{label} could not be read as a timestamp: {DebugQuote.Quote(raw)}", invalidCode, field));
-                break;
-            case TimestampForm.LegacyDateOnly:
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"{label} {DebugQuote.Quote(raw)} is a legacy date-only value; §5 wants an ISO-8601 datetime with an explicit UTC offset", DiagnosticCode.LegacyDateOnlyTimestamp, field));
-                break;
-            case TimestampForm.NonIso8601:
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"{label} {DebugQuote.Quote(raw)} is not an ISO-8601 spelling; §5 wants an ISO-8601 datetime with an explicit UTC offset", DiagnosticCode.NonIso8601Timestamp, field));
-                break;
-            case TimestampForm.Conformant:
-            default:
-                break;
+            diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"{label} {DebugQuote.Quote(raw)} is not an RFC 3339 date-time with an offset or a full date (§5)", invalidCode, field));
         }
     }
 

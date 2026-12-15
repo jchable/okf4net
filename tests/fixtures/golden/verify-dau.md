@@ -6,12 +6,8 @@ resource: https://example.com/metrics/dau
 tags: [engagement]
 generated: { by: okf4net/0.3.0, at: 2026-07-01T00:00:00Z }
 verified:
-  -
-    by: process:nightly
-    at: 2026-07-02T00:00:00Z
-  -
-    by: human:ada
-    at: 2026-08-28T09:14:00Z
+  - { by: process:nightly, at: 2026-07-02T00:00:00Z }
+  - { by: human:ada, at: 2026-08-28T09:14:00Z }
 sources:
   - id: ga4
     resource: https://example.com/ga4

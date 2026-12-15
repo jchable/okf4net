@@ -7,7 +7,7 @@ namespace OKF4net.Providers;
 /// (<see cref="IBundleChangeNotifier"/>, so <see cref="BundleRefreshPolicy.Notify"/> still works over the downgrade). The constructor
 /// alone returns a decorator that does not forward change signals.
 /// </summary>
-public sealed class ReadOnlyBundleProvider : IBundleProvider, IProviderScope
+public sealed class ReadOnlyBundleProvider : IBundleProvider, IProviderScope, IPrunedBundleListing
 {
     private readonly IBundleProvider _inner;
 
@@ -34,6 +34,9 @@ public sealed class ReadOnlyBundleProvider : IBundleProvider, IProviderScope
 
     /// <inheritdoc/>
     public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) => _inner.EnumerateAsync(prefix, limits, ct);
+
+    IAsyncEnumerable<BundleListing> IPrunedBundleListing.EnumeratePrunedAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        _inner is IPrunedBundleListing pruned ? pruned.EnumeratePrunedAsync(prefix, limits, ct) : _inner.EnumerateAsync(prefix, limits, ct);
 
     /// <inheritdoc/>
     public ValueTask<BundleObject> ReadAsync(BundleKey key, BundleObjectVersion? expected, CancellationToken ct) => _inner.ReadAsync(key, expected, ct);
@@ -76,7 +79,7 @@ public static class BundleProviderExtensions
 /// view as it is, and a host class derived from one could have re-implemented a member and come back unwrapped (#313).
 /// </summary>
 internal sealed class NotifyingReadOnlyBundleProvider(ReadOnlyBundleProvider view, IBundleChangeNotifier notifier)
-    : IBundleProvider, IProviderScope, IBundleChangeNotifier
+    : IBundleProvider, IProviderScope, IPrunedBundleListing, IBundleChangeNotifier
 {
     public string Id => view.Id;
 
@@ -89,6 +92,9 @@ internal sealed class NotifyingReadOnlyBundleProvider(ReadOnlyBundleProvider vie
     public ValueTask<BundleVersion> GetVersionAsync(BundleLimits limits, CancellationToken ct) => view.GetVersionAsync(limits, ct);
 
     public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) => view.EnumerateAsync(prefix, limits, ct);
+
+    IAsyncEnumerable<BundleListing> IPrunedBundleListing.EnumeratePrunedAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        ((IPrunedBundleListing)view).EnumeratePrunedAsync(prefix, limits, ct);
 
     public ValueTask<BundleObject> ReadAsync(BundleKey key, BundleObjectVersion? expected, CancellationToken ct) => view.ReadAsync(key, expected, ct);
 

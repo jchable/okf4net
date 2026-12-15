@@ -73,15 +73,17 @@ public class BundleConceptWriterLogTests
     }
 
     /// <summary>
-    /// The block is kept as the bytes it was, not re-emitted: CRLF line ends, trailing blanks on
-    /// a fence, a YAML comment that looks like a <c>#</c> title and a block-scalar line that looks
-    /// like a <c>##</c> day all stay where they were, and none of them is read as the log's title
-    /// or one of its days.
+    /// The block is kept as the bytes it was, not re-emitted: CRLF line ends, a YAML comment that
+    /// looks like a <c>#</c> title and a block-scalar line that looks like a <c>##</c> day all
+    /// stay where they were, and none of them is read as the log's title or one of its days.
+    /// Porting rule (iii): the fences also carried trailing blanks (<c>--- </c>, <c>---\t</c>),
+    /// which no longer makes them fences (OKF v0.3 §4, design §6.3); they are exact now, so the
+    /// test keeps its question.
     /// </summary>
     [Fact]
     public void A_log_frontmatter_is_kept_verbatim_and_its_lines_are_not_read_as_the_log()
     {
-        const string Block = "--- \r\n# a YAML comment\r\ntype: Log\r\nnotes: |\r\n  ## not-a-day\r\n---\t\r\n";
+        const string Block = "---\r\n# a YAML comment\r\ntype: Log\r\nnotes: |\r\n  ## not-a-day\r\n---\r\n";
         var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", Block + "## 2026-07-21\n* First.\n");
         var (writer, _) = WriterOver(storage);
 
@@ -89,6 +91,76 @@ public class BundleConceptWriterLogTests
 
         // The blank line after the block takes the closing fence's own line end.
         Assert.Equal(Block + "\r\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n", Text(storage, "log.md"));
+    }
+
+    /// <summary>The refusal of an append to a log whose frontmatter block holds a lone CR.</summary>
+    private const string LoneCrBlockRefusal =
+        "Error: the frontmatter block log.md opens with has a line break that is a lone CR, so nothing was written; "
+        + "use LF or CRLF line breaks in the block, then append again.";
+
+    /// <summary>The refusal of an append to a log whose frontmatter block holds a day line while entries come before the first day after it.</summary>
+    private const string DayInBlockRefusal =
+        "Error: the frontmatter block log.md opens with has a line that reads as a log day, and entries come before the first day after the block, so nothing was written; "
+        + "put those entries under a day heading, or remove the day line from the block, then append again.";
+
+    /// <summary>
+    /// Ruling R26, 1: a frontmatter block holding a lone CR (a CR not followed by LF) is found where
+    /// <see cref="OkfDocument.Parse"/> finds it, but the log is read on LF alone, so what a lone CR
+    /// separates can be split differently on either side of the block, and lines between were lost
+    /// (<c>owner: me</c> below). The append is refused, nothing is written: blocks whose fences end
+    /// with a lone CR, kept before this ruling, are refused too.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntitle: T\r---\nowner: me\n---\n## 2026-01-01\n* x\n")]
+    [InlineData("---\rtype: Log\r---\r\r## 2026-07-21\n* First.\n")]
+    [InlineData("---\ntitle: x\r---\r\n# Log\n\n## 2026-07-22\n- hidden entry\n\n---\n\n## 2026-01-01\n- visible\n")]
+    public void A_log_frontmatter_holding_a_lone_cr_is_refused_and_left_as_it_was(string log) =>
+        AssertRefused(log, LoneCrBlockRefusal);
+
+    /// <summary>
+    /// Ruling R26, 2: a frontmatter block holding a line <see cref="ChangeLog.Parse"/> would read as
+    /// a day, while the text after the block has an entry before its first day: a reader that did
+    /// not take the block for frontmatter put that entry under the block's day; the re-render,
+    /// which starts after the block, drops it. The append is refused, nothing is written.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntitle: Log\ntags: !!seq [a]\n## 2026-01-01\n---\n* **Creation**: started\n")]
+    [InlineData("---\n## 2026-01-01\ntitle: &a T\n---\n* **Update**: x\n")]
+    public void A_log_frontmatter_holding_a_day_line_before_orphan_entries_is_refused(string log) =>
+        AssertRefused(log, DayInBlockRefusal);
+
+    /// <summary>
+    /// What ruling R26 leaves alone: a frontmatter with a <c>## </c> comment whose following text
+    /// starts with a day, or has no entry, and a CRLF frontmatter, still append, the block kept
+    /// byte for byte.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntype: Log\n## 2026-01-01\n---\n\n## 2026-07-21\n* First.\n", "---\ntype: Log\n## 2026-01-01\n---\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("---\ntype: Log\n## 2026-01-01\n---\n# Log\nprose\n", "---\ntype: Log\n## 2026-01-01\n---\n\n# Log\n\n## 2026-07-22\n* **Update**: Second.\n")]
+    [InlineData("---\r\ntype: Log\r\n---\r\n\r\n## 2026-07-21\r\n* First.\r\n", "---\r\ntype: Log\r\n---\r\n\r\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    public void A_log_frontmatter_r26_leaves_alone_still_appends(string log, string expected)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);
+
+        Assert.Equal("Appended a 'Update' entry under 2026-07-22 in log.md.", WriterOver(storage).Writer.AppendLog("Update", "Second."));
+
+        Assert.Equal(expected, Text(storage, "log.md"));
+    }
+
+    private static void AssertRefused(string log, string refusal)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);
+
+        Assert.Equal(refusal, WriterOver(storage).Writer.AppendLog("Update", "Second."));
+
+        using (var stored = storage.Read(K("log.md")))
+        using (var bytes = new MemoryStream())
+        {
+            stored.Content.CopyTo(bytes);
+            Assert.Equal(Encoding.UTF8.GetBytes(log), bytes.ToArray());
+        }
+
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -102,6 +174,204 @@ public class BundleConceptWriterLogTests
         var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", "---\n## 2026-07-22\n* First.\n---\n## 2026-07-21\n* Before.\n");
         WriterOver(storage).Writer.AppendLog("Update", "Second.");
         Assert.Equal("## 2026-07-22\n* First.\n* **Update**: Second.\n\n## 2026-07-21\n* Before.\n", Text(storage, "log.md"));
+    }
+
+    /// <summary>The refusal of an append to a log whose opening fence is never closed while the lines before its first day would be lost.</summary>
+    private const string UnclosedBlockRefusal =
+        "Error: log.md opens with a `---` line that is never closed, and lines between it and the first day would be lost, so nothing was written; "
+        + "close the block with a `---` line, or remove those lines, then append again.";
+
+    /// <summary>A byte-order mark and a no-break space, spelled in the data so the source shows them.</summary>
+    private static string Decode(string s) =>
+        s.Replace("<BOM>", ((char)0xFEFF).ToString(), StringComparison.Ordinal).Replace("<NBSP>", ((char)0xA0).ToString(), StringComparison.Ordinal);
+
+    /// <summary>
+    /// Ruling R33: a log whose first non-blank line is or looks like a fence that is never closed
+    /// is no block, so the re-render keeps only the title and the days: a line between that fence
+    /// and the first day the log reads that is not blank, a <c>#</c> line or an entry of a day (a
+    /// key above all), or a lone CR there, would be deleted. The append is refused, nothing written.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntitle: x\n\n## 2026-01-01\n* a\n")]
+    [InlineData("--- \ntitle: x\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("---\ndescription: |\n  text\n")]
+    [InlineData("  ---\n# Log\nowner: me\n## 2026-01-01\n* a\n")]
+    [InlineData("<BOM>---\ntitle: x\n")]
+    [InlineData("\n---\ntitle: x\n## 2026-01-01\n* a\n")]
+    [InlineData("--- # meta\nowner: me\n")]
+    [InlineData("---\r# Log\n## 2026-01-01\n* a\n")]
+    [InlineData("---\n* orphan\n## 2026-01-01\n* a\n")]
+    public void A_log_whose_opening_fence_is_never_closed_is_refused_when_lines_before_its_first_day_would_be_lost(string log) =>
+        AssertRefused(Decode(log), UnclosedBlockRefusal);
+
+    /// <summary>
+    /// Ruling R33, with the predicate <c>okf fmt</c> and index regeneration share: a block opened
+    /// by a first non-blank line that only looks like a fence (after a blank line or a line holding
+    /// only a byte-order mark, with a no-break space or a comment after <c>---</c>) is refused like
+    /// the others, where its lines used to be deleted.
+    /// </summary>
+    [Theory]
+    [InlineData("\n---\ntitle: T\n---\n# Log\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("<BOM>\n---\ntitle: T\n---\n")]
+    [InlineData("--- # c\ntitle: T\n---\n")]
+    [InlineData("---<NBSP>\ntitle: T\n---\n")]
+    public void A_log_whose_first_non_blank_line_only_looks_like_a_fence_is_refused(string log) =>
+        AssertRefused(Decode(log), UnreadableBlockRefusal);
+
+    /// <summary>
+    /// Ruling R33: a byte-order mark before the first line no longer hides that line from the log
+    /// (a <c># </c> title, a day): it is kept. The mark itself is not: <c>log.md</c> is written
+    /// without one, as every write of the bundle is.
+    /// </summary>
+    [Theory]
+    [InlineData("<BOM># Log\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("<BOM>## 2026-07-21\n* First.\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    public void A_byte_order_mark_before_the_title_keeps_the_title(string log, string expected)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", Decode(log));
+
+        Assert.Equal("Appended a 'Update' entry under 2026-07-22 in log.md.", WriterOver(storage).Writer.AppendLog("Update", "Second."));
+
+        using var stored = storage.Read(K("log.md"));
+        using var bytes = new MemoryStream();
+        stored.Content.CopyTo(bytes);
+        Assert.Equal(new UTF8Encoding(false).GetBytes(expected), bytes.ToArray());
+    }
+
+    /// <summary>The refusal of an append to a log whose leading fenced block cannot be read as frontmatter.</summary>
+    private const string UnreadableBlockRefusal =
+        "Error: log.md opens with a fenced block that cannot be read as frontmatter, so nothing was written; "
+        + "fix the block so that it reads as a YAML mapping, or remove it, then append again.";
+
+    /// <summary>
+    /// Final review, I-2: a log opening with a fenced block the YAML 1.2 reader refuses (a
+    /// <c>: </c> in a plain value, a duplicate key, a C1 control character, a value that is no
+    /// mapping), or whose opening fence only looks like one (blanks after <c>---</c>, an indented
+    /// <c>---</c>, a byte-order mark before it), used to be re-rendered from its days alone: the
+    /// block's lines were gone and the append reported success. The block holds no day, so it is
+    /// no thematic break around the log: the append is refused, nothing is written, and the
+    /// message says what to do without quoting the file.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntitle: Change log\ndescription: Note: something\n---\n")]
+    [InlineData("---\ntitle: a\ntitle: b\n---\n")]
+    [InlineData("---\ntitle: a\u0090b\n---\n")]
+    [InlineData("---\njust words\n---\n")]
+    [InlineData("--- \ntitle: Change log\n---\n")]
+    [InlineData("---  \ntitle: Change log\n---  \n")]
+    [InlineData("---\t\r\ntitle: Change log\r\n---\r\n")]
+    [InlineData("  ---\ntitle: Change log\n---\n")]
+    [InlineData("\uFEFF---\ntitle: Change log\n---\n")]
+    public void A_log_opening_with_a_fenced_block_that_cannot_be_read_as_frontmatter_is_refused_and_left_as_it_was(string block)
+    {
+        var log = block + "\n# Log\n\n## 2026-07-21\n* First.\n";
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);
+        var fired = 0;
+        var writer = new BundleConceptWriter(storage, onWriteCommitted: () => fired++) { UtcNow = () => Noon };
+
+        var result = writer.AppendLog("Update", "Second.");
+
+        Assert.Equal(UnreadableBlockRefusal, result);
+        using (var stored = storage.Read(K("log.md")))
+        using (var bytes = new MemoryStream())
+        {
+            // The bytes, a leading byte-order mark included (Text drops one).
+            stored.Content.CopyTo(bytes);
+            Assert.Equal(Encoding.UTF8.GetBytes(log), bytes.ToArray());
+        }
+
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+        Assert.Equal(0, fired);
+    }
+
+    /// <summary>
+    /// Rulings R24 and R25 (fail closed): a leading fenced region that does not read as
+    /// frontmatter is the log only if every line is blank, starts with <c>#</c> at column 0, or
+    /// is a <c>* </c> / <c>- </c> entry after a <c>## </c> day. Any other line (a key, indented or
+    /// not, a key starting with <c>-</c>, a bullet before any day) refuses the append whatever
+    /// headings the region holds, since a <c>## </c> line there may be YAML (a comment, a
+    /// block-scalar line, a quoted scalar's continuation) and re-rendering the log would delete
+    /// the block. Each log is left byte for byte.
+    /// </summary>
+    [Theory]
+    [InlineData("--- \nokf_version: \"0.3\"\ntitle: T\ndescription: |\n  ## Overview\n  text\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\ndescription: Note: text\n## Section\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("--- \nokf_version: \"0.3\"\n## Notes\nowner: team-a\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\ntitle: a\ntitle: b\n## x\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("--- \ntags:\n  - a\n## Notes\nowner:\n  - leaked\n---\n# Log\n")]
+    [InlineData("  ---\ntitle: T\nsummary: >\n  ## H\n  more\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("﻿---\ntitle: 'a\n  ## b'\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\ndescription: Note: text\n## 2026-01-01\n* x\n---\n# Log\n")]
+    [InlineData("--- \n\"quoted key\": v\n## 2026-01-01\n---\n")]
+    [InlineData("--- \n{a: 1}\n## 2026-01-01\n---\n")]
+    [InlineData("--- \nmy key:\tv\n## 2026-01-01\n---\n")]
+    [InlineData("--- \nlast key:\n## 2026-01-01\n---\n")]
+    [InlineData("--- \rtitle: T\r## 2026-01-01\r---\r")]
+    // Ruling R25 (round 3): indented keys and keys starting with `-`, which no key-shape test caught.
+    [InlineData("--- \n  title: T\n  owner: a\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\n  title: T\n  description: Note: text\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\n  title: a\n  title: b\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("--- \n  description: |\n    ## Overview\n    text\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("--- \n  tags:\n    - a\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("--- \r\n  title: T\r\n## Notes\r\n---\r\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\t\n  title: T\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("--- \n-flag: on\n-owner: a\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    [InlineData("---\n-flag: on\n-flag: off\n## Notes\n---\n# Log\n\n## 2026-01-01\n* **Update**: x\n")]
+    // A bullet before any `## ` heading is no entry, a `## ` with no text no day: the re-render
+    // would drop them.
+    [InlineData("---\n* orphan\n## 2026-01-01\n* x\n---\n")]
+    [InlineData("---\n## \n* x\n---\n")]
+    // A lone CR in the fences or the region: the log is read line by line on LF only, so the
+    // re-render would drop the lines it joins.
+    [InlineData("--- \r# Log\r## 2026-01-01\r* x\r---\r")]
+    [InlineData("---\r## 2026-01-01\n* x\n---\n")]
+    [InlineData("---\n## 2026-01-01\n* x\n---\r# Log\n")]
+    [InlineData("---\n## 2026-01-01\r* x\n---\n")]
+    public void A_fenced_region_with_a_line_the_log_cannot_take_is_refused_whatever_headings_it_holds(string log)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);
+
+        var result = WriterOver(storage).Writer.AppendLog("Update", "Second.");
+
+        Assert.Equal(UnreadableBlockRefusal, result);
+        using (var stored = storage.Read(K("log.md")))
+        using (var bytes = new MemoryStream())
+        {
+            stored.Content.CopyTo(bytes);
+            Assert.Equal(Encoding.UTF8.GetBytes(log), bytes.ToArray());
+        }
+
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// What the refusal leaves alone: a fenced region holding a day heading — any <c>## </c>
+    /// heading, as <see cref="ChangeLog.Parse"/> reads one, <c>## Unreleased</c> or a malformed
+    /// date included — is a thematic break around the log (#258), whatever its opening fence
+    /// looks like; a region the reader takes
+    /// for an empty mapping (blank lines, YAML comments such as a <c># Log</c> title) loses
+    /// nothing but its fences; an opening fence never closed is no block, and when only lines the
+    /// log keeps or drops anywhere come before its first day (ruling R33) the log loses nothing
+    /// but that fence. Each is rewritten as it was before.
+    /// </summary>
+    [Theory]
+    [InlineData("--- \n## 2026-07-21\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("---\n# Log\n---\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("--- \n# Log\n---\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("---\n# Log\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("--- \n\n## 2026-07-21\n* First.\nprose after a day\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("---\n## Unreleased\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## Unreleased\n* First.\n")]
+    [InlineData("--- \n## 2026-01-01 (v1)\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-01-01 (v1)\n* First.\n")]
+    [InlineData("---\n## 2026-1-1\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-1-1\n* First.\n")]
+    [InlineData("---\n# Log\n## Unreleased\n* **Update**: x\n- **Fix**: y\n---\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## Unreleased\n* **Update**: x\n* **Fix**: y\n")]
+    [InlineData("--- \n## 2026-07-21\n* see https://example.com/a\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* see https://example.com/a\n")]
+    public void A_log_whose_fenced_region_is_a_break_around_days_or_holds_no_yaml_value_is_rewritten_as_before(string log, string expected)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", log);
+
+        Assert.Equal("Appended a 'Update' entry under 2026-07-22 in log.md.", WriterOver(storage).Writer.AppendLog("Update", "Second."));
+
+        Assert.Equal(expected, Text(storage, "log.md"));
     }
 
     /// <summary>An entry appended meanwhile to a log with a frontmatter is kept, and so is the frontmatter, on the retried write.</summary>

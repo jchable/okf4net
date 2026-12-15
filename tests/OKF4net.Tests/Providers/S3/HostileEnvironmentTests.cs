@@ -109,7 +109,10 @@ public sealed class HostileEnvironmentTests(HostileEnvironmentTests.Baseline bas
             var args = new[] { TestProcess.S3HostileEnvProbePath(), Text(S3), Text(Evil), Text(Proxy), Text(Udp), mode };
             var (code, output, error) = await TestProcess.RunAsync(TestProcess.DotnetHost(), args, env, TimeSpan.FromSeconds(90));
             Assert.True(code == 0, $"probe exited {code}: {error}");
-            return output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            // AWSSDK.S3 4.1.4 and later put ?x-id=GetObject on a read, earlier ones nothing: the witnesses compare request
+            // lines by path, so the operation-name hint is taken off the recorded line, for every SDK alike.
+            return output.Replace("?x-id=GetObject HTTP/1.1", " HTTP/1.1", StringComparison.Ordinal)
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
 
         private static int Port(TcpListener t) => ((IPEndPoint)t.LocalEndpoint).Port;

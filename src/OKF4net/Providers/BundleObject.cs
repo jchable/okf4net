@@ -81,12 +81,18 @@ public sealed record BundleLimits
     /// <summary>Largest object the core reads, in bytes (256 MiB).</summary>
     public long MaxObjectBytes { get; init; } = 256L * 1024 * 1024;
 
-    /// <summary>Largest listing, every entry counted whatever its name (10 000 000).</summary>
+    /// <summary>
+    /// Largest listing, every listed entry counted whatever its name (10 000 000).
+    /// Bundle loading through the filesystem provider or its in-library wrappers prunes dot
+    /// directories before counting. Its public listing, also used through a host's own
+    /// decorator, counts them; S3 and embedded-resource listings count dot objects too.
+    /// </summary>
     public int MaxEntries { get; init; } = 10_000_000;
 
     /// <summary>
-    /// Deepest name a listing may hold, in segments (1 024). Every listed name counts,
-    /// <c>.git</c>, <c>node_modules</c> and non-<c>.md</c> files included, so the default sits
+    /// Deepest name a listing may hold, in segments (1 024). The core skips dot names
+    /// (OKF v0.3 §3.2); a public filesystem listing applies this bound to every name.
+    /// Other directories and non-<c>.md</c> files count, so the default sits
     /// well above the deepest key the 1 024-byte <see cref="BundleKey.MaxUtf8Bytes"/> admits
     /// (at most 512 segments).
     /// <para><b>Stack.</b> <see cref="FileSystemBundleProvider"/> walks the tree recursively and

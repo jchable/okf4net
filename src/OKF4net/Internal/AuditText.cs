@@ -72,15 +72,15 @@ internal static class AuditText
             {
                 new($"as of:      {report.AsOf.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}"),
                 new($"concepts:   {report.ConceptCount}"),
-
-                // Labels always come from AuditVocabulary -- never as literals here.
-                // Duplicating them in each renderer is exactly the drift the shared
-                // vocabulary exists to prevent. Only the ORDER is decided locally: the
-                // report shows the strongest tier first, so it walks the canonical
-                // (weakest-first) list in reverse.
-                new(string.Empty),
-                new("trust:"),
             };
+            if (report.NonConceptFileCount > 0)
+            {
+                lines.Add(new($"non-concepts: {report.NonConceptFileCount}"));
+            }
+
+            // Labels come from AuditVocabulary; only display order is decided here.
+            lines.Add(new(string.Empty));
+            lines.Add(new("trust:"));
 
             foreach (var tier in AuditVocabulary.TrustTiersInOrder.Reverse())
             {

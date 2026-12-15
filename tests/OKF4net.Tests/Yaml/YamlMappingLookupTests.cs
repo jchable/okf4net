@@ -46,6 +46,55 @@ public class YamlMappingLookupTests
     }
 
     [Fact]
+    public void A_tagged_string_key_is_not_found_by_text()
+    {
+        var tagged = new YamlString("type") { Tag = "!x" };
+        var m = Parsed((tagged, new YamlInt(1)));
+        Assert.Null(m.Get("type"));
+        Assert.False(m.ContainsKey("type"));
+        Assert.Null(m.Remove("type"));
+        Assert.Same(tagged, Assert.Single(m.Entries).Key);
+
+        Assert.Null(m.Insert("type", new YamlInt(2)));
+        Assert.Equal(2, m.Count);
+        Assert.Same(tagged, m.Entries[0].Key);
+        Assert.Equal(1, I(m.Entries[0].Value));
+        Assert.Equal(2, I(m.Get("type")));
+
+        Assert.Equal(2, I(m.Remove("type")));
+        Assert.Null(m.Get("type"));
+        Assert.Same(tagged, Assert.Single(m.Entries).Key);
+    }
+
+    [Fact]
+    public void Keys_lists_untagged_string_keys_only()
+    {
+        var m = Parsed(
+            (new YamlString("type") { Tag = "!x" }, new YamlInt(1)),
+            (S("title"), new YamlInt(2)),
+            (new YamlString("extra") { Tag = "!x" }, new YamlInt(3)),
+            (new YamlInt(4), new YamlInt(4)),
+            (S("mine"), new YamlInt(5)));
+
+        Assert.Equal(["title", "mine"], m.Keys.ToArray());
+        Assert.All(m.Keys, k => Assert.NotNull(m.Get(k)));
+        Assert.Equal(["mine"], Frontmatter.FromMapping(m).ExtensionKeys);
+        Assert.Equal(5, m.Entries.Count);
+    }
+
+    [Fact]
+    public void A_tagged_key_pushed_after_a_lookup_does_not_enter_the_index()
+    {
+        var m = Parsed((S("a"), new YamlInt(1)));
+        Assert.Equal(1, I(m.Get("a"))); // builds the index PushRaw then keeps current
+        m.PushRaw(new YamlString("b") { Tag = "!x" }, new YamlInt(2));
+        Assert.Null(m.Get("b"));
+        m.PushRaw(S("b"), new YamlInt(3));
+        Assert.Equal(3, I(m.Get("b")));
+        Assert.Equal(3, m.Count);
+    }
+
+    [Fact]
     public void Insert_replaces_the_first_duplicate_in_place_and_returns_the_previous_value()
     {
         var m = Parsed((S("a"), new YamlInt(1)), (S("b"), new YamlInt(2)), (S("a"), new YamlInt(3)));

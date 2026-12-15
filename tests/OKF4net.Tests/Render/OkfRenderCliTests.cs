@@ -37,6 +37,29 @@ public class OkfRenderCliTests
         Assert.True(File.Exists(Path.Combine(outDir, "index.html")));
     }
 
+    /// <summary>
+    /// Ruling R21 d: a frontmatter value the emitter refuses to write (see
+    /// <c>SiteModelTests.UnwritableValueConcept</c>) never kills <c>okf-render</c> with an
+    /// unhandled <c>YamlEmitException</c>: the site is written, the page shows the fixed note.
+    /// </summary>
+    [Fact]
+    public void A_value_the_emitter_refuses_is_rendered_as_a_note_not_a_crash()
+    {
+        using var src = new TempDir();
+        src.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        src.Write("c.md", OKF4net.Tests.Viewer.SiteModelTests.UnwritableValueConcept());
+        using var dest = new TempDir();
+        var outDir = Path.Combine(dest.Path, "site");
+
+        var r = Run(src.Path, "--out", outDir);
+
+        Assert.Equal(0, r.Code);
+        Assert.Equal("", r.Err);
+        var page = File.ReadAllText(Path.Combine(outDir, "c.html"));
+        Assert.Contains(OKF4net.Viewer.SiteModel.UnwritableValueNote, page);
+        Assert.True(page.Length < 1_000_000, $"page of {page.Length} characters");
+    }
+
     [Fact]
     public void Without_out_fails()
     {

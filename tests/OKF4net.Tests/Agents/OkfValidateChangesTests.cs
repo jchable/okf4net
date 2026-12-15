@@ -65,7 +65,7 @@ public class OkfValidateChangesTests
     }
 
     [Fact]
-    public void ValidateBundle_reports_error_and_nonconformant_when_type_is_missing()
+    public void ValidateBundle_reports_warning_and_conformant_when_type_is_missing()
     {
         using var tmp = new TempDir();
         var tools = NewToolsOverFixtureCopy(tmp);
@@ -74,9 +74,9 @@ public class OkfValidateChangesTests
 
         var result = tools.ValidateBundle();
 
-        Assert.Contains("[error]", result);
-        Assert.Contains("not conformant", result);
-        Assert.DoesNotContain("0 error(s)", result);
+        Assert.Contains("[warning]", result);
+        Assert.DoesNotContain("not conformant", result);
+        Assert.Contains("0 error(s)", result);
     }
 
     [Fact]

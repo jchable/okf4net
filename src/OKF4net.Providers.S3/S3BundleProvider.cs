@@ -149,7 +149,9 @@ public sealed class S3BundleProvider : IBundleProvider, IDisposable
 
     /// <summary>
     /// The s3v1 token of the whole listing (spec §4.5), hashed as it streams; the walk is bounded by
-    /// <see cref="BundleLimits.MaxEntries"/> and <see cref="BundleLimits.MaxDepth"/>, counted on every name.
+    /// <see cref="BundleLimits.MaxEntries"/> on every listed name and <see cref="BundleLimits.MaxDepth"/>
+    /// on bundle names only (OKF v0.3 §3.2 excludes dot names). A large dot prefix still consumes
+    /// the entry budget because S3 cannot prune it from the listing.
     /// </summary>
     /// <exception cref="BundleLimitExceededException">The listing exceeds a bound.</exception>
     /// <exception cref="S3RequestException">A request failed, or the listing is inconsistent.</exception>
@@ -168,7 +170,7 @@ public sealed class S3BundleProvider : IBundleProvider, IDisposable
             }
 
             var raw = entry.S3Key[keyPrefix.Length..];
-            if (raw.Count(c => c == '/') + 1 > limits.MaxDepth)
+            if (!OKF4net.Internal.BundleNames.HasDotSegment(raw) && raw.Count(c => c == '/') + 1 > limits.MaxDepth)
             {
                 throw new BundleLimitExceededException(BundleBound.Depth, limits.MaxDepth);
             }
