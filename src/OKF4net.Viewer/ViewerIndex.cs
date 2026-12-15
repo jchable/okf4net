@@ -48,7 +48,7 @@ public sealed record IndexConcept(
 /// <param name="Slot">0 to 4 for the five most frequent non-empty types, in order; 5 for every other type and for the empty one.</param>
 public sealed record IndexType(string Name, int Count, int Slot);
 
-/// <summary>A link target that is not a concept of the bundle (a §6.1 broken link). Never navigable.</summary>
+/// <summary>A missing or unparseable link target (a §6.1 broken link), excluding existing non-concept files. Never navigable.</summary>
 /// <param name="Id">The absent target's id.</param>
 public sealed record IndexGhost(ConceptId Id);
 

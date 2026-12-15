@@ -31,6 +31,41 @@ public class BundleTreeCheckTests
     private static string? Check(InMemoryBundleProvider p, BundleKeyConstraints constraints, string key, BundleLimits? limits = null) =>
         BundleTreeCheck.CheckCreation(p, new BundleKeyValidator(constraints, BundleKeyPolicy.Native), K(key), limits ?? BundleLimits.Default);
 
+    [Theory]
+    [InlineData("new/y", false)]
+    [InlineData("a/y", true)]
+    public async Task Concept_creation_prunes_dot_directories_and_still_reports_a_case_twin(string id, bool twin)
+    {
+        // OKF v0.3 §3.2 rule 4; lot 3 design §4.3: a filesystem walk never enters .git.
+        using var tmp = new TempDir();
+        tmp.Write("A/x.md", "---\ntype: Note\n---\n");
+        for (var i = 0; i < 20; i++)
+        {
+            tmp.Write($".git/objects/deep/{i}", "object");
+        }
+
+        var provider = new FileSystemBundleProvider(tmp.Path);
+        provider.BeforeWalkEntersDirectory = path => Assert.DoesNotContain(".git", path, StringComparison.Ordinal);
+        var writer = new BundleConceptWriter(provider, options: new BundleLoadOptions
+        {
+            KeyPolicy = BundleKeyPolicy.Strict,
+            Limits = new BundleLimits { MaxEntries = 5 },
+        });
+
+        var result = await writer.WriteConceptAsync(id, "type: Note\ntitle: New\ndescription: New.\n", "body\n");
+
+        if (twin)
+        {
+            Assert.Equal("Error: \"a/y.md\" cannot be created: \"A\" already exists and differs from \"a\" only in case or Unicode form.", result);
+            Assert.False(File.Exists(Path.Combine(tmp.Path, "a", "y.md")));
+        }
+        else
+        {
+            Assert.StartsWith("Written new/y (new,", result, StringComparison.Ordinal);
+            Assert.True(File.Exists(Path.Combine(tmp.Path, "new", "y.md")));
+        }
+    }
+
     [Fact]
     public void A_validator_without_collision_or_conflict_rules_reads_nothing_and_accepts()
     {

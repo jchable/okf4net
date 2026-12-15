@@ -87,16 +87,23 @@ public sealed record Concept(ConceptId Id, string Path, OkfDocument Document)
 }
 
 /// <summary>
-/// A cross-link from one concept to another, after resolution (§6.1).
+/// An internal link from a concept, after resolution (v0.3 §6.1).
 /// </summary>
-public sealed record ResolvedLink(ConceptId Target, bool Exists, string Text, string Raw);
+public sealed record ResolvedLink(ConceptId Target, bool Exists, string Text, string Raw)
+{
+    /// <summary>
+    /// The target is an existing non-concept or reserved Markdown file (OKF v0.3 §6.1).
+    /// Such a link is valid but is not a graph edge; <see cref="Exists"/> still means a concept exists.
+    /// </summary>
+    public bool TargetIsNonConceptFile { get; init; }
+}
 
 /// <summary>
 /// Loading and traversing an OKF *bundle*: a directory tree of markdown
 /// files (§3).
 ///
-/// <see cref="Load(string)"/> walks a directory, parses every non-reserved
-/// <c>.md</c> file into a <see cref="Concept"/>, records the reserved
+/// <see cref="Load(string)"/> walks a directory, classifies every non-reserved
+/// <c>.md</c> file as a <see cref="Concept"/> or <see cref="NonConceptFile"/> (v0.3 §3.2), records the reserved
 /// <c>index.md</c> / <c>log.md</c> files, and builds the cross-link graph
 /// (§6). Loading is **permissive** by design (§11): files whose frontmatter
 /// cannot be parsed are collected into <see cref="ParseProblems"/> rather than
@@ -141,6 +148,7 @@ public sealed class Bundle
         BundleVersion version,
         string? okfVersion,
         List<Concept> concepts,
+        List<NonConceptFile> nonConceptFiles,
         Dictionary<ConceptId, int> index,
         List<BundleKey> indexKeys,
         List<BundleKey> logKeys,
@@ -158,6 +166,7 @@ public sealed class Bundle
         Version = version;
         _okfVersion = okfVersion;
         Concepts = concepts;
+        NonConceptFiles = nonConceptFiles.AsReadOnly();
         _index = index;
         IndexKeys = indexKeys;
         LogKeys = logKeys;
@@ -348,7 +357,7 @@ public sealed class Bundle
                 // estimate, so it is not charged here either: the preflight stays a lower bound of what the load adds.
                 if (declaredLengths.TryGetValue(key.ToString(), out var length) && length <= limits.MaxObjectBytes)
                 {
-                    declared += SnapshotMemory.OfObject(length);
+                    declared += SnapshotMemory.OfObject(length) + SnapshotMemory.OfName(key, provider.Location);
                 }
             }
 
@@ -359,15 +368,17 @@ public sealed class Bundle
         }
 
         var concepts = new List<Concept>();
+        var nonConceptFiles = new List<NonConceptFile>();
         var indexKeys = new List<BundleKey>();
         var logKeys = new List<BundleKey>();
         var objectVersions = new Dictionary<BundleKey, BundleObjectVersion>();
         var chunk = new byte[ReadChunkBytes]; // one copy buffer for every object of this load
 
         // Without a ceiling every concept is read ahead, up to the degree. With one, the reads go a window of `readDegree`
-        // keys at a time, each window started when the loop reaches its first key: a concept's links, which count toward
-        // the ceiling, are known only once it is parsed, so reading everything first would download a bundle the first
-        // concepts' links already refuse. A window is still read in parallel, and the loop still meets the keys in order.
+        // keys at a time, each window started when the loop reaches its first key: a concept's links, alias copies and
+        // expanded tags, which count toward the ceiling, are known only once it is parsed, so reading everything first
+        // would download a bundle the first concepts already refuse. A window is still read in parallel, and the loop still
+        // meets the keys in order.
         var prefetched = ceiling is null
             ? await PrefetchConceptsAsync(provider, conceptKeys, limits, readDegree, null, ct).ConfigureAwait(false)
             : new Dictionary<BundleKey, PrefetchedRead>();
@@ -410,7 +421,7 @@ public sealed class Bundle
                             }
                             else
                             {
-                                read = await ReadTextAtAsync(provider, key, limits, chunk, null, ct).ConfigureAwait(false);
+                                read = await ReadTextAtAsync(provider, key, limits, chunk, null, ct, classifyNonConcept: true).ConfigureAwait(false);
                             }
 
                             text = read.Text;
@@ -429,6 +440,19 @@ public sealed class Bundle
                         {
                             throw new BundleLoadException($"I/O error reading '{key}' ({e.GetType().Name})", e);
                         }
+                        catch (NonConceptEncodingException e)
+                        {
+                            nonConceptFiles.Add(new NonConceptFile(key, NonConceptReason.NotUtf8));
+                            objectVersions[key] = e.Version;
+                            estimate += SnapshotMemory.OfObject(e.ByteCount) + SnapshotMemory.OfName(key, provider.Location)
+                                + SnapshotMemory.OfNonConceptFiles(1);
+                            if (ceiling is { } unreadable && estimate > unreadable)
+                            {
+                                throw Translate(new BundleMemoryCeilingExceededException(unreadable, estimate), null);
+                            }
+
+                            break;
+                        }
                         catch (System.Text.DecoderFallbackException)
                         {
                             throw new BundleLoadException("I/O error: stream did not contain valid UTF-8");
@@ -436,7 +460,7 @@ public sealed class Bundle
 
                         // Then as the reads go, in key order: the load stops at the first object that takes the
                         // running estimate over the ceiling, never after reading everything.
-                        estimate += SnapshotMemory.OfText(text);
+                        estimate += SnapshotMemory.OfText(text) + SnapshotMemory.OfName(key, provider.Location);
                         if (ceiling is { } during && estimate > during)
                         {
                             throw Translate(new BundleMemoryCeilingExceededException(during, estimate), null);
@@ -453,6 +477,25 @@ public sealed class Bundle
                             break;
                         }
 
+                        // OKF v0.3 §3.2: only a readable frontmatter with a non-empty type is a concept, and
+                        // any other file does not affect conformance, whatever its name: classified before
+                        // an id is built. The reason and opening-fence hints are kept, never its document.
+                        if (!document.HasConformantType)
+                        {
+                            nonConceptFiles.Add(new NonConceptFile(key, document.HasFrontmatterBlock ? NonConceptReason.NoType : NonConceptReason.NoFrontmatter)
+                            {
+                                DisplacedFenceCause = document.DisplacedFirstLineFenceCause(),
+                                FenceHasTrailingBlanks = document.FirstLineIsFenceWithTrailingBlanks(),
+                            });
+                            estimate += SnapshotMemory.OfNonConceptFiles(1);
+                            if (ceiling is { } classified && estimate > classified)
+                            {
+                                throw Translate(new BundleMemoryCeilingExceededException(classified, estimate), null);
+                            }
+
+                            break;
+                        }
+
                         try
                         {
                             var id = ConceptId.FromKey(key);
@@ -461,10 +504,13 @@ public sealed class Bundle
                             // The links are scanned once, here, for the estimate and for the graph built below.
                             var links = document.Links();
                             scannedLinks.Add(links);
-                            estimate += SnapshotMemory.OfLinks(links.Count);
-                            if (ceiling is { } linked && estimate > linked)
+
+                            // What only the parse knows: the links, and the frontmatter's values (the nodes written
+                            // out and those aliases copied, the tags kept).
+                            estimate += SnapshotMemory.OfLinks(links.Count) + SnapshotMemory.OfFrontmatter(document);
+                            if (ceiling is { } parsed && estimate > parsed)
                             {
-                                throw Translate(new BundleMemoryCeilingExceededException(linked, estimate), null);
+                                throw Translate(new BundleMemoryCeilingExceededException(parsed, estimate), null);
                             }
                         }
                         catch (ConceptIdException e)
@@ -483,7 +529,9 @@ public sealed class Bundle
             index[concepts[i].Id] = i;
         }
 
-        var (outbound, backlinks) = BuildGraph(concepts, index, scannedLinks);
+        var nonConceptKeys = nonConceptFiles.Select(f => f.Key).Concat(indexKeys).Concat(logKeys)
+            .Select(k => k.ToString()[..^3]).ToHashSet(StringComparer.Ordinal);
+        var (outbound, backlinks) = BuildGraph(concepts, index, scannedLinks, nonConceptKeys);
         var okfVersion = await ComputeOkfVersionAsync(provider, limits, indexKeys, chunk, ct).ConfigureAwait(false);
 
         // One path order for every problem, whatever stage found it (a bound, the tree
@@ -493,7 +541,7 @@ public sealed class Bundle
         // names that compare equal (`a\b.md` and `a/b.md`) keep the order they were found in.
         parseProblems = [.. parseProblems.OrderBy(p => p.RawName, Comparer<string>.Create(PathOrdering.CompareComponentWise))];
 
-        var bundle = new Bundle(provider, options, validator, version, okfVersion, concepts, index, indexKeys, logKeys, parseProblems, rejectedKeys, tree.RejectedPrefixes.ToList(), portabilityIssues, objectVersions, outbound, backlinks)
+        var bundle = new Bundle(provider, options, validator, version, okfVersion, concepts, nonConceptFiles, index, indexKeys, logKeys, parseProblems, rejectedKeys, tree.RejectedPrefixes.ToList(), portabilityIssues, objectVersions, outbound, backlinks)
         {
             EstimatedMemoryBytes = estimate,
         };
@@ -528,7 +576,7 @@ public sealed class Bundle
     /// started once a lower-ranked one has failed with a failure that ends the load, so the loop, which
     /// meets the slots in key order, finds the smallest rank first: the error text never depends on
     /// which read finished first. A per-object failure that is only a parse problem (an object over the
-    /// byte bound) does not stop the starting. A cancellation of the caller's token propagates once every
+    /// byte bound), or a non-UTF-8 non-concept, does not stop the starting. A cancellation of the caller's token propagates once every
     /// started read has ended.
     /// </summary>
     private static async ValueTask<Dictionary<BundleKey, PrefetchedRead>> PrefetchConceptsAsync(IBundleProvider provider, List<BundleKey> keys, BundleLimits limits, int degree, long? ceiling, CancellationToken ct)
@@ -589,17 +637,22 @@ public sealed class Bundle
             var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(ReadChunkBytes);
             try
             {
-                var read = await ReadTextAtAsync(provider, key, limits, buffer, null, ct).ConfigureAwait(false);
+                var read = await ReadTextAtAsync(provider, key, limits, buffer, null, ct, classifyNonConcept: true).ConfigureAwait(false);
                 if (ceiling is not null)
                 {
-                    Interlocked.Add(ref readEstimate, SnapshotMemory.OfText(read.Text));
+                    Interlocked.Add(ref readEstimate, SnapshotMemory.OfText(read.Text) + SnapshotMemory.OfName(key, provider.Location));
                 }
 
                 return new PrefetchedRead(read.Text, read.Version, null);
             }
             catch (Exception e) when (e is not OperationCanceledException && e is not OutOfMemoryException)
             {
-                if (e is not BundleObjectTooLargeException)
+                if (e is NonConceptEncodingException nonConcept && ceiling is not null)
+                {
+                    Interlocked.Add(ref readEstimate, SnapshotMemory.OfObject(nonConcept.ByteCount) + SnapshotMemory.OfName(key, provider.Location));
+                }
+
+                if (e is not (BundleObjectTooLargeException or NonConceptEncodingException))
                 {
                     int seen;
                     while (rank < (seen = Volatile.Read(ref lowestFailed)) && Interlocked.CompareExchange(ref lowestFailed, rank, seen) != seen)
@@ -765,7 +818,7 @@ public sealed class Bundle
     /// <summary>
     /// Consumes <paramref name="provider"/>'s listing of the whole bundle under the core's own
     /// bounds, whatever the provider does (spec §6): entries while consuming; depth and key
-    /// length on every RAW name, before any parsing, so a name that also breaks a base rule
+    /// length on every included RAW name, before any parsing, so a name that also breaks a base rule
     /// cannot bypass a global bound (the third review slipped <c>bad\name/a/b.md</c> past
     /// <c>MaxDepth = 1</c> that way). Returns the names to validate as a tree and, apart, the
     /// names refused for their length — still physically there: the tree validation counts their
@@ -780,8 +833,11 @@ public sealed class Bundle
     /// names are returned in full, as keys of the provider.</para>
     /// <para>A name is over-long past <see cref="KeyByteBound"/>: the limits' bound, lowered for a
     /// provider whose keys are stored under a longer name (<see cref="IReservedKeyBytes"/>).</para>
+    /// <para>Dot names are outside the bundle (OKF v0.3 §3.2), skipped before depth and key
+    /// bounds. <paramref name="includeDotNames"/> requests the raw storage listing for scope
+    /// erasure: temporaries and dot directories may contain memory and must remain visible.</para>
     /// </summary>
-    internal static async ValueTask<(List<string> TreeInput, List<string> OverLength)> ListNamesAsync(IBundleProvider provider, BundleLimits limits, CancellationToken ct, BundleKey? under = null, Dictionary<string, long>? declaredLengths = null)
+    internal static async ValueTask<(List<string> TreeInput, List<string> OverLength)> ListNamesAsync(IBundleProvider provider, BundleLimits limits, CancellationToken ct, BundleKey? under = null, Dictionary<string, long>? declaredLengths = null, bool includeDotNames = false)
     {
         var treeInput = new List<string>();
         var overLength = new List<string>();
@@ -789,7 +845,10 @@ public sealed class Bundle
         var keyByteBound = KeyByteBound(provider, limits);
         var strip = under is null ? null : under + "/";
         var prefixDepth = under?.Segments.Count ?? 0;
-        await foreach (var listing in provider.EnumerateAsync(under, limits, ct).WithCancellation(ct).ConfigureAwait(false))
+        var listings = includeDotNames
+            ? provider.EnumerateAsync(under, limits, ct)
+            : EnumerateForBundle(provider, under, limits, ct);
+        await foreach (var listing in listings.WithCancellation(ct).ConfigureAwait(false))
         {
             if (++count > limits.MaxEntries)
             {
@@ -798,6 +857,11 @@ public sealed class Bundle
 
             var raw = listing.RawName;
             if (strip is not null && !(raw.Length > strip.Length && raw.StartsWith(strip, StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            if (!includeDotNames && BundleNames.HasDotSegment(raw))
             {
                 continue;
             }
@@ -822,6 +886,15 @@ public sealed class Bundle
 
         return (treeInput, overLength);
     }
+
+    /// <summary>
+    /// Uses the provider's pruned listing when available (OKF v0.3 §3.2 rule 4), otherwise
+    /// its public listing. Callers still apply their own bounds and dot-name filtering.
+    /// </summary>
+    internal static IAsyncEnumerable<BundleListing> EnumerateForBundle(IBundleProvider provider, BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        provider is IPrunedBundleListing pruned
+            ? pruned.EnumeratePrunedAsync(prefix, limits, ct)
+            : provider.EnumerateAsync(prefix, limits, ct);
 
     /// <summary>
     /// The longest name, in UTF-8 bytes, that a listing of <paramref name="provider"/> admits as a
@@ -868,8 +941,10 @@ public sealed class Bundle
     /// UTF-8, bytes counted against the bound whatever the provider says, destination pre-sized from
     /// a declared length within the bound — and, with <paramref name="expected"/>, pinned (spec §5.4).
     /// Returns the text with the version of the object read. The one bounded reader of the core.
+    /// With <paramref name="classifyNonConcept"/>, an invalid UTF-8 file without an exact opening
+    /// fence reports its byte count and version to the loader; all other callers keep strict decoding.
     /// </summary>
-    internal static async ValueTask<(string Text, BundleObjectVersion Version)> ReadTextAtAsync(IBundleProvider provider, BundleKey key, BundleLimits limits, byte[] chunk, BundleObjectVersion? expected, CancellationToken ct)
+    internal static async ValueTask<(string Text, BundleObjectVersion Version)> ReadTextAtAsync(IBundleProvider provider, BundleKey key, BundleLimits limits, byte[] chunk, BundleObjectVersion? expected, CancellationToken ct, bool classifyNonConcept = false)
     {
         var obj = await provider.ReadAsync(key, expected, ct).ConfigureAwait(false);
         try
@@ -890,12 +965,33 @@ public sealed class Bundle
                 buffer.Write(chunk, 0, read);
             }
 
-            return (OkfEncodings.Strict.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), obj.Version);
+            try
+            {
+                return (OkfEncodings.Strict.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), obj.Version);
+            }
+            catch (System.Text.DecoderFallbackException) when (classifyNonConcept && !HasOpeningFence(buffer))
+            {
+                // OKF v0.3 §3.2 / lot 3 design §4.7: unreadable non-concepts do not abort loading.
+                throw new NonConceptEncodingException(buffer.Length, obj.Version);
+            }
         }
         finally
         {
             await obj.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    private static bool HasOpeningFence(MemoryStream buffer)
+    {
+        var bytes = buffer.GetBuffer();
+        return buffer.Length >= 4 && bytes[0] == '-' && bytes[1] == '-' && bytes[2] == '-' && bytes[3] is (byte)'\r' or (byte)'\n';
+    }
+
+    private sealed class NonConceptEncodingException(long byteCount, BundleObjectVersion version) : Exception
+    {
+        internal long ByteCount { get; } = byteCount;
+
+        internal BundleObjectVersion Version { get; } = version;
     }
 
     /// <summary>The bundle's root: the provider's displayable location (the root directory for the filesystem). Obsolete: the same string as <see cref="Location"/>.</summary>
@@ -916,10 +1012,17 @@ public sealed class Bundle
 
     /// <summary>
     /// The memory this image takes, estimated (#151): a linear model over the size of every concept object the
-    /// load read — approximate, not a measurement of the managed heap (a calibration test pins it within its
-    /// tolerance against retained bytes on reference bundles). The figure <see cref="BundleLoadOptions.MemoryCeilingBytes"/>
-    /// is enforced against. Index files, <c>log.md</c> and the executable resources surveyed at the load are not
-    /// held by the image and are not counted.
+    /// load read, its name (the characters of its key, and of the provider's <see cref="Location"/>, which its
+    /// display path holds), its links, the nodes its frontmatter writes out (with the collections and mapping entries
+    /// among them), the nodes its frontmatter's aliases copied (a copied sequence or mapping counting for more than a
+    /// shared scalar), and the tags its frontmatter keeps, strings and characters (a <c>%TAG</c> prefix expands into
+    /// every tag that uses it) — approximate, not a measurement of the managed heap (a calibration test pins it
+    /// against retained bytes on reference bundles, and holds that no frontmatter shape it measures is counted below
+    /// its tolerance, some being counted well above). The figure
+    /// <see cref="BundleLoadOptions.MemoryCeilingBytes"/> is enforced against. Index files, <c>log.md</c> and the
+    /// executable resources surveyed at the load are not held by the image and are not counted.
+    /// Non-concepts are charged only for their text (or byte count when not UTF-8) and name;
+    /// their documents are discarded, so that part of the estimate is deliberately conservative.
     /// </summary>
     public long EstimatedMemoryBytes { get; private init; }
 
@@ -1018,6 +1121,12 @@ public sealed class Bundle
     /// <summary>All successfully parsed concepts, in path order.</summary>
     public IReadOnlyList<Concept> Concepts { get; }
 
+    /// <summary>
+    /// Non-reserved Markdown files skipped as non-concepts, in load order (OKF v0.3 §3.2).
+    /// Their documents are not retained; malformed frontmatter is recorded in <see cref="ParseProblems"/> instead.
+    /// </summary>
+    public IReadOnlyList<NonConceptFile> NonConceptFiles { get; }
+
     /// <summary>Number of concepts.</summary>
     public int Count => Concepts.Count;
 
@@ -1052,7 +1161,8 @@ public sealed class Bundle
 
     /// <summary>
     /// All broken internal links in the bundle, as (source, raw target)
-    /// pairs. Broken links are permitted by the spec (§6.1) — this is
+    /// pairs, excluding existing non-concept and reserved Markdown files.
+    /// Broken links are permitted by the spec (v0.3 §6.1) — this is
     /// informational.
     /// </summary>
     public IReadOnlyList<(ConceptId Source, string RawTarget)> BrokenLinks()
@@ -1062,7 +1172,7 @@ public sealed class Bundle
         {
             foreach (var link in LinksFrom(id))
             {
-                if (!link.Exists)
+                if (!link.Exists && !link.TargetIsNonConceptFile)
                 {
                     result.Add((id, link.Raw));
                 }
@@ -1128,7 +1238,7 @@ public sealed class Bundle
             return null;
         }
 
-        return doc.Frontmatter.Get("okf_version")?.AsDisplayString();
+        return Frontmatter.Present(doc.Frontmatter.Get("okf_version"))?.AsDisplayString();
     }
 
     /// <summary>
@@ -1214,7 +1324,7 @@ public sealed class Bundle
         catch (Exception e) when (e is ArgumentException or PathTooLongException or NotSupportedException)
         {
             // A malformed raw path -- e.g. one containing an embedded NUL,
-            // reachable through the YAML subset's own `\0` escape inside a
+            // reachable through YAML's own `\0` escape inside a
             // quoted scalar -- makes Path.Combine/Path.GetFullPath throw.
             // Resolution must never throw (§11, permissive): treat it the same
             // as any other candidate that can't be trusted, never exposing a
@@ -1225,6 +1335,14 @@ public sealed class Bundle
         }
 
         var fullRoot = ReparsePoints.CanonicalizeRoot(Root);
+        if (ReparsePoints.IsWithin(fullRoot, candidate, PathComparison)
+            && BundleNames.HasDotSegment(System.IO.Path.GetRelativePath(fullRoot, candidate).Replace(System.IO.Path.DirectorySeparatorChar, '/')))
+        {
+            absolutePath = candidate;
+            status = ResourceResolutionStatus.Missing;
+            return true;
+        }
+
         if (!ReparsePoints.IsWithin(fullRoot, candidate, PathComparison)
             || ReparsePoints.IsReparsePoint(candidate)
             || ReparsePoints.HasReparsePointAncestor(fullRoot, candidate))
@@ -1288,6 +1406,12 @@ public sealed class Bundle
         RequireFileSystemForPathMembers();
         var fullRoot = ReparsePoints.CanonicalizeRoot(Root);
         var fullPath = System.IO.Path.GetFullPath(absolutePath);
+        if (ReparsePoints.IsWithin(fullRoot, fullPath, PathComparison)
+            && BundleNames.HasDotSegment(System.IO.Path.GetRelativePath(fullRoot, fullPath).Replace(System.IO.Path.DirectorySeparatorChar, '/')))
+        {
+            throw new FileNotFoundException("The resource is not part of the bundle.", absolutePath);
+        }
+
         if (!ReparsePoints.IsWithin(fullRoot, fullPath, PathComparison)
             || ReparsePoints.IsReparsePointOrUninspectable(fullPath)
             || ReparsePoints.HasReparsePointOrUninspectableAncestor(fullRoot, fullPath, PathComparison))
@@ -1360,6 +1484,12 @@ public sealed class Bundle
                 return (null, ResourceResolutionStatus.Unsafe);
             case ResourceKeyOutcome.Root:
                 return (null, ResourceResolutionStatus.Missing);
+        }
+
+        // Outside the bundle, even when the provider physically holds it (v0.3 §3.2).
+        if (BundleNames.HasDotSegment(candidate!.ToString()))
+        {
+            return (null, ResourceResolutionStatus.Missing);
         }
 
         if (!IsKeyAllowed(candidate!, out _))
@@ -1453,17 +1583,34 @@ public sealed class Bundle
     /// <exception cref="IOException">The object is missing, too large, or cannot be read (a failure of that object, never of the storage).</exception>
     /// <exception cref="BundleLoadException">The provider failed rather than the object (#247): a typed provider failure other than a refusal, a missing object, an oversized object or a version mismatch — a bound, a network, a credential, a timeout — or a raw storage error raised while reading the object (a device not ready, a network path or host unreachable, a timeout, <c>EIO</c>). Global, like a load failure: the message names the key and the exception type only; the cause is the inner exception. A provider reports only what it raises: the filesystem provider still reports a share lost BEFORE the read (while it matches the object's name) as a missing object, <see cref="FileNotFoundException"/>.</exception>
     /// <exception cref="System.Text.DecoderFallbackException">The content is not valid UTF-8.</exception>
-    public async ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextAsync(BundleKey key, BundleObjectVersion? expected = null, CancellationToken ct = default)
+    public ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextAsync(BundleKey key, BundleObjectVersion? expected = null, CancellationToken ct = default) =>
+        ReadResourceTextBoundedAsync(key, expected, Options.Limits.MaxObjectBytes, ct);
+
+    /// <summary>
+    /// <see cref="ReadResourceTextAsync(BundleKey, BundleObjectVersion?, CancellationToken)"/> under a byte bound of
+    /// its own, at most the image's <see cref="BundleLimits.MaxObjectBytes"/>: a caller that can use only so much of
+    /// the text (<c>okf_read_concept</c>'s stored-text display) gets <see cref="BundleObjectTooLargeException"/>
+    /// once the bytes copied from the provider's stream pass that bound, and nothing is decoded. Only the core's
+    /// copy and its decoding are saved: the provider still reads what it reads, and the filesystem provider reads
+    /// and hashes the whole object (up to its own bound) before the core sees a byte.
+    /// </summary>
+    internal async ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextBoundedAsync(BundleKey key, BundleObjectVersion? expected, long maxBytes, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
+        if (BundleNames.HasDotSegment(key.ToString()))
+        {
+            throw new FileNotFoundException($"no object under '{key}'", key.ToString());
+        }
+
         if (!IsKeyAllowed(key, out var reason))
         {
             throw new UnauthorizedAccessException(reason);
         }
 
+        var limits = maxBytes < Options.Limits.MaxObjectBytes ? Options.Limits with { MaxObjectBytes = maxBytes } : Options.Limits;
         try
         {
-            return await ReadTextAtAsync(Provider, key, Options.Limits, new byte[ReadChunkBytes], expected, ct).ConfigureAwait(false);
+            return await ReadTextAtAsync(Provider, key, limits, new byte[ReadChunkBytes], expected, ct).ConfigureAwait(false);
         }
         catch (BundleVersionMismatchException)
         {
@@ -1529,7 +1676,8 @@ public sealed class Bundle
     internal static (Dictionary<ConceptId, List<ResolvedLink>> Outbound, Dictionary<ConceptId, List<ConceptId>> Backlinks) BuildGraph(
         List<Concept> concepts,
         Dictionary<ConceptId, int> index,
-        List<IReadOnlyList<ConceptLink>>? scannedLinks = null)
+        List<IReadOnlyList<ConceptLink>>? scannedLinks = null,
+        HashSet<string>? nonConceptKeys = null)
     {
         var outbound = new Dictionary<ConceptId, List<ResolvedLink>>();
         var backlinks = new Dictionary<ConceptId, List<ConceptId>>();
@@ -1570,7 +1718,10 @@ public sealed class Bundle
                     entry.Add(c.Id);
                 }
 
-                resolved.Add(new ResolvedLink(target, exists, link.Text, link.Target));
+                resolved.Add(new ResolvedLink(target, exists, link.Text, link.Target)
+                {
+                    TargetIsNonConceptFile = !exists && nonConceptKeys?.Contains(target.ToString()) == true,
+                });
             }
 
             outbound[c.Id] = resolved;

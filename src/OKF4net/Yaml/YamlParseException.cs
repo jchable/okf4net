@@ -2,8 +2,9 @@
 namespace OKF4net.Yaml;
 
 /// <summary>
-/// An error produced while parsing YAML frontmatter: a 1-based source line
-/// (0 if not known) plus a human-readable message.
+/// An error produced while reading YAML: a 1-based source line (0 if not known),
+/// relative to the start of the text read (for a frontmatter block, line 1 is
+/// the first line after the opening fence), plus a human-readable message.
 /// </summary>
 public sealed class YamlParseException : OkfException
 {
@@ -16,14 +17,6 @@ public sealed class YamlParseException : OkfException
     {
         Line = line;
     }
-
-    /// <summary>
-    /// Whether this is the indented-frontmatter-fence error (§4), whose purpose is to
-    /// point at the mistyped line. <see cref="OkfDocument.Parse"/> appends that line's
-    /// file position to this message only; every other YAML error keeps its
-    /// golden-locked format.
-    /// </summary>
-    internal bool IsIndentedFence { get; init; }
 
     private static string FormatMessage(int line, string message) =>
         line > 0 ? $"YAML error at line {line}: {message}" : $"YAML error: {message}";

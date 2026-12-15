@@ -40,11 +40,10 @@ internal static class LfLines
     /// line terminator at all" rule.
     ///
     /// <see cref="Split"/> is defined in terms of this method (same scan, one
-    /// implementation) specifically so a caller that needs to preserve each
-    /// line's OWN original terminator byte-for-byte -- <see cref="OKF4net.Internal.FrontmatterBlockEdit"/>,
-    /// which must not normalize a document's line endings while editing only
-    /// one frontmatter key's block -- can splice the untouched prefix/suffix
-    /// verbatim instead of re-joining every line under one chosen separator.
+    /// implementation) so a caller that needs each line's offsets in the
+    /// original text, and its own terminator (the viewer's <c>SiteModel</c>),
+    /// can keep the untouched text verbatim instead of re-joining every line
+    /// under one chosen separator.
     /// </summary>
     internal static List<LineSpan> SplitSpans(string text)
     {

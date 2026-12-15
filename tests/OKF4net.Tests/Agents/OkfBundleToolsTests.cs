@@ -151,7 +151,7 @@ public class OkfBundleToolsTests
     {
         using var tmp = new TempDir();
         tmp.Write("m/old.md",
-            "---\ntype: Metric\ntitle: Old\nstatus: deprecated\nstale_after: 2026-01-01\nverified: {by: human:ada}\n---\nBody.\n");
+            "---\ntype: Metric\ntitle: Old\nstatus: deprecated\nstale_after: 2026-01-01\nverified: {by: human:ada, at: 2026-01-01}\n---\nBody.\n");
         var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 7, 27, 0, 0, 0, DateTimeKind.Utc) };
 
         var output = tools.ReadConcept("m/old");

@@ -224,6 +224,13 @@ public sealed class AttestationOrchestrator
             return Refused($"concept '{concept.Id}' is not part of the bundle image it was given with", imageOutdated: false);
         }
 
+        // v0.3 §11.2 rule 3; lot 4 design §6: running the remaining parameters
+        // could omit a required input. Refuse before reading code or entering a runtime.
+        if (concept.Document.Frontmatter.ComputationContract.HasIgnoredParameters)
+        {
+            return Refused("computation has ignored parameter entries; repair their name and type before running", imageOutdated: false);
+        }
+
         SanctionedComputation resolved;
         var computation = concept.Document.Computation();
         switch (computation.Source)

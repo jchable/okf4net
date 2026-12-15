@@ -80,6 +80,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- For the checks no command line can reach, such as OkfCli.FormatChecked. -->
+    <InternalsVisibleTo Include="OKF4net.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\OKF4net\OKF4net.csproj" />
   </ItemGroup>
 

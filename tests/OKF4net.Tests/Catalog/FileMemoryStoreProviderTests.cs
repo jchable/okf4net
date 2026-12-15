@@ -31,6 +31,25 @@ public class FileMemoryStoreProviderTests
     private static MemoryEntry Entry(string name, string body) =>
         new(name, Frontmatter, $"## 10:00:00 UTC\n\n{body}\n");
 
+    [Fact]
+    public async Task Scoped_memory_append_keeps_incomplete_entries_in_stored_bytes()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true);
+        var key = BundleKey.Parse($"{MemoryPath.For(MemoryTier.User, Alice)}/2026-12-11.md");
+        storage.Add(key.ToString(), IncompleteEntryTests.StoredDocument);
+        var store = new FileMemoryStore(EveryTier(storage));
+
+        var result = await store.WriteAsync(Alice, Entry("2026-12-11", "more"), MemoryTier.User);
+
+        Assert.True(result.Written, result.Error);
+        using var read = storage.Read(key);
+        using var buffer = new MemoryStream();
+        read.Content.CopyTo(buffer);
+        var before = System.Text.Encoding.UTF8.GetBytes(IncompleteEntryTests.StoredDocument);
+        Assert.Equal(before, buffer.ToArray()[..before.Length]);
+        Assert.Contains("more", System.Text.Encoding.UTF8.GetString(buffer.ToArray()), StringComparison.Ordinal);
+    }
+
     private static Dictionary<MemoryTier, IBundleProvider> EveryTier(IBundleProvider provider) =>
         AllTiers.ToDictionary(t => t, _ => provider);
 

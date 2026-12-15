@@ -7,9 +7,10 @@ namespace OKF4net.Tests;
 /// <summary>
 /// Tests for <see cref="LfLines.SplitSpans"/> (and, by extension,
 /// <see cref="LfLines.Split"/>, which is now defined in terms of it): the
-/// offset/terminator arithmetic that <see cref="FrontmatterBlockEdit"/>
-/// relies on to preserve every untouched line's own terminator byte-for-byte
-/// (finding #C7-3). This file did not exist before that refactor -- flagged
+/// offset/terminator arithmetic that the interim verified-block edit (since
+/// replaced by the targeted edit, <c>FrontmatterEdit</c>) relied on to preserve
+/// every untouched line's own terminator byte-for-byte (finding #C7-3), and that
+/// the viewer's <c>SiteModel</c> still reads. This file did not exist before that refactor -- flagged
 /// as a self-review gap in the C7 fix report -- since <see cref="Split"/>
 /// itself had no dedicated tests either, only indirect coverage through
 /// <see cref="OkfDocument"/>/<see cref="Bundle"/>.
@@ -21,10 +22,9 @@ public class LfLinesTests
 
     /// <summary>
     /// The final line of a file with no trailing newline has NO terminator:
-    /// <c>TerminatorEnd == ContentEnd</c>. This is the one case
-    /// <c>FrontmatterBlockEdit.TerminatorOf</c> has to fall back from (a
-    /// closing fence that is also the file's last line, with nothing to copy
-    /// a terminator from).
+    /// <c>TerminatorEnd == ContentEnd</c>: a caller copying terminators has
+    /// to fall back from it (a closing fence that is also the file's last
+    /// line, with nothing to copy a terminator from).
     /// </summary>
     [Fact]
     public void The_final_line_has_no_terminator_when_the_text_does_not_end_in_a_newline()

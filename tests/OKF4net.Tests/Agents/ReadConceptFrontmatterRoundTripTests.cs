@@ -7,8 +7,8 @@ using OKF4net.Yaml;
 namespace OKF4net.Tests.Agents;
 
 /// <summary>
-/// #256: the frontmatter <c>okf_read_concept</c> shows is valid YAML of the
-/// subset that parses back to the stored mapping, so a read-modify-write
+/// #256: the frontmatter <c>okf_read_concept</c> shows is valid YAML
+/// that parses back to the stored mapping, so a read-modify-write
 /// through <c>okf_write_concept</c> (the flow the observation gate requires)
 /// keeps nested values -- the §5.2 <c>generated</c> map, a <c>verified</c>
 /// list of maps, <c>sources</c> -- instead of storing them as flattened strings.
@@ -50,7 +50,7 @@ public class ReadConceptFrontmatterRoundTripTests
         var shown = ShownFrontmatter(await tools.ReadConceptTool("metrics/revenue"));
 
         // What is shown parses, by itself, to the stored mapping.
-        Assert.True(original.Equals(YamlParser.Parse(shown)), "shown frontmatter does not parse back to the original:\n" + shown);
+        Assert.True(original.Equals(YamlValue.Parse(shown)), "shown frontmatter does not parse back to the original:\n" + shown);
 
         var written = await tools.WriteConceptTool("metrics/revenue", shown, "Body of the concept.\n");
         Assert.StartsWith("Written", written, StringComparison.Ordinal);

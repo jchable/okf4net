@@ -38,6 +38,27 @@ public class OkfComputationToolsTests
     private static readonly char[] EveryLineTerminator =
         ['\n', '\r', LineSeparator, (char)0x2029, (char)0x0085, (char)0x000C];
 
+    // Lot 4 design §6: ignored §11.2 entries prevent execution; both summaries must say so.
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("[{name: kept, type: string}, {name: incomplete}]")]
+    public async Task Contract_summaries_disclose_ignored_parameters(string parameters)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c.md", $"---\ntype: Attested Computation\nruntime: python\nparameters: {parameters}\n---\n# Computation\n\n```python\n1\n```\n");
+        var tools = new OkfBundleTools(tmp.Path);
+
+        foreach (var summary in new[] { await tools.GetComputationAsync("c"), await tools.ReadConceptAsync("c") })
+        {
+            Assert.Single(summary.Split(EveryLineTerminator, StringSplitOptions.RemoveEmptyEntries),
+                line => line == "- ignored parameter entries: execution refused; repair their name and type before running");
+            if (parameters.Contains("kept", StringComparison.Ordinal))
+            {
+                Assert.Contains("  - kept (string)", summary);
+            }
+        }
+    }
+
     [Fact]
     public void Get_computation_returns_contract_and_inline_code()
     {
@@ -570,7 +591,7 @@ public class OkfComputationToolsTests
         using var tmp = new TempDir();
         tmp.Write(
             "c/rev.md",
-            "---\ntype: Attested Computation\nruntime: bigquery\nparameters:\n  - name: threshold\n    required: true\nexecutor: { resource: r.md, receipt: [job_id] }\nattester: { resource: att.py }\n---\n# Computation\n\n```\nX\n```\n");
+            "---\ntype: Attested Computation\nruntime: bigquery\nparameters:\n  - name: threshold\n    type: integer\n    required: true\nexecutor: { resource: r.md, receipt: [job_id] }\nattester: { resource: att.py }\n---\n# Computation\n\n```\nX\n```\n");
         tmp.Write("att.py", "def attest(**_):\n    return {}\n");
         var reg = new AttestationRuntimeRegistry(new Dictionary<string, IAttestationRuntime>
         {
@@ -653,7 +674,7 @@ public class OkfComputationToolsTests
     private static async Task<(string Text, IReadOnlyDictionary<string, object?>? Bound)> InvokeRunComputationWith(string parameterValuesJson)
     {
         using var tmp = new TempDir();
-        tmp.Write("c/rev.md", "---\ntype: Attested Computation\nruntime: bigquery\nparameters:\n  - name: n\n    required: true\nexecutor: { resource: r.md, receipt: [job_id] }\nattester: { resource: att.py }\n---\n# Computation\n\n```\nX\n```\n");
+        tmp.Write("c/rev.md", "---\ntype: Attested Computation\nruntime: bigquery\nparameters:\n  - name: n\n    type: integer\n    required: true\nexecutor: { resource: r.md, receipt: [job_id] }\nattester: { resource: att.py }\n---\n# Computation\n\n```\nX\n```\n");
         tmp.Write("att.py", "def attest(**_):\n    return {}\n");
         IReadOnlyDictionary<string, object?>? bound = null;
         var runtime = FakeRuntime.Passing(receipt: new Receipt(new Dictionary<string, object?> { ["job_id"] = "j1" }));

@@ -40,6 +40,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\OKF4net\OKF4net.csproj" />
+    <!-- One predicate, compiled locally: no dependency on another package's internals. -->
+    <Compile Include="..\OKF4net\Internal\BundleNames.cs" Link="Internal\BundleNames.cs" />
   </ItemGroup>
 
   <ItemGroup>

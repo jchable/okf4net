@@ -26,13 +26,10 @@ public static class Trust
     public static Stamp? ParseGenerated(YamlValue? value)
         => value is YamlMapping m ? StampFrom(m) : null;
 
-    /// <summary>Parses <c>verified</c>: a bare <c>{by,at}</c> mapping normalizes to a one-element list (§5.2); a sequence reads each mapping entry; anything else is empty.</summary>
-    public static IReadOnlyList<Stamp> ParseVerified(YamlValue? value) => value switch
-    {
-        YamlMapping m => [StampFrom(m)],
-        YamlSequence seq => seq.Items.OfType<YamlMapping>().Select(StampFrom).ToList(),
-        _ => [],
-    };
+    /// <summary>Parses <c>verified</c>: a bare <c>{by,at}</c> mapping normalizes to a one-element list (§5.2); entries without <c>by</c> or <c>at</c> are ignored (v0.3 §11.2 rule 3).</summary>
+    public static IReadOnlyList<Stamp> ParseVerified(YamlValue? value) =>
+        YamlValue.AsList(value).OfType<YamlMapping>().Select(StampFrom)
+            .Where(s => s.By is not null && s.At is not null).ToList();
 
     /// <summary>Derives the trust tier (§5.3): human actor ⇒ human-reviewed; else any verifier ⇒ machine-confirmed; empty ⇒ unverified.</summary>
     public static TrustTier DeriveTier(IReadOnlyList<Stamp> verified)
@@ -47,8 +44,8 @@ public static class Trust
 
     private static Stamp StampFrom(YamlMapping m)
     {
-        var by = m.Get("by")?.AsDisplayString();
-        var at = m.Get("at")?.AsDisplayString();
+        var by = Frontmatter.Present(m.Get("by"))?.AsDisplayString();
+        var at = Frontmatter.Present(m.Get("at"))?.AsDisplayString();
         return new Stamp(by is null ? null : Actor.Parse(by), at);
     }
 }

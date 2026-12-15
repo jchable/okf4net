@@ -232,7 +232,10 @@ public class BundleConceptWriterProviderTests
         Assert.Equal($"Written metrics/dau (new, {Encoding.UTF8.GetByteCount(Doc)} bytes). Remember to run okf_regenerate_indexes.", result);
         Assert.Equal(Doc, Text(storage, "metrics/dau.md"));
         Assert.Equal(1, fired);
-        Assert.Equal(["exists metrics/dau.md", "write metrics/dau.md None", "read metrics/dau.md"], storage.Calls);
+
+        // WriteConcept reads the current object for a base (design §6.5): the absence the read
+        // finds stands for the existence check a creation made before.
+        Assert.Equal(["read metrics/dau.md", "write metrics/dau.md None", "read metrics/dau.md"], storage.Calls);
     }
 
     [Fact]

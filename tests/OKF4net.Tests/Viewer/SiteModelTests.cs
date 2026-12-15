@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using OKF4net.Viewer;
+using OKF4net.Yaml;
 
 namespace OKF4net.Tests.Viewer;
 
@@ -144,6 +145,156 @@ public class SiteModelTests
         var tags = site.Pages[0].Frontmatter.Single(e => e.Key == "tags");
         Assert.Contains("core", tags.Value);
     }
+
+    /// <summary>
+    /// A frontmatter the reader accepts can hold a value the emitter refuses to write: here a
+    /// mapping, as a value and as a key, tagged with a tag only a <c>%TAG</c> directive can
+    /// write. The page shows a short fixed note in that value's place (ruling R21 d) instead of
+    /// the build dying, and the note says why.
+    /// </summary>
+    [Fact]
+    public void Build_shows_a_fixed_note_for_a_value_the_emitter_refuses()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        tmp.Write("c.md", UnwritableValueConcept());
+        var site = SiteModel.Build(Bundle.Load(tmp.Path));
+
+        var entries = site.Pages.Single(p => p.Title == "T").Frontmatter;
+        var y = entries.Single(e => e.Key == "y");
+        Assert.Equal(SiteModel.UnwritableValueNote, y.Value);
+        Assert.Equal("(not shown: this value cannot be written as YAML)", SiteModel.UnwritableValueNote);
+        Assert.False(y.Structured);
+        Assert.Equal("k", entries.Single(e => e.Key == SiteModel.UnwritableValueNote).Value);
+        Assert.Equal("plain", entries.Single(e => e.Key == "s").Value);
+    }
+
+    /// <summary>
+    /// The concept of <see cref="Build_shows_a_fixed_note_for_a_value_the_emitter_refuses"/>: read
+    /// by the reader, refused by the emitter (a tag resolved from <c>%TAG !e! foo</c> is neither
+    /// local nor a URI, so no form without the directive gives it back).
+    /// </summary>
+    internal static string UnwritableValueConcept() =>
+        "---\n%TAG !e! foo\n--- # tags\ntype: note\ntitle: T\ndescription: D\ns: plain\ny: !e!bar {a: 1}\n? !e!bar {b: 2}\n: k\n---\nBody.\n";
+
+    /// <summary>
+    /// Ruling R31: a value nested 990 deep around 3 000 scalars, 8 KB of valid YAML, is written with
+    /// about 2 000 characters of indentation per scalar, 6.9 MB. A page shows its structured values under
+    /// one budget of <see cref="YamlEmitter.MaxDisplayChars"/>: this one passes it alone and is shown as the
+    /// note, while the concept's other values stay shown.
+    /// </summary>
+    [Fact]
+    public void Build_shows_the_note_for_a_value_whose_text_passes_the_display_limit()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        tmp.Write("c.md", $"---\ntype: note\ntitle: T\ndescription: D\nsmall: {{a: [1, 2]}}\ndeep: {NestedAround(990, 3_000)}\n---\nBody.\n");
+        var bundle = Bundle.Load(tmp.Path);
+        var deep = bundle.Concepts.Single().Document.Frontmatter.AsMapping().Get("deep")!;
+        Assert.InRange(YamlEmitter.Emit(deep).Length, YamlEmitter.MaxDisplayChars + 1, 16 * 1024 * 1024); // not vacuous
+
+        var entries = SiteModel.Build(bundle).Pages.Single(p => p.Title == "T").Frontmatter;
+
+        Assert.Equal(SiteModel.PageLimitNote, entries.Single(e => e.Key == "deep").Value);
+        Assert.Equal("(not shown: this value's text would pass the 4 MiB of frontmatter a page shows)", SiteModel.PageLimitNote);
+        Assert.Equal("a:\n  - 1\n  - 2", entries.Single(e => e.Key == "small").Value);
+    }
+
+    /// <summary>
+    /// The budget is the page's, not each value's: three values of about 3 MB each, 4 KB of text each, would
+    /// otherwise make a page of 9 MB (and a thousand of them one of 3 GB). The first values that fit are shown,
+    /// the rest are the note, and the page's emitted text stays within the budget.
+    /// </summary>
+    [Fact]
+    public void Build_shows_a_page_s_structured_values_under_one_budget()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        var values = string.Concat(Enumerable.Range(1, 3).Select(i => $"deep{i}: {NestedAround(990, 1_000)}\n"));
+        tmp.Write("c.md", $"---\ntype: note\ntitle: T\ndescription: D\n{values}---\nBody.\n");
+
+        var entries = SiteModel.Build(Bundle.Load(tmp.Path)).Pages.Single(p => p.Title == "T").Frontmatter;
+
+        var shown = entries.Where(e => e.Key.StartsWith("deep", StringComparison.Ordinal) && e.Value != SiteModel.PageLimitNote).ToList();
+        Assert.Equal(["deep1"], shown.Select(e => e.Key));
+        Assert.Equal(SiteModel.PageLimitNote, entries.Single(e => e.Key == "deep2").Value);
+        Assert.Equal(SiteModel.PageLimitNote, entries.Single(e => e.Key == "deep3").Value);
+        Assert.True(entries.Sum(e => (long)e.Key.Length + e.Value.Length) <= YamlEmitter.MaxDisplayChars);
+    }
+
+    /// <summary>
+    /// Ruling R36: besides each page's limit, the site shows at most
+    /// <see cref="SiteModel.MaxSiteDisplayChars"/> (64 MiB) of emitted frontmatter, so a bundle of many
+    /// such pages cannot hold gigabytes in memory or on disk. Pinned with a smaller site budget (the
+    /// internal overload): three pages of one 2.96 MB value each, under 8 MiB, show the first two and
+    /// the site note on the third.
+    /// </summary>
+    [Fact]
+    public void Build_shows_the_site_s_structured_values_under_one_budget()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        for (var i = 1; i <= 3; i++)
+        {
+            tmp.Write($"c{i}.md", $"---\ntype: note\ntitle: T{i}\ndescription: D\ndeep: {NestedAround(990, 1_000)}\n---\nBody.\n");
+        }
+
+        var site = SiteModel.Build(Bundle.Load(tmp.Path), siteDisplayChars: 8 * 1024 * 1024);
+
+        string Deep(int i) => site.Pages.Single(p => p.Title == $"T{i}").Frontmatter.Single(e => e.Key == "deep").Value;
+        Assert.True(Deep(1).Length > 2_000_000);
+        Assert.True(Deep(2).Length > 2_000_000);
+        Assert.Equal(SiteModel.SiteLimitNote, Deep(3));
+        Assert.Equal("(not shown: this value's text would pass the 64 MiB of frontmatter the site shows)", SiteModel.SiteLimitNote);
+        Assert.Equal(64 * 1024 * 1024, SiteModel.MaxSiteDisplayChars);
+    }
+
+    /// <summary>
+    /// A Codex review found a list of scalars and a scalar value outside the budget: aliases copy a 1 KiB scalar, so
+    /// 25 KB of file made an 8 MB joined list (nine such files, 75 MB, past the site's 64 MiB), and 5 000 entries
+    /// <c>k: *s</c> made 5 MB on a page. Every text a page shows, a key, a scalar, a joined list, is taken from the
+    /// page's and the site's budget before it is built.
+    /// </summary>
+    [Fact]
+    public void Build_counts_a_joined_list_and_a_scalar_under_the_page_budget()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        var fan = string.Join(",", Enumerable.Repeat("*s", 8192));
+        var many = string.Concat(Enumerable.Range(0, 5000).Select(i => $"k{i}: *s\n"));
+        tmp.Write("c.md", $"---\ntype: note\ntitle: T\ndescription: D\nseed: &s {new string('a', 1024)}\nfanout: [{fan}]\n{many}---\nBody.\n");
+
+        var entries = SiteModel.Build(Bundle.Load(tmp.Path)).Pages.Single(p => p.Title == "T").Frontmatter;
+
+        Assert.Equal(SiteModel.PageLimitNote, entries.Single(e => e.Key == "fanout").Value);
+        var notes = entries.Count(e => e.Value == SiteModel.PageLimitNote);
+        Assert.InRange(notes, 900, 1_000);   // 5 000 KiB asked, 4 MiB shown: the entries past the budget
+        Assert.Equal("aaaa", entries.Single(e => e.Key == "k0").Value[..4]);
+        Assert.True(entries.Where(e => e.Value != SiteModel.PageLimitNote).Sum(e => (long)e.Key.Length + e.Value.Length) <= YamlEmitter.MaxDisplayChars);
+    }
+
+    [Fact]
+    public void Build_counts_a_joined_list_under_the_site_budget()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root index\nokf_version: \"0.2\"\n---\n");
+        var list = string.Join(",", Enumerable.Repeat("*s", 2048));   // 2 MiB joined per page
+        for (var i = 1; i <= 3; i++)
+        {
+            tmp.Write($"c{i}.md", $"---\ntype: note\ntitle: T{i}\ndescription: D\nseed: &s {new string('a', 1024)}\nlist: [{list}]\n---\nBody.\n");
+        }
+
+        var site = SiteModel.Build(Bundle.Load(tmp.Path), siteDisplayChars: 5 * 1024 * 1024);
+
+        string List(int i) => site.Pages.Single(p => p.Title == $"T{i}").Frontmatter.Single(e => e.Key == "list").Value;
+        Assert.True(List(1).Length > 2_000_000);
+        Assert.True(List(2).Length > 2_000_000);
+        Assert.Equal(SiteModel.SiteLimitNote, List(3));
+    }
+
+    /// <summary>A flow value: <paramref name="depth"/> nested sequences around <paramref name="scalars"/> scalars.</summary>
+    internal static string NestedAround(int depth, int scalars) =>
+        new string('[', depth) + string.Join(",", Enumerable.Repeat("a", scalars)) + new string(']', depth);
 
     [Fact]
     public void Build_records_the_bundle_root()

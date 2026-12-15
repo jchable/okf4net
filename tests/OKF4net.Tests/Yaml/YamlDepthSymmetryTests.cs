@@ -6,7 +6,7 @@ using OKF4net.Yaml;
 namespace OKF4net.Tests.Yaml;
 
 /// <summary>
-/// The YAML subset's one nesting rule, held by the parser and the emitter
+/// The one YAML nesting rule, held by the reader and the emitter
 /// alike: the depth of a node is the number of collections (mapping or
 /// sequence, block or flow, empty or not) on the path from the root down to
 /// and including it; a scalar adds nothing; the root collection has depth 1;

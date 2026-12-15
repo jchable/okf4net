@@ -156,8 +156,8 @@ public class IndexTests
     [Fact]
     public void Regenerate_root_index_marker_survives_repeated_regenerations()
     {
-        // The preserved frontmatter is written via OkfDocument.Serialize()
-        // and re-read via LoadDoc -> OkfDocument.Parse on the NEXT
+        // The preserved frontmatter is written by the targeted edit
+        // (FrontmatterEdit) and re-read via OkfDocument.Parse on the NEXT
         // regeneration. If that round-trip weren't stable, a second
         // regeneration pass could fail to re-parse its own previous output
         // and silently freeze the root index.md (frontmatter and body both
@@ -181,6 +181,58 @@ public class IndexTests
         var doc = OkfDocument.Parse(rootIndex);
         Assert.Equal("0.2", doc.Frontmatter.Get("okf_version")?.AsDisplayString());
         Assert.Contains("[projects](projects/index.md)", rootIndex);
+    }
+
+    /// <summary>
+    /// OKF v0.3 §4: a producer that modifies a file does not re-serialize a value it did not
+    /// change. <c>okf index</c> rebuilds the root's body and removes its other keys, and the
+    /// <c>okf_version</c> entry keeps its number spelling, its quotes and its comment.
+    /// </summary>
+    [Theory]
+    [InlineData("okf_version: 0.30")]
+    [InlineData("okf_version: '0.2'")]
+    [InlineData("okf_version: \"0.3\"  # pinned")]
+    public void Regeneration_keeps_the_okf_version_entry_byte_for_byte(string entry)
+    {
+        using var tmp = new TempDir();
+        var rootPath = tmp.Write("index.md", $"---\n{entry}\ntitle: extra\n---\n\n# stale\n");
+        WriteDoc(tmp, "a.md", "Note", "A", "a.");
+
+        var r = TestPaths.Run(["index", tmp.Path]);
+
+        Assert.Equal(0, r.Code);
+        Assert.Equal($"---\n{entry}\n---\n\n# Note\n\n* [A](a.md) - a.\n", File.ReadAllText(rootPath));
+    }
+
+    /// <summary>
+    /// The other root keys are removed with their own lines (a comment at the end of one of
+    /// them, or between the lines of its value, goes with it). A comment line before or after
+    /// such a key belongs to no entry and stays (design §6.5, point 3).
+    /// </summary>
+    [Theory]
+    [InlineData(
+        "# about the version\nokf_version: \"0.2\"\n# about the title\ntitle: extra  # goes\n# between\nowner:\n  - a  # goes\n  # goes too\n  - b\n# last\n",
+        "# about the version\nokf_version: \"0.2\"\n# about the title\n# between\n# last\n")]
+    [InlineData(
+        "title: extra\n# kept\nokf_version: 0.30\n",
+        "# kept\nokf_version: 0.30\n")]
+    // After a block scalar, a comment indented deeper than the removed key would be read as the
+    // value's content once that key is gone: it is written at the removed key's column.
+    [InlineData(
+        "okf_version: |-\n  0.2\ntitle: x\n    # indented\n",
+        "okf_version: |-\n  0.2\n# indented\n")]
+    public void Regeneration_removes_the_other_root_keys_and_keeps_the_comment_lines_around_them(string before, string after)
+    {
+        using var tmp = new TempDir();
+        var rootPath = tmp.Write("index.md", $"---\n{before}---\n\n# stale\n");
+        WriteDoc(tmp, "a.md", "Note", "A", "a.");
+        var version = OkfDocument.Parse(File.ReadAllText(rootPath)).Frontmatter.Get("okf_version");
+
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        var text = File.ReadAllText(rootPath);
+        Assert.Equal($"---\n{after}---\n\n# Note\n\n* [A](a.md) - a.\n", text);
+        Assert.Equal(version, OkfDocument.Parse(text).Frontmatter.Get("okf_version"));
     }
 
     [Fact]
@@ -689,13 +741,10 @@ public class IndexTests
     }
 
     /// <summary>
-    /// A reserved log.md has no frontmatter and therefore no type; the
-    /// generator lists it under `# Other` with its file stem as the title.
-    /// This is our behaviour, not a §8 requirement -- §8 does not name the
-    /// group -- pinned because only a snapshot pinned it before.
+    /// OKF v0.3 §3.1: log.md is reserved, whatever frontmatter it contains.
     /// </summary>
     [Fact]
-    public void Regenerate_lists_a_reserved_log_under_Other_by_file_stem()
+    public void Regenerate_does_not_list_a_reserved_log()
     {
         using var tmp = new TempDir();
         tmp.Write("log.md", "# Log\n\n## 2026-05-27\n* **Added**: something.\n");
@@ -704,7 +753,153 @@ public class IndexTests
         IndexGenerator.RegenerateIndexes(tmp.Path);
 
         var rootIndex = File.ReadAllText(Path.Combine(tmp.Path, "index.md"));
-        Assert.Contains("# Other\n\n* [log](log.md)\n", rootIndex, StringComparison.Ordinal);
+        Assert.Equal("# Note\n\n* [A](a.md) - First.\n", rootIndex);
+    }
+
+    /// <summary>OKF v0.3 §3.1–§3.2: only non-reserved documents with a non-empty type are listed.</summary>
+    [Theory]
+    [InlineData("title: No type")]
+    [InlineData("type: null")]
+    [InlineData("type: ''")]
+    [InlineData("type: []")]
+    [InlineData("type: {}")]
+    [InlineData("type: false")]
+    [InlineData("type: 0")]
+    public void An_index_lists_neither_non_concepts_nor_log(string frontmatter)
+    {
+        using var tmp = new TempDir();
+        foreach (var prefix in new[] { "", "notes/" })
+        {
+            WriteDoc(tmp, prefix + "a.md", "Note", "A", "First.");
+            tmp.Write(prefix + "README.md", "# Instructions\n");
+            tmp.Write(prefix + "AGENTS.md", $"---\n{frontmatter}\n---\n\nInstructions.\n");
+            WriteDoc(tmp, prefix + "log.md", "Note", "Reserved", "Not a concept.");
+        }
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var written = IndexGenerator.RegenerateIndexes(tmp.Path);
+
+            Assert.Equal(2, written.Count);
+            Assert.Equal("# Note\n\n* [A](a.md) - First.\n",
+                File.ReadAllText(Path.Combine(tmp.Path, "notes", "index.md")));
+            Assert.Equal("# Note\n\n* [A](a.md) - First.\n\n# Subdirectories\n\n* [notes](notes/index.md) - First.\n",
+                File.ReadAllText(Path.Combine(tmp.Path, "index.md")));
+        }
+    }
+
+    /// <summary>Design §4.5: a directory whose .md files are all non-concepts is not a dead link.</summary>
+    [Theory]
+    [InlineData("README.md", "# Instructions\n")]
+    [InlineData("log.md", "# Log\n")]
+    public void A_directory_without_a_concept_is_not_listed(string name, string content)
+    {
+        using var tmp = new TempDir();
+        WriteDoc(tmp, "a.md", "Note", "A", "First.");
+        tmp.Write("unused/" + name, content);
+        tmp.Write("unused/deeper/" + name, content);
+
+        var written = IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Equal(Path.Combine(tmp.Path, "index.md"), Assert.Single(written));
+        Assert.Equal("# Note\n\n* [A](a.md) - First.\n", File.ReadAllText(written[0]));
+        Assert.False(File.Exists(Path.Combine(tmp.Path, "unused", "index.md")));
+        Assert.False(File.Exists(Path.Combine(tmp.Path, "unused", "deeper", "index.md")));
+    }
+
+    /// <summary>
+    /// Design §4.5: a directory holding no .md file at all stays listed (decision D2 of the
+    /// provider seam design), without a description and without an index of its own.
+    /// </summary>
+    [Fact]
+    public void A_directory_holding_no_markdown_at_all_is_still_listed()
+    {
+        using var tmp = new TempDir();
+        WriteDoc(tmp, "a.md", "Note", "A", "First.");
+        tmp.Write("assets/image.svg", "<svg />");
+        tmp.Write("assets/deeper/image.svg", "<svg />");
+
+        var written = IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Equal(Path.Combine(tmp.Path, "index.md"), Assert.Single(written));
+        Assert.Equal("# Note\n\n* [A](a.md) - First.\n\n# Subdirectories\n\n* [assets](assets/index.md)\n",
+            File.ReadAllText(written[0]));
+    }
+
+    /// <summary>Design §4.5: a non-concept anywhere below, with no concept, drops the directory.</summary>
+    [Fact]
+    public void Assets_beside_a_non_concept_do_not_keep_a_directory_listed()
+    {
+        using var tmp = new TempDir();
+        WriteDoc(tmp, "a.md", "Note", "A", "First.");
+        tmp.Write("assets/image.svg", "<svg />");
+        tmp.Write("assets/deeper/README.md", "# Instructions\n");
+
+        var written = IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Equal("# Note\n\n* [A](a.md) - First.\n", File.ReadAllText(Assert.Single(written)));
+    }
+
+    /// <summary>Design §4.5: an existing child index is a valid directory link without concepts.</summary>
+    [Fact]
+    public void A_directory_with_its_own_index_is_still_listed()
+    {
+        using var tmp = new TempDir();
+        WriteDoc(tmp, "a.md", "Note", "A", "First.");
+        tmp.Write("manual/index.md", "# Manual listing\n");
+
+        var written = IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Equal(Path.Combine(tmp.Path, "index.md"), Assert.Single(written));
+        Assert.Equal("# Note\n\n* [A](a.md) - First.\n\n# Subdirectories\n\n* [manual](manual/index.md)\n",
+            File.ReadAllText(written[0]));
+    }
+
+    /// <summary>Design §4.5: every ancestor of a concept gets an index and is listed.</summary>
+    [Fact]
+    public void A_directory_whose_only_concept_is_deeper_is_listed()
+    {
+        using var tmp = new TempDir();
+        WriteDoc(tmp, "notes/deeper/a.md", "Note", "A", "First.");
+
+        var written = IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Equal(new[]
+        {
+            Path.Combine(tmp.Path, "notes", "deeper", "index.md"),
+            Path.Combine(tmp.Path, "notes", "index.md"),
+            Path.Combine(tmp.Path, "index.md"),
+        }, written);
+        Assert.Equal("# Note\n\n* [A](a.md) - First.\n", File.ReadAllText(written[0]));
+        Assert.Equal("# Subdirectories\n\n* [deeper](deeper/index.md) - First.\n", File.ReadAllText(written[1]));
+        Assert.Equal("# Subdirectories\n\n* [notes](notes/index.md) - First.\n", File.ReadAllText(written[2]));
+    }
+
+    /// <summary>Design §4.5: an index without any descendant concept keeps its exact bytes.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("manual/")]
+    public void An_existing_index_in_a_directory_without_a_concept_is_left_untouched(string prefix)
+    {
+        using var tmp = new TempDir();
+        if (prefix.Length > 0)
+        {
+            WriteDoc(tmp, "a.md", "Note", "A", "First.");
+        }
+
+        var index = tmp.Write(prefix + "index.md", "# Hand-written\r\n\r\n<!-- keep -->\r\n");
+        tmp.Write(prefix + "README.md", "# Instructions\n");
+        tmp.Write(prefix + "assets/image.svg", "<svg />");
+        var childIndex = tmp.Write(prefix + "child/index.md", "# Another manual listing\r\n");
+        var before = File.ReadAllBytes(index);
+        var childBefore = File.ReadAllBytes(childIndex);
+
+        var written = IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.DoesNotContain(index, written);
+        Assert.DoesNotContain(childIndex, written);
+        Assert.Equal(before, File.ReadAllBytes(index));
+        Assert.Equal(childBefore, File.ReadAllBytes(childIndex));
     }
 
     /// <summary>An entry without a description ends at the link -- no dangling ` - `.</summary>

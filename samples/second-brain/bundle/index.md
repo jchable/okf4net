@@ -2,10 +2,6 @@
 okf_version: "0.2"
 ---
 
-# Other
-
-* [log](log.md)
-
 # Subdirectories
 
 * [areas](areas/index.md) - Three runs a week, building up to a half marathon in the spring.

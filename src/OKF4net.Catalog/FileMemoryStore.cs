@@ -449,7 +449,9 @@ public sealed class FileMemoryStore : IMemoryStore
         try
         {
             await scopeProvider.ExistsAsync(ProbeKey, ct).ConfigureAwait(false);
-            var (names, overLength) = await Bundle.ListNamesAsync(tierProvider, ProbeLimitsForTest, ct, prefix).ConfigureAwait(false);
+            // A scope's existence and erasure include every stored object, even a temporary
+            // or dot directory outside the knowledge bundle (OKF v0.3 §3.2).
+            var (names, overLength) = await Bundle.ListNamesAsync(tierProvider, ProbeLimitsForTest, ct, prefix, includeDotNames: true).ConfigureAwait(false);
             List<string> all = [.. names, .. overLength];
             return new ScopeProbe(all.Count > 0 ? ScopeState.Present : ScopeState.Absent, null, all);
         }

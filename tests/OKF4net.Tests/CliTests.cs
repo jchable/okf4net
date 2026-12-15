@@ -15,6 +15,25 @@ namespace OKF4net.Tests;
 /// </summary>
 public class CliTests
 {
+    [Theory]
+    [InlineData("team:finance-fpa")]
+    [InlineData("svc:a/b")]
+    [InlineData("svc:abc 123")]
+    [InlineData("Human:ada")]
+    [InlineData("x/y:z")]
+    public void Verify_accepts_any_well_formed_actor(string by)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("example.md", "---\ntype: Note\n---\nBody.\n");
+        var result = Run("verify", tmp.Path, "example", "--by", by, "--at", "2026-12-11T00:00:00Z");
+        Assert.Equal(0, result.Code);
+        Assert.Empty(result.Err);
+        Assert.Equal($"recorded example  {by}  2026-12-11T00:00:00Z\n", result.Out);
+        var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "example.md"))).Frontmatter;
+        Assert.Equal(by, Assert.Single(fm.Verified).By!.Value.Raw);
+        Assert.Equal(TrustTier.MachineConfirmed, fm.TrustTier);
+    }
+
     // `dotnet test` runs with the current directory set to the test
     // assembly's output folder (bin/Debug/net10.0), not the repo root, so
     // the fixture path is resolved relative to the repo root (located by
@@ -374,13 +393,14 @@ public class CliTests
     }
 
     [Fact]
-    public void Validate_nonconformant_bundle_exits_nonzero()
+    public void Validate_non_concept_only_bundle_exits_zero()
     {
         using var tmp = new TempDir();
         tmp.Write("bad.md", "---\ntitle: no type\n---\n\nx\n");
         var r = Run("validate", tmp.Path);
-        Assert.NotEqual(0, r.Code);
-        Assert.Contains("not conformant", r.Out);
+        Assert.Equal(0, r.Code);
+        Assert.Contains("[warning]", r.Out);
+        Assert.DoesNotContain("not conformant", r.Out);
     }
 
     [Fact]
@@ -1109,6 +1129,29 @@ public class CliTests
         Assert.Contains("by: human:ada", File.ReadAllText(Path.Combine(bundle, "metrics", "dau.md")));
     }
 
+    /// <summary>
+    /// Task 8b review, end to end: a tagged stamp of another actor in <c>verified</c> does not
+    /// stop <c>okf verify</c>; the new stamp is recorded and the tagged one kept.
+    /// </summary>
+    [Fact]
+    public void Verify_succeeds_beside_a_tagged_stamp_of_another_actor()
+    {
+        using var tmp = new TempDir();
+        tmp.Write(
+            "metrics/dau.md",
+            "---\ntype: Metric\nverified:\n  - !x { by: human:bob, at: 2026-01-01T00:00:00Z }\n---\n\nbody\n");
+
+        var r = Run("verify", tmp.Path, "metrics/dau", "--by", "human:ada", "--at", "2026-08-28T09:14:00Z");
+
+        Assert.Equal(0, r.Code);
+        Assert.Equal("recorded metrics/dau  human:ada  2026-08-28T09:14:00Z\n", r.Out);
+        var verified = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md"))).Frontmatter.Get("verified")!.AsSequence()!;
+        Assert.Equal(2, verified.Count);
+        Assert.Equal("!x", verified[0].Tag);
+        Assert.Equal("human:bob", verified[0].AsMapping()!.Get("by")!.AsDisplayString());
+        Assert.Equal("human:ada", verified[1].AsMapping()!.Get("by")!.AsDisplayString());
+    }
+
     [Fact]
     public void Verify_reports_the_timestamp_it_superseded()
     {
@@ -1338,8 +1381,8 @@ public class CliTests
     }
 
     /// <summary>
-    /// A concept that EXISTS but no longer parses (here a YAML anchor, which
-    /// the §4 subset rejects) must not be reported as missing. Before
+    /// A concept that EXISTS but no longer parses (here an alias to an anchor
+    /// the document does not define) must not be reported as missing. Before
     /// <c>CmdVerify</c>'s switch grew a <c>ParseFailure</c> arm it fell through
     /// to the catch-all and printed <c>unknown concept "metrics/dau"</c>,
     /// sending the caller to look for a file that was sitting right there
@@ -1351,7 +1394,10 @@ public class CliTests
     public void Verify_names_the_parse_error_of_an_existing_but_unparseable_concept()
     {
         using var tmp = new TempDir();
-        tmp.Write("metrics/dau.md", "---\ntype: Metric\ntitle: &t Daily\n---\n\nbody\n");
+        // Porting rule (i): an anchor (`title: &t Daily`, the old input) is valid
+        // YAML 1.2 and verifies. An alias to an anchor the document does not
+        // define is still refused, so the test keeps its question with it.
+        tmp.Write("metrics/dau.md", "---\ntype: Metric\ntitle: *t\n---\n\nbody\n");
         var before = File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md"));
 
         var r = Run("verify", tmp.Path, "metrics/dau", "--by", "human:ada");
@@ -1360,7 +1406,7 @@ public class CliTests
         Assert.StartsWith(
             "error: concept \"metrics/dau\" could not be parsed as a valid OKF document: ",
             r.Err);
-        Assert.Contains("anchors", r.Err);
+        Assert.Contains("alias *t has no anchor", r.Err);
         Assert.DoesNotContain("unknown concept", r.Err);
         // No doubled ".." where the parser's own message already ends in one.
         Assert.DoesNotContain("..\n", r.Err);
@@ -1465,7 +1511,7 @@ public class CliTests
     /// (I1): `CheckVerificationTargets` reads the file directly (no
     /// `Bundle.Load`) and knows perfectly well the file is there, so the verb
     /// now says so. The parser's message is library-authored — a fixed
-    /// sentence from the §4 YAML subset — not bundle text quoted back.
+    /// sentence of the YAML 1.2 reader — not bundle text quoted back.
     /// </summary>
     [Fact]
     public void Verify_reports_an_unparseable_concept_as_a_parse_failure_not_as_unknown()
@@ -1805,9 +1851,9 @@ public class CliTests
     /// <c>OkfException</c> and <c>Run</c> catches that base type, which is a
     /// strict improvement for all nine verbs — no golden pinned a crash.
     ///
-    /// The deep nesting must live IN <c>verified</c> itself: since C7
-    /// (<c>FrontmatterBlockEdit</c>), <c>RecordVerifications</c> re-emits only
-    /// the <c>verified</c> block, so nesting depth anywhere else in the
+    /// The deep nesting must live IN <c>verified</c> itself: since C7, and
+    /// with the targeted edit (<c>FrontmatterEdit</c>), <c>RecordVerifications</c>
+    /// emits only what the stamp changes, so nesting depth anywhere else in the
     /// frontmatter is carried through as untouched raw text and never reaches
     /// <c>YamlEmitter</c> at all.
     /// </summary>
@@ -1922,27 +1968,32 @@ public class CliTests
     /// <summary>
     /// H3 review I1 (§4): a closing fence typed with a leading space, followed later by
     /// a column-0 <c>---</c> thematic break in the body. The frontmatter then runs to
-    /// that break. One shape used to validate "conformant" with the heading silently
-    /// read as a YAML comment and <c>title</c> = <c>"T ---"</c>; the other failed on a
-    /// body line. Both now name the indented fence. The "line 3" prefix counts from the
-    /// first frontmatter line, like every YAML error (golden-locked). The message also
-    /// gives the file line, 4.
+    /// that break. Both shapes used to be refused naming the indented fence. OKF v0.3
+    /// §4 and design §6.3 make an indented <c>---</c> YAML content, valid or not by the
+    /// grammar: the first shape is valid YAML 1.2 (porting rule (i)) and its concept
+    /// loads with <c>title</c> = <c>"T ---"</c>, the heading read as a YAML comment, as
+    /// it did before H3; the second fails on a body line again, now named by the YAML
+    /// grammar (porting rule (ii)). The "line 7" prefix counts from the first
+    /// frontmatter line, like every YAML error (golden-locked).
     /// </summary>
-    [Theory]
-    [InlineData("---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\n---\n\n## Section\ntext\n")]
-    [InlineData("---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\nSome text.\n\n---\n\nMore.\n")]
-    public void Validate_names_an_indented_closing_fence(string content)
+    [Fact]
+    public void Validate_reads_an_indented_closing_fence_as_yaml()
     {
         using var tmp = new TempDir();
         var bundle = NewBundleWithTwoConcepts(tmp);
-        tmp.Write("metrics/x.md", content);
+        tmp.Write("metrics/x.md", "---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\n---\n\n## Section\ntext\n");
 
+        var loaded = Run("validate", bundle);
+        Assert.DoesNotContain("unparseable", loaded.Out, StringComparison.Ordinal);
+        Assert.Equal("T ---", Bundle.Load(bundle).Concepts.Single(c => c.Id.ToString() == "metrics/x").Document.Frontmatter.Title);
+
+        tmp.Write("metrics/x.md", "---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\nSome text.\n\n---\n\nMore.\n");
         var r = Run("validate", bundle);
 
         Assert.Equal(1, r.Code);
         Assert.Contains(
-            "x.md: unparseable concept document: Invalid YAML in frontmatter: YAML error at line 3: "
-            + "indented frontmatter fence: a `---` line must start at column 0 (§4) (file line 4)\n",
+            "x.md: unparseable concept document: Invalid YAML in frontmatter: YAML error at line 7: "
+            + "expected ':' after a mapping key on the same line\n",
             r.Out,
             StringComparison.Ordinal);
     }
@@ -1966,8 +2017,8 @@ public class CliTests
 
         var r = Run("validate", bundle);
 
-        Assert.Equal(1, r.Code);
-        Assert.Contains("x.md: missing required frontmatter field `type`", r.Out, StringComparison.Ordinal);
+        Assert.Equal(0, r.Code);
+        Assert.Contains("x.md: skipping non-concept Markdown file: no frontmatter", r.Out, StringComparison.Ordinal);
         var expectedTail = "x.md: line 1 looks like a frontmatter fence but " + cause + ", so the file has no frontmatter (§4)";
         Assert.Single(
             r.Out.Split('\n'),
