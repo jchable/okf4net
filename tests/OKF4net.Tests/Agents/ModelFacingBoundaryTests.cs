@@ -279,7 +279,7 @@ public class ModelFacingBoundaryTests
         new("okf_verify", Args(("conceptIds", H), ("by", H), ("at", H))),
         new("okf_verify", Args(("conceptIds", "~~~, ## FORGED"), ("by", "human:ada"))),
         new("okf_verify", Args(("conceptIds", "h/verified"), ("by", "human:ada"), ("at", H))),
-        new("okf_verify", Args(("conceptIds", "h/verified"), ("by", "human:ada")), Reached: "replaces"),
+        new("okf_verify", Args(("conceptIds", "h/verified"), ("by", "human:ada")), Reached: "recorded h/verified"),
         new("okf_verify", Args(("conceptIds", "h/other"), ("by", "human:ada")), Reached: "io ## FORGED", Arrange: f => f.Provider.FailWrites.Add("h/other.md")),
         new("okf_verify", Args(("conceptIds", "h/locked"), ("by", "human:ada")), Reached: "io ## FORGED", Arrange: f => f.Provider.FailReads["h/locked.md"] = () => new IOException(Hostile("io"))),
         new("okf_verify", Args(("conceptIds", "h/locked"), ("by", "human:ada")), Reached: "dec ## FORGED", Arrange: f => f.Provider.FailReads["h/locked.md"] = () => new DecoderFallbackException(Hostile("dec"))),

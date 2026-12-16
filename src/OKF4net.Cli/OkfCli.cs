@@ -121,7 +121,7 @@ public static class OkfCli
         string[] ValuedFlags,
         string[] ValuelessFlags,
         string[] OptionLines,
-        Func<CliArgs, TextReader, TextWriter, int> Run,
+        Func<CliArgs, TextReader, TextWriter, TextWriter, int> Run,
         bool Variadic = false);
 
     /// <summary>
@@ -297,7 +297,7 @@ public static class OkfCli
                 return 0;
             }
 
-            return spec.Run(parsed, stdin, stdout);
+            return spec.Run(parsed, stdin, stdout, stderr);
         }
         catch (CliOperationException e)
         {
@@ -440,7 +440,7 @@ public static class OkfCli
     // ----------------------------------------------------------------
 
     /// <summary>Implements the <c>validate</c> subcommand.</summary>
-    private static int CmdValidate(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdValidate(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
 
         // --as-of is parsed before the positional, so an unvalued flag names
@@ -483,7 +483,7 @@ public static class OkfCli
     }
 
     /// <summary>Implements the <c>audit</c> subcommand.</summary>
-    private static int CmdAudit(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdAudit(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         // Flag values are read BEFORE the positional is asked for. An unvalued
         // flag is the more specific diagnosis, so `okf audit --as-of` -- the
@@ -606,7 +606,7 @@ public static class OkfCli
     }
 
     /// <summary>Implements the <c>verify</c> subcommand.</summary>
-    private static int CmdVerify(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdVerify(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         // Both values are READ first, so a flag present without a value names
         // itself ("--by requires a value") rather than surfacing later as a
@@ -810,6 +810,11 @@ public static class OkfCli
         {
             // record.At is the timestamp the writer actually used — the CLI
             // reports it rather than recomputing one that could differ.
+            if (at is not null && record.PredatesGenerated)
+            {
+                stderr.Write($"warning: {DebugQuote.Quote(record.ConceptId)}: --at is before generated.at; the event was recorded but is not current.\n");
+            }
+
             stdout.Write(AuditText.FormatVerificationRecord(record, by));
             stdout.Write("\n");
         }
@@ -849,7 +854,7 @@ public static class OkfCli
     }
 
     /// <summary>Implements the <c>info</c> subcommand.</summary>
-    private static int CmdInfo(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdInfo(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         var path = parsed.Positional("<bundle>");
         var bundle = Load(path);
@@ -909,7 +914,7 @@ public static class OkfCli
     }
 
     /// <summary>Implements the <c>index</c> subcommand.</summary>
-    private static int CmdIndex(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdIndex(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         var path = parsed.Positional("<bundle>");
         RequireBundleRoot(path);
@@ -958,7 +963,7 @@ public static class OkfCli
     /// methods because they share nothing but the bundle — the shape that was
     /// obscured while both loop nests sat inline in one <c>if/else</c>.
     /// </summary>
-    private static int CmdGraph(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdGraph(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         var bundle = Load(parsed.Positional("<bundle>"));
 
@@ -1028,7 +1033,7 @@ public static class OkfCli
     }
 
     /// <summary>Implements the <c>parse</c> subcommand.</summary>
-    private static int CmdParse(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdParse(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         var path = parsed.Positional("<file>");
         var text = ReadFileStrict(path);
@@ -1082,7 +1087,7 @@ public static class OkfCli
     }
 
     /// <summary>Implements the <c>fmt</c> subcommand.</summary>
-    private static int CmdFmt(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdFmt(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         var path = parsed.Positional("<file>");
         var write = parsed.Has("-w") || parsed.Has("--write");
@@ -1115,6 +1120,7 @@ public static class OkfCli
         }
 
         // Checked before either mode: nothing is written, to the file or to stdout, on a refusal.
+        BundleConceptWriter.ApplyContentChange(doc.Frontmatter.AsMapping(), ContentChange.Trivial);
         var outText = FormatChecked(doc, d => d.Serialize());
 
         if (write)

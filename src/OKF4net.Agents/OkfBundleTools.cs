@@ -58,7 +58,7 @@ public sealed class OkfBundleTools
 
     /// <summary>
     /// The core write primitive this tool set delegates every write to:
-    /// producer-validated create/update (<see cref="BundleConceptWriter.WriteConcept(string, string, string)"/>) and
+    /// producer-validated create/update (<see cref="BundleConceptWriter.WriteConcept(string, string, string, ContentChange)"/>) and
     /// atomic read-modify-write append (<see cref="BundleConceptWriter.AppendToConceptAtomic"/>),
     /// plus the bundle's write lock, which this class takes through
     /// <see cref="BundleConceptWriter.EnterWriteLockAsync"/> at each site rather
@@ -128,11 +128,11 @@ public sealed class OkfBundleTools
     /// <summary>The session's observation registry; a test seam.</summary>
     internal ObservationRegistry Observations => _observations;
 
-    private const string ReadConceptDescription = "Read one concept from the OKF bundle: its frontmatter (a yaml block that okf_write_concept accepts as is), body, outgoing links and backlinks. For an existing non-concept, show why and its stored text; only a complete read permits rewriting it. Non-UTF-8 files cannot be rewritten through this tool.";
+    private const string ReadConceptDescription = "Read one concept from the OKF bundle: its frontmatter (a yaml block accepted by okf_write_concept, which refreshes generated.at on writing), body, outgoing links and backlinks. For an existing non-concept, show why and its stored text; only a complete read permits rewriting it. Non-UTF-8 files cannot be rewritten through this tool.";
     private const string ConceptIdDescription = "The concept id, e.g. 'tables/orders'.";
-    private const string WriteConceptDescription = "Create or update a concept document. First read the target with okf_read_concept, including an existing non-concept; a file whose text cannot be shown cannot be rewritten through this tool. The frontmatter must contain non-empty type, title and description (producer-grade validation is enforced before writing).";
+    private const string WriteConceptDescription = "Create or update a concept document. First read the target with okf_read_concept, including an existing non-concept; a file whose text cannot be shown cannot be rewritten through this tool. The frontmatter must contain non-empty type, title and description (producer-grade validation is enforced before writing). This is a meaningful content change: the writer sets generated.at to now, keeps an existing generated.by and can make earlier reviews no longer current.";
     private const string WriteConceptIdDescription = "The concept id (path without .md), e.g. 'tables/refunds'.";
-    private const string FrontmatterYamlDescription = "Frontmatter as YAML 1.2, without the '---' delimiters; nested maps and lists keep their structure (e.g. the frontmatter block okf_read_concept shows, as is).";
+    private const string FrontmatterYamlDescription = "Frontmatter as YAML 1.2, without the '---' delimiters; nested maps and lists keep their structure (e.g. the frontmatter block okf_read_concept shows). The writer refreshes generated.at even if the old stamp is resent.";
     private const string BodyDescription = "The markdown body.";
     private const string GetComputationDescription = "Read an Attested Computation's §10 contract (runtime, parameters, executor, attester) and its sanctioned computation source (inline code, or the text of a referenced file). An existing non-concept is reported with its reason; use okf_read_concept to read its stored text.";
     private const string ComputationIdDescription = "The concept id, e.g. 'computations/monthly-revenue'.";
@@ -1072,14 +1072,14 @@ public sealed class OkfBundleTools
     /// untouched. Never throws for expected errors (a null/blank/malformed
     /// concept id, a reserved id, invalid frontmatter YAML, or a failed
     /// validation) — those are reported as a plain-text message instead. A
-    /// thin delegate onto <see cref="BundleConceptWriter.WriteConcept(string, string, string)"/>.
+    /// thin delegate onto <see cref="BundleConceptWriter.WriteConcept(string, string, string, ContentChange)"/>.
     /// </summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>tables/refunds</c>.</param>
     /// <param name="frontmatterYaml">Frontmatter as YAML 1.2 (as inside a document's frontmatter block, without the <c>---</c> delimiters; nested maps and lists keep their structure, as in the block <c>okf_read_concept</c> shows).</param>
     /// <param name="body">The markdown body.</param>
     [Obsolete("Use WriteConceptAsync: the synchronous tool methods work over a provider that completes synchronously only, and are removed in the release after 0.8.0 (#152).")]
     public string WriteConcept(string conceptId, string frontmatterYaml, string body) =>
-        ModelTextBuilder.Message(DropBundleOnError(_writer.WriteConcept(conceptId, frontmatterYaml, body)));
+        ModelTextBuilder.Message(DropBundleOnError(_writer.WriteConcept(conceptId, frontmatterYaml, body, change: ContentChange.Meaningful)));
 
     /// <summary>
     /// The asynchronous <see cref="WriteConcept"/> (#152): the same write, the provider asked
@@ -1096,7 +1096,7 @@ public sealed class OkfBundleTools
         [Description(BodyDescription)] string body,
         CancellationToken ct = default) =>
         // The writer's text, folded whole: an exception's own message can reach it (#122).
-        ModelTextBuilder.Message(await DropBundleOnErrorAsync(await _writer.WriteConceptAsync(conceptId, frontmatterYaml, body, ct).ConfigureAwait(false), ct).ConfigureAwait(false));
+        ModelTextBuilder.Message(await DropBundleOnErrorAsync(await _writer.WriteConceptAsync(conceptId, frontmatterYaml, body, ct, change: ContentChange.Meaningful).ConfigureAwait(false), ct).ConfigureAwait(false));
 
     /// <summary>
     /// <c>okf_write_concept</c>: <see cref="WriteConcept"/> conditioned on what this session
@@ -1143,7 +1143,7 @@ public sealed class OkfBundleTools
 
         // The writer's text, folded whole: a refusal or failure can carry an exception's own
         // message, and that can name a path carrying a line terminator (#122, defect 4).
-        var result = ModelTextBuilder.Message(await DropBundleOnErrorAsync(await _writer.WriteConceptAsync(conceptId, frontmatterYaml, body, condition, ct).ConfigureAwait(false), ct).ConfigureAwait(false));
+        var result = ModelTextBuilder.Message(await DropBundleOnErrorAsync(await _writer.WriteConceptAsync(conceptId, frontmatterYaml, body, condition, ct, change: ContentChange.Meaningful).ConfigureAwait(false), ct).ConfigureAwait(false));
         if (!result.StartsWith("Error:", StringComparison.Ordinal))
         {
             _observations.Forget(key);
@@ -1153,7 +1153,7 @@ public sealed class OkfBundleTools
     }
 
     /// <summary>
-    /// Records a review of one or more concepts: adds — or replaces — the
+    /// Records a review of one or more concepts: appends the
     /// caller's <c>{ by, at }</c> entry in each concept's <c>verified</c> list.
     /// A stamp is a dated declaration, not a proof: this tool cannot check that
     /// the caller is who <paramref name="by"/> names, exactly like the CLI verb.
@@ -1173,7 +1173,7 @@ public sealed class OkfBundleTools
     /// <param name="by">The §7 actor recording the review.</param>
     /// <param name="at">UTC timestamp in the exact form yyyy-MM-ddTHH:mm:ssZ; omit for now.</param>
     /// <param name="ct">Cancels the batch before its first commit; after it, the batch stops between two objects and says what landed.</param>
-    [Description("Record a review of one or more concepts: adds or replaces the caller's { by, at } entry in each concept's `verified` list. The stamp is a dated declaration, not a proof — the same rules as the okf verify CLI verb.")]
+    [Description("Record a review of one or more concepts: appends the caller's { by, at } entry in each concept's `verified` list. The stamp is a dated declaration, not a proof — the same rules as the okf verify CLI verb.")]
     public async Task<string> VerifyAsync(
         [Description("Comma-separated concept ids (paths without .md). Explicit ids only — there is no whole-bundle form.")] string conceptIds,
         [Description("The §7 actor recording the review: <scheme>:<id> (e.g. human:ada, team:finance-fpa, process:nightly; other schemes accepted) or <producer>/<version> (e.g. assistant/1.0). A colon before any slash selects the scheme form; the id is opaque. Only the exact human: scheme gives human-reviewed trust. Must not contain control, bidirectional or invisible format characters.")] string by,
@@ -1288,9 +1288,8 @@ public sealed class OkfBundleTools
             // AuditText's record line (Rendered): it makes every value it
             // interpolates line-safe itself (#123), quoting one that carries a
             // control, a separator or a bidi control and leaving every other
-            // value byte-identical. That is what covers `record.ReplacedAt`,
-            // the `at` already STORED in the concept, which no check on this
-            // tool's arguments ever sees. The guards upstream still stand and
+            // value byte-identical. Historical timestamps are no longer echoed.
+            // The guards upstream still stand and
             // are not redundant: `by` was REFUSED above by
             // LineSafeText.ContainsControlCharacter (refusing beats rendering
             // a hostile actor quoted), and `record.ConceptId` exists only for
@@ -1334,7 +1333,7 @@ public sealed class OkfBundleTools
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>memory/2026-07-24</c>.</param>
     /// <param name="frontmatterYamlIfCreating">
     /// Frontmatter used only when the concept does not yet exist. When it
-    /// already exists, its own frontmatter stays as the file writes it and
+    /// already exists, its own frontmatter is used and generated.at advances;
     /// this parameter is ignored.
     /// </param>
     /// <param name="buildBody">
@@ -1355,7 +1354,7 @@ public sealed class OkfBundleTools
         string conceptId,
         string frontmatterYamlIfCreating,
         Func<string?, string> buildBody) =>
-        DropBundleOnError(_writer.AppendToConceptAtomic(conceptId, frontmatterYamlIfCreating, buildBody));
+        DropBundleOnError(_writer.AppendToConceptAtomic(conceptId, frontmatterYamlIfCreating, buildBody, change: ContentChange.Meaningful));
 
     /// <summary><see cref="AppendToConceptAtomic"/> without the blocking (#152), for the context provider's memory capture.</summary>
     internal async Task<string> AppendToConceptAtomicAsync(
@@ -1363,7 +1362,7 @@ public sealed class OkfBundleTools
         string frontmatterYamlIfCreating,
         Func<string?, string> buildBody,
         CancellationToken ct) =>
-        await DropBundleOnErrorAsync(await _writer.AppendToConceptAtomicAsync(conceptId, frontmatterYamlIfCreating, buildBody, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+        await DropBundleOnErrorAsync(await _writer.AppendToConceptAtomicAsync(conceptId, frontmatterYamlIfCreating, buildBody, ct, change: ContentChange.Meaningful).ConfigureAwait(false), ct).ConfigureAwait(false);
 
     /// <summary>
     /// Test-only hook, forwarded to <see cref="BundleConceptWriter.BeforeLateReparseCheckForTest"/>

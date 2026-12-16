@@ -79,7 +79,7 @@ public class OkfContextProviderMemoryTests
         await provider.StoreForTest(BuildInvokedContext("Question", "Answer"));
 
         Assert.Null(provider.LastMemoryError);
-        var before = System.Text.Encoding.UTF8.GetBytes(IncompleteEntryTests.StoredDocument);
+        var before = System.Text.Encoding.UTF8.GetBytes(IncompleteEntryTests.StoredDocument.Replace("at: 2026-01-01", "at: 2026-12-11T09:00:00Z", StringComparison.Ordinal));
         var after = File.ReadAllBytes(path);
         Assert.Equal(before, after[..before.Length]);
         Assert.Contains("> Answer", File.ReadAllText(path), StringComparison.Ordinal);

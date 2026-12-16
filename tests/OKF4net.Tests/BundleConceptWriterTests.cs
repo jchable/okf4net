@@ -227,9 +227,9 @@ public class BundleConceptWriterTests
                 Assert.StartsWith("Written", result);
                 var written = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "note.md"))).Frontmatter;
                 Assert.Equal(original, fm.AsMapping().ToYamlString());
-                if (autoStamp && absent)
+                if (!absent || autoStamp)
                 {
-                    Assert.Equal(BundleConceptWriter.DefaultProducerActor, written.Generated?.By?.Raw);
+                    Assert.Equal(fm.Generated?.By?.Raw, written.Generated?.By?.Raw);
                     Assert.Equal("2026-12-11T00:00:00Z", written.GeneratedAt);
                 }
                 else
@@ -312,7 +312,7 @@ public class BundleConceptWriterTests
     }
 
     [Fact]
-    public void WriteConcept_auto_stamp_records_the_library_version_as_the_actor()
+    public void WriteConcept_auto_stamp_does_not_invent_an_actor()
     {
         using var tmp = new TempDir();
         var writer = new BundleConceptWriter(tmp.Path)
@@ -324,7 +324,7 @@ public class BundleConceptWriterTests
         writer.WriteConcept("tables/refunds", "type: BigQuery Table\ntitle: Refunds\ndescription: One row per refund.", "# Refunds\n");
 
         var written = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "tables", "refunds.md")));
-        Assert.Equal(BundleConceptWriter.DefaultProducerActor, written.Frontmatter.Generated?.By?.Raw);
+        Assert.Null(written.Frontmatter.Generated?.By);
         Assert.NotEqual("okf4net/" + OkfSpec.Version, written.Frontmatter.Generated?.By?.Raw);
     }
 
@@ -827,7 +827,7 @@ public class BundleConceptWriterTests
         Assert.StartsWith(DocumentA[..split], after, StringComparison.Ordinal);
         Assert.EndsWith(DocumentA[split..], after, StringComparison.Ordinal);
         var inserted = after[split..^(DocumentA.Length - split)];
-        Assert.Equal($"generated:\n  by: {writer.ProducerActor}\n  at: 2026-07-31T00:00:00Z\n", inserted);
+        Assert.Equal("generated:\n  at: 2026-07-31T00:00:00Z\n", inserted);
     }
 
     /// <summary>

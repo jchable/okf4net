@@ -554,6 +554,7 @@ public static class IndexGenerator
                     // a value not changed is not re-serialized) and the mapping its tag.
                     var wanted = new YamlMapping { Tag = root.Document.Frontmatter.AsMapping().Tag };
                     wanted.Insert("okf_version", okfVersion);
+                    BundleConceptWriter.ApplyContentChange(wanted, ContentChange.Trivial);
                     try
                     {
                         content = FrontmatterEdit.Apply(root.Text, wanted, body).Text;

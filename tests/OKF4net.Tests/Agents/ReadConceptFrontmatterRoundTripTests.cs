@@ -41,10 +41,10 @@ public class ReadConceptFrontmatterRoundTripTests
         "---\n\nBody of the concept.\n";
 
     [Fact]
-    public async Task The_frontmatter_shown_by_read_concept_writes_back_unchanged()
+    public async Task The_frontmatter_shown_by_read_concept_writes_back_with_only_generated_at_refreshed()
     {
         var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/revenue.md", Doc);
-        var tools = new OkfBundleTools(new BundleHandle(storage));
+        var tools = new OkfBundleTools(new BundleHandle(storage)) { UtcNow = () => new DateTime(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc) };
         var original = OkfDocument.Parse(Doc).Frontmatter.AsMapping();
 
         var shown = ShownFrontmatter(await tools.ReadConceptTool("metrics/revenue"));
@@ -57,6 +57,7 @@ public class ReadConceptFrontmatterRoundTripTests
 
         var bundle = await new BundleHandle(storage).GetCurrentAsync(CancellationToken.None);
         var stored = bundle.Get(ConceptId.Parse("metrics/revenue"))!.Document.Frontmatter.AsMapping();
+        original.Get("generated")!.AsMapping()!.Insert("at", new YamlString("2026-12-16T10:00:00Z"));
         Assert.True(original.Equals(stored), "stored frontmatter differs from the original:\n" + YamlEmitter.Emit(stored));
         Assert.IsType<YamlMapping>(stored.Get("generated"));
         Assert.IsType<YamlSequence>(stored.Get("verified"));

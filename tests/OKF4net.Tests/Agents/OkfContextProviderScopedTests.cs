@@ -167,12 +167,14 @@ public class OkfContextProviderScopedTests
         provider.UtcNow = () => new DateTime(2026, 7, 27, 9, 0, 0, DateTimeKind.Utc);
 
         await provider.ProvideForTest(Invoking(session, "hello"), CancellationToken.None);
+        var beforeWrite = DateTimeOffset.UtcNow.AddSeconds(-1);
         await provider.StoreForTest(Invoked(session, "remember nonce-zx99", "acknowledged nonce-zx99"));
         Assert.Null(provider.LastMemoryError);
 
         var memRoot = Path.Combine(root.Path, "mem");
         var doc = OkfDocument.Parse(File.ReadAllText(MemPath(memRoot, MemoryTier.User, scope, "2026-07-27.md")));
-        Assert.Equal("2026-07-27T09:00:00Z", doc.Frontmatter.Generated?.At);
+        Assert.True(OKF4net.Internal.OkfTimestamp.TryParse(doc.Frontmatter.GeneratedAt!, out var at));
+        Assert.InRange(at, beforeWrite, DateTimeOffset.UtcNow);
         Assert.False(string.IsNullOrWhiteSpace(doc.Frontmatter.Generated?.By?.Raw));
 
         var report = BundleValidator.Validate(Bundle.Load(memRoot));

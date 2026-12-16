@@ -16,6 +16,32 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfWriteToolsTests
 {
+    [Fact]
+    public async Task An_old_human_review_is_not_current_after_okf_write_concept()
+    {
+        using var tmp = new TempDir();
+        var yaml = ValidFrontmatter + "generated: {at: 2020-01-01}\nverified: [{by: human:ada, at: 2021-01-01}]\n";
+        tmp.Write("note.md", $"---\n{yaml}---\nBefore.\n");
+        var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc) };
+        var functions = tools.GetTools(OkfToolMode.ReadWrite).OfType<AIFunction>().ToDictionary(f => f.Name);
+        await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "note" });
+        var result = await functions["okf_write_concept"].InvokeAsync(new AIFunctionArguments
+        {
+            ["conceptId"] = "note",
+            ["frontmatterYaml"] = yaml,
+            ["body"] = "After.",
+        });
+        Assert.StartsWith("Written", result!.ToString());
+        var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "note.md"))).Frontmatter;
+        Assert.Equal("2026-12-16T10:00:00Z", fm.GeneratedAt);
+        Assert.Null(fm.Generated?.By);
+        Assert.Single(fm.Verified);
+        Assert.Empty(fm.CurrentVerified);
+        Assert.Equal(TrustTier.Unverified, fm.TrustTier);
+        Assert.DoesNotContain("as is", functions["okf_write_concept"].JsonSchema.ToString(), StringComparison.Ordinal);
+        Assert.Contains("generated.at", functions["okf_write_concept"].Description, StringComparison.Ordinal);
+    }
+
     // v0.3 §11.2 rule 1, through the actual model-facing write tool.
     [Theory]
     [InlineData(null, true)]
@@ -45,12 +71,13 @@ public class OkfWriteToolsTests
         var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "note.md"))).Frontmatter;
         if (absent)
         {
-            Assert.Equal(BundleConceptWriter.DefaultProducerActor, fm.Generated?.By?.Raw);
+            Assert.Null(fm.Generated?.By);
             Assert.Equal("2026-12-11T00:00:00Z", fm.GeneratedAt);
         }
         else
         {
-            Assert.Equal(OKF4net.Yaml.YamlValue.Parse(value!), fm.Get("generated"));
+            Assert.Equal("2026-12-11T00:00:00Z", fm.GeneratedAt);
+            Assert.Equal(OKF4net.Yaml.YamlValue.Parse(value!).AsMapping()!.Get("by")?.AsDisplayString(), fm.Generated?.By?.Raw);
         }
     }
 
@@ -477,14 +504,12 @@ public class OkfWriteToolsTests
         var doc = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md")));
         var gen = doc.Frontmatter.Generated;
         Assert.NotNull(gen);
-        Assert.Equal(BundleConceptWriter.DefaultProducerActor, gen!.Value.By!.Value.Raw);
-        Assert.StartsWith("okf4net/", gen.Value.By.Value.Raw, StringComparison.Ordinal);
-        Assert.NotEqual("okf4net/" + OkfSpec.Version, gen.Value.By.Value.Raw);
+        Assert.Null(gen.Value.By);
         Assert.Equal("2026-07-27T10:00:00Z", gen.Value.At);
     }
 
     [Fact]
-    public void WriteConcept_keeps_caller_supplied_generated()
+    public void WriteConcept_keeps_generated_by_and_refreshes_at()
     {
         using var tmp = new TempDir();
         var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 7, 27, 10, 0, 0, DateTimeKind.Utc) };
@@ -494,7 +519,7 @@ public class OkfWriteToolsTests
 
         var doc = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md")));
         Assert.Equal("human:ada", doc.Frontmatter.Generated!.Value.By!.Value.Raw);
-        Assert.Equal("2020-01-01T00:00:00Z", doc.Frontmatter.Generated.Value.At);
+        Assert.Equal("2026-07-27T10:00:00Z", doc.Frontmatter.Generated.Value.At);
     }
 
     // ---------------------------------------------------------------

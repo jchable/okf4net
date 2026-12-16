@@ -128,30 +128,14 @@ internal static class AuditText
         /// <param name="by">The actor the caller verified as.</param>
         internal static AuditLine Record(VerificationRecord record, string by)
         {
-            var replaces = record.ReplacedAt is { } previous ? $"  (replaces {Stamp(previous)})" : string.Empty;
-            return new($"recorded {Field(record.ConceptId)}  {Field(by)}  {Stamp(record.At)}{replaces}");
+            return new($"recorded {Field(record.ConceptId)}  {Field(by)}  {Stamp(record.At)}");
         }
     }
 
     /// <summary>
-    /// Renders one <c>okf verify</c>/<c>okf_verify</c> record line:
-    /// <c>recorded {id}  {by}  {at}</c>, with a trailing
-    /// <c>  (replaces {previous at})</c> when the stamp superseded an earlier
-    /// one.
-    ///
-    /// <para><b>Line-safe by itself, not by its callers (#123).</b> The id and
-    /// the actor go through <see cref="Field"/>, the two stamps through
-    /// <see cref="Stamp"/>, so none of the four can end this line or drive a
-    /// terminal whatever its caller checked first. The callers' own guards
-    /// still stand -- <c>--by</c> is refused by
-    /// <see cref="LineSafeText.ContainsControlCharacter"/>, the id has passed
-    /// <see cref="ConceptId"/>'s grammar, <c>at</c> is the writer's own
-    /// strictly-formatted stamp -- but none of that is visible here, and the
-    /// fourth value never had a guard at all: <c>ReplacedAt</c> is the
-    /// <c>at</c> already STORED in the concept's <c>verified</c> list, which a
-    /// hand edit or <c>okf_write_concept</c> can fill with anything, and a
-    /// <c>\n</c> in it printed a forged second <c>recorded …</c> line through
-    /// both <c>okf verify</c> and <c>okf_verify</c>.</para>
+    /// Renders one appended verification event as <c>recorded {id}  {by}  {at}</c>.
+    /// Each value is independently line-safe through <see cref="Field"/> or <see cref="Stamp"/>.
+    /// The compatibility member <c>ReplacedAt</c> is never rendered (OKF v0.3 §5.3).
     /// </summary>
     /// <param name="record">The record <see cref="BundleConceptWriter.RecordVerifications"/> reported.</param>
     /// <param name="by">The actor the caller verified as -- echoed as given, not re-read from the record.</param>

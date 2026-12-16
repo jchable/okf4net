@@ -15,6 +15,27 @@ namespace OKF4net.Tests.Catalog;
 /// </summary>
 public class FileMemoryStoreProviderTests
 {
+    [Fact]
+    public async Task Memory_capture_moves_generated_at()
+    {
+        var key = BundleKey.Parse($"{MemoryPath.For(MemoryTier.User, Alice)}/note.md");
+        var storage = new InMemoryBundleProvider(canWrite: true).Add(key.ToString(),
+            $"---\n{Frontmatter}generated: {{by: process:memory, at: 2020-01-01}}\nverified: [{{by: human:ada, at: 2021-01-01}}]\n---\nBefore.\n");
+        var store = new FileMemoryStore(EveryTier(storage));
+        var before = DateTimeOffset.UtcNow.AddSeconds(-1);
+        var result = await store.WriteAsync(Alice, Entry("note", "more"), MemoryTier.User);
+        Assert.True(result.Written, result.Error);
+        using var read = storage.Read(key);
+        using var reader = new StreamReader(read.Content);
+        var doc = OkfDocument.Parse(await reader.ReadToEndAsync());
+        Assert.True(OKF4net.Internal.OkfTimestamp.TryParse(doc.Frontmatter.GeneratedAt!, out var at));
+        Assert.InRange(at, before, DateTimeOffset.UtcNow);
+        Assert.Equal("process:memory", doc.Frontmatter.Generated?.By?.Raw);
+        Assert.Empty(doc.Frontmatter.CurrentVerified);
+        Assert.Contains("Before.", doc.Body, StringComparison.Ordinal);
+        Assert.Contains("more", doc.Body, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("", TrustTier.Unverified)]
     [InlineData("verified: [{by: human:ada, at: 2026-02-02}]\n", TrustTier.HumanReviewed)]
@@ -63,8 +84,10 @@ public class FileMemoryStoreProviderTests
         using var read = storage.Read(key);
         using var buffer = new MemoryStream();
         read.Content.CopyTo(buffer);
-        var before = System.Text.Encoding.UTF8.GetBytes(IncompleteEntryTests.StoredDocument);
-        Assert.Equal(before, buffer.ToArray()[..before.Length]);
+        var text = System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+        var at = OkfDocument.Parse(text).Frontmatter.GeneratedAt!;
+        var expectedPrefix = IncompleteEntryTests.StoredDocument.Replace("at: 2026-01-01", "at: " + at, StringComparison.Ordinal);
+        Assert.StartsWith(expectedPrefix, text, StringComparison.Ordinal);
         Assert.Contains("more", System.Text.Encoding.UTF8.GetString(buffer.ToArray()), StringComparison.Ordinal);
     }
 

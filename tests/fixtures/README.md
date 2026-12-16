@@ -168,6 +168,18 @@ the same two regimes as every other snapshot.
 
 ## Revision log
 
+## v0.3 lot 5: verification history (2026-12-16)
+
+Semantic change: a document a verb writes. The maintainer approved
+append-instead-of-replace in the lot 5 trust design §§6 and 10 (2026-12-15).
+Hand-derived and hand-edited expectations: `golden/verify.out` loses only the
+DAU line's `  (replaces 2026-07-03T00:00:00Z)` suffix;
+`golden/verify-dau.md` retains Ada's original `2026-07-03T00:00:00Z` event
+and appends a third event, `by: human:ada`, `at: 2026-08-28T09:14:00Z`,
+in block-list form. The other event, all other frontmatter and the body stay
+byte for byte. No input bundle or other golden is changed, and no snapshot
+update mode is used.
+
 ## v0.3 lot 4: RFC 3339 dates (2026-12-11)
 
 Approved in the lot 4 values design §8 and implementation plan Task 1:

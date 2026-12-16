@@ -248,7 +248,7 @@ public sealed class FileMemoryStore : IMemoryStore
                 conceptId,
                 entry.FrontmatterYamlIfCreating,
                 current => current is null ? section : current.TrimEnd('\n') + "\n\n" + section,
-                ct).ConfigureAwait(false);
+                ct, change: ContentChange.Meaningful).ConfigureAwait(false);
         }
         catch (BundleReadOnlyException e)
         {
