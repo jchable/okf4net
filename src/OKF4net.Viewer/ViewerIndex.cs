@@ -27,6 +27,9 @@ public sealed record IndexConcept(
     long? StaleAfterMs,
     string? StaleAfterDate)
 {
+    /// <summary>Whether the audit found an unreadable deadline, including a non-scalar (OKF v0.3 §5.5, §11.2).</summary>
+    public bool StaleAfterMalformed { get; init; }
+
     /// <summary>Position of this concept's type in <see cref="ViewerIndex.Types"/> (spec §12.1).</summary>
     /// <remarks>
     /// A hand-built index must fill this and <see cref="ViewerIndex.Types"/>

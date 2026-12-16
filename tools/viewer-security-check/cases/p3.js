@@ -1434,7 +1434,8 @@ function registerFacets(h) {
       h.assert(row.querySelector(".okf-facet-name").textContent === tiers[k] && row.querySelector(".okf-facet-count").textContent === String(want), `trust row ${k}`);
     });
     const [stale] = facetInputs(doc, "freshness");
-    const staleWant = index.concepts.filter((c) => c.staleAfterMs !== null && DEADLINE + 1 >= c.staleAfterMs).length;
+    // Lot 5 design §4: the worklist includes unreadable deadlines as well as elapsed ones.
+    const staleWant = index.concepts.filter((c) => c.staleAfterMalformed === true || (c.staleAfterMs !== null && DEADLINE + 1 >= c.staleAfterMs)).length;
     h.assert(!stale.checked && stale.closest("label").querySelector(".okf-facet-count").textContent === String(staleWant), "freshness row");
     const chips = Array.from(doc.querySelectorAll("#okf-facets button.okf-chip"));
     const counts = new Map();

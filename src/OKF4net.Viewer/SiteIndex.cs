@@ -49,6 +49,7 @@ public static class SiteIndex
                 CeilingMilliseconds(finding.Lifecycle.StaleAfter),
                 finding.Lifecycle.StaleAfterDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
             {
+                StaleAfterMalformed = finding.Freshness == Freshness.Unreadable,
                 TypeIndex = typePosition[frontmatter.Type ?? string.Empty],
                 Description = Describe(frontmatter.Description, DescriptionLimit),
             });

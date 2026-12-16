@@ -6,6 +6,43 @@ namespace OKF4net.Tests.Viewer;
 /// <summary>Tests for the site index projection behind <c>assets/okf-index.js</c> (spec §3).</summary>
 public class SiteIndexTests
 {
+    [Theory]
+    [InlineData("\"next quarter\"", true)]
+    [InlineData("[2026-01-01]", true)]
+    [InlineData("{a: b}", true)]
+    [InlineData("\"2020-13-01\"", true)]
+    [InlineData("\"9999-12-31T23:59:60Z\"", true)] // Unrepresentable; the shared parser rolls representable leap seconds forward.
+    [InlineData("\"2016-12-31T23:59:60Z\"", false)]
+    [InlineData("null", false)]
+    [InlineData("\"\"", false)]
+    [InlineData("[]", false)]
+    [InlineData("2026-01-01", false)]
+    public void The_index_exports_staleAfterMalformed_for_an_unreadable_deadline(string value, bool malformed)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c.md", Concept("C", $"stale_after: {value}\n"));
+        var index = Build(tmp);
+        var script = IndexScript.Render(index);
+        using var json = System.Text.Json.JsonDocument.Parse(script[IndexScript.Prefix.Length..^2]);
+        var exported = json.RootElement.GetProperty("concepts")[0];
+        Assert.Equal(malformed, exported.GetProperty("staleAfterMalformed").GetBoolean());
+        // The additive flag must leave both existing fields in place.
+        Assert.True(exported.TryGetProperty("staleAfterMs", out _));
+        Assert.True(exported.TryGetProperty("staleAfterDate", out _));
+    }
+
+    [Theory]
+    [InlineData("{by: tool:generator, at: 2026-06-02}", "machine-confirmed")]
+    [InlineData("{by: tool:generator}", "unverified")]
+    public void The_index_exports_the_current_tier(string generated, string expected)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c.md", Concept("C", $"generated: {generated}\nverified:\n"
+            + "  - {by: 'human:ada', at: 2026-06-01}\n  - {by: 'tool:ci', at: 2026-06-02}\n"));
+        Assert.Equal(expected, Assert.Single(Build(tmp).Concepts).Trust);
+        Assert.Contains($"\"trust\":\"{expected}\"", IndexScript.Render(Build(tmp)));
+    }
+
     private static string Concept(string title, string extra = "", string body = "")
         => $"---\ntype: Note\ntitle: {title}\ndescription: d\n{extra}---\n{body}";
 

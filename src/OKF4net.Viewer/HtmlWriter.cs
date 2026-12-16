@@ -488,7 +488,12 @@ public static class HtmlWriter
         }
 
         sb.Append(HtmlEscape(TrustText(head))).Append("</span>\n");
-        if (head.StaleAfterDate is { } date)
+        if (head.StaleAfterMalformedText is { } malformed)
+        {
+            sb.Append("<span class=\"okf-chip okf-chip-stale\"><span class=\"okf-chip-glyph\" data-okf-malformed></span><span class=\"okf-chip-text\">")
+              .Append(HtmlEscape(malformed)).Append("</span></span>\n");
+        }
+        else if (head.StaleAfterDate is { } date)
         {
             sb.Append("<span class=\"okf-chip okf-chip-stale\"><span class=\"okf-chip-glyph\" data-okf-stale></span><span class=\"okf-chip-text\">stale after ")
               .Append(HtmlEscape(date)).Append("</span></span>\n");

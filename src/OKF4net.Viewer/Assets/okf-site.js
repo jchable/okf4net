@@ -78,6 +78,16 @@
     return typeof staleAfterMs === "number" && nowMs >= staleAfterMs;
   }
 
+  // OKF v0.3 §5.5: the stale worklist includes unreadable deadlines. The
+  // flag comes from ConceptAudit; the clock comparison above is unchanged.
+  function isStaleOrMalformed(concept, nowMs) {
+    return !!concept && (concept.staleAfterMalformed === true || isStale(concept.staleAfterMs, nowMs));
+  }
+
+  function staleCount(concepts, nowMs) {
+    return concepts.reduce(function (count, concept) { return count + (isStaleOrMalformed(concept, nowMs) ? 1 : 0); }, 0);
+  }
+
   // This page's way back to the site root, as HtmlWriter wrote it. Anything
   // but a chain of "../" is refused: the resolver below concatenates it.
   function rootOf(doc) {
@@ -154,6 +164,8 @@
     normalize: normalize,
     rank: rank,
     isStale: isStale,
+    isStaleOrMalformed: isStaleOrMalformed,
+    staleCount: staleCount,
     rootOf: rootOf,
     resolve: resolve,
     slugify: slugify,

@@ -7,8 +7,9 @@ executor:
   params: [a, b]
 status: "<img src=x onerror=window.__pwned=1>"
 verified:
-  - { by: "human:<img src=x onerror=window.__pwned=1>", at: "<b>2026-07-01</b>" }
+  - { by: "human:<img src=x onerror=window.__pwned=1>", at: "2026-07-01T09:00:00Z" }
 stale_after: "2000-01-01T00:00:00Z"
+hostile_date: "<b>2026-07-01</b>"
 probe<i>key</i>: "<img src=x onerror=window.__pwned=1>value"
 runtime: probe
 owner: probe

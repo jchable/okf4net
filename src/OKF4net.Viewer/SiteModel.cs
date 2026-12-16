@@ -332,31 +332,31 @@ public static class SiteModel
 
     /// <summary>
     /// The chips' data (spec §11.3, C5). The tier and the stale date come from
-    /// the index. Retained verifications are those with a <c>by</c>; the
-    /// tier's set is the retained human ones for the human tier, all retained
-    /// ones for the machine tier, none otherwise; the last of the set, in
-    /// document order, is shown.
+    /// the index. OKF v0.3 §5.2–§5.4: the latest readable event is shown,
+    /// preferring current events to history; unknown status retains its raw scalar.
     /// </summary>
     private static ViewerPageHead BuildHead(Frontmatter frontmatter, IndexConcept indexed)
     {
+        var lifecycle = frontmatter.Lifecycle;
         var status = frontmatter.Get("status")?.AsDisplayString();
-        if (string.IsNullOrWhiteSpace(status))
+        if (lifecycle.Status == ConceptStatus.Unknown)
+        {
+            status = AuditVocabulary.Name(lifecycle.Status);
+            if (lifecycle.StatusRaw is { } raw) { status += $" ({raw})"; }
+        }
+        else if (string.IsNullOrWhiteSpace(status))
         {
             status = null;
         }
 
-        var retained = frontmatter.Verified.Where(s => s.By is not null).ToList();
-        var set = indexed.Trust == AuditVocabulary.Name(TrustTier.HumanReviewed)
-            ? retained.Where(s => s.By!.Value.IsHuman).ToList()
-            : indexed.Trust == AuditVocabulary.Name(TrustTier.MachineConfirmed)
-                ? retained
-                : new List<Stamp>();
+        var current = frontmatter.CurrentVerified;
+        var set = current.Count > 0 ? current : frontmatter.Verified;
 
         string? verifier = null;
         string? date = null;
-        if (set.Count > 0)
+        var latest = Trust.LatestEvent(set);
+        if (latest is { } last)
         {
-            var last = set[^1];
             var by = last.By!.Value;
             // Trimmed; an empty or whitespace-only verifier is absent, so the
             // chip never renders an empty segment. The tier (above) is untouched.
@@ -375,8 +375,11 @@ public static class SiteModel
             indexed.Trust,
             verifier,
             date,
-            Math.Max(0, set.Count - 1),
-            indexed.StaleAfterDate);
+            latest is null ? 0 : Math.Max(0, set.Count - 1),
+            indexed.StaleAfterDate)
+        {
+            StaleAfterMalformedText = indexed.StaleAfterMalformed ? AuditVocabulary.Freshness(lifecycle, false) : null,
+        };
     }
 
     /// <summary>A verification date for display: <c>YYYY-MM-DD</c> when <paramref name="at"/> starts so, else as written; null when absent.</summary>

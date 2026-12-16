@@ -2922,6 +2922,8 @@ const SHAPE_ICONS = {
     human: "circle class=okf-trust-human cx=5 cy=5 r=4",
     machine: "circle class=okf-trust-machine cx=5 cy=5 r=3 stroke-width=2",
     stale: "path class=okf-stale-mark d=M0.5 0 L9.5 0 L5 5 L9.5 10 L0.5 10 L5 5 Z",
+    // Lot 5 design §4: an unreadable deadline gets its own flag (10-unit exclamation mark).
+    malformed: "path class=okf-malformed-mark d=M4 0 L6 0 L6 6 L4 6 Z M4 8 L6 8 L6 10 L4 10 Z",
   },
 };
 
@@ -2962,7 +2964,7 @@ const SVG_ATTRIBUTES = new Set(["viewBox", "width", "height", "class", "aria-hid
   "cx", "cy", "r", "x", "y", "x1", "y1", "x2", "y2", "d", "stroke-width", "stroke-dasharray", "text-anchor", "dominant-baseline",
   "marker-end", "refX", "refY", "markerWidth", "markerHeight", "orient", "transform"]);
 const SHAPE_CLASSES = new Set(["okf-glyph", "okf-shape-0", "okf-shape-1", "okf-shape-2", "okf-shape-3", "okf-shape-4", "okf-shape-5",
-  "okf-trust-human", "okf-trust-machine", "okf-stale-mark", "okf-ghost-mark", "okf-node", "okf-node-ring", "okf-node-focus",
+  "okf-trust-human", "okf-trust-machine", "okf-stale-mark", "okf-malformed-mark", "okf-ghost-mark", "okf-node", "okf-node-ring", "okf-node-focus",
   "okf-legend", "okf-legend-count", "okf-legend-mono", "okf-glyph-blank"]);
 
 function shapeSig(el) {
@@ -3013,7 +3015,7 @@ check("OkfShapes: every shape of every context has exactly the attributes of spe
     }
   }
   const cells = Object.entries(OkfShapes.SIZES).map(([context, row]) => `${context}:${Object.keys(row).join(",")}`).join(" ");
-  assert(cells === "icon:circle,square,diamond,triangle,ring,other,ghost chip:circle,square,diamond,triangle,ring,other flag:human,machine,stale local:circle,square,diamond,triangle,ring,other,ghost localCenter:circle,square,diamond,triangle,ring,other graph:circle,square,diamond,triangle,ring,other,ghost",
+  assert(cells === "icon:circle,square,diamond,triangle,ring,other,ghost chip:circle,square,diamond,triangle,ring,other flag:human,machine,stale,malformed local:circle,square,diamond,triangle,ring,other,ghost localCenter:circle,square,diamond,triangle,ring,other graph:circle,square,diamond,triangle,ring,other,ghost",
     `the SIZES table has other cells: ${cells}`);
   assert(JSON.stringify(Array.from(OkfShapes.KINDS)) === JSON.stringify(["circle", "square", "diamond", "triangle", "ring", "other"]) && OkfShapes.OTHER_SLOT === 5,
     `KINDS ${JSON.stringify(Array.from(OkfShapes.KINDS))}, OTHER_SLOT ${OkfShapes.OTHER_SLOT}`);
@@ -3792,9 +3794,9 @@ checkAsync("explorer: Filters counts pressed chips and a non-empty filter, names
 checkAsync("explorer: the legend lists human-reviewed, machine-confirmed and stale", async () => {
   const window = await openPage("index.html");
   const items = Array.from(window.document.querySelectorAll("#okf-explorer .okf-explorer-foot > ul.okf-legend > li"));
-  assert(JSON.stringify(items.map((li) => li.textContent)) === JSON.stringify(["human-reviewed", "machine-confirmed", "stale (now " + String.fromCharCode(0x2265) + " stale_after)"]),
+  assert(JSON.stringify(items.map((li) => li.textContent)) === JSON.stringify(["human-reviewed", "machine-confirmed", "stale (now " + String.fromCharCode(0x2265) + " stale_after)", "malformed-stale-after"]),
     `legend: ${JSON.stringify(items.map((li) => li.textContent))}`);
-  assert(items[0].querySelector(".okf-trust-human") && items[1].querySelector(".okf-trust-machine") && items[2].querySelector(".okf-stale-mark"), "a legend entry lost its glyph");
+  assert(items[0].querySelector(".okf-trust-human") && items[1].querySelector(".okf-trust-machine") && items[2].querySelector(".okf-stale-mark") && items[3].querySelector(".okf-malformed-mark"), "a legend entry lost its glyph");
 });
 
 checkAsync("explorer: the real explorer keeps its anchored styles", async () => {

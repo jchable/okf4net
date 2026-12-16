@@ -23,11 +23,11 @@ public sealed record ViewerFrontmatterEntry(string Key, string Value)
 
 /// <summary>What the chips of a concept page show (spec §11.3, C5).</summary>
 /// <param name="Type">The frontmatter <c>type</c>, or the empty string when absent (shown as "(no type)").</param>
-/// <param name="Status">The raw <c>status</c> when the key exists, is a scalar and is neither empty nor whitespace-only; otherwise null.</param>
+/// <param name="Status">The explicit lifecycle status; unknown values retain their raw scalar in parentheses (OKF v0.3 §5.4). Null when absent.</param>
 /// <param name="Trust">The trust tier, read from the site index (never re-derived).</param>
-/// <param name="Verifier">The verifier shown after the tier, trimmed; null when the tier's set of verifications is empty or when the last one's verifier is empty or whitespace-only (the chip never renders an empty segment; the tier itself is unchanged).</param>
+/// <param name="Verifier">The latest readable event's verifier, trimmed; null when none is readable or its verifier is whitespace-only. Current events are preferred to history (OKF v0.3 §5.2–§5.3).</param>
 /// <param name="VerifiedDate">Its date: the first ten characters of <c>at</c> when they read <c>YYYY-MM-DD</c>, else <c>at</c> as written; null when absent.</param>
-/// <param name="MoreVerifications">How many other verifications the tier's set holds ("+N", omitted at 0).</param>
+/// <param name="MoreVerifications">How many other current events (or historical events when none is current) the set holds ("+N", omitted at 0).</param>
 /// <param name="StaleAfterDate">The §5.5 deadline's date from the site index, or null when there is none.</param>
 public sealed record ViewerPageHead(
     string Type,
@@ -36,7 +36,11 @@ public sealed record ViewerPageHead(
     string? Verifier,
     string? VerifiedDate,
     int MoreVerifications,
-    string? StaleAfterDate);
+    string? StaleAfterDate)
+{
+    /// <summary>The audit's unreadable-deadline marker (OKF v0.3 §5.5), or null when the deadline is readable or absent.</summary>
+    public string? StaleAfterMalformedText { get; init; }
+}
 
 /// <summary>
 /// A link from one generated page to another, resolved at generation time.

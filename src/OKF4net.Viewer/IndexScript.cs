@@ -71,6 +71,7 @@ public static class IndexScript
               .Append(c.StaleAfterMs is { } ms ? ms.ToString(CultureInfo.InvariantCulture) : "null")
               .Append(",\"staleAfterDate\":")
               .Append(c.StaleAfterDate is { } date ? HtmlSafeJson.Quote(date) : "null")
+              .Append(",\"staleAfterMalformed\":").Append(c.StaleAfterMalformed ? "true" : "false")
               .Append(",\"typeIndex\":").Append(c.TypeIndex.ToString(CultureInfo.InvariantCulture))
               .Append(",\"description\":").Append(HtmlSafeJson.Quote(c.Description))
               .Append('}');
