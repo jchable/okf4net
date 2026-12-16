@@ -477,13 +477,14 @@ public sealed class OkfContextProvider : AIContextProvider
         var rankedKnowledge = ConceptSearch.TopDiversifiedBy(knowledge, FamilyOf, knowledge.Count);
 
         var text = new ModelTextBuilder();
-        var (kCount1, kUsed1) = AppendPassages(text, rankedKnowledge, "knowledge", kFloor);
-        var (mCount1, mUsed1) = AppendPassages(text, memory, "memory", mFloor);
+        var now = new DateTimeOffset(DateTime.SpecifyKind(UtcNow(), DateTimeKind.Utc), TimeSpan.Zero);
+        var (kCount1, kUsed1) = AppendPassages(text, rankedKnowledge, "knowledge", kFloor, now);
+        var (mCount1, mUsed1) = AppendPassages(text, memory, "memory", mFloor, now);
 
         var remaining = totalBudget - kUsed1 - mUsed1;
-        var (_, kUsed2) = AppendPassages(text, rankedKnowledge.Skip(kCount1), "knowledge", remaining);
+        var (_, kUsed2) = AppendPassages(text, rankedKnowledge.Skip(kCount1), "knowledge", remaining, now);
         remaining -= kUsed2;
-        AppendPassages(text, memory.Skip(mCount1), "memory", remaining);
+        AppendPassages(text, memory.Skip(mCount1), "memory", remaining, now);
 
         if (text.IsEmpty)
         {
@@ -510,7 +511,7 @@ public sealed class OkfContextProvider : AIContextProvider
     }
 
     /// <returns>How many passages were rendered (a contiguous prefix of <paramref name="passages"/>), and the total token estimate they used.</returns>
-    private static (int Rendered, int TokensUsed) AppendPassages(ModelTextBuilder text, IEnumerable<KnowledgePassage> passages, string surface, int budget)
+    private static (int Rendered, int TokensUsed) AppendPassages(ModelTextBuilder text, IEnumerable<KnowledgePassage> passages, string surface, int budget, DateTimeOffset now)
     {
         var used = 0;
         var rendered = 0;
@@ -522,17 +523,23 @@ public sealed class OkfContextProvider : AIContextProvider
                 break;
             }
 
-            // A passage is two lines, each one value: the title and the excerpt are
-            // folded (#122, defects 2 and 3: the title, a frontmatter value, used to be
-            // prepended raw, and an excerpt from any IKnowledgeResolver is folded here
-            // whatever its source did).
-            var content = ModelTextBuilder.Message(p.Excerpt ?? string.Empty);
+            // Host-supplied passages cross the same boundary as concept reads, including
+            // raw unknown status and unreadable deadline values (OKF v0.3 §5.4–§5.5).
+            var content = new ModelTextBuilder();
             if (p.Title is not null)
             {
-                content = ModelTextBuilder.Message(p.Title) + "\n" + content;
+                content.Line($"{p.Title}");
             }
 
-            var (block, blockUsed) = RenderBlock($"{surface}:{p.SourceId}:{p.ConceptId}", content, remaining, alwaysInclude: false);
+            // Older host implementations may omit both optional projections. Do not
+            // present the all-zero Lifecycle default as an explicit draft status.
+            if (p.Lifecycle != default || p.TrustTier != TrustTier.Unverified)
+            {
+                content.LifecycleHeader(p.Lifecycle, p.TrustTier, now);
+            }
+            content.Write($"{p.Excerpt ?? string.Empty}");
+
+            var (block, blockUsed) = RenderBlock($"{surface}:{p.SourceId}:{p.ConceptId}", content.ToString(), remaining, alwaysInclude: false);
             if (block is null)
             {
                 break;

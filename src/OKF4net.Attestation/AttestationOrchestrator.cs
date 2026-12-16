@@ -508,7 +508,9 @@ public sealed class AttestationOrchestrator
         var (stale, staleAdmitted) = EvaluateStaleness(frontmatter.Lifecycle, effectivePolicy);
         if (!staleAdmitted)
         {
-            reasons.Add("concept is stale and the gating policy does not admit it");
+            reasons.Add(stale == StaleState.Unknown
+                ? $"concept has {AuditVocabulary.Freshness(frontmatter.Lifecycle, false)} and the gating policy does not admit it"
+                : "concept is stale and the gating policy does not admit it");
         }
 
         var displayable = receiptShapeOk && verdict is { Passed: true } && staleAdmitted;
@@ -782,24 +784,13 @@ public sealed class AttestationOrchestrator
         return (ComputeStale(lifecycle, now), policy.Admits(lifecycle, now));
     }
 
-    private static StaleState ComputeStale(Lifecycle lifecycle, DateTimeOffset now)
-    {
-        // A stale_after that is absent *or unparseable* is Unknown, never
-        // Fresh: IsStale alone returns false for both, so Fresh would assert a
-        // freshness nothing established. This is reporting, not gating -- the
-        // gate admits the concept either way (StalePolicy.Admits returns true
-        // when StaleAfter is null, under every mode, which
-        // StalePolicyTests.A_malformed_stale_after_is_admitted_by_every_mode
-        // pins as deliberate: the validator owns that diagnostic, and a policy
-        // must not silently drop a concept over an unreadable stamp). What
-        // Unknown buys is that a caller inspecting Outcome.Stale can tell "we
-        // checked, it is current" from "we could not check", instead of being
-        // told the second is the first.
-        if (lifecycle.StaleAfter is null)
+    // Keep the existing public outcome enum: no deadline and an unreadable deadline
+    // both report Unknown, but only the latter is refused by Strict/Tolerate (§5.5).
+    private static StaleState ComputeStale(Lifecycle lifecycle, DateTimeOffset now) =>
+        lifecycle.FreshnessAt(now) switch
         {
-            return StaleState.Unknown;
-        }
-
-        return lifecycle.IsStale(now) ? StaleState.Stale : StaleState.Fresh;
-    }
+            Freshness.Fresh => StaleState.Fresh,
+            Freshness.Stale => StaleState.Stale,
+            _ => StaleState.Unknown,
+        };
 }

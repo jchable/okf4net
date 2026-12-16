@@ -15,6 +15,24 @@ namespace OKF4net.Tests.Catalog;
 /// </summary>
 public class FileMemoryStoreProviderTests
 {
+    [Theory]
+    [InlineData("", TrustTier.Unverified)]
+    [InlineData("verified: [{by: human:ada, at: 2026-02-02}]\n", TrustTier.HumanReviewed)]
+    [InlineData("verified: [{by: human:ada, at: 2026-01-01}]\n", TrustTier.Unverified)]
+    [InlineData("verified: [{by: process:check, at: 2026-02-02}]\n", TrustTier.MachineConfirmed)]
+    public async Task Memory_passages_report_a_tier_computed_like_the_others(string events, TrustTier expected)
+    {
+        var storage = new InMemoryBundleProvider().Add(
+            MemoryPath.For(MemoryTier.User, Alice) + "/a.md",
+            $"---\ntype: AgentMemory\ngenerated: {{at: 2026-02-01}}\n{events}status: archived\nstale_after: next quarter\n---\nneedle\n");
+        var store = new FileMemoryStore(new Dictionary<MemoryTier, IBundleProvider> { [MemoryTier.User] = storage });
+        var passage = Assert.Single((await store.ReadAsync(Alice, new KnowledgeQuery("needle"))).Passages);
+        Assert.Equal(expected, passage.TrustTier);
+        Assert.Equal(ConceptStatus.Unknown, passage.Lifecycle.Status);
+        Assert.Equal("archived", passage.Lifecycle.StatusRaw);
+        Assert.Equal(Freshness.Unreadable, passage.Lifecycle.FreshnessAt(DateTimeOffset.UtcNow));
+    }
+
     private const string Frontmatter =
         "type: AgentMemory\n"
         + "title: Agent memory 2026-07-27\n"

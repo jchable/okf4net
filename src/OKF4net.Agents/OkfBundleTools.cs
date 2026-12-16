@@ -36,7 +36,7 @@ public sealed class OkfBundleTools
 
     private const string AuditUsageMessage =
         "Usage: okf_audit takes optional filters — stale (bool), trust (comma-separated: "
-        + "unverified, machine-confirmed, human-reviewed), status (draft, stable or deprecated) "
+        + "unverified, machine-confirmed, human-reviewed), status (draft, stable, deprecated or unknown) "
         + "and type (exact frontmatter type). Example: okf_audit(stale: true, trust: \"unverified\").";
 
     private const string VerifyUsageMessage =
@@ -634,12 +634,10 @@ public sealed class OkfBundleTools
             text.Line($"# {DisplayTitle(concept, concept.Id.ToString())}").Line();
 
             var fm = concept.Document.Frontmatter;
-            var lc = fm.Lifecycle;
-            var trust = fm.TrustTier;
-            var stale = lc.IsStale(Now);
-            if (lc.Status != ConceptStatus.Stable || trust != TrustTier.Unverified || stale)
+            var header = new ModelTextBuilder().LifecycleHeader(fm.Lifecycle, fm.TrustTier, Now);
+            if (!header.IsEmpty)
             {
-                text.Line($"> status: {AuditVocabulary.Name(lc.Status)} | trust: {AuditVocabulary.Name(trust)} | stale: {(stale ? "yes" : "no")}").Line();
+                text.Include(header).Line();
             }
 
             // A frontmatter not shown (past the display limit, or a tag only %TAG can write) leaves
@@ -979,7 +977,7 @@ public sealed class OkfBundleTools
     /// instead.
     /// </summary>
     /// <param name="stale">
-    /// Keep only concepts past their <c>stale_after</c> instant. Left unset it
+    /// Keep concepts past their <c>stale_after</c> instant or with an unreadable deadline. Left unset it
     /// follows the CLI's rule: the stale worklist when nothing else is
     /// filtered, no staleness constraint as soon as another filter is given.
     /// Without that, "which concepts were never verified by a human?" would
@@ -994,19 +992,19 @@ public sealed class OkfBundleTools
         RunSync(() => AuditAsync(stale, trust, status, type));
 
     /// <summary>The asynchronous <see cref="Audit"/> (#152).</summary>
-    /// <param name="stale">Only concepts past their stale_after instant.</param>
+    /// <param name="stale">Only concepts past their stale_after instant or with an unreadable deadline (OKF v0.3 §5.5).</param>
     /// <param name="trust">Comma-separated trust tiers to include.</param>
     /// <param name="status">Only concepts with this lifecycle status.</param>
     /// <param name="type">Only concepts with this frontmatter type (exact match).</param>
-    /// <param name="reviewOutdated">Only concepts whose content changed after their latest review (#156).</param>
+    /// <param name="reviewOutdated">Only concepts with verification events but none current (OKF v0.3 §5.3).</param>
     /// <param name="ct">Stops the wait for the image.</param>
     [Description("Audit the bundle's trust, freshness and lifecycle signals: counts by trust tier and status over the whole bundle, plus the concepts the filters select. Called bare it returns the stale worklist; combined with trust/status/type it stops constraining staleness unless you pass stale explicitly.")]
     public async Task<string> AuditAsync(
-        [Description("Only concepts past their stale_after instant. Leave unset for the default: the stale worklist when no other filter is given, no staleness constraint when one is.")] bool? stale = null,
+        [Description("Only concepts past their stale_after instant or with an unreadable deadline. Leave unset for the default: the stale worklist when no other filter is given, no staleness constraint when one is.")] bool? stale = null,
         [Description("Comma-separated trust tiers to include: unverified, machine-confirmed, human-reviewed.")] string? trust = null,
-        [Description("Only concepts with this lifecycle status: draft, stable or deprecated.")] string? status = null,
+        [Description("Only concepts with this lifecycle status: draft, stable, deprecated or unknown.")] string? status = null,
         [Description("Only concepts with this frontmatter type (exact match).")] string? type = null,
-        [Description("Only concepts whose content changed (generated.at) after their latest review (the latest verified[].at). A signal for a reviewer, not a change of trust tier.")] bool? reviewOutdated = null,
+        [Description("Only concepts with verification events but none current. Trust tiers use current events only, so these concepts are unverified (OKF v0.3 §5.3).")] bool? reviewOutdated = null,
         CancellationToken ct = default)
     {
         HashSet<TrustTier>? tiers = null;
@@ -2230,7 +2228,8 @@ public sealed class OkfBundleTools
     /// families, and the printed scores therefore do not descend monotonically.
     /// Each hit is annotated with a trailing <c>[deprecated]</c> marker when its lifecycle status is
     /// <see cref="ConceptStatus.Deprecated"/> and/or a <c>[stale]</c> marker when it is stale as of
-    /// <paramref name="now"/>.
+    /// <paramref name="now"/>. Unknown statuses retain their raw scalar and unreadable deadlines
+    /// carry the shared malformed marker (OKF v0.3 §5.4–§5.5).
     /// </summary>
     private static string FormatSearchResults(string query, string? tag, IReadOnlyList<ScoredConcept> scored, DateTimeOffset now)
     {
@@ -2268,8 +2267,17 @@ public sealed class OkfBundleTools
             {
                 text.Write($" [deprecated]");
             }
+            else if (lc.Status == ConceptStatus.Unknown)
+            {
+                text.Write($" [status ").Status(lc).Write($"]");
+            }
 
-            if (lc.IsStale(now))
+            var freshness = lc.FreshnessAt(now);
+            if (freshness == Freshness.Unreadable)
+            {
+                text.Write($" [{AuditVocabulary.Freshness(lc, false)}]");
+            }
+            else if (freshness == Freshness.Stale)
             {
                 text.Write($" [stale]");
             }

@@ -128,6 +128,46 @@ internal sealed class ModelTextBuilder
     /// <param name="part">The interpolated part.</param>
     public ModelTextBuilder Write([InterpolatedStringHandlerArgument("")] ref ModelLineHandler part) => this;
 
+    /// <summary>Appends a lifecycle status, retaining an unknown scalar as a folded value (OKF v0.3 §5.4).</summary>
+    internal ModelTextBuilder Status(Lifecycle lifecycle)
+    {
+        Write($"{AuditVocabulary.Name(lifecycle.Status)}");
+        if (lifecycle.Status == ConceptStatus.Unknown && lifecycle.StatusRaw is { } raw)
+        {
+            Write($" ({raw})");
+        }
+
+        return this;
+    }
+
+    /// <summary>Shows noteworthy trust/lifecycle signals on one line, shared by concept reads and catalog context (OKF v0.3 §5.3–§5.5).</summary>
+    internal ModelTextBuilder LifecycleHeader(Lifecycle lifecycle, TrustTier trust, DateTimeOffset now)
+    {
+        var freshness = lifecycle.FreshnessAt(now);
+        if (lifecycle.Status == ConceptStatus.Stable && trust == TrustTier.Unverified
+            && freshness is Freshness.NoDeadline or Freshness.Fresh)
+        {
+            return this;
+        }
+
+        Write($"> status: ").Status(lifecycle);
+        Write($" | trust: {AuditVocabulary.Name(trust)} | stale: ");
+        if (freshness == Freshness.Unreadable)
+        {
+            Write($"{AuditVocabulary.Freshness(lifecycle, false)}");
+            if (lifecycle.StaleAfterRaw is { } raw)
+            {
+                Write($" ({raw})");
+            }
+        }
+        else
+        {
+            Write($"{(freshness == Freshness.Stale ? "yes" : "no")}");
+        }
+
+        return Line();
+    }
+
     /// <summary>
     /// Everything <paramref name="part"/> holds, appended as it is: text
     /// another builder already built under the same rules (a section rendered

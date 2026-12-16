@@ -16,6 +16,20 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfContextProviderScopedTests
 {
+    [Fact]
+    public async Task Scoped_passages_show_current_trust_unknown_status_and_malformed_deadline()
+    {
+        using var root = new TempDir();
+        var (resolver, store, _) = SetUp(root);
+        root.Write("kb/a.md", "---\ntype: Note\nstatus: archived\nstale_after: next quarter\ngenerated: {at: 2026-02-01}\nverified: [{by: human:ada, at: 2026-01-01}]\n---\nneedle\n");
+        var provider = new OkfContextProvider(resolver, store, ScopedOptions(new KnowledgeAccessScope(userId: "alice")));
+        var context = await provider.ProvideForTest(Invoking(null, "needle"), CancellationToken.None);
+        var text = Assert.Single(context.Messages!).Text;
+        Assert.Contains("status: unknown (archived)", text);
+        Assert.Contains("trust: unverified", text);
+        Assert.Contains("malformed-stale-after", text);
+    }
+
     // Microsoft.Agents.AI.AgentSession is abstract with only protected ctors, so
     // `new AgentSession()` does not compile. A sealed no-member subclass IS
     // constructible (AgentSession has no abstract members) and provides the

@@ -218,6 +218,7 @@ public sealed class FileMemoryStore : IMemoryStore
                     Excerpt: ConceptSearch.Excerpt(hit.Concept.Document.Body, query.Text) ?? string.Empty,
                     Score: hit.Score,
                     BundleRelativePath: OkfBundleKnowledgeSource.RelativePathOf(bundle, hit.Concept),
+                    TrustTier: fm.TrustTier,
                     Lifecycle: fm.Lifecycle));
             }
         }

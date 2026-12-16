@@ -29,6 +29,24 @@ namespace OKF4net.Tests.Agents;
 /// </remarks>
 public class OkfContextProviderTests
 {
+    [Theory]
+    [InlineData(StaleMode.Use, true)]
+    [InlineData(StaleMode.Strict, false)]
+    [InlineData(StaleMode.Tolerate, false)]
+    public async Task Context_respects_the_unreadable_deadline_policy(StaleMode mode, bool admitted)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", "---\ntype: Note\nstatus: archived\nstale_after: next quarter\n---\nneedle\n");
+        var provider = new OkfContextProvider(new OkfBundleTools(tmp.Path), new OkfContextProviderOptions
+        {
+            StalePolicy = new StalePolicy(mode, 365),
+        });
+        var context = await provider.ProvideForTest(BuildInvokingContext("needle"), CancellationToken.None);
+        var text = string.Join("\n", context.Messages?.Select(m => m.Text) ?? []);
+        Assert.Equal(admitted, text.Contains("status: unknown (archived)", StringComparison.Ordinal));
+        Assert.Equal(admitted, text.Contains("malformed-stale-after", StringComparison.Ordinal));
+    }
+
     private static readonly string BundlePath = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "appendix_a");
 
     private static OkfBundleTools NewToolsOverFixtureCopy(TempDir tmp)

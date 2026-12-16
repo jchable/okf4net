@@ -24,6 +24,45 @@ namespace OKF4net.Tests.Attestation;
 [Collection(TokenIgnoringStageTimingCollection.Name)]
 public class AttestationOrchestratorTests
 {
+    [Theory]
+    [InlineData("next quarter")]
+    [InlineData("[2026-01-01]")]
+    [InlineData("{a: b}")]
+    public async Task Attestation_strict_refuses_an_unreadable_deadline(string deadline)
+    {
+        foreach (var policy in new[] { StalePolicy.Strict, StalePolicy.Tolerate(365) })
+        {
+            var outcome = await RunWithDeadline(deadline, policy);
+            Assert.False(outcome.Displayable);
+            Assert.Equal(StaleState.Unknown, outcome.Stale);
+            Assert.True(outcome.Verdict!.Value.Passed);
+            Assert.Contains(outcome.Reasons, r => r.Contains("malformed-stale-after", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData("next quarter")]
+    [InlineData("[2026-01-01]")]
+    [InlineData("{a: b}")]
+    public async Task Attestation_use_still_runs_and_reports_unknown_freshness(string deadline)
+    {
+        var outcome = await RunWithDeadline(deadline, StalePolicy.Use);
+        Assert.True(outcome.Displayable);
+        Assert.Equal(StaleState.Unknown, outcome.Stale);
+        Assert.True(outcome.Verdict!.Value.Passed);
+        Assert.Null(outcome.Error);
+    }
+
+    private static async Task<AttestationOutcome> RunWithDeadline(string deadline, StalePolicy policy)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/rev.md", $"---\ntype: Attested Computation\nruntime: bigquery\nstale_after: {deadline}\nattester: {{resource: att.py}}\n---\n# Computation\n\n```\nX\n```\n");
+        tmp.Write("att.py", "pass\n");
+        var reg = new AttestationRuntimeRegistry(new Dictionary<string, IAttestationRuntime> { ["bigquery"] = FakeRuntime.Passing() });
+        var orch = new AttestationOrchestrator(reg, clock: new FixedClock(new DateOnly(2026, 1, 1)));
+        return await orch.RunAsync(Bundle.Load(tmp.Path), ConceptId.Parse("c/rev"), new Dictionary<string, object?>(), policy);
+    }
+
     private static (Bundle, ConceptId) InlineComputation(TempDir tmp)
     {
         tmp.Write("c/rev.md",
