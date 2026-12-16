@@ -87,6 +87,20 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// <summary>Test hook: how many directory listings this provider has asked the OS for so far (walks and exact-case lookups alike).</summary>
     internal int DirectoryListings => Volatile.Read(ref _directoryListings);
 
+    private int _peakMaterializedNames;
+
+    /// <summary>Test hook: the most names one memoised lookup ever held in memory at once.</summary>
+    internal int PeakMaterializedNames => Volatile.Read(ref _peakMaterializedNames);
+
+    private void NoteMaterialized(int count)
+    {
+        int seen;
+        while (count > (seen = Volatile.Read(ref _peakMaterializedNames))
+            && Interlocked.CompareExchange(ref _peakMaterializedNames, count, seen) != seen)
+        {
+        }
+    }
+
     /// <summary>Test hook: how many entries the walks of this provider have examined by their path so far (a link check, a type, and for a file its length and last-write time); a file a walk of the same scope already examined is not examined again.</summary>
     internal int EntryExaminations => Volatile.Read(ref _entryExaminations);
 
@@ -1596,7 +1610,10 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// returning some entries, is not kept: this lookup answers from the entries read before the
     /// failure — none, or those <see cref="FindEntry"/>, which reads the same entries in the same
     /// order and stops at its first match, would have reached — and the next lookup lists again.
-    /// Once the memo has stopped (its bound was reached), a directory it does not hold is
+    /// A listing is copied only while the memo could still keep it: past that, the memo is stopped
+    /// and the lookup streams, so one lookup never holds more names than the budget (lookups of flows
+    /// forked inside the scope each hold their own). Once the memo has
+    /// stopped (its bound was reached), a directory it does not hold is
     /// looked up by <see cref="FindEntry"/>, which streams the listing instead of copying and
     /// sorting names the memo would drop.
     /// </summary>
@@ -1616,16 +1633,29 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
 
         Interlocked.Increment(ref _directoryListings);
         var listed = new List<string>();
+        var room = memo.Room;
         try
         {
             foreach (var full in Directory.EnumerateFileSystemEntries(directory))
             {
+                // The memo drops a listing past its budget, so never copy more names than it
+                // could keep: stop it and stream this lookup instead (PR #343 review).
+                if (listed.Count >= room)
+                {
+                    memo.Stop();
+                    return FindEntry(directory, segment);
+                }
+
                 listed.Add(Path.GetFileName(full));
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return listed.Contains(segment, StringComparer.Ordinal) ? Path.Join(directory, segment) : null;
+        }
+        finally
+        {
+            NoteMaterialized(listed.Count);
         }
 
         var names = listed.ToArray();
@@ -1661,6 +1691,27 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
                 {
                     return _stopped;
                 }
+            }
+        }
+
+        /// <summary>How many names one more listing can be kept with: the budget less what is held and the directory's own unit; 0 once stopped.</summary>
+        public long Room
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _stopped ? 0 : Math.Max(0, budget - _held - 1);
+                }
+            }
+        }
+
+        /// <summary>Stops the memo for good, as a listing that passes the budget does.</summary>
+        public void Stop()
+        {
+            lock (_gate)
+            {
+                _stopped = true;
             }
         }
 

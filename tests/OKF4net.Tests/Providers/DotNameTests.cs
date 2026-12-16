@@ -143,6 +143,49 @@ public class DotNameTests
     }
 
     [Fact]
+    public async Task A_read_lookup_inside_a_scope_never_copies_more_names_than_the_memo_can_keep()
+    {
+        // PR #343 review: FindEntryMemoised listed a whole directory into memory before the memo
+        // dropped it for passing its budget (the provider's MaxEntries). It now stops at the budget
+        // and answers by streaming, so the answer is the same and the copy is bounded.
+        using var tmp = new TempDir();
+        for (var i = 0; i < 100; i++)
+        {
+            tmp.Write($"sub/f{i:000}.md", Doc);
+        }
+
+        var provider = new FileSystemBundleProvider(tmp.Path, limits: new BundleLimits { MaxEntries = 10 });
+        using var scope = ProviderScopes.Begin(provider);
+        var read = await provider.ReadAsync(BundleKey.Parse("sub/f077.md"), null, default);
+        Assert.NotNull(read);
+        // Budget 10, less 2 held for the root listing (1 + "sub"), less 1 for sub itself: room for 7.
+        Assert.Equal(7, provider.PeakMaterializedNames);
+        var listings = provider.DirectoryListings;
+        await provider.ReadAsync(BundleKey.Parse("sub/f078.md"), null, default);
+        Assert.True(provider.DirectoryListings > listings); // the memo kept nothing, as without a scope
+    }
+
+    [Fact]
+    public async Task A_listing_that_exactly_fits_the_memo_is_still_kept()
+    {
+        // Frontier of the bound above: 7 names fit (root 2 + sub 1 + 7 = 10), so the second lookup
+        // is answered from the memo, which has not been stopped.
+        using var tmp = new TempDir();
+        for (var i = 0; i < 7; i++)
+        {
+            tmp.Write($"sub/f{i:000}.md", Doc);
+        }
+
+        var provider = new FileSystemBundleProvider(tmp.Path, limits: new BundleLimits { MaxEntries = 10 });
+        using var scope = ProviderScopes.Begin(provider);
+        Assert.NotNull(await provider.ReadAsync(BundleKey.Parse("sub/f003.md"), null, default));
+        Assert.Equal(7, provider.PeakMaterializedNames);
+        var listings = provider.DirectoryListings;
+        Assert.NotNull(await provider.ReadAsync(BundleKey.Parse("sub/f004.md"), null, default));
+        Assert.Equal(listings, provider.DirectoryListings);
+    }
+
+    [Fact]
     public async Task A_host_decorator_counts_dot_directories_but_does_not_load_dot_concepts()
     {
         using var tmp = new TempDir();
