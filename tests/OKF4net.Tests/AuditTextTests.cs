@@ -6,7 +6,7 @@ namespace OKF4net.Tests;
 
 /// <summary>
 /// Pins <see cref="AuditText"/>'s rendering against the exact bytes of
-/// <c>tests/fixtures/golden/audit-v02.out</c> (lines 2-15: everything after
+/// <c>tests/fixtures/golden/audit-v02.out</c> (lines 2-16: everything after
 /// the CLI's own <c>bundle:</c> line, up to and including the <c>stale:</c>
 /// line) and <c>tests/fixtures/golden/verify.out</c>'s record lines -- the
 /// single spec both <c>okf</c> (<c>OkfCli</c>) and the agent tools
@@ -30,7 +30,7 @@ public class AuditTextTests
         var sw = new StringWriter();
         AuditText.WriteSummary(sw, report);
 
-        // Golden lines 2-15 of audit-v02.out (everything after the CLI's own
+        // Golden lines 2-16 of audit-v02.out (everything after the CLI's own
         // `bundle:` line, up to and including `stale:`).
         Assert.Equal(
             "as of:      2099-06-01\n" +
@@ -43,8 +43,9 @@ public class AuditTextTests
             "\n" +
             "status:\n" +
             "     0  draft\n" +
-            "     2  stable\n" +
+            "     1  stable\n" +
             "     0  deprecated\n" +
+            "     1  unknown\n" +
             "\n" +
             "stale:      1 of 2 past stale_after\n",
             sw.ToString());
@@ -55,8 +56,19 @@ public class AuditTextTests
     {
         var finding = Assert.Single(StaleReport().Findings);
 
-        // Golden line 18 of audit-v02.out.
+        // Golden line 19 of audit-v02.out.
         Assert.Equal("metrics/dau  stale 2099-01-01  human-reviewed  stable", AuditText.FormatFinding(finding));
+    }
+
+    [Fact]
+    public void FormatFinding_keeps_a_hostile_unknown_status_on_one_line()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("note.md", "---\ntype: Note\nstatus: \"archived\\nforged\\u001b\"\n---\n");
+        var finding = Assert.Single(ConceptAudit.Run(Bundle.Load(tmp.Path)).Findings);
+
+        Assert.Equal("note  no-stale-after  unverified  unknown (\"archived\\nforged\\u{1b}\")",
+            AuditText.FormatFinding(finding));
     }
 
     [Fact]

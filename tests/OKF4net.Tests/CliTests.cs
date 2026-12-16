@@ -724,7 +724,8 @@ public class CliTests
         Assert.Contains("concepts:   2\n", r.Out);
         Assert.Contains("     1  human-reviewed\n", r.Out);
         Assert.Contains("     1  unverified\n", r.Out);
-        Assert.Contains("     2  stable\n", r.Out);
+        Assert.Contains("     1  stable\n", r.Out);
+        Assert.Contains("     1  unknown\n", r.Out);
         Assert.Contains("stale:      1 of 2 past stale_after\n", r.Out);
         Assert.Contains("needs attention (1):\n", r.Out);
         Assert.Contains("  metrics/dau  stale 2099-01-01  human-reviewed  stable\n", r.Out);
@@ -788,10 +789,7 @@ public class CliTests
     }
 
     /// <summary>
-    /// Positive-selection coverage for <c>--status</c>: both fixture concepts
-    /// resolve to <c>status: stable</c> (one explicitly, one via
-    /// <c>Lifecycle.From</c>'s fallback for the unknown "retired" value), so
-    /// this must select both.
+    /// v0.3 §5.4: only the explicitly stable fixture matches; "retired" is unknown.
     /// </summary>
     [Fact]
     public void Audit_status_filter_selects_matching_concepts()
@@ -799,7 +797,8 @@ public class CliTests
         var r = Run("audit", V02BundlePath, "--status", "stable");
 
         Assert.Equal(0, r.Code);
-        Assert.Equal(2, r.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.Single(r.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.StartsWith("metrics/dau  ", r.Out);
     }
 
     [Fact]
@@ -837,7 +836,7 @@ public class CliTests
         var r = Run("audit", V02BundlePath, "--status", "retired");
 
         Assert.Equal(1, r.Code);
-        Assert.Equal("error: unknown status \"retired\"; expected draft, stable or deprecated\n", r.Err);
+        Assert.Equal("error: unknown status \"retired\"; expected draft, stable, deprecated or unknown\n", r.Err);
     }
 
     [Fact]
@@ -1036,7 +1035,7 @@ public class CliTests
         var r = Run("audit", V02BundlePath, "--trust", "unverified");
 
         Assert.Equal(0, r.Code);
-        Assert.Equal("metrics/legacy  no-stale-after  unverified  stable\n", r.Out);
+        Assert.Equal("metrics/legacy  no-stale-after  unverified  unknown (retired)\n", r.Out);
     }
 
     [Fact]
@@ -1065,7 +1064,7 @@ public class CliTests
     }
 
     [Fact]
-    public void Audit_json_keeps_a_malformed_stale_after_raw_and_not_stale()
+    public void Audit_json_keeps_a_malformed_stale_after_raw_with_a_null_stale_verdict()
     {
         using var tmp = new TempDir();
         tmp.Write("a.md", "---\ntype: Metric\nstale_after: not-a-date\n---\n");
@@ -1076,7 +1075,7 @@ public class CliTests
         var finding = doc.RootElement.GetProperty("findings").EnumerateArray().Single();
 
         Assert.Equal("not-a-date", finding.GetProperty("staleAfter").GetString());
-        Assert.False(finding.GetProperty("stale").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, finding.GetProperty("stale").ValueKind);
     }
 
     /// <summary>

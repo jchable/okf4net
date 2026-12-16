@@ -524,3 +524,29 @@ Arbitration: `docs/superpowers/specs/2026-11-30-okf-v0.3-lot2-yaml-design.md`, �
 Arbitration: `docs/superpowers/specs/2026-11-30-okf-v0.3-lot2-yaml-design.md`, §8, row 2, approved by the maintainer. Semantic (a document a verb writes), hence recorded here.
 
 - **`golden/verify-dau.md`**: `okf verify` now writes through the targeted edit (design §6.5) and touches only the stamp it records, where it used to emit the whole `verified` list again. The `process:nightly` stamp keeps the source file's form, `  - { by: process:nightly, at: 2026-07-02T00:00:00Z }`, as in `okf_v02/metrics/dau.md`, and the replaced `human:ada` stamp keeps its flow form with only its date rewritten in place, `  - { by: human:ada, at: 2026-08-28T09:14:00Z }`. The values, the order of the stamps and every other line are unchanged; the file now differs from its source by that one date. `verify.out` is unchanged. No input bundle changed.
+
+## Unknown status in audit and validation (2026-12-15, lot 5 of OKF v0.3)
+
+Arbitration: the maintainer approved the semantic change in
+`docs/superpowers/specs/2026-12-15-okf-v0.3-lot5-trust-design.md`, §5 and §10,
+on 2026-12-15. OKF v0.3 §5.4 makes an unrecognized status unknown, not stable.
+The expectations below were derived by hand before editing the three goldens;
+the golden update mode was not used.
+
+- **`golden/audit-v02.out`**: `okf_v02/metrics/legacy.md` still contains
+  `status: retired`. The stable count goes from 2 to 1, and a `1  unknown`
+  row follows the deprecated row. The stale worklist still contains only
+  `metrics/dau`; every other line is unchanged.
+- **`golden/audit-v02.json`**: the status histogram changes from
+  `{"draft":0,"stable":2,"deprecated":0}` to
+  `{"draft":0,"stable":1,"deprecated":0,"unknown":1}`. No finding changes:
+  the default stale query does not select `metrics/legacy`, so no `statusRaw`
+  property is added. There is no unreadable deadline, so no
+  `unreadableStaleAfter` property is added either.
+- **`golden/validate-v02.out`**: the warning suffix `treated as stable`
+  becomes `excluded from current knowledge filters (§5.4)`. Its severity,
+  location, diagnostic counts, verdict and exit code are unchanged.
+
+All fixture bundles and goldens were checked for unknown statuses and
+unreadable `stale_after` values: only that `retired` status is unknown, and
+every deadline is readable. No input bundle or other golden is changed.

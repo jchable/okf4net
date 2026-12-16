@@ -147,11 +147,11 @@ public static class OkfCli
             "okf audit <bundle> [filters] [--as-of <date>] [--json]",
             "Report trust, freshness and lifecycle across the bundle (§5.3–§5.5).",
             AuditValuedFlags, ["--stale", "--review-outdated", "--json"],
-            ["    --stale           Only concepts past their stale_after",
+            ["    --stale           Concepts past stale_after or with an unreadable deadline",
              "    --trust <tiers>   Filter by trust tier (comma-separated)",
-             "    --status <s>      Filter by lifecycle status",
+             "    --status <s>      Filter by draft, stable, deprecated or unknown status",
              "    --type <t>        Filter by concept type",
-             "    --review-outdated Only concepts changed (generated.at) after their latest review",
+             "    --review-outdated Only concepts with verification events but none current",
              "    --as-of <date>    Evaluate staleness as of YYYY-MM-DD, not today",
              "    --json            Machine-readable output"],
             CmdAudit),
@@ -570,7 +570,7 @@ public static class OkfCli
             if (!AuditVocabulary.TryParseStatus(statusRaw.Trim(), out var parsed))
             {
                 throw new CliOperationException(
-                    $"unknown status \"{statusRaw.Trim()}\"; expected draft, stable or deprecated");
+                    $"unknown status \"{statusRaw.Trim()}\"; expected draft, stable, deprecated or unknown");
             }
 
             status = parsed;

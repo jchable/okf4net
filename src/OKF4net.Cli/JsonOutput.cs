@@ -67,12 +67,17 @@ internal sealed record TrustCountsJson(
 /// order. These names need no override: the camelCase policy already emits the
 /// vocabulary's own spelling for single-word statuses.
 /// </summary>
-internal sealed record StatusCountsJson(int Draft, int Stable, int Deprecated);
+internal sealed record StatusCountsJson(int Draft, int Stable, int Deprecated)
+{
+    /// <summary>Unknown statuses (v0.3 §5.4); omitted when zero.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int Unknown { get; init; }
+}
 
 /// <summary>
 /// One selected concept, projected for <c>--json</c> output. <c>lastVerifiedAt</c> and
 /// <c>lastChangedAt</c> are the instants the audit compared (#156), in the emitted UTC form, or
-/// null when unknown; <c>reviewOutdated</c> is their comparison.
+/// null when unknown; <c>reviewOutdated</c> means complete events exist but none is current (§5.3).
 /// </summary>
 internal sealed record AuditFindingJson(
     string ConceptId,
@@ -82,10 +87,18 @@ internal sealed record AuditFindingJson(
     string Trust,
     string Status,
     string? StaleAfter,
-    bool Stale,
+    bool? Stale,
     string? LastVerifiedAt,
     string? LastChangedAt,
-    bool ReviewOutdated);
+    bool ReviewOutdated)
+{
+    /// <summary>
+    /// Present only for unknown statuses; a JSON null denotes a non-scalar raw value.
+    /// A nullable JSON element distinguishes that explicit null from an omitted property.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? StatusRaw { get; init; }
+}
 
 /// <summary>The full result of <c>okf audit --json</c>.</summary>
 internal sealed record AuditJsonResult(
@@ -102,6 +115,10 @@ internal sealed record AuditJsonResult(
     /// <summary>Skipped non-reserved Markdown files in the whole bundle; omitted from JSON when zero.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int NonConceptFileCount { get; init; }
+
+    /// <summary>Unreadable deadlines (v0.3 §5.5); omitted when zero.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int UnreadableStaleAfter { get; init; }
 }
 
 /// <summary>
@@ -226,10 +243,15 @@ internal static class JsonOutput
                 AuditVocabulary.Name(f.Trust),
                 AuditVocabulary.Name(f.Lifecycle.Status),
                 f.Lifecycle.StaleAfterRaw,
-                f.IsStale,
+                f.Freshness == Freshness.Unreadable ? null : f.IsStale,
                 f.LastVerifiedAt is { } verified ? OkfTimestamp.FormatInstantUtc(verified) : null,
                 f.LastChangedAt is { } changed ? OkfTimestamp.FormatInstantUtc(changed) : null,
-                f.IsReviewOutdated))
+                f.IsReviewOutdated)
+            {
+                StatusRaw = f.Lifecycle.Status == ConceptStatus.Unknown
+                    ? JsonSerializer.SerializeToElement(f.StatusRaw, CliJsonContext.Default.String)
+                    : null,
+            })
             .ToList();
 
         var result = new AuditJsonResult(
@@ -250,11 +272,15 @@ internal static class JsonOutput
             new StatusCountsJson(
                 report.StatusCounts[ConceptStatus.Draft],
                 report.StatusCounts[ConceptStatus.Stable],
-                report.StatusCounts[ConceptStatus.Deprecated]),
+                report.StatusCounts[ConceptStatus.Deprecated])
+            {
+                Unknown = report.StatusCounts[ConceptStatus.Unknown],
+            },
             report.StaleCount,
             findings)
         {
             NonConceptFileCount = report.NonConceptFileCount,
+            UnreadableStaleAfter = report.UnreadableStaleAfterCount,
         };
 
         stdout.Write(JsonSerializer.Serialize(result, CliJsonContext.Default.AuditJsonResult));

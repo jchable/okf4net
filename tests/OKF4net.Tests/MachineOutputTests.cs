@@ -39,6 +39,120 @@ public class MachineOutputTests
     /// </summary>
     private static string NormalizeJsonPaths(string json) => json.Replace("\\\\", "/");
 
+    [Theory]
+    [InlineData("next quarter")]
+    [InlineData("2020-13-01")]
+    [InlineData("[2026-01-01]")]
+    [InlineData("{a: b}")]
+    public void An_unreadable_stale_after_is_listed_by_stale_and_shown_malformed(string deadline)
+    {
+        // v0.3 §5.5/§11.2, lot 5 design §4: worklist inclusion is not a stale verdict.
+        using var tmp = new TempDir();
+        tmp.Write("bad.md", $"---\ntype: Note\nstale_after: {deadline}\n---\n");
+        tmp.Write("fresh.md", "---\ntype: Note\nstale_after: 2099-01-01\n---\n");
+        tmp.Write("none.md", "---\ntype: Note\n---\n");
+        tmp.Write("stale.md", "---\ntype: Note\nstale_after: 2026-01-01\n---\n");
+
+        var text = Run("audit", tmp.Path, "--as-of", AsOf);
+        Assert.Equal(0, text.Code);
+        Assert.Contains("1 unreadable stale_after\n", text.Out);
+        Assert.Contains("needs attention (2):", text.Out);
+        Assert.Contains("bad  malformed-stale-after  unverified  stable", text.Out);
+        var filtered = Run("audit", tmp.Path, "--as-of", AsOf, "--stale");
+        Assert.Equal(0, filtered.Code);
+        Assert.Contains("bad  malformed-stale-after  unverified  stable", filtered.Out);
+        Assert.DoesNotContain("fresh  ", filtered.Out);
+        Assert.DoesNotContain("none  ", filtered.Out);
+
+        var result = Run("audit", tmp.Path, "--as-of", AsOf, "--stale", "--json");
+        Assert.Equal(0, result.Code);
+        using var json = JsonDocument.Parse(result.Out);
+        Assert.Equal(1, json.RootElement.GetProperty("unreadableStaleAfter").GetInt32());
+        Assert.Equal(1, json.RootElement.GetProperty("staleCount").GetInt32());
+        var findings = json.RootElement.GetProperty("findings").EnumerateArray().ToArray();
+        Assert.Equal(["bad", "stale"], findings.Select(f => f.GetProperty("conceptId").GetString()));
+        Assert.Equal(JsonValueKind.Null, findings[0].GetProperty("stale").ValueKind);
+        Assert.True(findings[1].GetProperty("stale").GetBoolean());
+        Assert.All(findings, f => Assert.False(f.TryGetProperty("statusRaw", out _)));
+
+        tmp.Write("bad.md", "---\ntype: Note\n---\n");
+        var clean = Run("audit", tmp.Path, "--as-of", AsOf, "--json");
+        Assert.Equal(0, clean.Code);
+        using var cleanJson = JsonDocument.Parse(clean.Out);
+        Assert.False(cleanJson.RootElement.TryGetProperty("unreadableStaleAfter", out _));
+        Assert.False(cleanJson.RootElement.GetProperty("status").TryGetProperty("unknown", out _));
+        var cleanText = Run("audit", tmp.Path, "--as-of", AsOf);
+        Assert.Equal(0, cleanText.Code);
+        Assert.DoesNotContain("unreadable stale_after", cleanText.Out);
+        Assert.DoesNotContain("  unknown", cleanText.Out);
+    }
+
+    [Theory]
+    [InlineData("archived")]
+    [InlineData("Deprecated")]
+    [InlineData("[deprecated]")]
+    [InlineData("{a: b}")]
+    public void A_status_filter_stable_excludes_unknown(string status)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("unknown.md", $"---\ntype: Note\nstatus: {status}\n---\n");
+        tmp.Write("empty.md", "---\ntype: Note\nstatus: \"\"\n---\n");
+        tmp.Write("absent.md", "---\ntype: Note\n---\n");
+
+        var result = Run("audit", tmp.Path, "--status", "stable", "--json");
+        Assert.Equal(0, result.Code);
+        using var json = JsonDocument.Parse(result.Out);
+        Assert.Equal(["absent", "empty"], json.RootElement.GetProperty("findings").EnumerateArray()
+            .Select(f => f.GetProperty("conceptId").GetString()));
+        Assert.Equal(2, json.RootElement.GetProperty("status").GetProperty("stable").GetInt32());
+        Assert.Equal(1, json.RootElement.GetProperty("status").GetProperty("unknown").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("archived", "archived")]
+    [InlineData("Deprecated", "Deprecated")]
+    [InlineData("[deprecated]", null)]
+    [InlineData("{a: b}", null)]
+    public void Status_unknown_filter_lists_unknown_with_the_raw_value(string status, string? raw)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("unknown.md", $"---\ntype: Note\nstatus: {status}\n---\n");
+        tmp.Write("stable.md", "---\ntype: Note\n---\n");
+
+        var result = Run("audit", tmp.Path, "--status", "unknown", "--json");
+        Assert.Equal(0, result.Code);
+        using var json = JsonDocument.Parse(result.Out);
+        Assert.Equal("unknown", json.RootElement.GetProperty("query").GetProperty("status").GetString());
+        var finding = Assert.Single(json.RootElement.GetProperty("findings").EnumerateArray());
+        Assert.Equal("unknown", finding.GetProperty("status").GetString());
+        Assert.Equal(raw, finding.GetProperty("statusRaw").GetString());
+        var text = Run("audit", tmp.Path, "--status", "unknown");
+        Assert.Equal(0, text.Code);
+        Assert.Equal($"unknown  no-stale-after  unverified  unknown{(raw is null ? "" : $" ({raw})")}\n", text.Out);
+    }
+
+    [Theory]
+    [InlineData("", "human-reviewed", false)]
+    [InlineData("generated: {by: process:writer, at: 2026-07-04}\n", "human-reviewed", false)]
+    [InlineData("generated: {by: process:writer, at: 2026-07-06}\n", "unverified", true)]
+    [InlineData("generated: {by: process:writer}\n", "unverified", true)]
+    public void lastVerifiedAt_is_the_latest_event(string generation, string tier, bool outdated)
+    {
+        // §5.2: latest instant, neither list end; use history when none is current.
+        using var tmp = new TempDir();
+        tmp.Write("note.md", "---\ntype: Note\n" + generation + "verified:\n" +
+            "  - {by: human:ada, at: 2026-07-05T11:00:00+02:00}\n" +
+            "  - {by: human:bob, at: 2026-07-05T10:00:00Z}\n" +
+            "  - {by: process:bot, at: 2026-07-01}\n---\n");
+        var result = Run("audit", tmp.Path, "--type", "Note", "--json");
+        Assert.Equal(0, result.Code);
+        using var json = JsonDocument.Parse(result.Out);
+        var finding = Assert.Single(json.RootElement.GetProperty("findings").EnumerateArray());
+        Assert.Equal("2026-07-05T10:00:00Z", finding.GetProperty("lastVerifiedAt").GetString());
+        Assert.Equal(tier, finding.GetProperty("trust").GetString());
+        Assert.Equal(outdated, finding.GetProperty("reviewOutdated").GetBoolean());
+    }
+
     /// <summary>The <c>bundle</c> property as projected, before any normalisation: the argument verbatim.</summary>
     private static void AssertRawBundle(string expectedArgument, string rawJson)
     {
@@ -284,7 +398,7 @@ public class MachineOutputTests
           "conceptCount": 2,
           "query": { "stale": true, "trust": null, "status": null, "type": null, "reviewOutdated": false },
           "trust": { "unverified": 1, "machine-confirmed": 0, "human-reviewed": 1 },
-          "status": { "draft": 0, "stable": 2, "deprecated": 0 },
+          "status": { "draft": 0, "stable": 1, "deprecated": 0, "unknown": 1 },
           "staleCount": 1,
           "findings": [
             { "conceptId": "metrics/dau", "path": "{{b}}/metrics/dau.md", "type": "Metric", "title": "Daily Active Users", "trust": "human-reviewed", "status": "stable", "staleAfter": "2099-01-01T00:00:00Z", "stale": true, "lastVerifiedAt": "2026-07-03T00:00:00Z", "lastChangedAt": "2026-07-01T00:00:00Z", "reviewOutdated": false }
@@ -312,7 +426,7 @@ public class MachineOutputTests
           "conceptCount": 2,
           "query": { "stale": true, "trust": null, "status": null, "type": null, "reviewOutdated": false },
           "trust": { "unverified": 1, "machine-confirmed": 0, "human-reviewed": 1 },
-          "status": { "draft": 0, "stable": 2, "deprecated": 0 },
+          "status": { "draft": 0, "stable": 1, "deprecated": 0, "unknown": 1 },
           "staleCount": 0,
           "findings": []
         }
@@ -340,7 +454,7 @@ public class MachineOutputTests
           "conceptCount": 2,
           "query": { "stale": false, "trust": ["human-reviewed"], "status": "stable", "type": "Metric", "reviewOutdated": false },
           "trust": { "unverified": 1, "machine-confirmed": 0, "human-reviewed": 1 },
-          "status": { "draft": 0, "stable": 2, "deprecated": 0 },
+          "status": { "draft": 0, "stable": 1, "deprecated": 0, "unknown": 1 },
           "staleCount": 1,
           "findings": [
             { "conceptId": "metrics/dau", "path": "{{b}}/metrics/dau.md", "type": "Metric", "title": "Daily Active Users", "trust": "human-reviewed", "status": "stable", "staleAfter": "2099-01-01T00:00:00Z", "stale": true, "lastVerifiedAt": "2026-07-03T00:00:00Z", "lastChangedAt": "2026-07-01T00:00:00Z", "reviewOutdated": false }
@@ -436,13 +550,13 @@ public class MachineOutputTests
           "evaluatedAt": "2026-09-25T00:00:00Z",
           "conceptCount": 5,
           "query": { "stale": false, "trust": null, "status": null, "type": null, "reviewOutdated": true },
-          "trust": { "unverified": 1, "machine-confirmed": 0, "human-reviewed": 4 },
+          "trust": { "unverified": 4, "machine-confirmed": 0, "human-reviewed": 1 },
           "status": { "draft": 0, "stable": 5, "deprecated": 0 },
           "staleCount": 0,
           "findings": [
-            { "conceptId": "changed", "path": "{{b}}/changed.md", "type": "Note", "title": "C", "trust": "human-reviewed", "status": "stable", "staleAfter": null, "stale": false, "lastVerifiedAt": "2026-07-05T10:00:00Z", "lastChangedAt": "2026-07-05T11:00:00Z", "reviewOutdated": true },
-            { "conceptId": "legacy", "path": "{{b}}/legacy.md", "type": "Note", "title": "L", "trust": "human-reviewed", "status": "stable", "staleAfter": null, "stale": false, "lastVerifiedAt": "2026-07-08T00:00:00Z", "lastChangedAt": "2026-07-09T00:00:00Z", "reviewOutdated": true },
-            { "conceptId": "unreadable", "path": "{{b}}/unreadable.md", "type": "Note", "title": "U", "trust": "human-reviewed", "status": "stable", "staleAfter": null, "stale": false, "lastVerifiedAt": "2026-07-05T09:00:00Z", "lastChangedAt": "2026-07-05T10:00:00Z", "reviewOutdated": true }
+            { "conceptId": "changed", "path": "{{b}}/changed.md", "type": "Note", "title": "C", "trust": "unverified", "status": "stable", "staleAfter": null, "stale": false, "lastVerifiedAt": "2026-07-05T10:00:00Z", "lastChangedAt": "2026-07-05T11:00:00Z", "reviewOutdated": true },
+            { "conceptId": "legacy", "path": "{{b}}/legacy.md", "type": "Note", "title": "L", "trust": "unverified", "status": "stable", "staleAfter": null, "stale": false, "lastVerifiedAt": "2026-07-08T00:00:00Z", "lastChangedAt": "2026-07-09T00:00:00Z", "reviewOutdated": true },
+            { "conceptId": "unreadable", "path": "{{b}}/unreadable.md", "type": "Note", "title": "U", "trust": "unverified", "status": "stable", "staleAfter": null, "stale": false, "lastVerifiedAt": "2026-07-05T09:00:00Z", "lastChangedAt": "2026-07-05T10:00:00Z", "reviewOutdated": true }
           ]
         }
         """;

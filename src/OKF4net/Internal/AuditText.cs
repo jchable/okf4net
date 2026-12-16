@@ -91,11 +91,21 @@ internal static class AuditText
             lines.Add(new("status:"));
             foreach (var status in AuditVocabulary.StatusesInOrder)
             {
+                if (status == ConceptStatus.Unknown && report.StatusCounts[status] == 0)
+                {
+                    continue;
+                }
+
                 lines.Add(new($"  {report.StatusCounts[status],4}  {AuditVocabulary.Name(status)}"));
             }
 
             lines.Add(new(string.Empty));
             lines.Add(new($"stale:      {report.StaleCount} of {report.ConceptCount} past stale_after"));
+            if (report.UnreadableStaleAfterCount > 0)
+            {
+                lines.Add(new($"{report.UnreadableStaleAfterCount} unreadable stale_after"));
+            }
+
             return lines;
         }
 
@@ -104,8 +114,13 @@ internal static class AuditText
         internal static AuditLine Finding(AuditFinding finding)
         {
             var freshness = AuditVocabulary.Freshness(finding.Lifecycle, finding.IsStale);
+            var status = AuditVocabulary.Name(finding.Lifecycle.Status);
+            if (finding.StatusRaw is { } raw)
+            {
+                status += $" ({Field(raw)})";
+            }
 
-            return new($"{finding.Id}  {freshness}  {AuditVocabulary.Name(finding.Trust)}  {AuditVocabulary.Name(finding.Lifecycle.Status)}");
+            return new($"{finding.Id}  {freshness}  {AuditVocabulary.Name(finding.Trust)}  {status}");
         }
 
         /// <summary>One verification record line: see <see cref="FormatVerificationRecord"/>.</summary>

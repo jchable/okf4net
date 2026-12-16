@@ -14,7 +14,7 @@ namespace OKF4net;
 /// not use an <see cref="AuditQuery"/> as a dictionary key: the record struct is
 /// for <c>with</c> and <c>ToString</c>, not for its equality.
 /// </remarks>
-/// <param name="StaleOnly">Keep only concepts past their <c>stale_after</c> instant.</param>
+/// <param name="StaleOnly">Keep concepts past their <c>stale_after</c> instant or with an unreadable deadline (v0.3 §5.5).</param>
 /// <param name="Trust">Keep only concepts whose derived tier is in this set; null keeps every tier.</param>
 /// <param name="Status">Keep only concepts with this lifecycle status; null keeps every status.</param>
 /// <param name="Type">
@@ -23,8 +23,8 @@ namespace OKF4net;
 /// emit for "unset" — keeps every type.
 /// </param>
 /// <param name="ReviewOutdatedOnly">
-/// Keep only concepts whose content changed after their latest review
-/// (<see cref="AuditFinding.IsReviewOutdated"/>, §5.2, #156).
+/// Keep only concepts with complete verification events but none current
+/// (<see cref="AuditFinding.IsReviewOutdated"/>, v0.3 §5.3).
 /// </param>
 public readonly record struct AuditQuery(
     bool StaleOnly = false,
@@ -91,10 +91,17 @@ public readonly record struct AuditFinding(
     /// <summary>The concept's key in its provider (spec §9); <see langword="null"/> for a finding built by hand over a concept without one.</summary>
     public Providers.BundleKey? Key { get; init; }
 
+    /// <summary>The four-valued freshness at the report's evaluation instant (v0.3 §5.5); unreadable deadlines are not fresh.</summary>
+    public Freshness Freshness { get; init; }
+
+    /// <summary>The raw scalar status when unknown (v0.3 §5.4); null for known or non-scalar statuses.</summary>
+    public string? StatusRaw => Lifecycle.Status == ConceptStatus.Unknown ? Lifecycle.StatusRaw : null;
+
     /// <summary>
     /// When the concept was last reviewed (§5.2: "how recently" is the latest <c>at</c>): the latest
-    /// <c>verified[].at</c> that reads as a §5 timestamp, whoever the actor; <see langword="null"/> when
-    /// the concept has no stamp, or none whose <c>at</c> reads. A stamp is a dated declaration, not a proof.
+    /// current complete event, or the latest complete event from history when none is current.
+    /// <see langword="null"/> when no complete event has a readable <c>at</c>.
+    /// Equal instants keep the first event in document order. A stamp is a dated declaration, not a proof.
     /// </summary>
     public DateTimeOffset? LastVerifiedAt { get; init; }
 
@@ -106,15 +113,12 @@ public readonly record struct AuditFinding(
     public DateTimeOffset? LastChangedAt { get; init; }
 
     /// <summary>
-    /// Whether the content changed after its latest review (#156): both <see cref="LastVerifiedAt"/> and
-    /// <see cref="LastChangedAt"/> are known and the change is strictly later. §5.2 keeps the two
-    /// independent ("content can change without re-confirmation"), so this is a signal for a reviewer, not
-    /// a change of trust tier: <see cref="Trust"/> is unaffected. False when either instant is unknown —
-    /// nothing is then claimed either way. Only the frontmatter is read; a file edited without updating
-    /// <c>generated.at</c> is not detected (compare <see cref="LastVerifiedAt"/> with the history of the
-    /// file, e.g. <c>git log -1 --format=%cI -- &lt;path&gt;</c>, for that).
+    /// Whether complete verification events exist but none is current (v0.3 §5.3).
+    /// The trust tier now takes currency into account: an outdated review leaves it unverified.
+    /// This can be true even when a generation or verification date is unreadable.
+    /// Only frontmatter is read; an edit without updating <c>generated.at</c> is not detected.
     /// </summary>
-    public bool IsReviewOutdated => LastVerifiedAt is { } verified && LastChangedAt is { } changed && changed > verified;
+    public bool IsReviewOutdated { get; init; }
 }
 
 /// <summary>
@@ -132,7 +136,8 @@ public sealed class AuditReport
         IReadOnlyDictionary<ConceptStatus, int> statusCounts,
         int staleCount,
         IReadOnlyList<AuditFinding> findings,
-        int nonConceptFileCount = 0)
+        int nonConceptFileCount = 0,
+        int unreadableStaleAfterCount = 0)
     {
         EvaluatedAt = evaluatedAt;
         AsOf = asOf;
@@ -141,6 +146,7 @@ public sealed class AuditReport
         TrustCounts = trustCounts;
         StatusCounts = statusCounts;
         StaleCount = staleCount;
+        UnreadableStaleAfterCount = unreadableStaleAfterCount;
         Findings = findings;
     }
 
@@ -168,11 +174,14 @@ public sealed class AuditReport
     /// <summary>Concept counts per trust tier over the whole bundle; all three keys are always present.</summary>
     public IReadOnlyDictionary<TrustTier, int> TrustCounts { get; }
 
-    /// <summary>Concept counts per lifecycle status over the whole bundle; all three keys are always present.</summary>
+    /// <summary>Concept counts per lifecycle status over the whole bundle; all four keys, including unknown, are always present.</summary>
     public IReadOnlyDictionary<ConceptStatus, int> StatusCounts { get; }
 
     /// <summary>The number of stale concepts in the whole bundle.</summary>
     public int StaleCount { get; }
+
+    /// <summary>The number of concepts with an unreadable <c>stale_after</c> in the whole bundle (v0.3 §5.5).</summary>
+    public int UnreadableStaleAfterCount { get; }
 
     /// <summary>
     /// The selected concepts, sorted by concept id — component-wise, via
@@ -200,7 +209,7 @@ public static class AuditVocabulary
 
     /// <summary>The lifecycle statuses in §5.4 order -- the order every surface displays them in.</summary>
     public static IReadOnlyList<ConceptStatus> StatusesInOrder { get; } =
-        [ConceptStatus.Draft, ConceptStatus.Stable, ConceptStatus.Deprecated];
+        [ConceptStatus.Draft, ConceptStatus.Stable, ConceptStatus.Deprecated, ConceptStatus.Unknown];
 
     /// <summary>The wire/display name of a trust tier.</summary>
     public static string Name(TrustTier tier) => tier switch
@@ -215,6 +224,7 @@ public static class AuditVocabulary
     {
         ConceptStatus.Draft => "draft",
         ConceptStatus.Deprecated => "deprecated",
+        ConceptStatus.Unknown => "unknown",
         _ => "stable",
     };
 
@@ -238,6 +248,7 @@ public static class AuditVocabulary
             case "draft": status = ConceptStatus.Draft; return true;
             case "stable": status = ConceptStatus.Stable; return true;
             case "deprecated": status = ConceptStatus.Deprecated; return true;
+            case "unknown": status = ConceptStatus.Unknown; return true;
             default: status = ConceptStatus.Stable; return false;
         }
     }
@@ -279,7 +290,8 @@ public static class AuditVocabulary
     /// <summary>
     /// The freshness token for one concept line (§5.5): <c>"stale &lt;date&gt;"</c>
     /// or <c>"fresh &lt;date&gt;"</c> when <c>stale_after</c> parsed, or
-    /// <c>"no-stale-after"</c> when it is absent or malformed. The single
+    /// <c>"no-stale-after"</c> when absent, <c>"malformed-stale-after"</c> when unreadable.
+    /// The single
     /// spelling shared by both renderers -- do not spell these tokens as
     /// literals outside this method.
     /// </summary>
@@ -291,7 +303,8 @@ public static class AuditVocabulary
     /// recomputing it.
     /// </param>
     public static string Freshness(Lifecycle lifecycle, bool isStale) =>
-        lifecycle.StaleAfterDate is { } date
+        lifecycle.StaleAfterMalformed ? "malformed-stale-after"
+        : lifecycle.StaleAfterDate is { } date
             ? (isStale ? "stale " : "fresh ") + date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
             : "no-stale-after";
 }
@@ -299,8 +312,8 @@ public static class AuditVocabulary
 /// <summary>
 /// Queries a bundle's §5.3–§5.5 signals. Reads nothing from disk, writes
 /// nothing, and never throws on data: an unparseable document is already absent
-/// from <see cref="Bundle.Concepts"/>, and a malformed <c>stale_after</c> simply
-/// reads as "not stale" (the validator owns that diagnostic).
+/// from <see cref="Bundle.Concepts"/>, and a malformed <c>stale_after</c> is
+/// reported as unreadable and included in the stale worklist (v0.3 §5.5).
 /// </summary>
 public static class ConceptAudit
 {
@@ -328,6 +341,7 @@ public static class ConceptAudit
         var statusCounts = AuditVocabulary.StatusesInOrder.ToDictionary(status => status, _ => 0);
 
         var staleCount = 0;
+        var unreadableStaleAfterCount = 0;
         var findings = new List<AuditFinding>();
 
         foreach (var concept in bundle.Concepts)
@@ -335,7 +349,8 @@ public static class ConceptAudit
             var frontmatter = concept.Document.Frontmatter;
             var tier = frontmatter.TrustTier;
             var lifecycle = frontmatter.Lifecycle;
-            var isStale = lifecycle.IsStale(now);
+            var freshness = lifecycle.FreshnessAt(now);
+            var isStale = freshness == Freshness.Stale;
 
             trustCounts[tier]++;
             statusCounts[lifecycle.Status]++;
@@ -344,7 +359,12 @@ public static class ConceptAudit
                 staleCount++;
             }
 
-            if (query.StaleOnly && !isStale)
+            if (freshness == Freshness.Unreadable)
+            {
+                unreadableStaleAfterCount++;
+            }
+
+            if (query.StaleOnly && freshness is not (Freshness.Stale or Freshness.Unreadable))
             {
                 continue;
             }
@@ -370,6 +390,10 @@ public static class ConceptAudit
                 continue;
             }
 
+            var verified = frontmatter.Verified;
+            var current = frontmatter.CurrentVerified;
+            // v0.3 §5.2: "most recent" means latest at, not list position.
+            var latest = Trust.LatestEvent(current.Count > 0 ? current : verified);
             var finding = new AuditFinding(
                 concept.Id,
                 concept.Path,
@@ -380,8 +404,10 @@ public static class ConceptAudit
                 isStale)
             {
                 Key = concept.Key,
-                LastVerifiedAt = LatestInstant(frontmatter.Verified.Select(stamp => stamp.At)),
-                LastChangedAt = LatestInstant([frontmatter.LastChangedAt], legacy: frontmatter.GeneratedAt is null),
+                Freshness = freshness,
+                LastVerifiedAt = ReadInstant(latest?.At),
+                LastChangedAt = ReadInstant(frontmatter.LastChangedAt, legacy: frontmatter.GeneratedAt is null),
+                IsReviewOutdated = verified.Count > 0 && current.Count == 0,
             };
 
             if (query.ReviewOutdatedOnly && !finding.IsReviewOutdated)
@@ -394,30 +420,21 @@ public static class ConceptAudit
 
         findings.Sort(static (a, b) => a.Id.CompareTo(b.Id));
 
-        return new AuditReport(now, asOf, bundle.Count, trustCounts, statusCounts, staleCount, findings, bundle.NonConceptFiles.Count);
+        return new AuditReport(now, asOf, bundle.Count, trustCounts, statusCounts, staleCount, findings,
+            bundle.NonConceptFiles.Count, unreadableStaleAfterCount);
     }
 
-    /// <summary>The latest readable instant through the shared timestamp reader; null when none reads. Uses strict v0.3 §5 forms unless <paramref name="legacy"/> selects the Appendix B <c>timestamp</c> fallback.</summary>
-    private static DateTimeOffset? LatestInstant(IEnumerable<string?> raws, bool legacy = false)
+    /// <summary>Reads one instant through the shared v0.3 §5 reader, or the Appendix B fallback.</summary>
+    private static DateTimeOffset? ReadInstant(string? raw, bool legacy = false)
     {
-        DateTimeOffset? latest = null;
-        foreach (var raw in raws)
+        if (raw is null)
         {
-            if (raw is null)
-            {
-                continue;
-            }
-
-            // Appendix B fallback retains its old reading; §5 generated/verified values are strict.
-            var readable = legacy
-                ? Internal.OkfTimestamp.TryParseLegacy(raw, out var instant)
-                : Internal.OkfTimestamp.TryParse(raw, out instant);
-            if (readable && (latest is null || instant > latest))
-            {
-                latest = instant;
-            }
+            return null;
         }
 
-        return latest;
+        var readable = legacy
+            ? Internal.OkfTimestamp.TryParseLegacy(raw, out var instant)
+            : Internal.OkfTimestamp.TryParse(raw, out instant);
+        return readable ? instant : null;
     }
 }
