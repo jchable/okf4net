@@ -114,6 +114,35 @@ public class DotNameTests
     }
 
     [Fact]
+    public async Task A_memo_filled_by_a_raw_walk_does_not_bypass_the_entry_bound_of_dot_directory_names()
+    {
+        // The scope's memo keeps every storage name, so the bound must be applied again when a
+        // pruned walk reads it (the memo path, not the fresh one, which the test above covers).
+        using var tmp = new TempDir();
+        tmp.Write("a.md", Doc);
+        for (var i = 0; i < 50; i++)
+        {
+            Directory.CreateDirectory(Path.Combine(tmp.Path, $".h{i}"));
+        }
+
+        var provider = new FileSystemBundleProvider(tmp.Path);
+        using var scope = ProviderScopes.Begin(provider);
+        await foreach (var _ in provider.EnumerateAsync(null, BundleLimits.Default, default))
+        {
+        }
+
+        var listings = provider.DirectoryListings;
+        var limits = new BundleLimits { MaxEntries = 5 };
+        var names = await Assert.ThrowsAsync<BundleLimitExceededException>(async () =>
+            await Bundle.ListNamesAsync(provider, limits, default));
+        Assert.Equal(BundleBound.Entries, names.Bound);
+        var version = await Assert.ThrowsAsync<BundleLimitExceededException>(async () =>
+            await provider.GetVersionAsync(limits, default));
+        Assert.Equal(BundleBound.Entries, version.Bound);
+        Assert.Equal(listings, provider.DirectoryListings); // answered from the memo
+    }
+
+    [Fact]
     public async Task A_host_decorator_counts_dot_directories_but_does_not_load_dot_concepts()
     {
         using var tmp = new TempDir();

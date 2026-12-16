@@ -13,7 +13,7 @@ namespace OKF4net.Providers;
 /// is listed, and every entry counts before reparse points are skipped (never followed) and
 /// names sorted. Dot directories and files are included, also through a host's own decorator,
 /// so scope erasure sees every object. Bundle loading and versioning use an internal walk that
-/// does not enter or count dot directories (OKF v0.3 §3.2); a host decorator using only the public
+/// does not enter dot directories (OKF v0.3 §3.2; their names count, their contents do not); a host decorator using only the public
 /// listing counts them against MaxEntries. With a confinement boundary the
 /// chain boundary→root is re-checked before every storage access. Versions are SHA-256
 /// of content; the bundle token is a digest of the listing (name, length, mtime),
@@ -1869,8 +1869,8 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// hands each entry to <paramref name="visit"/>. Before listing any directory it re-checks
     /// the boundary and the directory itself STRICTly (a directory replaced by a junction
     /// since the parent was listed is refused, not entered). Every entry a listing returns is
-    /// counted before the reparse-point skip and before sorting, except dot directories in a
-    /// pruned bundle walk. Inside a scope
+    /// counted before the reparse-point skip and before sorting, the NAME of a dot directory in a
+    /// pruned bundle walk included (its contents are never entered). Inside a scope
     /// (<see cref="IProviderScope.BeginScope"/>) the sorted names of each listed directory are
     /// kept, and a directory the scope already listed is not listed again: its kept names are
     /// counted the same way and visited after the same guards, so the second walk of a load

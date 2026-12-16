@@ -83,8 +83,8 @@ public sealed record BundleLimits
 
     /// <summary>
     /// Largest listing, every listed entry counted whatever its name (10 000 000).
-    /// Bundle loading through the filesystem provider or its in-library wrappers prunes dot
-    /// directories before counting. Its public listing, also used through a host's own
+    /// Bundle loading through the filesystem provider or its in-library wrappers does not enter dot
+    /// directories (their names count, their contents do not). Its public listing, also used through a host's own
     /// decorator, counts them; S3 and embedded-resource listings count dot objects too.
     /// </summary>
     public int MaxEntries { get; init; } = 10_000_000;

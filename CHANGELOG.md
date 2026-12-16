@@ -179,8 +179,8 @@ and this project adheres to
   host's own filesystem decorator still count them
   against `MaxEntries`; keep large `.git/` trees outside those bundle prefixes.
 - **`FileSystemBundleProvider`'s version token ignores dot names**, so changes there no
-  longer trigger a version-based reload. Loading through it or an in-library wrapper prunes
-  dot directories; its public `EnumerateAsync` keeps listing all storage objects.
+  longer trigger a version-based reload. Loading through it or an in-library wrapper does not enter
+  dot directories (their names count toward `MaxEntries`, their contents do not); its public `EnumerateAsync` keeps listing all storage objects.
   `FileMemoryStore.DeleteScopeAsync` still erases dot objects and temporaries, including
   through a host's own decorator.
 - **Generated `index.md` files list concepts and omit non-concepts and `log.md`.**
@@ -514,7 +514,6 @@ and this project adheres to
 
 ### Fixed
 
-- The filesystem provider's pruned walk counts the NAME of a dot directory toward `MaxEntries`: only its contents are exempt. A directory holding any number of empty `.hN` directories could otherwise bypass the bound and allocate without limit while loading or versioning (Copilot review of #340). The public listing is unchanged.
 - Verification writes through `RecordVerifications`, `okf verify` and `okf_verify` reject actors whose id, producer or version has no visible character (OKF v0.3 §7); existing files retain their parsing and trust grading.
 - `okf index` names a root `index.md` left unchanged because its frontmatter could not be
   read, parsed or edited, including an empty or comment-only block (OKF v0.3 §4), even
