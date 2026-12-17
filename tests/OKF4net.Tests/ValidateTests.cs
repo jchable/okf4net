@@ -902,38 +902,19 @@ public class ValidateTests
         Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("not found") && d.Code == DiagnosticCode.FrontmatterPathMissing && d.Field == "executor.resource");
     }
 
-    /// <summary>
-    /// The §6.2 concept-relative hint: a bare path that resolves from the
-    /// bundle root (S6.2-1) and doesn't exist there, but a file sits beside
-    /// the concept under that exact name -- the location a bare path resolved
-    /// to before this branch's bundle-root read. There is deliberately no
-    /// resolution fallback (Appendix A resolves bare paths from the root);
-    /// instead the diagnostic says where the file was found and what to write.
-    /// </summary>
     [Fact]
-    public void A_missing_bare_path_that_exists_beside_the_concept_gets_a_concept_relative_hint()
+    public void A_bare_path_beside_the_concept_has_no_missing_path_diagnostic()
     {
         using var tmp = new TempDir();
         tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: query.sql\n---\n");
         tmp.Write("computations/query.sql", "SELECT 1");
         tmp.Write("index.md", "---\ntype: Index\ntitle: I\ndescription: D\n---\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
-        var d = Assert.Single(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
-        Assert.Contains("a file exists at computations/query.sql; a bare path resolves from the bundle root (this implementation's reading of §6.2) — write ./query.sql for the concept-relative form", d.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
     }
 
-    /// <summary>
-    /// The hint's first guard: a leading <c>/</c> or <c>\</c> is an explicit
-    /// statement that the path is root-relative (still
-    /// <see cref="FrontmatterResourceKind.BundleRelative"/>, per
-    /// <c>FrontmatterResourceClassifier.KindOf</c>), so suggesting the
-    /// concept-relative <c>./</c> form would contradict what was written --
-    /// even though a file happens to sit beside the concept under the bare
-    /// name. The backslash spelling is refused outright, on every OS, and has its own test
-    /// (<c>A_backslash_rooted_path_is_unsafe_on_every_os_and_gets_no_hint</c>).
-    /// </summary>
     [Fact]
-    public void A_rooted_bare_path_gets_no_concept_relative_hint_even_if_a_sibling_file_exists()
+    public void A_rooted_path_is_missing_even_if_a_sibling_file_exists()
     {
         using var tmp = new TempDir();
         tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: /query.sql\n---\n");
@@ -941,17 +922,11 @@ public class ValidateTests
         tmp.Write("index.md", "---\ntype: Index\ntitle: I\ndescription: D\n---\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
         var d = Assert.Single(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
-        Assert.DoesNotContain("a file exists at", d.Message);
+        Assert.EndsWith("not found", d.Message);
     }
 
-    /// <summary>
-    /// The backslash spelling of the same root-relative statement: a backslash is no
-    /// separator in a key, so the resolver refuses it on every OS (spec §2, point 7) and
-    /// the validator reports <see cref="DiagnosticCode.FrontmatterPathUnsafe"/> instead of
-    /// a missing file — still with no concept-relative hint.
-    /// </summary>
     [Fact]
-    public void A_backslash_rooted_path_is_unsafe_on_every_os_and_gets_no_hint()
+    public void A_backslash_rooted_path_is_unsafe_on_every_os()
     {
         using var tmp = new TempDir();
         tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: \\query.sql\n---\n");
@@ -959,7 +934,7 @@ public class ValidateTests
         tmp.Write("index.md", "---\ntype: Index\ntitle: I\ndescription: D\n---\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
         var d = Assert.Single(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathUnsafe);
-        Assert.DoesNotContain("a file exists at", d.Message);
+        Assert.EndsWith("escapes the bundle", d.Message);
         Assert.DoesNotContain(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
     }
 
@@ -973,7 +948,6 @@ public class ValidateTests
     /// </summary>
     [Theory]
     [InlineData("p.md", "/", DiagnosticCode.FrontmatterPathMissing)]
-    [InlineData("p.md", "//", DiagnosticCode.FrontmatterPathMissing)]
     [InlineData("p.md", ".", DiagnosticCode.FrontmatterPathMissing)]
     [InlineData("p.md", "./", DiagnosticCode.FrontmatterPathMissing)]
     [InlineData("p.md", "sub/..", DiagnosticCode.FrontmatterPathMissing)]
@@ -1067,63 +1041,6 @@ public class ValidateTests
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
         var d = Assert.Single(report.Diagnostics, x => x.Code is DiagnosticCode.FrontmatterPathMissing or DiagnosticCode.FrontmatterPathUnsafe);
         Assert.Equal(DiagnosticCode.FrontmatterPathUnsafe, d.Code);
-    }
-
-    /// <summary>
-    /// The hint's second guard, pinned at the black-box (<see cref="BundleValidator.Validate"/>)
-    /// level: an unadorned missing <c>./</c> path never gets a hint. This alone
-    /// does not prove the <see cref="FrontmatterResourceKind.ConceptRelative"/>
-    /// guard is load-bearing -- see
-    /// <see cref="ConceptRelativeHint_never_fires_for_an_already_concept_relative_path"/>
-    /// for why no <see cref="BundleValidator.Validate"/>-level test can prove
-    /// that, and for the test that actually does.
-    /// </summary>
-    [Fact]
-    public void A_missing_concept_relative_path_gets_no_hint()
-    {
-        using var tmp = new TempDir();
-        tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: ./query.sql\n---\n");
-        tmp.Write("index.md", "---\ntype: Index\ntitle: I\ndescription: D\n---\n");
-        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
-        var d = Assert.Single(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
-        Assert.DoesNotContain("a file exists at", d.Message);
-    }
-
-    /// <summary>
-    /// The hint's second guard, genuinely pinned: <c>BundleValidator.ConceptRelativeHint</c>
-    /// is called directly with a hand-built <see cref="FrontmatterResourceKind.ConceptRelative"/>
-    /// resource whose candidate file DOES exist, bypassing <see cref="Bundle.TryResolveResource"/>
-    /// entirely.
-    ///
-    /// This is not a style choice: no test that goes through
-    /// <see cref="BundleValidator.Validate"/> can turn red by deleting the
-    /// <see cref="FrontmatterResourceKind.ConceptRelative"/> guard. For that
-    /// route, the hint's candidate for a concept-relative resource is the
-    /// concept's own directory combined with the raw path -- byte-for-byte the
-    /// SAME candidate <see cref="Bundle.TryResolveResource"/> already tries for
-    /// that resource, since both use the concept's directory as the base for a
-    /// <see cref="FrontmatterResourceKind.ConceptRelative"/> path. Confirmed
-    /// empirically before writing this test: with the Kind check deleted from
-    /// <c>ConceptRelativeHint</c>, running this method's exact setup (a
-    /// concept at <c>computations/rev.md</c> with <c>computation: ./query.sql</c>
-    /// and a sibling <c>computations/query.sql</c>) through
-    /// <c>BundleValidator.Validate</c> produced zero
-    /// <see cref="DiagnosticCode.FrontmatterPathMissing"/> diagnostics -- the
-    /// sibling file resolves the reference outright
-    /// (<see cref="ResourceResolutionStatus.Resolved"/>), so
-    /// <c>ConceptRelativeHint</c> is never even reached, guard or no guard.
-    /// </summary>
-    [Fact]
-    public void ConceptRelativeHint_never_fires_for_an_already_concept_relative_path()
-    {
-        using var tmp = new TempDir();
-        tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: ./query.sql\n---\n");
-        tmp.Write("computations/query.sql", "SELECT 1");
-        var bundle = Bundle.Load(tmp.Path);
-        var concept = Assert.Single(bundle.Concepts);
-        var resource = new FrontmatterResource("computation", "./query.sql", FrontmatterResourceKind.ConceptRelative);
-
-        Assert.Null(BundleValidator.ConceptRelativeHint(bundle, concept, resource));
     }
 
     [Fact]

@@ -834,12 +834,6 @@ public static class BundleValidator
                 if (resolutionStatus == ResourceResolutionStatus.Missing)
                 {
                     var message = $"frontmatter path '{resource.Field}' → '{resource.RawPath}' not found";
-                    var hint = await ConceptRelativeHintAsync(bundle, concept, resource, ct).ConfigureAwait(false);
-                    if (hint is not null)
-                    {
-                        message += hint;
-                    }
-
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, message, DiagnosticCode.FrontmatterPathMissing, resource.Field));
                 }
                 else if (resolutionStatus == ResourceResolutionStatus.Unsafe)
@@ -910,62 +904,6 @@ public static class BundleValidator
         {
             diagnostics[i] = diagnostics[i] with { Key = stamped };
         }
-    }
-
-    /// <summary>
-    /// For a bare §6.2 path that resolved to <see cref="ResourceResolutionStatus.Missing"/>,
-    /// asks whether the same path written concept-relative (<c>./</c> + the raw path) names
-    /// an object — the location a caller's likely mental model expects (beside the concept,
-    /// the pre-existing behaviour before bare paths were read as bundle-rooted). It asks
-    /// <see cref="Bundle.TryResolveResourceKey"/>, so the candidate is a key resolved
-    /// lexically from the concept's prefix, under the bundle's key policy, through the
-    /// bundle's provider; only a <see cref="ResourceResolutionStatus.Resolved"/> answer gives
-    /// a suffix, which names that key. Returns <see langword="null"/> when no hint applies:
-    /// <paramref name="resource"/> is not <see cref="FrontmatterResourceKind.BundleRelative"/>,
-    /// its raw path is already rooted (a leading <c>/</c> or <c>\</c> is an explicit
-    /// root-relative statement -- suggesting <c>./</c> would contradict it), or the
-    /// concept-relative path escapes the bundle, or its key is missing, not allowed, or
-    /// refused by the provider.
-    ///
-    /// The <see cref="FrontmatterResourceKind.BundleRelative"/> guard cannot be
-    /// exercised end-to-end through <see cref="Validate"/>: for a
-    /// <see cref="FrontmatterResourceKind.ConceptRelative"/> resource, <c>./</c> + its raw path
-    /// (<c>././x</c>, <c>./../x</c>) resolves to the very key
-    /// <see cref="Bundle.TryResolveResourceKey"/> already resolved for that resource, since
-    /// both start from the concept's prefix. An object under that key therefore flips the
-    /// caller's resolution status to <see cref="ResourceResolutionStatus.Resolved"/>
-    /// before this method is ever reached, for identical reasons with or
-    /// without the guard, so no <see cref="Validate"/>-level test can turn red
-    /// by only deleting the guard. <c>internal</c> so
-    /// <c>OKF4net.Tests</c> can call it directly with a hand-built
-    /// <see cref="FrontmatterResourceKind.ConceptRelative"/> resource whose key names an
-    /// existing object, independent of how the validator reached it.
-    /// </summary>
-    internal static string? ConceptRelativeHint(Bundle bundle, Concept concept, FrontmatterResource resource) =>
-        SyncBridge.RunCancellable(ct => ConceptRelativeHintAsync(bundle, concept, resource, ct));
-
-    private static async ValueTask<string?> ConceptRelativeHintAsync(Bundle bundle, Concept concept, FrontmatterResource resource, CancellationToken ct)
-    {
-        if (resource.Kind != FrontmatterResourceKind.BundleRelative
-            || resource.RawPath.StartsWith('/') || resource.RawPath.StartsWith('\\'))
-        {
-            return null;
-        }
-
-        // Would the same bare path exist next to the concept? Ask the resolver for its
-        // concept-relative form, under the same policy and through the same provider.
-        var (siblingKey, siblingStatus) = await bundle.ResolveResourceKeyAsync(concept, "./" + resource.RawPath, ct).ConfigureAwait(false);
-        if (siblingStatus != ResourceResolutionStatus.Resolved || siblingKey is null)
-        {
-            return null;
-        }
-
-        // "this implementation's reading of §6.2", not a bare "(§6.2)": §6.2
-        // lists the accepted SHAPES of a path-valued field ("a relative path")
-        // and names no base for one. Resolving it from the bundle root is a
-        // reading this repo chose (docs/spec-conformance/, S6.2-1), and the
-        // hint says so rather than telling a producer the spec settled it.
-        return $" — a file exists at {siblingKey}; a bare path resolves from the bundle root (this implementation's reading of §6.2) — write ./{resource.RawPath} for the concept-relative form";
     }
 
     // §4.2's conventional headings this heuristic watches for, each with the words that

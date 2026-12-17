@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using OKF4net;
 using OKF4net.Attestation;
 using OKF4net.Providers;
+using OKF4net.Tests.Providers;
 using Xunit;
 
 namespace OKF4net.Tests.Attestation;
@@ -831,6 +832,34 @@ public class AttestationOrchestratorTests
     }
 
     [Fact]
+    public async Task A_computation_next_to_its_concept_wins_over_the_same_name_at_the_root()
+    {
+        var store = new InMemoryBundleProvider()
+            .Add("c/rev.md", AttestedConcept("query.sql", "att.py"))
+            .Add("c/query.sql", "SELECT 'sibling';\n")
+            .Add("query.sql", "SELECT 'root';\n")
+            .Add("c/att.py", PinnedAttester)
+            .Add("att.py", "root decoy");
+        var bundle = Bundle.Load(store);
+        var id = ConceptId.Parse("c/rev");
+        string? code = null;
+        var runtime = FakeRuntime.Passing(receipt: new Receipt(new Dictionary<string, object?> { ["job_id"] = "j1" }));
+        runtime.BindFunc = (contract, computation, values, _) =>
+        {
+            code = computation.InlineCode;
+            return ValueTask.FromResult(new BoundComputation(contract.Runtime!, code, null, values));
+        };
+
+        var outcome = await OrchestratorWith(runtime).RunAsync(bundle, id, new Dictionary<string, object?>());
+
+        Assert.True(outcome.Displayable);
+        Assert.Equal("SELECT 'sibling';\n", code);
+        Assert.Equal(BundleKey.Parse("c/att.py"), bundle.ExecutableResources[id].Attester.Key);
+        Assert.DoesNotContain("read query.sql", store.Calls);
+        Assert.DoesNotContain("read att.py", store.Calls);
+    }
+
+    [Fact]
     public async Task File_based_computation_resolved_and_read()
     {
         using var tmp = new TempDir();
@@ -838,8 +867,7 @@ public class AttestationOrchestratorTests
             "---\ntype: Attested Computation\nruntime: bigquery\ncomputation: references/revenue.sql\n" +
             "executor: { resource: references/run.md, receipt: [job_id] }\nattester: { resource: att.py }\n---\n");
         tmp.Write("att.py", "def attest(**_):\n    return {}\n");
-        // Laid out as Appendix A does: the concept sits in a subdirectory and its
-        // bare `computation` path resolves from the BUNDLE ROOT, not from "c/".
+        // With no declared version and no sibling file, §12.1 permits the root fallback.
         tmp.Write("references/revenue.sql", "SELECT revenue FROM t;\n");
         string? capturedText = null;
         var runtime = FakeRuntime.Passing(receipt: new Receipt(new Dictionary<string, object?> { ["job_id"] = "j1" }));
@@ -880,10 +908,7 @@ public class AttestationOrchestratorTests
         tmp.Write("c/rev.md",
             "---\ntype: Attested Computation\nruntime: bigquery\ncomputation: references/revenue.sql\nattester: { resource: att.py }\n---\n");
         tmp.Write("att.py", "def attest(**_):\n    return {}\n");
-        // At the BUNDLE ROOT, because a bare `computation` path resolves from
-        // there (§6.2) -- same layout as File_based_computation_resolved_and_read,
-        // so the only thing that differs between the two is the file's BYTES,
-        // which is the variable under test here.
+        // The version-less bundle uses the §12.1 root fallback, as in the readable file test.
         var sqlPath = System.IO.Path.Combine(tmp.Path, "references", "revenue.sql");
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(sqlPath)!);
         // Lone UTF-8 continuation bytes with no leading byte: invalid UTF-8 that
@@ -930,7 +955,7 @@ public class AttestationOrchestratorTests
         tmp.Write("c/rev.md",
             "---\ntype: Attested Computation\nruntime: bigquery\ncomputation: references/revenue.sql\nattester: { resource: att.py }\n---\n");
         tmp.Write("att.py", "def attest(**_):\n    return {}\n");
-        // At the BUNDLE ROOT: a bare `computation` path resolves from there (§6.2).
+        // The version-less bundle uses the §12.1 root fallback.
         var sqlPath = System.IO.Path.Combine(tmp.Path, "references", "revenue.sql");
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(sqlPath)!);
         File.WriteAllBytes(sqlPath, new byte[] { 0xFF, 0xFE, 0x00, 0xD8 });
@@ -1018,11 +1043,7 @@ public class AttestationOrchestratorTests
 
     private static (Bundle, ConceptId) InlineComputationWithAttesterFile(TempDir tmp, string attesterBody)
     {
-        // Laid out as §6.2 resolves it and as Appendix A shows it: the concept sits in a
-        // subdirectory, its bare `attester.resource` resolves from the BUNDLE ROOT, and the
-        // attester file lives there -- the shape bundles/acme_retail/ uses for its shared
-        // attesters. Co-locating the script with the concept needs the explicit `./` form
-        // instead, which Attester_resource_can_be_concept_relative below covers.
+        // The bare attester path can use the §12.1 root fallback in this version-less bundle.
         tmp.Write("att.py", attesterBody);
         tmp.Write("c/rev.md",
             "---\ntype: Attested Computation\nruntime: bigquery\n" +
@@ -1054,13 +1075,6 @@ public class AttestationOrchestratorTests
         Assert.Equal("def attest(**_):\n    return {}\n", captured!.AttesterSourceText);
     }
 
-    /// <summary>
-    /// The other §6.2 base, through the one consumer that READS and then hands off what it
-    /// resolves: an `attester.resource` written `./att.py` resolves beside the concept, not
-    /// from the bundle root. Pinned with a decoy at the root, which is what the bare form
-    /// would have found -- this interaction is what broke two tests when the §6.2 change
-    /// landed, and neither of them could tell the two bases apart.
-    /// </summary>
     [Fact]
     public async Task Attester_resource_can_be_concept_relative()
     {

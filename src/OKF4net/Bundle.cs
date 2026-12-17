@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.Runtime.ExceptionServices;
 using OKF4net.Internal;
 using OKF4net.Providers;
+using OKF4net.Yaml;
 
 namespace OKF4net;
 
@@ -132,6 +133,8 @@ public sealed class Bundle
     /// case and are unaffected. See <see cref="ReparsePoints.IsWithin"/>'s remarks.
     /// </summary>
     private static readonly StringComparison PathComparison = StringComparison.Ordinal;
+    private static readonly BundleKeyValidator LegacyFileSystemKeys = new(
+        BundleKeyConstraintSets.ForCurrentOperatingSystem(), BundleKeyPolicy.Native);
 
     /// <summary>Reserved filenames with defined meaning at any level (§3.1).</summary>
     public static readonly string[] ReservedFilenames = [IndexFilename, LogFilename];
@@ -140,13 +143,14 @@ public sealed class Bundle
     private readonly Dictionary<ConceptId, List<ResolvedLink>> _outbound;
     private readonly Dictionary<ConceptId, List<ConceptId>> _backlinks;
     private readonly string? _okfVersion;
+    private readonly bool _allowsLegacyPathFallback;
 
     private Bundle(
         IBundleProvider provider,
         BundleLoadOptions options,
         BundleKeyValidator validator,
         BundleVersion version,
-        string? okfVersion,
+        (string? Display, bool AllowsLegacyPathFallback) okfVersion,
         List<Concept> concepts,
         List<NonConceptFile> nonConceptFiles,
         Dictionary<ConceptId, int> index,
@@ -164,7 +168,7 @@ public sealed class Bundle
         Options = options;
         _validator = validator;
         Version = version;
-        _okfVersion = okfVersion;
+        (_okfVersion, _allowsLegacyPathFallback) = okfVersion;
         Concepts = concepts;
         NonConceptFiles = nonConceptFiles.AsReadOnly();
         _index = index;
@@ -1202,12 +1206,12 @@ public sealed class Bundle
     /// </summary>
     public string? OkfVersion => _okfVersion;
 
-    private static async ValueTask<string?> ComputeOkfVersionAsync(IBundleProvider provider, BundleLimits limits, List<BundleKey> indexKeys, byte[] chunk, CancellationToken ct)
+    private static async ValueTask<(string? Display, bool AllowsLegacyPathFallback)> ComputeOkfVersionAsync(IBundleProvider provider, BundleLimits limits, List<BundleKey> indexKeys, byte[] chunk, CancellationToken ct)
     {
         var key = BundleKey.Parse(IndexFilename);
         if (!indexKeys.Contains(key))
         {
-            return null;
+            return (null, true);
         }
 
         string text;
@@ -1215,12 +1219,14 @@ public sealed class Bundle
         {
             text = (await ReadTextAtAsync(provider, key, limits, chunk, null, ct).ConfigureAwait(false)).Text;
         }
-        catch (Exception e) when (e is BundleObjectNotFoundException or BundleObjectTooLargeException or IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+        catch (BundleObjectNotFoundException)
         {
-            // Only the LOCAL failures mean "no declared version": a missing, oversized,
-            // unreadable or non-UTF-8 root index. (BundleObjectTooLargeException derives from
-            // IOException, so the IOException filter already covers it; it is named for the reader.)
-            return null;
+            return (null, true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+        {
+            // An unreadable version keeps the display value absent and disables the §12.1 fallback.
+            return (null, false);
         }
         catch (BundleProviderException e)
         {
@@ -1235,130 +1241,58 @@ public sealed class Bundle
         }
         catch (DocumentParseException)
         {
-            return null;
+            return (null, false);
         }
 
-        return Frontmatter.Present(doc.Frontmatter.Get("okf_version"))?.AsDisplayString();
+        var declared = Frontmatter.Present(doc.Frontmatter.Get("okf_version"));
+        // §8.1 requires a quoted string. Display coercion would turn 0.20 into "0.2".
+        var allowsFallback = declared is null || declared is YamlString { Value: var version }
+            && version.AsSpan().IndexOfAnyExcept("0123456789.") < 0
+            && System.Version.TryParse(version, out var parsed) && parsed is { Major: 0, Minor: <= 2, Build: -1 };
+        return (declared?.AsDisplayString(), allowsFallback);
     }
 
     /// <summary>
-    /// Resolves a §6.2 path-valued frontmatter raw value (as enumerated by
-    /// <see cref="OkfDocument.FrontmatterResources"/>) to a filesystem path,
-    /// relative to <paramref name="concept"/>.
-    ///
-    /// A <see cref="FrontmatterResourceKind.Url"/> value (<c>scheme://...</c>)
-    /// is never resolved: <paramref name="absolutePath"/> is <c>null</c> and
-    /// <paramref name="status"/> is <see cref="ResourceResolutionStatus.Url"/>.
-    ///
-    /// Otherwise the candidate path is computed and checked for containment
-    /// within the bundle root. A <see cref="FrontmatterResourceKind.BundleRelative"/>
-    /// value -- one with a leading <c>/</c> or <c>\</c>, and equally one written
-    /// bare, per Appendix A -- is combined with <see cref="Root"/> after
-    /// stripping any leading separator(s); <see cref="Path.Combine(string, string)"/>
-    /// otherwise discards <paramref name="concept"/>'s directory (or, here,
-    /// <see cref="Root"/>) whenever the second argument looks rooted, which on
-    /// Windows an absolute-looking <c>/x</c> does. A
-    /// <see cref="FrontmatterResourceKind.ConceptRelative"/> value (an explicit
-    /// <c>./</c> or <c>../</c> prefix) is combined with the concept's own
-    /// directory instead.
-    ///
-    /// The candidate is <see cref="ResourceResolutionStatus.Unsafe"/> if it
-    /// would escape the bundle root, or if it (or any ancestor directory up to
-    /// the root) is a filesystem reparse point -- see
-    /// <see cref="ReparsePoints.IsWithinBundleRoot"/>,
-    /// <see cref="ReparsePoints.IsReparsePoint"/>, and
-    /// <see cref="ReparsePoints.HasReparsePointAncestor(string, string)"/>.
-    /// Otherwise it is <see cref="ResourceResolutionStatus.Resolved"/> if the
-    /// file exists, or <see cref="ResourceResolutionStatus.Missing"/> if it
-    /// does not.
-    ///
-    /// Always returns <c>true</c>: resolution never fails outright (§11,
-    /// permissive), it only reports which of the above statuses applies.
-    /// Obsolete: it resolves through the OS filesystem, outside the provider
-    /// seam, so it applies neither the key policy nor the exact-name rules
-    /// <see cref="TryResolveResourceKey"/> applies; no library code calls it.
+    /// Resolves an OKF v0.3 §6.2 value relative to its containing file or the bundle root.
+    /// The lexical rules and §12.1 fallback are shared with <see cref="TryResolveResourceKey"/>.
+    /// This obsolete filesystem API keeps its OS existence check and returns a display path
+    /// for missing local candidates. Use <see cref="TryResolveResourceKey"/> to apply the
+    /// provider's key policy, exact-name rules and access guards.
     /// </summary>
     /// <exception cref="NotSupportedException">The bundle's provider is not a <see cref="FileSystemBundleProvider"/>.</exception>
-    [Obsolete("Bundle.TryResolveResource resolves a §6.2 path on the OS filesystem, outside the provider seam: use Bundle.TryResolveResourceKey, which resolves on keys under the key policy, then Bundle.ReadResourceText(BundleKey). The path-based members are removed with the asynchronous provider contract (#152).")]
+    [Obsolete("Bundle.TryResolveResource uses OS filesystem checks: use Bundle.TryResolveResourceKey, then Bundle.ReadResourceText(BundleKey). The path-based members are removed with the asynchronous provider contract (#152).")]
     public bool TryResolveResource(Concept concept, string rawPath, out string? absolutePath, out ResourceResolutionStatus status)
     {
         RequireFileSystemForPathMembers();
-        var kind = FrontmatterResourceClassifier.KindOf(rawPath);
-        if (kind == FrontmatterResourceKind.Url)
+        var result = SyncBridge.RunCancellable(ct => ResolveResourceAsync(concept, rawPath, ProbeLegacyResourceAsync, ct));
+        status = result.Status;
+        absolutePath = null;
+        if (status is ResourceResolutionStatus.Resolved or ResourceResolutionStatus.Missing)
         {
-            absolutePath = null;
-            status = ResourceResolutionStatus.Url;
-            return true;
+            var root = ReparsePoints.CanonicalizeRoot(Location);
+            absolutePath = result.Key is null ? root : LegacyResourcePath(root, result.Key);
         }
 
-        string candidate;
-        try
-        {
-            // Strip the leading separator(s) BEFORE combining -- Path.Combine(base, "/x")
-            // discards `base` entirely on Windows, since "/x" looks rooted to it. A
-            // ConceptRelative value starts with "." and so is never affected.
-            var relative = rawPath.TrimStart('/', '\\');
-
-            if (Path.IsPathRooted(relative))
-            {
-                // Still rooted after stripping: a drive-relative or drive-absolute form
-                // (e.g. "e:query.sql", "C:\x", or "/e:query.sql"). Path.Combine/GetFullPath
-                // would resolve it against that drive's own current directory rather than
-                // the base we chose -- unpredictable, and potentially inside the bundle
-                // root by accident, which the containment check below would then accept.
-                // Reject as Unsafe.
-                absolutePath = null;
-                status = ResourceResolutionStatus.Unsafe;
-                return true;
-            }
-
-            // §6.2: only an explicit "./" or "../" resolves against the concept's own
-            // directory. Everything else -- a leading "/", and equally a bare path --
-            // resolves from the bundle root (see the remarks above).
-            var basis = kind == FrontmatterResourceKind.ConceptRelative
-                ? Path.GetDirectoryName(concept.Path) ?? Root
-                : Root;
-
-            candidate = Path.GetFullPath(Path.Combine(basis, relative));
-        }
-        catch (Exception e) when (e is ArgumentException or PathTooLongException or NotSupportedException)
-        {
-            // A malformed raw path -- e.g. one containing an embedded NUL,
-            // reachable through YAML's own `\0` escape inside a
-            // quoted scalar -- makes Path.Combine/Path.GetFullPath throw.
-            // Resolution must never throw (§11, permissive): treat it the same
-            // as any other candidate that can't be trusted, never exposing a
-            // path to the caller.
-            absolutePath = null;
-            status = ResourceResolutionStatus.Unsafe;
-            return true;
-        }
-
-        var fullRoot = ReparsePoints.CanonicalizeRoot(Root);
-        if (ReparsePoints.IsWithin(fullRoot, candidate, PathComparison)
-            && BundleNames.HasDotSegment(System.IO.Path.GetRelativePath(fullRoot, candidate).Replace(System.IO.Path.DirectorySeparatorChar, '/')))
-        {
-            absolutePath = candidate;
-            status = ResourceResolutionStatus.Missing;
-            return true;
-        }
-
-        if (!ReparsePoints.IsWithin(fullRoot, candidate, PathComparison)
-            || ReparsePoints.IsReparsePoint(candidate)
-            || ReparsePoints.HasReparsePointAncestor(fullRoot, candidate))
-        {
-            // Deliberately null, like the Url case: an Unsafe candidate must
-            // never be handed to ReadResourceText, so it is never exposed
-            // even though it was computed above.
-            absolutePath = null;
-            status = ResourceResolutionStatus.Unsafe;
-            return true;
-        }
-
-        absolutePath = candidate;
-        status = File.Exists(candidate) ? ResourceResolutionStatus.Resolved : ResourceResolutionStatus.Missing;
         return true;
     }
+
+    private ValueTask<ResourceResolutionStatus> ProbeLegacyResourceAsync(BundleKey candidate, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var fullRoot = ReparsePoints.CanonicalizeRoot(Location);
+        var path = LegacyResourcePath(fullRoot, candidate);
+        // Keep the historical existence probe for this obsolete API. Its read gate is strict.
+        if (LegacyFileSystemKeys.CheckKey(candidate) is not null || !ReparsePoints.IsWithin(fullRoot, path, PathComparison)
+            || ReparsePoints.IsReparsePoint(path) || ReparsePoints.HasReparsePointAncestor(fullRoot, path))
+        {
+            return ValueTask.FromResult(ResourceResolutionStatus.Unsafe);
+        }
+
+        return ValueTask.FromResult(File.Exists(path) ? ResourceResolutionStatus.Resolved : ResourceResolutionStatus.Missing);
+    }
+
+    private static string LegacyResourcePath(string root, BundleKey key) =>
+        System.IO.Path.Join(root, key.ToString().Replace('/', System.IO.Path.DirectorySeparatorChar));
 
     /// <summary>
     /// Reads a resolved resource's text content as strict UTF-8 (throws on
@@ -1434,28 +1368,12 @@ public sealed class Bundle
     }
 
     /// <summary>
-    /// Resolves a §6.2 path-valued field to a key (spec §2): lexically, through
-    /// <see cref="ResourceKeyResolver"/>, then <see cref="IsKeyAllowed"/>, then the provider's
-    /// <see cref="IBundleProvider.ExistsAsync"/>. Never throws (§11, permissive): a provider refusal
-    /// reads as <see cref="ResourceResolutionStatus.Unsafe"/>. Always returns <see langword="true"/>:
-    /// resolution never fails outright, only its status varies.
-    /// <para>
-    /// A value that names no object is <see cref="ResourceResolutionStatus.Missing"/>, as it was
-    /// when the validator resolved it on the filesystem: one that resolves to the bundle root
-    /// itself (<c>/</c>, <c>.</c> from a top-level concept, <c>sub/..</c>; <paramref name="key"/>
-    /// is <see langword="null"/>), and one ending with <c>/</c> (<c>references/a.sql/</c>), which
-    /// names a prefix — its key goes through the policy and the provider's guards like any
-    /// candidate, so a refused path stays <see cref="ResourceResolutionStatus.Unsafe"/>, and is
-    /// then missing whatever object the provider holds under it. A value climbing above the root
-    /// stays <see cref="ResourceResolutionStatus.Unsafe"/>.
-    /// </para>
-    /// <para>
-    /// <paramref name="key"/> is non-<see langword="null"/> only when the status is
-    /// <see cref="ResourceResolutionStatus.Resolved"/>; for every other status it is
-    /// <see langword="null"/>, so a prefix key is never handed out as an object to read.
-    /// </para>
+    /// Resolves an OKF v0.3 §6.2 path value using the key policy and provider.
+    /// An absent file-relative candidate can fall back to the bundle root (§12.1).
+    /// Always returns <see langword="true"/> and reports the outcome in <paramref name="status"/>.
+    /// The key is non-null only for <see cref="ResourceResolutionStatus.Resolved"/>.
     /// </summary>
-    /// <exception cref="InvalidOperationException">The provider answers later (it does not complete synchronously): this synchronous spelling never waits, so it throws; use <see cref="ResolveResourceKeyAsync"/>.</exception>
+    /// <exception cref="InvalidOperationException">The provider answers later. Use <see cref="ResolveResourceKeyAsync"/>.</exception>
     public bool TryResolveResourceKey(Concept concept, string rawPath, out BundleKey? key, out ResourceResolutionStatus status)
     {
         (key, status) = SyncBridge.RunCancellable(ct => ResolveResourceKeyAsync(concept, rawPath, ct));
@@ -1463,59 +1381,88 @@ public sealed class Bundle
     }
 
     /// <summary>
-    /// <see cref="TryResolveResourceKey"/> without the blocking: the same resolution, the provider
-    /// asked asynchronously (#152). A provider's refusal of the path reads as
-    /// <see cref="ResourceResolutionStatus.Unsafe"/> (§11, permissive); any other provider failure throws
-    /// <see cref="BundleLoadException"/> naming the exception type only, and a cancellation propagates.
+    /// Asynchronously resolves a §6.2 path field through the same rules as <see cref="TryResolveResourceKey"/>.
+    /// A provider access refusal is <see cref="ResourceResolutionStatus.Unsafe"/>.
     /// </summary>
-    /// <returns>The key (non-<see langword="null"/> only for <see cref="ResourceResolutionStatus.Resolved"/>) and the status.</returns>
-    /// <exception cref="BundleLoadException">The provider failed for another reason than a refusal.</exception>
+    /// <returns>The key (non-null only when resolved) and the status.</returns>
+    /// <exception cref="BundleLoadException">The provider failed for another reason than an access refusal.</exception>
     public async ValueTask<(BundleKey? Key, ResourceResolutionStatus Status)> ResolveResourceKeyAsync(Concept concept, string rawPath, CancellationToken ct = default)
+    {
+        var (key, status) = await ResolveResourceAsync(concept, rawPath, ProbeResourceKeyAsync, ct).ConfigureAwait(false);
+        return (status == ResourceResolutionStatus.Resolved ? key : null, status);
+    }
+
+    private async ValueTask<(BundleKey? Key, ResourceResolutionStatus Status)> ResolveResourceAsync(
+        Concept concept, string rawPath, Func<BundleKey, CancellationToken, ValueTask<ResourceResolutionStatus>> probe, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(concept);
         ArgumentNullException.ThrowIfNull(rawPath);
-        var conceptKey = concept.Key ?? concept.Id.ToKey();
-        var outcome = ResourceKeyResolver.Resolve(conceptKey, rawPath, out var candidate);
-        switch (outcome)
+        var fileKey = concept.Key ?? concept.Id.ToKey();
+        var primary = OkfPathResolver.Resolve(fileKey, rawPath, PathContext.Field);
+        var status = await ProbeResolutionAsync(primary, probe, ct).ConfigureAwait(false);
+
+        // §12.1 retries the same URI reference from the root only after a missing file candidate.
+        if (status == ResourceResolutionStatus.Missing && primary.Kind == PathResolutionKind.Key
+            && _allowsLegacyPathFallback && fileKey.Segments.Count > 1
+            && !rawPath.AsSpan().TrimStart().StartsWith("/", StringComparison.Ordinal))
         {
-            case ResourceKeyOutcome.Url:
-                return (null, ResourceResolutionStatus.Url);
-            case ResourceKeyOutcome.Unsafe:
-                return (null, ResourceResolutionStatus.Unsafe);
-            case ResourceKeyOutcome.Root:
-                return (null, ResourceResolutionStatus.Missing);
+            var fallback = OkfPathResolver.Resolve(fileKey, rawPath, PathContext.LegacyFieldRoot);
+            if (fallback.Kind == PathResolutionKind.Key && !Equals(fallback.Key, primary.Key))
+            {
+                var fallbackStatus = await ProbeResolutionAsync(fallback, probe, ct).ConfigureAwait(false);
+                if (fallbackStatus != ResourceResolutionStatus.Missing)
+                {
+                    return (fallback.Key, fallbackStatus);
+                }
+            }
         }
 
-        // Outside the bundle, even when the provider physically holds it (v0.3 §3.2).
-        if (BundleNames.HasDotSegment(candidate!.ToString()))
+        return (primary.Key, status);
+    }
+
+    private static async ValueTask<ResourceResolutionStatus> ProbeResolutionAsync(
+        PathResolution resolution, Func<BundleKey, CancellationToken, ValueTask<ResourceResolutionStatus>> probe, CancellationToken ct)
+    {
+        switch (resolution.Kind)
         {
-            return (null, ResourceResolutionStatus.Missing);
+            case PathResolutionKind.External:
+                return ResourceResolutionStatus.Url;
+            case PathResolutionKind.Outside:
+            case PathResolutionKind.Unresolvable:
+                return ResourceResolutionStatus.Unsafe;
         }
 
-        if (!IsKeyAllowed(candidate!, out _))
+        if (resolution.Key is not { } key || BundleNames.HasDotSegment(key.ToString()))
         {
-            return (null, ResourceResolutionStatus.Unsafe);
+            return ResourceResolutionStatus.Missing;
+        }
+
+        var status = await probe(key, ct).ConfigureAwait(false);
+        // The provider may refuse access to a directory prefix, but it can never supply an object for it.
+        return resolution.Kind == PathResolutionKind.Directory && status == ResourceResolutionStatus.Resolved
+            ? ResourceResolutionStatus.Missing
+            : status;
+    }
+
+    private async ValueTask<ResourceResolutionStatus> ProbeResourceKeyAsync(BundleKey candidate, CancellationToken ct)
+    {
+        if (!IsKeyAllowed(candidate, out _))
+        {
+            return ResourceResolutionStatus.Unsafe;
         }
 
         try
         {
-            // A prefix is asked about too, for the provider's refusal only: a path through a
-            // reparse point is Unsafe whether or not it ends with '/'.
-            var exists = await Provider.ExistsAsync(candidate!, ct).ConfigureAwait(false);
-            return exists && outcome == ResourceKeyOutcome.Candidate
-                ? (candidate, ResourceResolutionStatus.Resolved)
-                : (null, ResourceResolutionStatus.Missing);
+            return await Provider.ExistsAsync(candidate, ct).ConfigureAwait(false)
+                ? ResourceResolutionStatus.Resolved
+                : ResourceResolutionStatus.Missing;
         }
         catch (BundleAccessRefusedException)
         {
-            return (null, ResourceResolutionStatus.Unsafe);
+            return ResourceResolutionStatus.Unsafe;
         }
         catch (Exception e) when (e is BundleProviderException or IOException or UnauthorizedAccessException)
         {
-            // Only a refusal of the key's path is Unsafe (§11, permissive). Anything else is the provider
-            // failing (a network, a credential, a timeout): it surfaces, translated, so a validation never
-            // reports "escapes the bundle" for a store that is down, and no provider text reaches a tool
-            // result (spec of 2026-11-16 §4.7 b). The raw failure is the inner exception (host log).
             throw new BundleLoadException($"provider failure resolving '{candidate}' ({e.GetType().Name})", e);
         }
     }

@@ -385,13 +385,6 @@ public class FileSystemBundleProviderTests
         Assert.Equal(["a.md"], p.EnumerateCore(null, BundleLimits.Default).Select(l => l.RawName)); // the real entry is unaffected
     }
 
-    /// <summary>
-    /// The lexical resolver leaves a drive-shaped first segment to the key policy, so on a real
-    /// Windows run every drive form must still stay inside the root: the native set refuses
-    /// the colon (<c>Unsafe</c>), and the provider, asked directly, answers "no such entry"
-    /// without combining the segment into a path — even when the value names, through the
-    /// bundle's own drive, a file that exists outside the root.
-    /// </summary>
     [SkippableFact]
     public void On_Windows_a_drive_form_never_leaves_the_root_and_never_throws()
     {
@@ -409,10 +402,16 @@ public class FileSystemBundleProviderTests
         var concept = bundle.Get(ConceptId.Parse("computations/rev"))!;
         var provider = new FileSystemBundleProvider(root);
 
-        foreach (var raw in new[] { driveAbsolute, "/" + driveAbsolute, drive + "x.sql", drive, drive + "/", "./" + drive + "x.sql", "C:/Windows/win.ini", "C:/x" })
+        foreach (var (raw, expected) in new[]
+        {
+            (driveAbsolute, ResourceResolutionStatus.Url), ("/" + driveAbsolute, ResourceResolutionStatus.Unsafe),
+            (drive + "x.sql", ResourceResolutionStatus.Url), ("./" + drive + "x.sql", ResourceResolutionStatus.Unsafe),
+            (drive, ResourceResolutionStatus.Url), (drive + "/", ResourceResolutionStatus.Url),
+            ("C:/Windows/win.ini", ResourceResolutionStatus.Url), ("C:/x", ResourceResolutionStatus.Url),
+        })
         {
             Assert.True(bundle.TryResolveResourceKey(concept, raw, out var key, out var status));
-            Assert.Equal(ResourceResolutionStatus.Unsafe, status);
+            Assert.Equal(expected, status);
             Assert.Null(key);
         }
 
