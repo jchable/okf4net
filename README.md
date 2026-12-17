@@ -152,17 +152,12 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   seconds and an offset (`2026-06-30T14:00:00Z`). Lowercase `t`/`z`, leap seconds
   and offsets through `±23:59` are accepted; fractions beyond seven digits
   are truncated. Other spellings warn and yield no instant. The legacy
-  `timestamp` fallback keeps its tolerant reading. Until lot 5, previously
-  tolerated `stale_after`, `generated.at` and `verified[].at` values that are
-  now unreadable have no instant. The "concept is stale" signal and the
-  viewer's stale chip can disappear; the "review outdated" audit filter and
-  flag can stop identifying a concept, and `lastVerifiedAt` can become earlier
-  or null. `StalePolicy.Strict` can admit an otherwise attested value whose
-  deadline is unreadable (the orchestrator reports freshness `Unknown`).
-  The validator does warn with the field's invalid-date code. Lot 5 closes
-  these gaps (conformance rows 5.5-5 and 5.2-x).
-  **Do not release `dev` between lot 4 and lot 5.** See [migration notes](CHANGELOG.md#unreleased)
-  for the changed public APIs; `OkfSpec.Version` remains `"0.2"`.
+  `timestamp` fallback keeps its tolerant reading. An unreadable event date
+  makes that event non-current. An unreadable date in a generation mapping
+  makes every event non-current. An unreadable deadline yields
+  `Freshness.Unreadable` and is refused by `StalePolicy` in `Strict` and
+  `Tolerate` modes. `OkfSpec.Version` remains `"0.2"`. See the
+  [migration notes](CHANGELOG.md#unreleased) for the public API changes.
 - **YAML 1.2, core schema.** Frontmatter is read as YAML 1.2 (revision
   1.2.2) with the core schema, the reading OKF v0.3 §4 fixes, by the library's
   own reader. The reader follows the YAML grammar, and the public
@@ -804,32 +799,38 @@ okf validate ./bundles/ga4
 okf graph ./bundles/ga4 --dot | dot -Tsvg > graph.svg
 ```
 
-`okf audit <bundle>` reports trust, freshness and lifecycle across a whole
-bundle: counts per trust tier (§5.3) and status (§5.4), plus the worklist of
-stale concepts (§5.5). Filter it to ask corpus-level questions —
+`okf audit <bundle>` reports whole-bundle counts per trust tier (§5.3) and
+status (§5.4), plus a worklist of concepts with elapsed or unreadable
+`stale_after` deadlines (§5.5).
 
 ```sh
-# Which concepts are past stale_after and were never verified by a human?
+# Which concepts need freshness checks and have no current human review?
 okf audit bundles/acme_retail --stale --trust unverified,machine-confirmed
 ```
 
-Without filter flags it selects exactly what `--stale` selects and prints the
-summary form; with any filter flag it prints one line per matching concept, so
-the output pipes. `--json` always emits the full document.
+Without filter flags it selects the same worklist as `--stale` and prints the
+summary. With any filter flag it prints one line per matching concept, so
+the output pipes. Unreadable deadlines show as `malformed-stale-after` and
+are counted separately from elapsed deadlines. `--json` emits the full
+report, with `stale: null` for unreadable deadlines and `unreadableStaleAfter`
+when the count is nonzero. `--status stable` excludes unknown statuses.
+`--status unknown` lists them, and JSON includes `statusRaw` with the original
+scalar spelling when available.
 
-A `verified` stamp attests a moment, not a version (§5.2: content can change
-without re-confirmation). `--review-outdated` selects the concepts whose content
-changed after their latest review: `generated.at` (or the legacy `timestamp`,
-§13.1) strictly later than the latest `verified[].at`, whoever the actor. It is
-a signal for a reviewer and leaves the trust tier alone. A concept without
-either date is never selected. Each `--json` finding carries the two instants
-compared (`lastVerifiedAt`, `lastChangedAt`) and the verdict (`reviewOutdated`).
-Only the frontmatter is read, so a file edited without updating `generated.at` is
-not detected. To compare with the file's history instead, take `lastVerifiedAt`
-from the JSON and `git log -1 --format=%cI -- <path>` from git.
+A verification is current when its `at` is readable and at or after
+`generated.at` (§5.3). If the generation mapping is absent, a readable
+legacy `timestamp` supplies the comparison instant. With neither, every
+readable event is current. A generation mapping without a readable `at`
+makes every event non-current. Only current events decide the trust tier.
+`--review-outdated` selects concepts with complete verification history
+and no current event, including cases with unreadable dates. JSON findings
+carry `reviewOutdated`, the latest readable check as `lastVerifiedAt`, and
+the readable change instant as `lastChangedAt`, with null for missing instants.
+Audit reads the stored timestamps. For a comparison with Git history, take
+`lastVerifiedAt` from JSON and `git log -1 --format=%cI -- <path>` from Git.
 
 ```sh
-# Which reviewed concepts were regenerated since their last review?
+# Which concepts have verification history but no current review?
 okf audit bundles/acme_retail --review-outdated
 ```
 
@@ -850,21 +851,16 @@ Both commands' `--json` document carries `asOf` (the evaluation date) and
 an archived report can be told apart from an unpinned run down to the second,
 not just the day.
 
-`okf verify <bundle> <id>… --by <actor>` records a review (§5.2): it adds — or,
-for an existing complete entry from the same actor, replaces — a `{ by, at }` entry in
-each named concept's `verified` list. It is the verb that answers what
-`okf audit` asks about trust: audit finds concepts a human has never reviewed
-(`--trust unverified` / `unverified,machine-confirmed`), verify records that
-the review happened, and — for a `human:` actor — the reviewed concept
-clears that trust-filtered selection. A `team:`, `process:`, other `<scheme>:<id>`
-or `<producer>/<version>` actor is also accepted (v0.3 §7), but only moves
-the concept from `unverified` to
-`machine-confirmed` (§5.3), which `--trust unverified,machine-confirmed`
-still selects. Verification only moves the trust dimension (§5.3) — it never
-touches `stale_after`, so a concept just reviewed can still show up in
-`okf audit`'s *default* worklist, which selects on staleness alone (see
-above). `<id>…` also accepts a single `-`, reading one concept id per line
-from standard input, so the two verbs compose into one line:
+`okf verify <bundle> <id>… --by <actor>` appends a `{ by, at }` review event to
+each named concept's `verified` list (§5.2). Every call adds an event, even
+for the same actor and timestamp, so the history grows with each review.
+A current `human:<id>` event gives the concept `human-reviewed`. A current
+`team:`, `process:`, other `<scheme>:<id>` or `<producer>/<version>` event
+can give it `machine-confirmed` (§5.3, §7). Use `--trust unverified,machine-confirmed`
+to find concepts without a current human review. Verification preserves
+`generated.at` and `stale_after`, so a reviewed concept with an elapsed or
+unreadable deadline still appears in the default audit worklist.
+`<id>…` also accepts a single `-` and reads one concept id per line from stdin.
 
 ```sh
 okf audit bundles/acme_retail --trust unverified | cut -d' ' -f1 | okf verify bundles/acme_retail --by human:ada -
@@ -889,21 +885,17 @@ mid-batch I/O failure can still leave the concepts already written stamped
 (`okf verify` lists the concepts it wrote before it stopped). `--dry-run` prints what
 would be recorded without writing anything; `--at <yyyy-MM-ddTHH:mm:ssZ>`
 overrides the default of "now" for reproducible scripting — a bare date, a
-numeric offset, or fractional seconds are all rejected, not silently rounded.
+numeric offset, or fractional seconds are all rejected. A value before
+`generated.at` records a non-current event, prints a warning on stderr and
+exits 0.
 
-`okf verify` edits only the stamp it records (see "What a write keeps" above).
-A new stamp is inserted after the last one, with the line break of the line
-before it (a list written at column 0 gets its item at column 0). A replaced
-stamp's `at`, written on one line, is rewritten in place, its end-of-line
-comment kept. Other actors' stamps, comment lines (inside `verified` too),
-quotes, spellings, key order and the body keep their bytes. What the new stamp
-cannot keep in place is rewritten in block form at the smallest grain: a key
-the replaced stamp had beside `by` and `at` is removed with its line, a flow
-stamp that gains or loses a key is written again as its list item, and a
-`verified` that is not a block list (a flow list whose items change otherwise
-than an `at` in place, a scalar, null, a bare mapping) is written again as a
-value; a comment on the lines of what is rewritten or removed goes with it
-(`verified: [..]  # c`, `- { by: human:ada }  # c`). Three shapes make the
+`okf verify` inserts the new event after the last one, with the preceding
+line's line break and the list's indentation. In a block-style `verified`
+list the existing events, extension keys and ignored entries stay byte for
+byte, while a flow-style list is re-emitted in block form with all values
+kept and its quoting and inline comments lost. A bare mapping becomes the
+first list item. A scalar or null value is replaced by the list. See "What a
+write keeps" above for the targeted edit rules. Three shapes make the
 whole frontmatter be emitted again, every value kept but its comments, quoting
 and layout lost: an anchor that an alias uses on `verified`, on one of its
 stamps or inside what is rewritten; `verified` written as an explicit
@@ -927,20 +919,11 @@ edit`, without the concept's name.
 > bundle, correcting a concept) has to be able to touch `verified` too.
 > Credibility comes from *where the stamp lands*: in a diff a human reviewed,
 > under branch protection, where the reviewer sees the assertion and can
-> reject it. That argument only works if the diff is legible, which is why
-> `verify`, like every write of this library over an existing file, edits
-> the raw text **in place** (`Internal/FrontmatterEdit`) instead of
-> re-serializing the document: it touches only the stamp it adds or replaces
-> and leaves every other byte untouched — CRLF line endings, YAML comments
-> (inside the `verified:` block too), other actors' stamps, and
-> flow-style/folded scalar spellings elsewhere (`tags: [a, b]`, `generated: {
-> by: …, at: … }`, `description: >`) survive exactly as the bundle had them.
-> In a `verified` block list of block stamps, a reviewer's diff for a `verify`
-> run is therefore one inserted stamp or one changed date, with no `okf fmt -w`
-> step needed first to keep a reformat from swallowing it. The smallest-grain
-> rewrites above show more (the removed line of an extra key, a flow stamp
-> written again as its list item, a `verified` written again as a value), and
-> the three shapes above re-emit the whole frontmatter.
+> reject it. `verify` uses `Internal/FrontmatterEdit` to edit the raw text
+> in place. Bytes outside the edited region stay as written, including CRLF
+> line endings, comments and other flow or folded values. For an ordinary
+> block list the diff is one inserted event. The exceptions above re-emit
+> the affected value or the whole frontmatter.
 > **Never infer
 > a stamp from a PR approval** — that turns "a human
 > approved this diff" into "a human vouches for this knowledge," which are
@@ -1093,13 +1076,13 @@ verify → append → regenerate → validate → changes-since → get-computat
 
 | Tool                     | Description                                                                                                                                                                                                    |
 |--------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `okf_read_concept`       | Read one concept from the OKF bundle: its frontmatter (a yaml block that okf_write_concept accepts as is), body, outgoing links and backlinks.                                                                 |
+| `okf_read_concept`       | Read a concept's frontmatter as YAML, body, outgoing links and backlinks. |
 | `okf_browse`             | Browse the bundle via its index files (progressive disclosure). Without a path, lists the bundle root.                                                                                                        |
 | `okf_graph`              | Inspect the cross-link graph. With a concept id: its outgoing links, backlinks and broken links. Without: bundle-wide stats.                                                                                  |
 | `okf_search`             | Full-text search across concept titles, descriptions, tags and bodies. Returns the best-matching concept id first, then spreads the remaining results across top-level id families, so the list is not in descending score order. |
 | `okf_audit`              | Audit the bundle's trust, freshness and lifecycle signals (§5.3–§5.5): counts by trust tier and status, plus the concepts needing attention. Read-only.                                                       |
-| `okf_write_concept`      | Create or update a concept document. The frontmatter must contain non-empty type, title and description (producer-grade validation is enforced before writing).                                               |
-| `okf_verify`             | Record a review (§5.2): adds or replaces the caller's `{by, at}` entry in each concept's `verified` list — a dated declaration, not a proof; never infer one from a PR approval.                            |
+| `okf_write_concept`      | Create or update a concept, refreshing `generated.at`. The frontmatter must contain non-empty type, title and description. |
+| `okf_verify`             | Appends the caller's `{by, at}` review event to each concept's `verified` list (§5.2). Never infer a review from a PR approval. |
 | `okf_append_log`         | Append an entry to the bundle root log.md under today's date (ISO). Note: log.md is re-rendered through the strict §9 model, so non-conforming prose or comments in a hand-authored log.md are not preserved; a leading frontmatter block is kept as it was. |
 | `okf_regenerate_indexes` | Regenerate every index.md in the bundle (progressive-disclosure listings). Run after adding or changing concepts.                                                                                             |
 | `okf_validate_bundle`    | Validate the bundle against OKF v0.2 conformance (§11). Returns the diagnostics report.                                                                                                                        |
@@ -1468,8 +1451,10 @@ This table is also published as the
 | §4 Concept documents                  | `OKF4net.OkfDocument`, `OKF4net.Frontmatter`                   |
 | §4.2 Body headings                    | `OkfDocument.Computation()` (fenced `# Computation` heading)   |
 | §5 Provenance, trust, and lifecycle   | `Frontmatter.Sources`/`Generated`/`Verified`/`TrustTier`/`Status`/`StaleAfter`, `Actor`/`Trust`/`Provenance`/`Lifecycle` |
-| §5.2 Generation and verification stamps | `Frontmatter.Generated`/`Verified`, `BundleConceptWriter.RecordVerifications` — the governed writer behind `okf verify` and `okf_verify` |
-| §5.3–§5.5 trust, lifecycle, staleness | `ConceptAudit`, `AuditQuery`, `AuditReport` — the corpus-level query behind `okf audit` and `okf_audit` |
+| §5.2 Generation and verification stamps | `Frontmatter.Generated`/`Verified`, `BundleConceptWriter.RecordVerifications` for history and `ContentChange` for generation timestamps |
+| §5.3 Trust tiers | `Trust.CurrentEvents` and `Trust.DeriveTier`, exposed as `Frontmatter.CurrentVerified` and `Frontmatter.TrustTier` |
+| §5.4–§5.5 Lifecycle and freshness | `Lifecycle`, `ConceptStatus`, `Freshness`, `StalePolicy`. `superseded_by` remains lot 6. |
+| §5.3–§5.5 Corpus audit | `ConceptAudit`, `AuditQuery`, `AuditReport` behind `okf audit` and `okf_audit` |
 | §6 Cross-linking and paths            | `OKF4net.LinkScanner`, `Bundle.LinksFrom` / `Bundle.Backlinks` |
 | §6.2 Path-valued fields               | `OkfDocument.FrontmatterResources()`, `Bundle.TryResolveResourceKey` / `Bundle.ReadResourceText(BundleKey)` |
 | §7 Actor convention                   | `OKF4net.Actor.Parse` — `human:`/`process:`/`<producer>/<version>` |

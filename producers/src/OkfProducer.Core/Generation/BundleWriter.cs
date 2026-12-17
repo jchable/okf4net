@@ -110,7 +110,7 @@ public sealed class BundleWriter : IBundleWriter
             var writer = new BundleConceptWriter(staging);
             foreach (var concept in concepts)
             {
-                var result = writer.WriteConcept(concept.Id.ToString(), concept.Document.Frontmatter, concept.Document.Body);
+                var result = writer.WriteConcept(concept.Id.ToString(), concept.Document.Frontmatter, concept.Document.Body, change: ContentChange.Trivial);
                 if (result.StartsWith("Error:", StringComparison.Ordinal))
                 {
                     failures.Add((concept.Id, result));

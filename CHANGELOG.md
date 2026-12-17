@@ -10,6 +10,18 @@ and this project adheres to
 
 ### Added
 
+- **Unreadable review deadlines (OKF v0.3 §5.5, lot 5).** `Lifecycle.FreshnessAt`
+  exposes `Freshness.NoDeadline`, `Fresh`, `Stale` and `Unreadable`.
+  Audit includes unreadable deadlines in its stale worklist, labels them
+  `malformed-stale-after` and counts them separately from elapsed deadlines.
+  The viewer shows the malformed marker on concept pages, in the explorer and
+  palette, and in the graph's stale worklist and details.
+- **Lifecycle on agent passages (OKF v0.3 §5.3–§5.5, lot 5).** Injected passages
+  can show the current trust tier, lifecycle status (including an unknown raw
+  value) and review deadline, with a marker for an unreadable deadline.
+- **Backdated reviews (OKF v0.3 §5.3, lot 5).** `okf verify` warns on stderr
+  when `--at` is before `generated.at`. It records the event and exits 0.
+
 - `Bundle.NonConceptFiles` lists skipped non-reserved `.md` files as `NonConceptFile`
   records (`Key`, `Reason`: `NonConceptReason.NoFrontmatter`, `NoType`, `NotUtf8`).
   **Migration:** use this list to inspect files no longer returned by `Concepts` or `Get`;
@@ -53,6 +65,56 @@ and this project adheres to
 
 ### Changed (breaking)
 
+- **`Frontmatter.TrustTier` counts only current events (OKF v0.3 §5.3, lot 5).**
+  A readable event is current at or after `generated.at`, with a readable legacy
+  `timestamp` as fallback when the generation mapping is absent. A generation
+  mapping without a readable `at` makes every event historical.
+  **Migration:** use `CurrentVerified` for current reviews and `Verified` for
+  complete history. An unreadable event `at` is never current, even with both
+  generation and legacy timestamp absent.
+- **The one-argument `Trust.DeriveTier` overload is obsolete (OKF v0.3 §5.3, lot 5).**
+  It still treats the supplied events as current.
+  **Migration:** pass `Trust.DeriveTier(frontmatter.Verified, frontmatter.Generated, frontmatter.Timestamp)`
+  or use `frontmatter.TrustTier`.
+- **`ConceptStatus.Unknown` (OKF v0.3 §5.4, lot 5).** An unrecognized or
+  non-scalar status is excluded by a stable-status filter. `Lifecycle.StatusRaw`
+  carries the original scalar spelling when available.
+  **Migration:** add a `ConceptStatus.Unknown` arm to exhaustive switches and
+  exclude it when selecting current knowledge.
+- **Audit projections (OKF v0.3 §5.3–§5.5, lot 5).** `AuditFinding` exposes
+  `Freshness` and `StatusRaw`. `IsReviewOutdated` means there is complete
+  verification history and no current event. `AuditReport.StatusCounts`
+  includes the unknown key. Audit JSON can emit `stale: null` for an unreadable
+  deadline and `status: "unknown"`, with `statusRaw` for unknown status and
+  `unreadableStaleAfter` when the count is nonzero. The viewer's site index
+  gains the additive boolean `staleAfterMalformed`.
+  **Migration:** read `AuditFinding.Freshness` for deadline decisions and accept
+  the fourth status key, nullable JSON `stale` and the additive fields.
+- **`StalePolicy` rejects unreadable deadlines under `Strict` and `Tolerate`
+  (OKF v0.3 §5.5, lot 5).** Attestation refuses the concept under those modes
+  and reports `StaleState.Unknown`. `Use` still admits it.
+  **Migration:** repair or remove unreadable deadlines before serving a bundle
+  under `Strict` or `Tolerate`.
+- **`BundleConceptWriter.RecordVerifications` appends every event (OKF v0.3
+  §5.2–§5.3, lot 5).** Repeated checks by the same actor grow the history.
+  `VerificationRecord.ReplacedAt` is always null and the `(replaces …)` text
+  is gone. For a block-style `verified` list the existing events, extension
+  keys and ignored entries stay byte for byte, while a flow-style list is
+  re-emitted in block form with all values kept and its quoting and inline
+  comments lost.
+  **Migration:** consume the appended event and use `Trust.LatestEvent` when
+  you need the latest readable check.
+- **Meaningful writes refresh `generated.at` (OKF v0.3 §5.2, lot 5).**
+  `BundleConceptWriter.WriteConcept` and `AppendToConceptAtomic`, including
+  their async forms, take `ContentChange change = ContentChange.Meaningful`
+  and set the written generation mapping's `at` to the current UTC time.
+  `okf fmt`, `okf verify` and index regeneration are trivial operations and
+  never advance a concept's `generated.at`. When auto-stamping creates the
+  block, it sets `by: okf4net/<version>`. An existing mapping keeps its
+  `by` or its absence.
+  **Migration:** rebuild against the new signatures and pass
+  `change: ContentChange.Trivial` for writes that should preserve the generation time.
+
 - **OKF v0.3 §5 timestamps (lot 4).** The six timestamp keys now accept only
   RFC 3339 date-time values with an offset or full dates (midnight UTC):
   `generated.at`, `verified[].at`, `stale_after`, `sources[].last_modified`,
@@ -68,15 +130,6 @@ and this project adheres to
   of `Lifecycle.StaleAfterIsLegacyDate`; full dates are now conformant, and
   `StaleAfterMalformed` identifies unreadable deadlines. `LegacyDateOnlyTimestamp`
   and `NonIso8601Timestamp` remain enum members but are no longer emitted.
-  **Interim limitation until lot 5:** a previously tolerated `stale_after`,
-  `generated.at` or `verified[].at` that is now unreadable has no instant.
-  The "concept is stale" signal and the viewer's stale chip can disappear;
-  the "review outdated" audit filter and flag can stop identifying a concept,
-  and `lastVerifiedAt` can become earlier or null. `StalePolicy.Strict` can
-  admit an otherwise attested value whose deadline is unreadable: the
-  orchestrator reports freshness `Unknown`. The validator does warn with the
-  field's invalid-date code. Lot 5 closes these gaps (conformance rows 5.5-5
-  and 5.2-x). **Do not release `dev` between lot 4 and lot 5.**
   `OkfSpec.Version` stays `0.2`.
 
 - **Empty values read as absent (OKF v0.3 §11.2, lot 4).** Typed accessors and
@@ -423,22 +476,14 @@ and this project adheres to
     nothing written: ``Error: concept "<id>" could not be read: the provider cancelled the
     read (OperationCanceledException).`` It used to propagate; the caller's own cancellation
     still does.
-  - **`okf verify`, `okf_verify` and `RecordVerifications`** edit only the stamp they record,
-    where 0.8.0 re-emitted the whole `verified` block in block form. A new stamp is inserted
-    after the last one (at column 0 in a list written at column 0); a replaced stamp's `at`,
-    written on one line, is rewritten in place, its end-of-line comment kept; other actors'
-    stamps keep their spelling, and a comment line inside `verified` is kept (it used to be
-    replaced with the block). What cannot stay in place is rewritten in block form at the
-    smallest grain: a key the replaced stamp had beside `by` and `at` is removed with its
-    line, a flow stamp that gains or loses a key is written again as its list item, and a
-    `verified` that is not a block list (a flow list whose items change otherwise than an `at`
-    in place, a scalar, null, a bare mapping) is written again as a value, the comments on
-    its lines going with it. Three shapes emit the whole frontmatter again: an anchor that an
-    alias uses on `verified`, on a stamp or inside what is rewritten; `? verified`; a flow
-    root. **Stamped:** a frontmatter holding `.nan` (0.8.0 refused it, since NaN never
-    equals itself), a block ending with a YAML `...` marker, an anchored `verified` that an
-    alias uses, and a `verified` list carrying a tag only a `%TAG` directive can write (kept
-    as written; refused only when the list must be written again). **Still
+  - **`okf verify`, `okf_verify` and `RecordVerifications`** use targeted edits.
+    A new stamp is inserted after the last one, at column 0 in a list written at column 0.
+    A scalar, null or bare mapping is rewritten at the value grain. An anchor used by an
+    alias on `verified`, an explicitly keyed `? verified` or a flow root can require
+    rewriting the whole frontmatter. Frontmatter holding `.nan`, a block ending with a
+    YAML `...` marker, and an anchored `verified` that an alias uses can all be stamped.
+    A tag that only a `%TAG` directive can write is kept as written when the list can
+    be edited in place. **Still
     refused**, writing nothing: a stamp that would replace or discard a tagged value (the
     new stamp would drop the tag), an emitter refusal and a non-conformant concept, each
     naming the concept, and a concept without a frontmatter block: `okf verify` and
@@ -446,8 +491,6 @@ and this project adheres to
     `RecordVerifications` gets `document has no frontmatter fence to edit`, which does not
     name it. A cancellation the provider raises itself on a read (the caller's token not
     cancelled) is refused like an unreadable concept, naming it, where it used to propagate.
-    The snapshot `verify-dau.md` now differs from its source fixture by the one date the
-    stamp changes.
   - **The root `index.md`** keeps its `okf_version` entry as written (number spelling,
     quotes, comment) and its root tag; every other key is removed, a comment on its lines
     with it, while a comment line before or after it stays. A root that declares
