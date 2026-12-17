@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using OKF4net.Internal;
 using OKF4net.Yaml;
 
 namespace OKF4net;
@@ -173,8 +174,13 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// <summary>The §5.2 <c>generated.at</c> timestamp, if any.</summary>
     public string? GeneratedAt => Generated?.At;
 
-    /// <summary>The canonical "last meaningful change" time: <see cref="GeneratedAt"/>, falling back to the legacy <see cref="Timestamp"/> (§13.1).</summary>
-    public string? LastChangedAt => GeneratedAt ?? Timestamp;
+    /// <summary>
+    /// The readable time of the last meaningful change from a generation mapping (OKF v0.3 §5.2–§5.3).
+    /// Without a generation mapping, returns the legacy <see cref="Timestamp"/> (Appendix B).
+    /// </summary>
+    public string? LastChangedAt => Generated is { } generation
+        ? generation.At is { } at && OkfTimestamp.IsConformant(at) ? at : null
+        : Timestamp;
 
     /// <summary>
     /// The optional <c>tags</c> list. A single scalar is one tag, never split

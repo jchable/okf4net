@@ -860,6 +860,8 @@ can give it `machine-confirmed` (§5.3, §7). Use `--trust unverified,machine-co
 to find concepts without a current human review. Verification preserves
 `generated.at` and `stale_after`, so a reviewed concept with an elapsed or
 unreadable deadline still appears in the default audit worklist.
+A meaningful rewrite advances `generated.at` to the next UTC second if a
+review falls in the write's UTC second. An identical retry preserves `generated.at`.
 `<id>…` also accepts a single `-` and reads one concept id per line from stdin.
 
 ```sh
@@ -885,15 +887,16 @@ mid-batch I/O failure can still leave the concepts already written stamped
 (`okf verify` lists the concepts it wrote before it stopped). `--dry-run` prints what
 would be recorded without writing anything; `--at <yyyy-MM-ddTHH:mm:ssZ>`
 overrides the default of "now" for reproducible scripting — a bare date, a
-numeric offset, or fractional seconds are all rejected. A value before
-`generated.at` records a non-current event, prints a warning on stderr and
-exits 0.
+numeric offset, or fractional seconds are all rejected. The command warns on
+stderr if `--at` predates `generated.at`, if the generation mapping has no
+readable `at`, or if `--at` is in the future and can stay current through later
+rewrites. These warnings also appear with `--dry-run` and leave the exit code at 0.
 
 `okf verify` inserts the new event after the last one, with the preceding
-line's line break and the list's indentation. In a block-style `verified`
-list the existing events, extension keys and ignored entries stay byte for
-byte, while a flow-style list is re-emitted in block form with all values
-kept and its quoting and inline comments lost. A bare mapping becomes the
+line's line break and the list's indentation. In an anchor-free block-style
+`verified` list with an ordinary key the existing events, extension keys and
+ignored entries stay byte for byte. A flow-style list is re-emitted in block
+form with all values kept. A bare mapping becomes the
 first list item. A scalar or null value is replaced by the list. See "What a
 write keeps" above for the targeted edit rules. Three shapes make the
 whole frontmatter be emitted again, every value kept but its comments, quoting

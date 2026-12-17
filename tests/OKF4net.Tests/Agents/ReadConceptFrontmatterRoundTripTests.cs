@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using Microsoft.Extensions.AI;
 using OKF4net.Agents;
 using OKF4net.Providers;
 using OKF4net.Tests.Providers;
@@ -52,7 +53,7 @@ public class ReadConceptFrontmatterRoundTripTests
         // What is shown parses, by itself, to the stored mapping.
         Assert.True(original.Equals(YamlValue.Parse(shown)), "shown frontmatter does not parse back to the original:\n" + shown);
 
-        var written = await tools.WriteConceptTool("metrics/revenue", shown, "Body of the concept.\n");
+        var written = await tools.WriteConceptTool("metrics/revenue", shown, "Updated body of the concept.\n");
         Assert.StartsWith("Written", written, StringComparison.Ordinal);
 
         var bundle = await new BundleHandle(storage).GetCurrentAsync(CancellationToken.None);
@@ -61,6 +62,27 @@ public class ReadConceptFrontmatterRoundTripTests
         Assert.True(original.Equals(stored), "stored frontmatter differs from the original:\n" + YamlEmitter.Emit(stored));
         Assert.IsType<YamlMapping>(stored.Get("generated"));
         Assert.IsType<YamlSequence>(stored.Get("verified"));
+    }
+
+    [Fact]
+    public async Task An_identical_meaningful_write_through_okf_write_concept_does_not_move_generated_at()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/revenue.md", Doc);
+        var tools = new OkfBundleTools(new BundleHandle(storage)) { UtcNow = () => new DateTime(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc) };
+        var shown = ShownFrontmatter(await tools.ReadConceptTool("metrics/revenue"));
+        var function = tools.GetTools().OfType<AIFunction>().Single(f => f.Name == "okf_write_concept");
+        var result = await function.InvokeAsync(new AIFunctionArguments
+        {
+            ["conceptId"] = "metrics/revenue",
+            ["frontmatterYaml"] = shown,
+            ["body"] = OkfDocument.Parse(Doc).Body,
+        });
+        Assert.StartsWith("Written", Assert.IsType<System.Text.Json.JsonElement>(result).GetString(), StringComparison.Ordinal);
+
+        var bundle = await new BundleHandle(storage).GetCurrentAsync(CancellationToken.None);
+        var fm = bundle.Get(ConceptId.Parse("metrics/revenue"))!.Document.Frontmatter;
+        Assert.Equal("2026-11-01T10:00:00Z", fm.GeneratedAt);
+        Assert.Equal(TrustTier.HumanReviewed, fm.TrustTier);
     }
 
     /// <summary>

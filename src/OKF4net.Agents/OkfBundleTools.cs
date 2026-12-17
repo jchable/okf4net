@@ -128,11 +128,11 @@ public sealed class OkfBundleTools
     /// <summary>The session's observation registry; a test seam.</summary>
     internal ObservationRegistry Observations => _observations;
 
-    private const string ReadConceptDescription = "Read one concept from the OKF bundle: its frontmatter (a yaml block accepted by okf_write_concept, which refreshes generated.at on writing), body, outgoing links and backlinks. For an existing non-concept, show why and its stored text; only a complete read permits rewriting it. Non-UTF-8 files cannot be rewritten through this tool.";
+    private const string ReadConceptDescription = "Read one concept from the OKF bundle: its frontmatter (a yaml block accepted by okf_write_concept), body, outgoing links and backlinks. For an existing non-concept, show why and its stored text; only a complete read permits rewriting it. Non-UTF-8 files cannot be rewritten through this tool.";
     private const string ConceptIdDescription = "The concept id, e.g. 'tables/orders'.";
-    private const string WriteConceptDescription = "Create or update a concept document. First read the target with okf_read_concept, including an existing non-concept; a file whose text cannot be shown cannot be rewritten through this tool. The frontmatter must contain non-empty type, title and description (producer-grade validation is enforced before writing). This is a meaningful content change: the writer sets generated.at to now, keeps an existing generated.by and can make earlier reviews no longer current.";
+    private const string WriteConceptDescription = "Create or update a concept document. First read the target with okf_read_concept, including an existing non-concept; a file whose text cannot be shown cannot be rewritten through this tool. The frontmatter must contain non-empty type, title and description (producer-grade validation is enforced before writing). When the document changes, the writer refreshes generated.at, keeps an existing generated.by and can make earlier reviews no longer current. An identical write preserves the generation stamp.";
     private const string WriteConceptIdDescription = "The concept id (path without .md), e.g. 'tables/refunds'.";
-    private const string FrontmatterYamlDescription = "Frontmatter as YAML 1.2, without the '---' delimiters; nested maps and lists keep their structure (e.g. the frontmatter block okf_read_concept shows). The writer refreshes generated.at even if the old stamp is resent.";
+    private const string FrontmatterYamlDescription = "Frontmatter as YAML 1.2, without the '---' delimiters; nested maps and lists keep their structure (e.g. the frontmatter block okf_read_concept shows). A changed document refreshes generated.at even if the old stamp is resent.";
     private const string BodyDescription = "The markdown body.";
     private const string GetComputationDescription = "Read an Attested Computation's §10 contract (runtime, parameters, executor, attester) and its sanctioned computation source (inline code, or the text of a referenced file). An existing non-concept is reported with its reason; use okf_read_concept to read its stored text.";
     private const string ComputationIdDescription = "The concept id, e.g. 'computations/monthly-revenue'.";
@@ -1304,6 +1304,10 @@ public sealed class OkfBundleTools
             foreach (var record in outcome.Records)
             {
                 text.Rendered(AuditText.AuditLine.Record(record, by));
+                foreach (var warning in AuditText.VerificationWarnings(record))
+                {
+                    text.Line($"warning: {DebugQuote.Quote(record.ConceptId)}: {warning}");
+                }
             }
 
             // A rejected batch has no records and yields the message alone; a

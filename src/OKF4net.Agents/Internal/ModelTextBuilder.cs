@@ -141,21 +141,26 @@ internal sealed class ModelTextBuilder
     }
 
     /// <summary>Shows noteworthy trust/lifecycle signals on one line, shared by concept reads and catalog context (OKF v0.3 §5.3–§5.5).</summary>
-    internal ModelTextBuilder LifecycleHeader(Lifecycle lifecycle, TrustTier trust, DateTimeOffset now)
+    internal ModelTextBuilder LifecycleHeader(Lifecycle? lifecycle, TrustTier trust, DateTimeOffset now)
     {
-        var freshness = lifecycle.FreshnessAt(now);
-        if (lifecycle.Status == ConceptStatus.Stable && trust == TrustTier.Unverified
+        if (lifecycle is not { } state)
+        {
+            return trust == TrustTier.Unverified ? this : Line($"> trust: {AuditVocabulary.Name(trust)}");
+        }
+
+        var freshness = state.FreshnessAt(now);
+        if (state.Status == ConceptStatus.Stable && trust == TrustTier.Unverified
             && freshness is Freshness.NoDeadline or Freshness.Fresh)
         {
             return this;
         }
 
-        Write($"> status: ").Status(lifecycle);
+        Write($"> status: ").Status(state);
         Write($" | trust: {AuditVocabulary.Name(trust)} | stale: ");
         if (freshness == Freshness.Unreadable)
         {
-            Write($"{AuditVocabulary.Freshness(lifecycle, false)}");
-            if (lifecycle.StaleAfterRaw is { } raw)
+            Write($"{AuditVocabulary.Freshness(state, false)}");
+            if (state.StaleAfterRaw is { } raw)
             {
                 Write($" ({raw})");
             }

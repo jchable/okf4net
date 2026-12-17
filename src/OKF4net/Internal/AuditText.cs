@@ -142,6 +142,25 @@ internal static class AuditText
     public static string FormatVerificationRecord(VerificationRecord record, string by) =>
         AuditLine.Record(record, by).Text;
 
+    internal static IEnumerable<string> VerificationWarnings(VerificationRecord record, bool dryRun = false)
+    {
+        var recording = dryRun ? "would be recorded" : "was recorded";
+        if (record.PredatesGenerated)
+        {
+            yield return $"--at is before generated.at; the event {recording} but is not current.";
+        }
+        if (record.NeverCurrent)
+        {
+            yield return $"generated has no readable at; the event {recording} but cannot be current.";
+        }
+        if (record.IsFuture)
+        {
+            yield return dryRun
+                ? "--at is in the future; the event would be recorded and stay current through later rewrites."
+                : "--at is in the future; the event was recorded and stays current through later rewrites.";
+        }
+    }
+
     /// <summary>
     /// Renders one <c>okf verify --dry-run</c> line:
     /// <c>would record {id}  {by}  {at}</c>, with the fixed placeholder

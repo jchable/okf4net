@@ -522,6 +522,19 @@ public class MachineOutputTests
     }
 
     [Fact]
+    public void Audit_json_keeps_last_changed_at_null_for_generated_without_at_despite_legacy_timestamp()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("note.md", "---\ntype: Note\ngenerated: {by: agent/1}\ntimestamp: 2020-01-01\nverified: {by: human:ada, at: 2021-01-01}\n---\n");
+        var result = Run("audit", tmp.Path, "--review-outdated", "--json");
+        Assert.Equal(0, result.Code);
+        using var json = JsonDocument.Parse(result.Out);
+        var finding = Assert.Single(json.RootElement.GetProperty("findings").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, finding.GetProperty("lastChangedAt").ValueKind);
+        Assert.True(finding.GetProperty("reviewOutdated").GetBoolean());
+    }
+
+    [Fact]
     public void Audit_json_projects_a_review_outdated_query_completely()
     {
         // #156, hand-derived. `changed` was regenerated after its latest stamp (the human one at

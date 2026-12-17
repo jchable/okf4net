@@ -11,6 +11,7 @@ public class BundleConceptWriterTrustTests
 {
     private const string Header = "type: Note\ntitle: Note\ndescription: A note.\n";
     private const string OldGenerated = "generated: {by: human:ada, at: 2020-01-01}\n";
+    private const string OldReview = "verified: {by: human:ada, at: 2021-01-01}\n";
     private static readonly DateTime Now = new(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc);
     private static Frontmatter Read(TempDir tmp) => OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "note.md"))).Frontmatter;
 
@@ -114,7 +115,6 @@ public class BundleConceptWriterTrustTests
     [Theory]
     [InlineData("2019-12-31T19:00:00-05:00")]
     [InlineData("2019-12-31")]
-    [InlineData("unreadable")]
     public void Verify_does_not_warn_when_generated_is_not_readably_later(string generatedAt)
     {
         using var tmp = new TempDir();
@@ -123,6 +123,174 @@ public class BundleConceptWriterTrustTests
         using var stderr = new StringWriter();
         Assert.Equal(0, OkfCli.Run(["verify", tmp.Path, "note", "--by", "human:ada", "--at", "2020-01-01T00:00:00Z"], TextReader.Null, stdout, stderr));
         Assert.Equal("", stderr.ToString());
+    }
+
+    [Theory]
+    [InlineData("{}", null)]
+    [InlineData("{at: unreadable}", "2020-01-01T00:00:00Z")]
+    public void Verify_warns_when_generated_has_no_readable_at(string generated, string? at)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("note.md", $"---\n{Header}generated: {generated}\n---\nBody.\n");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        string[] args = at is null ? [] : ["--at", at];
+        Assert.Equal(0, OkfCli.Run(["verify", tmp.Path, "note", "--by", "human:ada", .. args], TextReader.Null, stdout, stderr));
+        Assert.Contains("warning: \"note\": generated has no readable at", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Single(Read(tmp).Verified);
+        Assert.Empty(Read(tmp).CurrentVerified);
+    }
+
+    [Fact]
+    public void Verify_warns_for_a_future_at()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("note.md", $"---\n{Header}{OldGenerated}---\nBody.\n");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        const string at = "2099-01-01T00:00:00Z";
+        Assert.Equal(0, OkfCli.Run(["verify", tmp.Path, "note", "--by", "human:ada", "--at", at], TextReader.Null, stdout, stderr));
+        Assert.Contains("warning: \"note\": --at is in the future; the event was recorded and stays current through later rewrites", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Equal(at, Assert.Single(Read(tmp).CurrentVerified).At);
+    }
+
+    [Theory]
+    [InlineData("{}", null, "generated has no readable at")]
+    [InlineData("{at: 2020-01-01}", "2019-01-01T00:00:00Z", "--at is before generated.at")]
+    [InlineData("{at: 2020-01-01}", "2099-01-01T00:00:00Z", "--at is in the future")]
+    public void Verify_dry_run_warns_too(string generated, string? at, string warning)
+    {
+        using var tmp = new TempDir();
+        var before = $"---\n{Header}generated: {generated}\n---\nBody.\n";
+        tmp.Write("note.md", before);
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        string[] args = at is null ? [] : ["--at", at];
+        Assert.Equal(0, OkfCli.Run(["verify", tmp.Path, "note", "--by", "human:ada", "--dry-run", .. args], TextReader.Null, stdout, stderr));
+        Assert.Contains($"warning: \"note\": {warning}", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Contains("would record", stdout.ToString(), StringComparison.Ordinal);
+        Assert.Equal(before, File.ReadAllText(Path.Combine(tmp.Path, "note.md")));
+    }
+
+    [Theory]
+    [InlineData("2026-12-16T10:00:00.500Z")]
+    [InlineData("2026-12-16T11:00:00+01:00")]
+    public void A_meaningful_write_in_the_same_second_as_a_review_makes_it_historical(string at)
+    {
+        var fm = RewriteWithHistory($"verified: {{by: human:ada, at: {at}}}\n");
+        Assert.Equal("2026-12-16T10:00:01Z", fm.GeneratedAt);
+        Assert.Equal(at, Assert.Single(fm.Verified).At);
+        Assert.Empty(fm.CurrentVerified);
+    }
+
+    [Fact]
+    public void A_review_one_second_before_is_historical_and_the_at_is_not_bumped()
+    {
+        var fm = RewriteWithHistory("verified:\n  - {by: human:ada, at: 2026-12-16T09:59:59.500Z}\n  - {at: 2026-12-16T10:00:00.500Z}\n");
+        Assert.Equal("2026-12-16T10:00:00Z", fm.GeneratedAt);
+        Assert.Single(fm.Verified);
+        Assert.Empty(fm.CurrentVerified);
+    }
+
+    [Theory]
+    [InlineData("2026-12-16T10:00:01Z")]
+    [InlineData("2026-12-16T10:00:02.500Z")]
+    public void A_future_dated_review_is_untouched_by_the_bump(string at)
+    {
+        var fm = RewriteWithHistory($"verified:\n  - {{by: human:ada, at: 2026-12-16T10:00:00.500Z}}\n  - {{by: human:bob, at: {at}}}\n");
+        Assert.Equal("2026-12-16T10:00:01Z", fm.GeneratedAt);
+        Assert.Equal(2, fm.Verified.Count);
+        Assert.Equal(at, Assert.Single(fm.CurrentVerified).At);
+    }
+
+    private static Frontmatter RewriteWithHistory(string history)
+    {
+        using var tmp = new TempDir();
+        var yaml = Header + OldGenerated + history;
+        tmp.Write("note.md", $"---\n{yaml}---\nBefore.\n");
+        var writer = new BundleConceptWriter(tmp.Path) { UtcNow = () => Now.AddMilliseconds(900) };
+        Assert.StartsWith("Written", writer.WriteConcept("note", yaml, "After."));
+        return Read(tmp);
+    }
+
+    [Theory]
+    [InlineData("agent/1", true)]
+    [InlineData("[agent/1]", true)]
+    [InlineData("agent/1", false)]
+    [InlineData("[agent/1]", false)]
+    public void An_auto_stamped_meaningful_write_replaces_a_non_mapping_generated_and_demotes_the_old_review(string generated, bool autoStamp)
+    {
+        using var tmp = new TempDir();
+        var yaml = Header + $"generated: {generated}\nverified: {{by: human:ada, at: 2026-12-16T10:00:00.500Z}}\n";
+        tmp.Write("note.md", $"---\n{yaml}---\nBefore.\n");
+        Assert.Equal(TrustTier.HumanReviewed, Read(tmp).TrustTier);
+        var writer = new BundleConceptWriter(tmp.Path) { AutoStampGenerated = autoStamp, UtcNow = () => Now.AddMilliseconds(900) };
+        Assert.StartsWith("Written", writer.WriteConcept("note", yaml, "After."));
+        var fm = Read(tmp);
+        Assert.Equal(autoStamp ? "2026-12-16T10:00:01Z" : null, fm.GeneratedAt);
+        Assert.Equal(autoStamp ? BundleConceptWriter.DefaultProducerActor : null, fm.Generated?.By?.Raw);
+        Assert.Equal(autoStamp ? TrustTier.Unverified : TrustTier.HumanReviewed, fm.TrustTier);
+        Assert.Single(fm.Verified);
+    }
+
+    private const string RetryYaml = Header + OldGenerated + OldReview + "tags: [finance]\nx-score: .nan\n";
+    private const string RetryDocument = "---\n" + RetryYaml + "---\nBody.\n";
+
+    [Fact]
+    public void An_identical_meaningful_write_does_not_move_generated_at()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("note.md", RetryDocument);
+        var writer = new BundleConceptWriter(tmp.Path) { UtcNow = () => Now };
+        var yaml = RetryYaml.Replace("[finance]", "['finance'] # same YAML value", StringComparison.Ordinal);
+        Assert.StartsWith("Written", writer.WriteConcept("note", yaml, "Body."));
+        Assert.Equal(RetryDocument, File.ReadAllText(Path.Combine(tmp.Path, "note.md")));
+        Assert.Equal(TrustTier.HumanReviewed, Read(tmp).TrustTier);
+    }
+
+    [Fact]
+    public async Task An_identical_meaningful_write_async_does_not_move_generated_at()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("note.md", RetryDocument);
+        var writer = new BundleConceptWriter(tmp.Path) { UtcNow = () => Now };
+        var original = OkfDocument.Parse(RetryDocument);
+        Assert.StartsWith("Written", await writer.WriteConceptAsync("note", original.Frontmatter, original.Body));
+        Assert.Equal("2020-01-01", Read(tmp).GeneratedAt);
+        Assert.Equal(TrustTier.HumanReviewed, Read(tmp).TrustTier);
+    }
+
+    [Fact]
+    public void An_identical_meaningful_append_does_not_move_generated_at()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("note.md", RetryDocument);
+        var writer = new BundleConceptWriter(tmp.Path) { UtcNow = () => Now };
+        Assert.StartsWith("Written", writer.AppendToConceptAtomic("note", RetryYaml, body => body!));
+        Assert.Equal("2020-01-01", Read(tmp).GeneratedAt);
+        Assert.Equal(TrustTier.HumanReviewed, Read(tmp).TrustTier);
+    }
+
+    [Fact]
+    public void A_write_that_changes_only_the_body_still_moves_generated_at()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("note.md", RetryDocument);
+        var writer = new BundleConceptWriter(tmp.Path) { UtcNow = () => Now };
+        Assert.StartsWith("Written", writer.WriteConcept("note", RetryYaml, "Changed body."));
+        Assert.Equal("2026-12-16T10:00:00Z", Read(tmp).GeneratedAt);
+        Assert.Equal(TrustTier.Unverified, Read(tmp).TrustTier);
+    }
+
+    [Fact]
+    public void A_write_that_changes_only_a_tag_still_moves_generated_at()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("note.md", RetryDocument);
+        var writer = new BundleConceptWriter(tmp.Path) { UtcNow = () => Now };
+        Assert.StartsWith("Written", writer.WriteConcept("note", RetryYaml.Replace("[finance]", "[sales]", StringComparison.Ordinal), "Body."));
+        Assert.Equal("2026-12-16T10:00:00Z", Read(tmp).GeneratedAt);
+        Assert.Equal(TrustTier.Unverified, Read(tmp).TrustTier);
     }
 
     [Theory]
