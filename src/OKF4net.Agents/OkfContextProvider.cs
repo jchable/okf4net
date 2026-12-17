@@ -531,12 +531,8 @@ public sealed class OkfContextProvider : AIContextProvider
                 content.Line($"{p.Title}");
             }
 
-            // Older host implementations may omit both optional projections. Do not
-            // present the all-zero Lifecycle default as an explicit draft status.
-            if (p.Lifecycle != default || p.TrustTier != TrustTier.Unverified)
-            {
-                content.LifecycleHeader(p.Lifecycle, p.TrustTier, now);
-            }
+            // KnowledgePassage uses the all-zero value for an omitted lifecycle (OKF v0.3 §5.4).
+            content.LifecycleHeader(p.Lifecycle == default ? null : p.Lifecycle, p.TrustTier, now);
             content.Write($"{p.Excerpt ?? string.Empty}");
 
             var (block, blockUsed) = RenderBlock($"{surface}:{p.SourceId}:{p.ConceptId}", content.ToString(), remaining, alwaysInclude: false);

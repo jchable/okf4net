@@ -606,6 +606,14 @@ public static class OkfCli
     }
 
     /// <summary>Implements the <c>verify</c> subcommand.</summary>
+    private static void WarnForVerification(VerificationRecord record, TextWriter stderr, bool dryRun = false)
+    {
+        foreach (var warning in AuditText.VerificationWarnings(record, dryRun))
+        {
+            stderr.Write($"warning: {DebugQuote.Quote(record.ConceptId)}: {warning}\n");
+        }
+    }
+
     private static int CmdVerify(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         // Both values are READ first, so a flag present without a value names
@@ -746,7 +754,8 @@ public static class OkfCli
         // does -- and a caller should not be able to tell which one fired from
         // a stray period (see
         // Verify_reports_a_writer_failure_without_doubling_the_error_prefix).
-        var problem = writer.CheckVerificationTargets(ids);
+        List<VerificationRecord>? preview = parsed.Has("--dry-run") ? [] : null;
+        var problem = writer.CheckVerificationTargets(ids, preview, at);
         if (problem is { } p)
         {
             throw new CliOperationException(p.Kind switch
@@ -785,14 +794,15 @@ public static class OkfCli
             });
         }
 
-        if (parsed.Has("--dry-run"))
+        if (preview is not null)
         {
             // A dry run writes nothing, so there is no timestamp to report. It
             // could format one (OkfTimestamp is reachable here), but printing a
             // date the real run would not reproduce is worse than saying "now".
-            foreach (var id in ids)
+            foreach (var record in preview)
             {
-                stdout.Write(AuditText.FormatDryRunRecord(id, by, at));
+                WarnForVerification(record, stderr, dryRun: true);
+                stdout.Write(AuditText.FormatDryRunRecord(record.ConceptId, by, at));
                 stdout.Write("\n");
             }
 
@@ -810,10 +820,7 @@ public static class OkfCli
         {
             // record.At is the timestamp the writer actually used — the CLI
             // reports it rather than recomputing one that could differ.
-            if (at is not null && record.PredatesGenerated)
-            {
-                stderr.Write($"warning: {DebugQuote.Quote(record.ConceptId)}: --at is before generated.at; the event was recorded but is not current.\n");
-            }
+            WarnForVerification(record, stderr);
 
             stdout.Write(AuditText.FormatVerificationRecord(record, by));
             stdout.Write("\n");

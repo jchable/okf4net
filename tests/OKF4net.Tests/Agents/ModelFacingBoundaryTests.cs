@@ -292,6 +292,25 @@ public class ModelFacingBoundaryTests
     ];
 
     [Theory]
+    [InlineData("{at: 2020-01-02}", "2020-01-01T00:00:00Z", "--at is before generated.at")]
+    [InlineData("{}", null, "generated has no readable at")]
+    [InlineData("{at: 2020-01-02}", "2026-12-16T10:00:01Z", "--at is in the future")]
+    public async Task Okf_verify_tool_reports_a_backdated_or_never_current_event(string generated, string? at, string warning)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("note.md", $"---\ntype: Note\ngenerated: {generated}\n---\n");
+        var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 12, 16, 10, 0, 0, 900, DateTimeKind.Utc) };
+        var function = tools.GetTools().OfType<AIFunction>().Single(f => f.Name == "okf_verify");
+        var args = new AIFunctionArguments { ["conceptIds"] = "note", ["by"] = "human:ada", ["at"] = at };
+        var output = ResultText(await function.InvokeAsync(args));
+        var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, lines.Length);
+        Assert.StartsWith("recorded note", lines[0], StringComparison.Ordinal);
+        Assert.Contains(warning, lines[1], StringComparison.Ordinal);
+        Assert.Empty(Analyse("okf_verify", output, maxBlocks: 0).Problems);
+    }
+
+    [Theory]
     [InlineData(OkfToolMode.ReadWrite)]
     [InlineData(OkfToolMode.ReadOnly)]
     [InlineData(OkfToolMode.RequireApprovalForWrites)]
@@ -639,6 +658,29 @@ public class ModelFacingBoundaryTests
         Assert.Contains("excerpt ## FORGED x", message, StringComparison.Ordinal);
         Assert.Contains("status: unknown (status ## FORGED x", message, StringComparison.Ordinal);
         Assert.Contains("malformed-stale-after (deadline ## FORGED x", message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_passage_with_a_tier_and_no_lifecycle_does_not_claim_draft(bool explicitDraft)
+    {
+        var passage = new KnowledgePassage("s", "p", "Title", "Excerpt", 1, "p.md", TrustTier.HumanReviewed,
+            explicitDraft ? Lifecycle.From("draft", null) : default);
+        var provider = new OkfContextProvider(new HostileResolver([passage]), new HostileMemoryStore([passage]),
+            new OkfContextProviderOptions { TokenBudget = 2000 });
+
+        var context = await provider.ProvideForTest(Invoking("anything"), CancellationToken.None);
+        var message = Assert.Single(context.Messages!).Text;
+        var failures = new List<string>();
+        var blocks = ContextBlocks("scoped", message, failures);
+        Assert.Empty(failures);
+        Assert.Equal(2, blocks.Count);
+        foreach (var (_, inner) in blocks)
+        {
+            Assert.Contains("trust: human-reviewed", inner, StringComparison.Ordinal);
+            Assert.Equal(explicitDraft, inner.Contains("status: draft", StringComparison.Ordinal));
+        }
     }
 
     /// <summary>

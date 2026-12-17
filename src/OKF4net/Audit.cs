@@ -107,7 +107,7 @@ public readonly record struct AuditFinding(
 
     /// <summary>
     /// When the content last changed meaningfully (§5.2 <c>generated.at</c>, falling back to the legacy
-    /// <c>timestamp</c>, §13.1 — <see cref="Frontmatter.LastChangedAt"/>); <see langword="null"/> when absent
+    /// <c>timestamp</c> only without a generation mapping, OKF v0.3 §5.3 and Appendix B); <see langword="null"/> when absent
     /// or unreadable as a §5 timestamp.
     /// </summary>
     public DateTimeOffset? LastChangedAt { get; init; }
@@ -406,7 +406,7 @@ public static class ConceptAudit
                 Key = concept.Key,
                 Freshness = freshness,
                 LastVerifiedAt = ReadInstant(latest?.At),
-                LastChangedAt = ReadInstant(frontmatter.LastChangedAt, legacy: frontmatter.GeneratedAt is null),
+                LastChangedAt = ReadInstant(frontmatter.LastChangedAt, legacy: frontmatter.Generated is null),
                 IsReviewOutdated = verified.Count > 0 && current.Count == 0,
             };
 

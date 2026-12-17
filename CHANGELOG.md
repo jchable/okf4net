@@ -18,9 +18,12 @@ and this project adheres to
   palette, and in the graph's stale worklist and details.
 - **Lifecycle on agent passages (OKF v0.3 §5.3–§5.5, lot 5).** Injected passages
   can show the current trust tier, lifecycle status (including an unknown raw
-  value) and review deadline, with a marker for an unreadable deadline.
-- **Backdated reviews (OKF v0.3 §5.3, lot 5).** `okf verify` warns on stderr
-  when `--at` is before `generated.at`. It records the event and exits 0.
+  value) and review deadline, with a marker for an unreadable deadline. A host
+  passage with only a trust tier shows that tier and omits the lifecycle.
+- **Verification warnings (OKF v0.3 §5.3, lot 5).** `okf verify` warns on stderr
+  when `--at` is before `generated.at` or later than the writer's clock, or when
+  a generation mapping has no readable `at`. The warnings leave the exit code
+  at 0 and also appear with `--dry-run`. `okf_verify` includes them in its result.
 
 - `Bundle.NonConceptFiles` lists skipped non-reserved `.md` files as `NonConceptFile`
   records (`Key`, `Reason`: `NonConceptReason.NoFrontmatter`, `NoType`, `NotUtf8`).
@@ -72,6 +75,9 @@ and this project adheres to
   **Migration:** use `CurrentVerified` for current reviews and `Verified` for
   complete history. An unreadable event `at` is never current, even with both
   generation and legacy timestamp absent.
+  - **Actor migration:** a stored `human:` with no id no longer qualifies for
+    `TrustTier.HumanReviewed`. Use a well-formed `human:<id>`. Code checking
+    `Actor.IsHuman` directly should also check `Actor.IsWellFormed`.
 - **The one-argument `Trust.DeriveTier` overload is obsolete (OKF v0.3 §5.3, lot 5).**
   It still treats the supplied events as current.
   **Migration:** pass `Trust.DeriveTier(frontmatter.Verified, frontmatter.Generated, frontmatter.Timestamp)`
@@ -90,6 +96,10 @@ and this project adheres to
   gains the additive boolean `staleAfterMalformed`.
   **Migration:** read `AuditFinding.Freshness` for deadline decisions and accept
   the fourth status key, nullable JSON `stale` and the additive fields.
+  A generation mapping without a readable `at` gives `lastChangedAt: null`
+  even when a legacy `timestamp` exists.
+  - **Manually constructed findings:** initialize `Freshness` and
+    `IsReviewOutdated` explicitly. Both are stored values.
 - **`StalePolicy` rejects unreadable deadlines under `Strict` and `Tolerate`
   (OKF v0.3 §5.5, lot 5).** Attestation refuses the concept under those modes
   and reports `StaleState.Unknown`. `Use` still admits it.
@@ -98,29 +108,46 @@ and this project adheres to
 - **`BundleConceptWriter.RecordVerifications` appends every event (OKF v0.3
   §5.2–§5.3, lot 5).** Repeated checks by the same actor grow the history.
   `VerificationRecord.ReplacedAt` is always null and the `(replaces …)` text
-  is gone. For a block-style `verified` list the existing events, extension
-  keys and ignored entries stay byte for byte, while a flow-style list is
-  re-emitted in block form with all values kept and its quoting and inline
-  comments lost.
+  is gone.
   **Migration:** consume the appended event and use `Trust.LatestEvent` when
   you need the latest readable check.
+  - **Byte preservation:** use an anchor-free block-style `verified` list
+    under an ordinary key in block-style frontmatter. An anchor or alias
+    that requires rewriting `verified`, a scalar or null, a bare mapping,
+    and a flow list are re-emitted. Every existing list value is kept, a
+    bare mapping becomes the first item, and a scalar or null is replaced by
+    the list.
+  - **Concurrent filesystem writes:** a pre-existing filesystem-provider race
+    can lose an event when two `okf verify` processes write the same file.
+    Serialize calls to the same file across processes.
+    [Issue #178](https://github.com/jchable/okf4net/issues/178)
 - **Meaningful writes refresh `generated.at` (OKF v0.3 §5.2, lot 5).**
   `BundleConceptWriter.WriteConcept` and `AppendToConceptAtomic`, including
   their async forms, take `ContentChange change = ContentChange.Meaningful`
-  and set the written generation mapping's `at` to the current UTC time.
+  and set the written generation mapping's `at` to the current UTC second,
+  advancing it by one second when a complete review falls within that second.
+  An identical rewrite or append compares the parsed frontmatter and body and
+  preserves the timestamp.
   `okf fmt`, `okf verify` and index regeneration are trivial operations and
-  never advance a concept's `generated.at`. When auto-stamping creates the
-  block, it sets `by: okf4net/<version>`. An existing mapping keeps its
-  `by` or its absence.
+  never advance a concept's `generated.at`. Auto-stamping replaces an absent
+  or non-mapping `generated` with a stamp naming `okf4net/<version>`. An
+  existing mapping keeps its `by` or its absence.
   **Migration:** rebuild against the new signatures and pass
   `change: ContentChange.Trivial` for writes that should preserve the generation time.
+  - **Method groups:** wrap bindings such as `Func<…> f = writer.WriteConcept`
+    in a lambda, for example `(id, yaml, body) => writer.WriteConcept(id, yaml, body)`.
+  - **Host writes without a generation mapping:** the internal
+    `AutoStampGenerated` switch is enabled for agent writes and memory capture.
+    A host write without a generation mapping keeps the existing currency rules.
+    Supply a `generated` mapping in the frontmatter to demote prior reviews on
+    a meaningful change.
 
 - **OKF v0.3 §5 timestamps (lot 4).** The six timestamp keys now accept only
   RFC 3339 date-time values with an offset or full dates (midnight UTC):
   `generated.at`, `verified[].at`, `stale_after`, `sources[].last_modified`,
   `usage_window.from` and `usage_window.to` (including per-source windows).
   Lowercase `t`/`z`, `-00:00`, leap seconds and offsets through `±23:59` are
-  accepted; fractional seconds beyond seven digits are truncated. Other
+  accepted. Other
   spellings and instants outside .NET's range produce a field-specific warning
   and no instant. The legacy `timestamp` fallback keeps its previous reading.
   **Migration:** replace offsetless date-times, missing seconds, comma fractions
@@ -131,6 +158,9 @@ and this project adheres to
   `StaleAfterMalformed` identifies unreadable deadlines. `LegacyDateOnlyTimestamp`
   and `NonIso8601Timestamp` remain enum members but are no longer emitted.
   `OkfSpec.Version` stays `0.2`.
+  - **Instant precision:** the lot 4 reader truncates fractions beyond seven
+    digits and reads `23:59:60` as the next midnight. Avoid relying on ordering
+    between stamps that read as the same instant.
 
 - **Empty values read as absent (OKF v0.3 §11.2, lot 4).** Typed accessors and
   validation treat `null`, `""` and `[]` as an absent spec-defined key, including
