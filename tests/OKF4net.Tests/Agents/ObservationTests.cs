@@ -114,7 +114,7 @@ public class ObservationTests
         var stampEnd = text.IndexOf("---\r\n\r\nA.", StringComparison.Ordinal);
         Assert.True(stampStart > 0 && stampEnd > stampStart, text);
         Assert.Equal(Hand.Replace("title: 'A'", "title: B", StringComparison.Ordinal), text.Remove(stampStart, stampEnd - stampStart));
-        Assert.Matches(@"^generated:\r\n  at: \S+\r\n$", text[stampStart..stampEnd]);
+        Assert.Matches(@"^generated:\r\n  by: \S+\r\n  at: \S+\r\n$", text[stampStart..stampEnd]);
     }
 
     [Fact]

@@ -71,7 +71,7 @@ public class OkfWriteToolsTests
         var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "note.md"))).Frontmatter;
         if (absent)
         {
-            Assert.Null(fm.Generated?.By);
+            Assert.Equal(BundleConceptWriter.DefaultProducerActor, fm.Generated?.By?.Raw);
             Assert.Equal("2026-12-11T00:00:00Z", fm.GeneratedAt);
         }
         else
@@ -504,7 +504,7 @@ public class OkfWriteToolsTests
         var doc = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md")));
         var gen = doc.Frontmatter.Generated;
         Assert.NotNull(gen);
-        Assert.Null(gen.Value.By);
+        Assert.Equal(BundleConceptWriter.DefaultProducerActor, gen!.Value.By!.Value.Raw);
         Assert.Equal("2026-07-27T10:00:00Z", gen.Value.At);
     }
 

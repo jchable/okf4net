@@ -129,13 +129,25 @@ public class BundleConceptWriterTrustTests
     [InlineData("")]
     [InlineData("generated: {}\n")]
     [InlineData("generated: {at: 2020-01-01}\n")]
-    public void A_meaningful_write_without_generated_does_not_invent_a_by(string generated)
+    public void A_meaningful_write_without_auto_stamp_does_not_invent_a_by(string generated)
     {
         using var tmp = new TempDir();
         var writer = new BundleConceptWriter(tmp.Path) { UtcNow = () => Now };
         Assert.StartsWith("Written", writer.WriteConcept("note", Header + generated, "Body."));
         Assert.Null(Read(tmp).Generated?.By);
         Assert.Equal(generated.Length == 0 ? null : "2026-12-16T10:00:00Z", Read(tmp).GeneratedAt);
+    }
+
+    [Theory]
+    [InlineData("generated: {}\n")]
+    [InlineData("generated: {at: 2020-01-01}\n")]
+    public void An_auto_stamped_write_keeps_an_existing_generated_without_by_as_it_is(string generated)
+    {
+        using var tmp = new TempDir();
+        var writer = new BundleConceptWriter(tmp.Path) { AutoStampGenerated = true, UtcNow = () => Now };
+        Assert.StartsWith("Written", writer.WriteConcept("note", Header + generated, "Body."));
+        Assert.Null(Read(tmp).Generated?.By);
+        Assert.Equal("2026-12-16T10:00:00Z", Read(tmp).GeneratedAt);
     }
 
     [Fact]

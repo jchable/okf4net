@@ -545,7 +545,7 @@ public sealed class BundleConceptWriter
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>tables/refunds</c>.</param>
     /// <param name="frontmatterYaml">Frontmatter as YAML 1.2 (as inside a document's frontmatter block, without the <c>---</c> delimiters; nested maps and lists keep their structure).</param>
     /// <param name="body">The markdown body.</param>
-    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, without inventing an actor.</param>
+    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, naming the library as its by; an existing generated keeps its by, or none.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public string WriteConcept(string conceptId, string frontmatterYaml, string body, ContentChange change = ContentChange.Meaningful) =>
         WriteConcept(conceptId, frontmatterYaml, body, BundleWriteCondition.None, change);
@@ -569,7 +569,7 @@ public sealed class BundleConceptWriter
     /// <param name="frontmatterYaml">Frontmatter as YAML 1.2 (as inside a document's frontmatter block, without the <c>---</c> delimiters; nested maps and lists keep their structure).</param>
     /// <param name="body">The markdown body.</param>
     /// <param name="condition">The condition on the concept's current version.</param>
-    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, without inventing an actor.</param>
+    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, naming the library as its by; an existing generated keeps its by, or none.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public string WriteConcept(string conceptId, string frontmatterYaml, string body, BundleWriteCondition condition, ContentChange change = ContentChange.Meaningful) =>
         SyncBridge.Run(WriteConceptCoreAsync(conceptId, frontmatterYaml, body, condition, change, WriteRun.Sync));
@@ -579,7 +579,7 @@ public sealed class BundleConceptWriter
     /// <param name="frontmatterYaml">Frontmatter as YAML 1.2, without the <c>---</c> delimiters.</param>
     /// <param name="body">The markdown body.</param>
     /// <param name="ct">Cancels the write before its commit: nothing is written, and the call ends with an <see cref="OperationCanceledException"/>. After the commit the result is returned and the write notification runs.</param>
-    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, without inventing an actor.</param>
+    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, naming the library as its by; an existing generated keeps its by, or none.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public ValueTask<string> WriteConceptAsync(string conceptId, string frontmatterYaml, string body, CancellationToken ct = default, ContentChange change = ContentChange.Meaningful) =>
         WriteConceptCoreAsync(conceptId, frontmatterYaml, body, BundleWriteCondition.None, change, WriteRun.Async(ct));
@@ -590,7 +590,7 @@ public sealed class BundleConceptWriter
     /// <param name="body">The markdown body.</param>
     /// <param name="condition">The condition on the concept's current version.</param>
     /// <param name="ct">Cancels the write before its commit.</param>
-    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, without inventing an actor.</param>
+    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, naming the library as its by; an existing generated keeps its by, or none.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public ValueTask<string> WriteConceptAsync(string conceptId, string frontmatterYaml, string body, BundleWriteCondition condition, CancellationToken ct = default, ContentChange change = ContentChange.Meaningful) =>
         WriteConceptCoreAsync(conceptId, frontmatterYaml, body, condition, change, WriteRun.Async(ct));
@@ -679,7 +679,7 @@ public sealed class BundleConceptWriter
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>tables/refunds</c>.</param>
     /// <param name="frontmatter">The frontmatter to write. Not mutated by this call.</param>
     /// <param name="body">The markdown body.</param>
-    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, without inventing an actor.</param>
+    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, naming the library as its by; an existing generated keeps its by, or none.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public string WriteConcept(string conceptId, Frontmatter frontmatter, string body, ContentChange change = ContentChange.Meaningful) =>
         WriteConcept(conceptId, frontmatter, body, BundleWriteCondition.None, change);
@@ -692,7 +692,7 @@ public sealed class BundleConceptWriter
     /// <param name="frontmatter">The frontmatter to write. Not mutated by this call.</param>
     /// <param name="body">The markdown body.</param>
     /// <param name="condition">The condition on the concept's current version.</param>
-    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, without inventing an actor.</param>
+    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, naming the library as its by; an existing generated keeps its by, or none.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public string WriteConcept(string conceptId, Frontmatter frontmatter, string body, BundleWriteCondition condition, ContentChange change = ContentChange.Meaningful) =>
         SyncBridge.Run(WriteConceptCoreAsync(conceptId, frontmatter, body, condition, change, WriteRun.Sync));
@@ -702,7 +702,7 @@ public sealed class BundleConceptWriter
     /// <param name="frontmatter">The frontmatter to write. Not mutated by this call.</param>
     /// <param name="body">The markdown body.</param>
     /// <param name="ct">Cancels the write before its commit.</param>
-    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, without inventing an actor.</param>
+    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, naming the library as its by; an existing generated keeps its by, or none.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public ValueTask<string> WriteConceptAsync(string conceptId, Frontmatter frontmatter, string body, CancellationToken ct = default, ContentChange change = ContentChange.Meaningful) =>
         WriteConceptCoreAsync(conceptId, frontmatter, body, BundleWriteCondition.None, change, WriteRun.Async(ct));
@@ -713,7 +713,7 @@ public sealed class BundleConceptWriter
     /// <param name="body">The markdown body.</param>
     /// <param name="condition">The condition on the concept's current version.</param>
     /// <param name="ct">Cancels the write before its commit.</param>
-    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, without inventing an actor.</param>
+    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, naming the library as its by; an existing generated keeps its by, or none.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public ValueTask<string> WriteConceptAsync(string conceptId, Frontmatter frontmatter, string body, BundleWriteCondition condition, CancellationToken ct = default, ContentChange change = ContentChange.Meaningful) =>
         WriteConceptCoreAsync(conceptId, frontmatter, body, condition, change, WriteRun.Async(ct));
@@ -870,7 +870,7 @@ public sealed class BundleConceptWriter
     /// <c>Written ...</c> confirmation) or an <c>Error: ...</c> message;
     /// never throws (except as below, or what <paramref name="buildBody"/> itself throws).
     /// </returns>
-    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, without inventing an actor.</param>
+    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, naming the library as its by; an existing generated keeps its by, or none.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public string AppendToConceptAtomic(
         string conceptId,
@@ -884,7 +884,7 @@ public sealed class BundleConceptWriter
     /// <param name="frontmatterYamlIfCreating">The frontmatter used only when the concept does not exist yet.</param>
     /// <param name="buildBody">Gets the current body (<see langword="null"/> for a new concept) and returns the new one.</param>
     /// <param name="ct">Cancels the operation before its commit; a cancelled wait for the lock leaves nothing held. A cancellation the provider raises on the read while <paramref name="ct"/> is not cancelled (a timeout of its own) is a read that failed: the append is refused, naming the concept, and nothing is written.</param>
-    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, without inventing an actor.</param>
+    /// <param name="change">Meaningful advances an existing generated.at to now; Trivial preserves it (OKF v0.3 §5.2). Missing generated is created only when auto-stamping is enabled, naming the library as its by; an existing generated keeps its by, or none.</param>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     public ValueTask<string> AppendToConceptAtomicAsync(
         string conceptId,
@@ -2307,7 +2307,8 @@ public sealed class BundleConceptWriter
     /// <summary>
     /// The shared generation rule for writes and appends (OKF v0.3 §5.2).
     /// A meaningful write imposes at on every generated mapping, preserving by and extensions.
-    /// AutoStampGenerated gates creation only; no by is invented. Trivial changes do nothing.
+    /// AutoStampGenerated gates creation only: a generated block it creates names the library as its by
+    /// (§5.2 makes generated.by REQUIRED); an existing generated keeps the by it has, or none. Trivial changes do nothing.
     /// The nested mapping is copied before mutation to protect callers' Frontmatter objects.
     /// </summary>
     internal static void ApplyContentChange(YamlMapping map, ContentChange change, bool autoStampGenerated = false, Func<DateTime>? utcNow = null)
@@ -2321,12 +2322,20 @@ public sealed class BundleConceptWriter
         // Copy the nested mapping too: the Frontmatter overload must not mutate its caller.
         var existing = map.Get("generated");
         var generated = existing is YamlMapping mapping ? ShallowCopy(mapping)
-            : autoStampGenerated && Frontmatter.Present(existing) is null ? new YamlMapping() : null;
+            : autoStampGenerated && Frontmatter.Present(existing) is null ? NewGeneratedStamp() : null;
         if (generated is not null)
         {
             generated.Insert("at", new YamlString(OkfTimestamp.FormatUtc(utcNow?.Invoke() ?? DateTime.UtcNow)));
             map.Insert("generated", generated);
         }
+    }
+
+    /// <summary>A generated block the auto-stamp creates names the library as its actor: §5.2 makes <c>generated.by</c> REQUIRED.</summary>
+    private static YamlMapping NewGeneratedStamp()
+    {
+        var stamp = new YamlMapping();
+        stamp.Insert("by", new YamlString(DefaultProducerActor));
+        return stamp;
     }
 
     /// <summary>
