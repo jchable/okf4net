@@ -23,4 +23,4 @@ Registers a scanner against the repository root.
 
 ## Calls
 
-- [Scanner.Normalize](/code/csharp/n/scanner/normalize)
+- [Scanner.Normalize](/code/csharp/n/scanner/normalize.md)

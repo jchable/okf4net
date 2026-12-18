@@ -16,11 +16,11 @@ Shapes, a code container in N.
 
 ## Contains
 
-- [Shapes.Boxed](/code/csharp/n/shapes/boxed)
-- [Shapes.Corner](/code/csharp/n/shapes/corner)
-- [Shapes.Holder&#96;1](/code/csharp/n/shapes/holder-1)
-- [Shapes.Holder&#96;2](/code/csharp/n/shapes/holder-2)
-- [Shapes.Holder](/code/csharp/n/shapes/holder)
-- [Shapes.IShape](/code/csharp/n/shapes/i-shape)
-- [Shapes.Point](/code/csharp/n/shapes/point)
-- [Shapes.Size](/code/csharp/n/shapes/size)
+- [Shapes.Boxed](/code/csharp/n/shapes/boxed.md)
+- [Shapes.Corner](/code/csharp/n/shapes/corner.md)
+- [Shapes.Holder&#96;1](/code/csharp/n/shapes/holder-1.md)
+- [Shapes.Holder&#96;2](/code/csharp/n/shapes/holder-2.md)
+- [Shapes.Holder](/code/csharp/n/shapes/holder.md)
+- [Shapes.IShape](/code/csharp/n/shapes/i-shape.md)
+- [Shapes.Point](/code/csharp/n/shapes/point.md)
+- [Shapes.Size](/code/csharp/n/shapes/size.md)

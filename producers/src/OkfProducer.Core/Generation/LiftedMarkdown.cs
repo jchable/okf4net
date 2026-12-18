@@ -577,7 +577,7 @@ internal static class LiftedMarkdown
     /// <para><b>A backtick is replaced rather than escaped, and it is the link's survival that is at
     /// stake, not its rendering.</b> <see cref="OKF4net.LinkScanner"/>'s <c>BlankInlineCode</c> toggles a
     /// code span on <i>every</i> backtick and blanks to the end of the line, so a bullet whose label
-    /// carries an ODD number of them has its own <c>](/id)</c> blanked before <c>ScanLineLinks</c> ever
+    /// carries an ODD number of them has its own <c>](/id.md)</c> blanked before <c>ScanLineLinks</c> ever
     /// sees it: the link vanishes, the target file still exists, and nothing dangles, so
     /// <c>okf validate</c> stays silent while the branch is severed -- the same failure shape as an
     /// unbalanced fence, one character wide. Reachable through <c>overview</c>'s own children, since a
@@ -602,7 +602,7 @@ internal static class LiftedMarkdown
             .Replace("]", "\\]", StringComparison.Ordinal);
 
         // The label is checked in place like every other lifted text (see Guarded): the link it labels
-        // has to survive it, and it must not add one. A `<!--` in a label blanks the very `](/id)` that
+        // has to survive it, and it must not add one. A `<!--` in a label blanks the very `](/id.md)` that
         // follows it, which the escapes above do not see.
         if (LabelKeepsItsLink(preferred))
         {
@@ -621,7 +621,7 @@ internal static class LiftedMarkdown
 
     /// <summary>True when the scanner finds exactly the two links of a two-item list, the first one labelled by <paramref name="label"/>.</summary>
     private static bool LabelKeepsItsLink(string label) =>
-        LinkScanner.ExtractLinks($"## Contains\n\n- [{label}](/a)\n- [B](/b)\n") is [{ Target: "/a" }, { Text: "B", Target: "/b" }];
+        LinkScanner.ExtractLinks($"## Contains\n\n- [{label}](/a.md)\n- [B](/b.md)\n") is [{ Target: "/a.md" }, { Text: "B", Target: "/b.md" }];
 
     // ---------------------------------------------------------------------------------------------
     // Asking the scanner (#111).
@@ -657,7 +657,7 @@ internal static class LiftedMarkdown
     }
 
     /// <summary>The link the producer wrote after the lifted text, which the scanner has to still find.</summary>
-    private const string OwnLink = "- [A](/a)";
+    private const string OwnLink = "- [A](/a.md)";
 
     private static string Frame(string text, Placement placement) =>
         placement == Placement.Heading
@@ -666,7 +666,7 @@ internal static class LiftedMarkdown
 
     /// <summary>True when the scanner finds the producer's own link in <paramref name="frame"/>, however many others.</summary>
     private static bool KeepsOwnLink(string frame) =>
-        LinkScanner.ExtractLinks(frame).Any(link => link is { Text: "A", Target: "/a" });
+        LinkScanner.ExtractLinks(frame).Any(link => link is { Text: "A", Target: "/a.md" });
 
     /// <summary>
     /// True when the scanner finds exactly the producer's own link in <paramref name="frame"/> and no
@@ -674,7 +674,7 @@ internal static class LiftedMarkdown
     /// away.
     /// </summary>
     private static bool OnlyOwnLink(string frame) =>
-        LinkScanner.ExtractLinks(frame) is [{ Text: "A", Target: "/a" }]
+        LinkScanner.ExtractLinks(frame) is [{ Text: "A", Target: "/a.md" }]
         && LinkScanner.ExtractCitations(frame).Count == 0;
 
     /// <summary>

@@ -60,9 +60,9 @@ public static class SiteIndex
         {
             foreach (var link in bundle.LinksFrom(concept.Id))
             {
-                if (!link.Exists && !link.TargetIsNonConceptFile)
+                if (link.IsBroken && link.Target is { } target)
                 {
-                    absent.Add(link.Target);
+                    absent.Add(target);
                 }
             }
         }
@@ -83,12 +83,12 @@ public static class SiteIndex
             var counts = new SortedDictionary<(bool ToGhost, int To), int>();
             foreach (var link in bundle.LinksFrom(ordered[from].Id))
             {
-                if (link.TargetIsNonConceptFile)
+                if (link.GraphTarget is not { } graphTarget)
                 {
                     continue;
                 }
 
-                var target = link.Target.ToString();
+                var target = graphTarget.ToString();
                 var key = link.Exists ? (false, position[target]) : (true, ghostPosition[target]);
                 counts[key] = counts.TryGetValue(key, out var n) ? n + 1 : 1;
             }

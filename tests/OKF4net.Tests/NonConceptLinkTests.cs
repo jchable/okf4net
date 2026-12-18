@@ -27,7 +27,8 @@ public class NonConceptLinkTests
         Assert.False(link.Exists);
         Assert.True(link.TargetIsNonConceptFile);
         Assert.Empty(bundle.BrokenLinks());
-        Assert.Empty(bundle.Backlinks(link.Target));
+        Assert.Equal(LinkTargetKind.NonConceptFile, link.TargetKind);
+        Assert.Empty(bundle.Backlinks(Assert.IsType<ConceptId>(link.Target)));
         Assert.DoesNotContain(BundleValidator.Validate(bundle).Diagnostics, d => d.Code == DiagnosticCode.BrokenLink);
         Assert.DoesNotContain("-x", Cli("graph", root.Path), StringComparison.Ordinal);
         Assert.DoesNotContain(" -> ", Cli("graph", root.Path, "--dot"), StringComparison.Ordinal);
@@ -74,17 +75,18 @@ public class NonConceptLinkTests
     }
 
     [Fact]
-    public void Missing_and_unparseable_targets_remain_broken_and_concepts_keep_backlinks()
+    public void Only_missing_targets_are_broken_and_concepts_keep_backlinks()
     {
         using var root = new TempDir();
         root.Write("bad.md", "---\ntype: [\n---\n");
         root.Write("b.md", "---\ntype: Note\n---\n");
         root.Write("a.md", "---\ntype: Note\n---\n[bad](bad.md) [missing](missing.md) [b](b.md)\n");
         var bundle = Bundle.Load(root.Path);
-        Assert.Equal(2, bundle.BrokenLinks().Count);
+        Assert.Equal((ConceptId.Parse("a"), "missing.md"), Assert.Single(bundle.BrokenLinks()));
+        Assert.Equal(LinkTargetKind.NonConceptFile, bundle.LinksFrom(ConceptId.Parse("a"))[0].TargetKind);
         Assert.Equal("a", Assert.Single(bundle.Backlinks(ConceptId.Parse("b"))).ToString());
-        Assert.Equal(2, SiteIndex.Build(bundle).Ghosts.Count);
-        Assert.Equal(3, SiteIndex.Build(bundle).Edges.Count);
+        Assert.Single(SiteIndex.Build(bundle).Ghosts);
+        Assert.Equal(2, SiteIndex.Build(bundle).Edges.Count);
     }
 
     private static string Cli(params string[] args)

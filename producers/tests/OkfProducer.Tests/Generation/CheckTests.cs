@@ -43,6 +43,27 @@ public class CheckTests(ITestOutputHelper output)
         + " variable to actually check it.";
 
     [Fact]
+    public void Okfgen_check_stays_deterministic()
+    {
+        using var workspace = ProducerFixture.CopyRepoOutsideGit();
+        using var bundle = ProducerFixture.CopyGoldenBundle();
+        var overview = OkfDocument.Parse(File.ReadAllText(Path.Combine(bundle.Path, "overview.md")));
+        Assert.All(overview.Links(), link => Assert.EndsWith(".md", link.Target, StringComparison.Ordinal));
+
+        var before = Snapshot(bundle.Path);
+        var first = RunCheck(workspace, bundle.Path);
+        var second = RunCheck(workspace, bundle.Path);
+        Assert.True(first.IsClean, Explain(first));
+        Assert.True(second.IsClean, Explain(second));
+        Assert.Equal(0, first.ExitCode);
+        Assert.Equal(0, second.ExitCode);
+        Assert.Equal(first.ConceptsRegenerated, second.ConceptsRegenerated);
+        var after = Snapshot(bundle.Path);
+        Assert.Equal(before.Keys.Order(), after.Keys.Order());
+        Assert.All(before, pair => Assert.Equal(pair.Value, after[pair.Key]));
+    }
+
+    [Fact]
     public void Check_passes_on_an_unchanged_bundle()
     {
         using var workspace = ProducerFixture.CopyRepoOutsideGit();

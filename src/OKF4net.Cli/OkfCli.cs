@@ -1001,13 +1001,13 @@ public static class OkfCli
         {
             foreach (var link in bundle.LinksFrom(c.Id))
             {
-                if (link.TargetIsNonConceptFile)
+                if (link.GraphTarget is not { } target)
                 {
                     continue;
                 }
 
                 var style = link.Exists ? "" : " [style=dashed, color=red]";
-                stdout.Write($"  {DebugQuote.Quote(c.Id.ToString())} -> {DebugQuote.Quote(link.Target.ToString())}{style};\n");
+                stdout.Write($"  {DebugQuote.Quote(c.Id.ToString())} -> {DebugQuote.Quote(target.ToString())}{style};\n");
             }
         }
 
@@ -1024,7 +1024,7 @@ public static class OkfCli
     {
         foreach (var c in bundle.Concepts)
         {
-            var links = bundle.LinksFrom(c.Id).Where(l => !l.TargetIsNonConceptFile).ToList();
+            var links = bundle.LinksFrom(c.Id).Where(l => l.GraphTarget is not null).ToList();
             if (links.Count == 0)
             {
                 continue;

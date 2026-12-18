@@ -22,5 +22,5 @@ Keeps the scanners one run knows about.
 
 ## Contains
 
-- [Registry.Count](/code/csharp/n/registry/count)
-- [Registry.Register](/code/csharp/n/registry/register)
+- [Registry.Count](/code/csharp/n/registry/count.md)
+- [Registry.Register](/code/csharp/n/registry/register.md)

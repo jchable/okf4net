@@ -848,7 +848,7 @@ public static class BundleValidator
         // (3) Reserved files must follow their structure when present.
         await ValidateReservedAsync(bundle, diagnostics, ct).ConfigureAwait(false);
 
-        // Broken cross-links are permitted (§5.3); report them as info only.
+        // OKF v0.3 §6.1 permits broken links to missing concept documents. Report them as info.
         foreach (var (source, raw) in bundle.BrokenLinks())
         {
             diagnostics.Add(new Diagnostic(

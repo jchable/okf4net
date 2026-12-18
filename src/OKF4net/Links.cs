@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Text;
 using OKF4net.Internal;
+using OKF4net.Providers;
 
 namespace OKF4net;
 
@@ -9,7 +10,7 @@ namespace OKF4net;
 /// </summary>
 public enum LinkKind
 {
-    /// <summary>Begins with <c>/</c>: resolved relative to the bundle root (§6.1, recommended).</summary>
+    /// <summary>Begins with <c>/</c>: resolved relative to the bundle root (OKF v0.3 §6).</summary>
     Absolute,
 
     /// <summary>A relative path such as <c>./other.md</c> (§6.1).</summary>
@@ -31,163 +32,54 @@ public enum LinkKind
 public sealed record ConceptLink(string Text, string Target, LinkKind Kind)
 {
     /// <summary>
-    /// Classifies a raw target string per §6.1.
+    /// Classifies a raw target string per OKF v0.3 §6.
     /// </summary>
     public static LinkKind Classify(string target)
     {
-        var t = target.Trim();
-        if (t.Length == 0)
+        var path = target.AsSpan().Trim();
+        if (path.IsEmpty)
         {
             return LinkKind.Other;
         }
 
-        if (t.StartsWith('#'))
+        if (path[0] == '#')
         {
             return LinkKind.Anchor;
         }
 
-        if (IsExternal(t))
+        return OkfPathResolver.Classify(path) switch
         {
-            return LinkKind.External;
-        }
-
-        if (t.StartsWith('/'))
-        {
-            return LinkKind.Absolute;
-        }
-
-        return LinkKind.Relative;
+            FrontmatterResourceKind.Url => LinkKind.External,
+            FrontmatterResourceKind.BundleRelative => LinkKind.Absolute,
+            _ => LinkKind.Relative,
+        };
     }
 
     /// <summary>
     /// Resolves an internal link to the concept id it points at, given the id
     /// of the concept the link appears in.
-    ///
-    /// Returns <c>null</c> for external links, anchors, links to directories
-    /// (targets ending in <c>/</c>), or targets that cannot form a valid
-    /// concept id. The result is *not* guaranteed to exist in the bundle —
-    /// broken links are permitted by the spec (§6.1).
+    /// Returns <c>null</c> unless the path resolves lexically to an in-bundle
+    /// <c>.md</c> key that can form a concept id (OKF v0.3 §6–§6.1).
+    /// Checks the path only. For the actual target kind, use <see cref="Bundle.LinksFrom"/>.
     /// </summary>
-    public ConceptId? Resolve(ConceptId source) => Kind switch
+    public ConceptId? Resolve(ConceptId source) =>
+        ResolvePath(source.ToKey()) is { Kind: PathResolutionKind.Key, Key: { } key } ? ConceptTarget(key) : null;
+
+    internal PathResolution ResolvePath(BundleKey source) =>
+        Kind is LinkKind.Absolute or LinkKind.Relative
+            ? OkfPathResolver.Resolve(source, Target, PathContext.Link)
+            : new(PathResolutionKind.Unresolvable);
+
+    internal static ConceptId? ConceptTarget(BundleKey key)
     {
-        LinkKind.Absolute => ResolveAbsolute(Target),
-        LinkKind.Relative => ResolveRelative(Target, source),
-        _ => null,
-    };
-
-    private static bool IsExternal(string t)
-    {
-        var lower = ToAsciiLower(t);
-        return lower.StartsWith("//", StringComparison.Ordinal) // protocol-relative URL
-            || lower.Contains("://", StringComparison.Ordinal)
-            || lower.StartsWith("mailto:", StringComparison.Ordinal)
-            || lower.StartsWith("tel:", StringComparison.Ordinal)
-            || lower.StartsWith("data:", StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// ASCII-only lower-casing (non-ASCII characters are left untouched,
-    /// unlike culture-aware <c>ToLower</c>).
-    /// </summary>
-    private static string ToAsciiLower(string s)
-    {
-        var chars = s.ToCharArray();
-        for (var i = 0; i < chars.Length; i++)
-        {
-            var c = chars[i];
-            if (c is >= 'A' and <= 'Z')
-            {
-                chars[i] = (char)(c + ('a' - 'A'));
-            }
-        }
-
-        return new string(chars);
-    }
-
-    private static string StripAnchor(string target)
-    {
-        var idx = target.IndexOf('#');
-        return idx >= 0 ? target[..idx] : target;
-    }
-
-    private static ConceptId? ResolveAbsolute(string target)
-    {
-        var t = StripAnchor(target);
-        if (t.EndsWith('/'))
-        {
-            return null; // directory link
-        }
-
-        // Normalize `.`/`..` segments relative to the bundle root, consistent
-        // with relative-link resolution.
-        var segs = new List<string>();
-        foreach (var comp in t.TrimStart('/').Split('/'))
-        {
-            AppendSegment(segs, comp);
-        }
-
-        StripMdSuffix(segs);
-        return TryNewConceptId(segs);
-    }
-
-    private static ConceptId? ResolveRelative(string target, ConceptId source)
-    {
-        var t = StripAnchor(target);
-        if (t.Length == 0 || t.EndsWith('/'))
+        if (!key.IsMarkdown)
         {
             return null;
         }
 
-        // Start from the source concept's directory.
-        var segs = source.Parent is { } parent ? new List<string>(parent.Segments) : [];
-        foreach (var comp in t.Split('/'))
-        {
-            AppendSegment(segs, comp);
-        }
-
-        StripMdSuffix(segs);
-        return TryNewConceptId(segs);
-    }
-
-    private static void AppendSegment(List<string> segs, string comp)
-    {
-        switch (comp)
-        {
-            case "":
-            case ".":
-                return;
-            case "..":
-                if (segs.Count > 0)
-                {
-                    segs.RemoveAt(segs.Count - 1);
-                }
-
-                return;
-            default:
-                segs.Add(comp);
-                return;
-        }
-    }
-
-    private static void StripMdSuffix(List<string> segs)
-    {
-        if (segs.Count == 0)
-        {
-            return;
-        }
-
-        var last = segs[^1];
-        if (last.EndsWith(".md", StringComparison.Ordinal))
-        {
-            segs[^1] = last[..^3];
-        }
-    }
-
-    private static ConceptId? TryNewConceptId(List<string> segs)
-    {
         try
         {
-            return ConceptId.New(segs);
+            return ConceptId.FromKey(key);
         }
         catch (ConceptIdException)
         {
@@ -210,8 +102,8 @@ public static class LinkScanner
     /// Extracts the markdown links of a body, skipping code and raw HTML: inline links
     /// <c>[text](dest)</c> — a destination in angle brackets included — and reference
     /// links <c>[text][label]</c>, <c>[label][]</c> and <c>[label]</c> resolved against the
-    /// body's link reference definitions, images of either form among them. A reference
-    /// link's <see cref="ConceptLink.Target"/> is its definition's destination. A bracket
+    /// body's link reference definitions (OKF v0.3 §6.1). Images may be part of a link's
+    /// text. A reference link's <see cref="ConceptLink.Target"/> is its definition's destination. A bracket
     /// starting with <c>^</c> is a footnote, never a reference link.
     /// </summary>
     public static IReadOnlyList<ConceptLink> ExtractLinks(string body)
@@ -515,7 +407,7 @@ public static class LinkScanner
         return items;
     }
 
-    /// <summary>A link or image and where it stands: the line and column of its <c>[</c> (or <c>!</c>), and of the offset just past it.</summary>
+    /// <summary>A link and where it stands: the line and column of its <c>[</c> and of the offset just past it.</summary>
     private sealed record LocatedLink(int Line, int Column, int EndLine, int EndColumn, ConceptLink Link);
 
     /// <summary>
@@ -1974,10 +1866,19 @@ public static class LinkScanner
                 if ((opener.Image || opener.Order >= inactiveBelow)
                     && (Inline(i + 1) ?? Reference(opener.Index, opener.BracketAfter, i)) is { } match)
                 {
-                    var linkText = raw.Substring(opener.Index + 1, Math.Min(i - opener.Index - 1, MaxTextLength)).Replace('\n', ' ');
-                    found.Add((opener.Image ? opener.Index - 1 : opener.Index, match.End, new ConceptLink(linkText, match.Target, ConceptLink.Classify(match.Target))));
-                    if (!opener.Image)
+                    if (opener.Image)
                     {
+                        // Links parsed inside the image description render as alt text.
+                        // Discard each consumed link once, when the image closes.
+                        while (found.Count > 0 && found[^1].Start > opener.Index)
+                        {
+                            found.RemoveAt(found.Count - 1);
+                        }
+                    }
+                    else
+                    {
+                        var linkText = raw.Substring(opener.Index + 1, Math.Min(i - opener.Index - 1, MaxTextLength)).Replace('\n', ' ');
+                        found.Add((opener.Index, match.End, new ConceptLink(linkText, match.Target, ConceptLink.Classify(match.Target))));
                         inactiveBelow = order;
                     }
 

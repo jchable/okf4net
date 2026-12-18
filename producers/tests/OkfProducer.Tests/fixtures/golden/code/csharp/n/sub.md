@@ -16,4 +16,4 @@ Sub, a code container in N.
 
 ## Contains
 
-- [Sub.Formatter](/code/csharp/n/sub/formatter)
+- [Sub.Formatter](/code/csharp/n/sub/formatter.md)

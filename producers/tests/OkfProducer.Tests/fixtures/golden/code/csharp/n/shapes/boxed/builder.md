@@ -22,4 +22,4 @@ A nested type, so the containment spine has a type inside a type to describe.
 
 ## Contains
 
-- [Builder.Build](/code/csharp/n/shapes/boxed/builder/build)
+- [Builder.Build](/code/csharp/n/shapes/boxed/builder/build.md)

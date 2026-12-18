@@ -22,4 +22,4 @@ Arity two.
 
 ## Contains
 
-- [Holder&#96;2.Find](/code/csharp/n/shapes/holder-2/find)
+- [Holder&#96;2.Find](/code/csharp/n/shapes/holder-2/find.md)

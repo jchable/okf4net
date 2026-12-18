@@ -13,6 +13,20 @@ namespace OkfProducer.Tests.Generation;
 public class ConceptGeneratorTests
 {
     [Fact]
+    public void Okfgen_writes_links_with_md_and_encoded_names()
+    {
+        var snapshot = new RepositorySnapshot("/repo", "my-repo",
+            [new PackageManifest("nuget", "src/My # Library.csproj", "My Library", null)],
+            [new DocFile("docs/Notes résumé.md", "Release Notes")]);
+
+        var concepts = new ConceptGenerator().Generate(snapshot);
+        Assert.Equal(["/packages/my-library.md", "/docs/release-notes.md"],
+            LinkScanner.ExtractLinks(concepts[0].Document.Body).Select(link => link.Target));
+        Assert.Equal("src/My%20%23%20Library.csproj", concepts.Single(c => c.Id.Name == "my-library").Document.Frontmatter.Resource);
+        Assert.Equal("docs/Notes%20r%C3%A9sum%C3%A9.md", concepts.Single(c => c.Id.Name == "release-notes").Document.Frontmatter.Resource);
+    }
+
+    [Fact]
     public void Generate_always_includes_one_overview_concept_first()
     {
         var snapshot = new RepositorySnapshot("/repo", "my-repo", [], []);
@@ -348,7 +362,7 @@ public class ConceptGeneratorTests
     {
         // The other half of the backtick door, through the LABEL rather than the path. `LinkScanner`'s
         // `BlankInlineCode` toggles on EVERY backtick and blanks to the end of the line, so a `## Contains`
-        // bullet whose label carries an ODD number of backticks has its own `](/id)` blanked before the
+        // bullet whose label carries an ODD number of backticks has its own `](/id.md)` blanked before the
         // link scanner ever sees it: the link vanishes, the target file still exists, and nothing dangles,
         // so `okf validate` is silent while the branch is severed. A doc title is lifted verbatim from the
         // README's `# ` heading, where an unbalanced backtick (`# Migrating to \`v2`) is an ordinary typo.
@@ -358,7 +372,7 @@ public class ConceptGeneratorTests
         var docId = concepts.Single(c => c.Id.Segments[0] == "docs").Id.ToString();
         var overviewBody = concepts[0].Document.Body;
 
-        Assert.Contains(LinkScanner.ExtractLinks(overviewBody), link => link.Target == "/" + docId);
+        Assert.Contains(LinkScanner.ExtractLinks(overviewBody), link => link.Target == "/" + docId + ".md");
 
         // And the character still reaches the reader: `&#96;` renders as a backtick, which a backslash
         // escape would too -- but `BlankInlineCode` has no backslash awareness, so only a form carrying
@@ -430,7 +444,7 @@ public class ConceptGeneratorTests
         Assert.Equal("manual", concept.Document.Frontmatter.Get(DescriptionResolver.DescriptionSourceKey)?.AsDisplayString());
 
         // And the one level of containment below it is still there: `overview` is the way in.
-        Assert.Contains(LinkScanner.ExtractLinks(concept.Document.Body), link => link.Target == "/packages/foo");
+        Assert.Contains(LinkScanner.ExtractLinks(concept.Document.Body), link => link.Target == "/packages/foo.md");
     }
 
     [Theory]

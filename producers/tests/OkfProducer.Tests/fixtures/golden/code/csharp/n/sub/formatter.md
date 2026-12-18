@@ -22,4 +22,4 @@ Formats one report line.
 
 ## Contains
 
-- [Formatter.Format](/code/csharp/n/sub/formatter/format)
+- [Formatter.Format](/code/csharp/n/sub/formatter/format.md)

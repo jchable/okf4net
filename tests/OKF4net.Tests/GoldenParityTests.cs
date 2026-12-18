@@ -56,7 +56,7 @@ public class GoldenParityTests(GoldenUpdate.Scope scope)
     /// (all others resolve fixtures to absolute paths), and xunit runs the
     /// methods of a single class sequentially by default, so this is safe.
     /// </summary>
-    private static T WithRepoRootAsCwd<T>(Func<T> action)
+    internal static T WithRepoRootAsCwd<T>(Func<T> action)
     {
         var original = Environment.CurrentDirectory;
         Environment.CurrentDirectory = TestPaths.RepoRoot();

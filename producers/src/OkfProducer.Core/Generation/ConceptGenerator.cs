@@ -1287,9 +1287,8 @@ public sealed class ConceptGenerator : IConceptGenerator
                     ? QualifiedTitle(targetFact, profile)
                     : targetName;
 
-                // Absolute (§6.1's recommended form): the generator never does relative-path
-                // arithmetic, and `okf graph` resolves the link from the id alone.
-                links.Add($"- [{LinkText(targetTitle)}](/{targetId})");
+                // Root-relative links keep the destination independent of the source concept's folder.
+                links.Add($"- [{LinkText(targetTitle)}]({ConceptHref(targetId)})");
             }
             else
             {
@@ -1404,7 +1403,7 @@ public sealed class ConceptGenerator : IConceptGenerator
 
     /// <summary>The one level of containment below this concept (§5.2), as absolute links (§6.1).</summary>
     private static void AppendContains(StringBuilder body, IReadOnlyList<Child> children) =>
-        AppendSection(body, "## Contains", [.. children.Select(child => $"- [{LinkText(child.Title)}](/{child.Id})")]);
+        AppendSection(body, "## Contains", [.. children.Select(child => $"- [{LinkText(child.Title)}]({ConceptHref(child.Id)})")]);
 
     /// <summary>
     /// The other packages whose <c>Compile</c> item set also claims this concept's sources (§5.1).
@@ -1925,7 +1924,10 @@ public sealed class ConceptGenerator : IConceptGenerator
     /// it is about. Tied on cost and ahead on content, so the path stays.</para>
     /// </summary>
     private static string FileResource(string relativePath, GenerateOptions options) =>
-        BlobUrl(relativePath, options) ?? relativePath;
+        BlobUrl(relativePath, options) ?? EscapePath(relativePath);
+
+    // OKF v0.3 §6–§6.1: link to the document key as a URI reference.
+    private static string ConceptHref(ConceptId id) => "/" + EscapePath(id.ToKey().ToString());
 
     /// <summary>
     /// The forge blob URL for one repository-relative path, with no line span, or

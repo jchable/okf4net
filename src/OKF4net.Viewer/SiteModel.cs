@@ -104,7 +104,8 @@ public static class SiteModel
         var title = DisplayTitle(concept);
 
         var links = bundle.LinksFrom(concept.Id)
-            .Select(l => new ViewerLink(l.Raw, RelativeHref(concept.Id, l.Target) + FragmentOf(l.Raw), l.Exists)
+            .Where(l => l.Field is null && (l.GraphTarget is not null || l.TargetIsNonConceptFile))
+            .Select(l => new ViewerLink(l.Raw, l.Target is { } target ? RelativeHref(concept.Id, target) + FragmentOf(l.Raw) : string.Empty, l.Exists)
             {
                 TargetIsNonConceptFile = l.TargetIsNonConceptFile,
             })

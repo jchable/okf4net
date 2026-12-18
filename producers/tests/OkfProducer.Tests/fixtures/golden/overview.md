@@ -17,5 +17,5 @@ Repository fixture-repo, containing 1 detected package.
 
 ## Contains
 
-- [Fixture Repository](/docs/fixture-repository)
-- [Fixture](/packages/fixture)
+- [Fixture Repository](/docs/fixture-repository.md)
+- [Fixture](/packages/fixture.md)

@@ -2503,7 +2503,7 @@ public sealed class OkfBundleTools
     {
         var outgoing = bundle.LinksFrom(id);
         var backlinks = bundle.Backlinks(id);
-        var brokenOutgoing = outgoing.Where(l => !l.Exists && !l.TargetIsNonConceptFile).ToList();
+        var brokenOutgoing = outgoing.Where(l => l.IsBroken).ToList();
 
         var text = new ModelTextBuilder();
         text.Line($"# Graph: {id}").Line();
@@ -2517,7 +2517,14 @@ public sealed class OkfBundleTools
     }
 
     private static IEnumerable<string> FormatOutgoingLinks(IEnumerable<ResolvedLink> links) =>
-        links.Select(link => link.Target + (link.TargetIsNonConceptFile ? " (not a concept)" : link.Exists ? string.Empty : " (broken)"));
+        links.Select(link => (link.Target?.ToString() ?? link.Key?.ToString() ?? link.Raw) + (link.TargetKind switch
+        {
+            LinkTargetKind.Concept => string.Empty,
+            LinkTargetKind.NonConceptFile => " (not a concept)",
+            LinkTargetKind.Asset => " (asset)",
+            LinkTargetKind.Directory => " (directory)",
+            _ => link.IsBroken ? " (broken)" : " (missing)",
+        }));
 
     private static IEnumerable<string> FormatBacklinks(IEnumerable<ConceptId> backlinks) =>
         backlinks.Select(source => source.ToString());

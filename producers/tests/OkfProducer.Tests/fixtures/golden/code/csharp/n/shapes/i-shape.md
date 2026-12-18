@@ -22,4 +22,4 @@ A contract with one member, so an interface_declaration reaches the golden.
 
 ## Contains
 
-- [IShape.Render](/code/csharp/n/shapes/i-shape/render)
+- [IShape.Render](/code/csharp/n/shapes/i-shape/render.md)

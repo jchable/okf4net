@@ -1217,15 +1217,8 @@ public class CliTests
     public void Reachability_uses_the_validators_own_resolver_and_not_a_hand_rolled_prefix_strip()
     {
         // The doc comment claims the walk "gives the validator's own answer". Half that answer is
-        // `ConceptLink.Resolve`, which also strips a `#anchor` and a `.md` suffix and normalizes
-        // `.`/`..`; the walk used `link.Target.Trim()[1..]`, which does none of it. This producer writes
-        // only the bare `](/{id})` form today, so no test built from its own output could separate the
-        // two -- this one is built from link forms it does not emit, which is why the claim was
-        // over-strong rather than
-        // wrong. The link forms below are ones `okf validate` resolves and the strip does not, so this
-        // pins the claim instead of the current output shape: with the strip, the targets read
-        // `code/csharp/n/t.md` and `code/csharp/n#types`, neither of which is a concept id, and the two
-        // leaves below drop out of the count.
+        // `ConceptLink.Resolve` decodes segments and strips queries and fragments. The
+        // walk follows the same root-relative document keys that the bundle resolves (§6).
         var lines = GenerateRun.Summarize(
             noMsBuild: false,
             new RunStatus(true, [("src/A.cs", FileStatus.Extracted)]),
@@ -1233,9 +1226,9 @@ public class CliTests
             [],
             owns: null,
             [
-                ReportConcept("overview", "# r\n\n## Contains\n\n- [p](/packages/p)\n"),
-                ReportConcept("packages/p", "# p\n\n## Contains\n\n- [n](/code/csharp/n#types)\n"),
-                ReportConcept("code/csharp/n", "# n\n\n## Contains\n\n- [t](/code/csharp/n/t.md)\n"),
+                ReportConcept("overview", "# r\n\n## Contains\n\n- [p](/packages/p.md)\n"),
+                ReportConcept("packages/p", "# p\n\n## Contains\n\n- [n](/code/csharp/%6E.md#types)\n"),
+                ReportConcept("code/csharp/n", "# n\n\n## Contains\n\n- [t](/code/csharp/n/t.md?view=1)\n"),
                 ReportConcept("code/csharp/n/t", "# t\n"),
             ]);
 
@@ -1253,9 +1246,9 @@ public class CliTests
     /// </summary>
     private static IReadOnlyList<GeneratedConcept> LinkedConcepts() =>
     [
-        ReportConcept("overview", "# r\n\n## Contains\n\n- [p](/packages/p)\n"),
-        ReportConcept("packages/p", "# p\n\n## Contains\n\n- [n](/code/csharp/n)\n"),
-        ReportConcept("code/csharp/n", "# n\n\n## Contains\n\n- [t](/code/csharp/n/t)\n"),
+        ReportConcept("overview", "# r\n\n## Contains\n\n- [p](/packages/p.md)\n"),
+        ReportConcept("packages/p", "# p\n\n## Contains\n\n- [n](/code/csharp/n.md)\n"),
+        ReportConcept("code/csharp/n", "# n\n\n## Contains\n\n- [t](/code/csharp/n/t.md)\n"),
         ReportConcept("code/csharp/n/t", "# t\n"),
     ];
 

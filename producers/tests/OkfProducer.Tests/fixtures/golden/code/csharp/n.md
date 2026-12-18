@@ -16,7 +16,7 @@ N, a top-level code container.
 
 ## Contains
 
-- [N.Registry](/code/csharp/n/registry)
-- [N.Scanner](/code/csharp/n/scanner)
-- [N.Shapes](/code/csharp/n/shapes)
-- [N.Sub](/code/csharp/n/sub)
+- [N.Registry](/code/csharp/n/registry.md)
+- [N.Scanner](/code/csharp/n/scanner.md)
+- [N.Shapes](/code/csharp/n/shapes.md)
+- [N.Sub](/code/csharp/n/sub.md)

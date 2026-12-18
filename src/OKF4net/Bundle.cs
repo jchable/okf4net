@@ -87,16 +87,61 @@ public sealed record Concept(ConceptId Id, string Path, OkfDocument Document)
     }
 }
 
-/// <summary>
-/// An internal link from a concept, after resolution (v0.3 §6.1).
-/// </summary>
-public sealed record ResolvedLink(ConceptId Target, bool Exists, string Text, string Raw)
+/// <summary>The kind of in-bundle target a link names (OKF v0.3 §6.1).</summary>
+public enum LinkTargetKind
 {
-    /// <summary>
-    /// The target is an existing non-concept or reserved Markdown file (OKF v0.3 §6.1).
-    /// Such a link is valid but is not a graph edge; <see cref="Exists"/> still means a concept exists.
-    /// </summary>
-    public bool TargetIsNonConceptFile { get; init; }
+    /// <summary>An existing concept document.</summary>
+    Concept,
+
+    /// <summary>An existing Markdown file outside the set of concepts.</summary>
+    NonConceptFile,
+
+    /// <summary>An existing file with an extension other than <c>.md</c> or with no extension.</summary>
+    Asset,
+
+    /// <summary>The bundle root or a directory in the bundle.</summary>
+    Directory,
+
+    /// <summary>A path with no target in the bundle listing.</summary>
+    Missing,
+}
+
+/// <summary>An internal link from a concept, after resolution (OKF v0.3 §6.1).</summary>
+/// <param name="Target">The concept-shaped id, when the target key can denote one.</param>
+/// <param name="Exists">Whether the link targets an existing concept.</param>
+/// <param name="Text">The link text.</param>
+/// <param name="Raw">The link destination from the Markdown scanner.</param>
+public sealed record ResolvedLink(ConceptId? Target, bool Exists, string Text, string Raw)
+{
+    /// <summary>Whether the target is an existing Markdown file outside the set of concepts.</summary>
+    public bool TargetIsNonConceptFile
+    {
+        get => TargetKind == LinkTargetKind.NonConceptFile;
+        init
+        {
+            if (value)
+            {
+                TargetKind = LinkTargetKind.NonConceptFile;
+            }
+            else if (TargetKind == LinkTargetKind.NonConceptFile)
+            {
+                TargetKind = Exists ? LinkTargetKind.Concept : LinkTargetKind.Missing;
+            }
+        }
+    }
+
+    /// <summary>The frontmatter field that supplied the path, or <see langword="null"/> for a body link.</summary>
+    public string? Field { get; init; }
+
+    /// <summary>The decoded bundle key, or <see langword="null"/> for the root.</summary>
+    public BundleKey? Key { get; init; }
+
+    /// <summary>The classification of the target in this bundle.</summary>
+    public LinkTargetKind TargetKind { get; init; } = Exists ? LinkTargetKind.Concept : LinkTargetKind.Missing;
+
+    internal bool IsBroken => Field is null && TargetKind == LinkTargetKind.Missing && Target is not null;
+
+    internal ConceptId? GraphTarget => TargetKind == LinkTargetKind.Concept || IsBroken ? Target : null;
 }
 
 /// <summary>
@@ -533,9 +578,7 @@ public sealed class Bundle
             index[concepts[i].Id] = i;
         }
 
-        var nonConceptKeys = nonConceptFiles.Select(f => f.Key).Concat(indexKeys).Concat(logKeys)
-            .Select(k => k.ToString()[..^3]).ToHashSet(StringComparer.Ordinal);
-        var (outbound, backlinks) = BuildGraph(concepts, index, scannedLinks, nonConceptKeys);
+        var (outbound, backlinks) = BuildGraph(concepts, index, scannedLinks, tree.Accepted);
         var okfVersion = await ComputeOkfVersionAsync(provider, limits, indexKeys, chunk, ct).ConfigureAwait(false);
 
         // One path order for every problem, whatever stage found it (a bound, the tree
@@ -1155,7 +1198,7 @@ public sealed class Bundle
     [Obsolete("Bundle.ParseErrors projects Bundle.ParseProblems through the display rule: use ParseProblems (the raw name, the key when the name is one, the error), and bundle.DisplayPath(problem) for a path to print. The path-based members are removed with the asynchronous provider contract (#152).")]
     public IReadOnlyList<(string Path, string Error)> ParseErrors { get; }
 
-    /// <summary>The resolved outbound cross-links from a concept.</summary>
+    /// <summary>The resolved outbound body links from a concept, including links to assets and directories.</summary>
     public IReadOnlyList<ResolvedLink> LinksFrom(ConceptId id) =>
         _outbound.TryGetValue(id, out var v) ? v : [];
 
@@ -1164,8 +1207,7 @@ public sealed class Bundle
         _backlinks.TryGetValue(id, out var v) ? v : [];
 
     /// <summary>
-    /// All broken internal links in the bundle, as (source, raw target)
-    /// pairs, excluding existing non-concept and reserved Markdown files.
+    /// Body links to missing concept-shaped Markdown targets, as (source, raw target) pairs.
     /// Broken links are permitted by the spec (v0.3 §6.1) — this is
     /// informational.
     /// </summary>
@@ -1176,7 +1218,7 @@ public sealed class Bundle
         {
             foreach (var link in LinksFrom(id))
             {
-                if (!link.Exists && !link.TargetIsNonConceptFile)
+                if (link.IsBroken)
                 {
                     result.Add((id, link.Raw));
                 }
@@ -1624,10 +1666,15 @@ public sealed class Bundle
         List<Concept> concepts,
         Dictionary<ConceptId, int> index,
         List<IReadOnlyList<ConceptLink>>? scannedLinks = null,
-        HashSet<string>? nonConceptKeys = null)
+        IReadOnlyList<BundleKey>? listedKeys = null)
     {
         var outbound = new Dictionary<ConceptId, List<ResolvedLink>>();
         var backlinks = new Dictionary<ConceptId, List<ConceptId>>();
+        // An ordinal snapshot of the listing answers both exact-file and directory-prefix
+        // queries without provider I/O or a scan of all paths for each link.
+        var listing = listedKeys?.ToArray() ?? [];
+        var names = listing.Select(key => key.ToString()).ToArray();
+        Array.Sort(names, listing, StringComparer.Ordinal);
 
         // The (target, source) edges already credited as backlinks. A source is
         // added to a target's list only on its first citation of that target, so
@@ -1643,18 +1690,26 @@ public sealed class Bundle
         {
             var c = concepts[i];
             var resolved = new List<ResolvedLink>();
+            var sourceKey = c.Key ?? c.Id.ToKey();
 
             // The load scanned each concept's links already (one per concept, in the same order); anything else scans here.
             foreach (var link in scannedLinks?[i] ?? c.Document.Links())
             {
-                var target = link.Resolve(c.Id);
-                if (target is null)
+                var path = link.ResolvePath(sourceKey);
+                if (path.Kind is not (PathResolutionKind.Key or PathResolutionKind.Directory)
+                    || (path.Key is { } key && BundleNames.HasDotSegment(key.ToString())))
                 {
                     continue;
                 }
 
-                var exists = index.ContainsKey(target);
-                if (exists && credited.Add((target, c.Id)))
+                var target = path is { Kind: PathResolutionKind.Key, Key: { } fileKey } ? ConceptLink.ConceptTarget(fileKey) : null;
+                var (kind, targetKey) = ClassifyLinkTarget(path, target, index, names, listing);
+                if (kind == LinkTargetKind.Directory)
+                {
+                    target = null;
+                }
+
+                if (kind == LinkTargetKind.Concept && target is not null && credited.Add((target, c.Id)))
                 {
                     if (!backlinks.TryGetValue(target, out var entry))
                     {
@@ -1665,9 +1720,10 @@ public sealed class Bundle
                     entry.Add(c.Id);
                 }
 
-                resolved.Add(new ResolvedLink(target, exists, link.Text, link.Target)
+                resolved.Add(new ResolvedLink(target, kind == LinkTargetKind.Concept, link.Text, link.Target)
                 {
-                    TargetIsNonConceptFile = !exists && nonConceptKeys?.Contains(target.ToString()) == true,
+                    Key = targetKey,
+                    TargetKind = kind,
                 });
             }
 
@@ -1675,5 +1731,38 @@ public sealed class Bundle
         }
 
         return (outbound, backlinks);
+    }
+
+    private static (LinkTargetKind Kind, BundleKey? Key) ClassifyLinkTarget(
+        PathResolution path, ConceptId? target, Dictionary<ConceptId, int> index, string[] names, BundleKey[] listing)
+    {
+        if (path.Key is not { } key)
+        {
+            return (LinkTargetKind.Directory, null); // The root has no BundleKey.
+        }
+
+        if (path.Kind == PathResolutionKind.Key)
+        {
+            var file = Array.BinarySearch(names, key.ToString(), StringComparer.Ordinal);
+            // Share the listing's key with every link to that file.
+            var listedKey = file >= 0 ? listing[file] : key;
+
+            if (target is not null && index.ContainsKey(target))
+            {
+                return (LinkTargetKind.Concept, listedKey);
+            }
+
+            if (file >= 0)
+            {
+                return (key.IsMarkdown ? LinkTargetKind.NonConceptFile : LinkTargetKind.Asset, listedKey);
+            }
+        }
+
+        var prefix = key + "/";
+        var firstChild = ~Array.BinarySearch(names, prefix, StringComparer.Ordinal);
+        var kind = firstChild < names.Length && names[firstChild].StartsWith(prefix, StringComparison.Ordinal)
+            ? LinkTargetKind.Directory
+            : LinkTargetKind.Missing;
+        return (kind, key);
     }
 }
