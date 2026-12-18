@@ -26,7 +26,7 @@ public class NonConceptToolTests
     [Theory]
     [InlineData("# Read me\r\nStored instructions.\r\n", "no frontmatter")]
     [InlineData("---\ntitle: Read me\n---\nStored instructions.\n", "no non-empty type")]
-    [InlineData("---\ntype: false\n---\nStored instructions.\n", "no non-empty type")]
+    [InlineData("---\ntype: {}\n---\nStored instructions.\n", "no non-empty type")]
     public async Task Reading_a_non_concept_shows_its_stored_text_and_says_why(string stored, string reason)
     {
         var storage = new InMemoryBundleProvider(canWrite: true).Add("README.md", stored);

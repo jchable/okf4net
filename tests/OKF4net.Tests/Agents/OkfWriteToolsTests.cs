@@ -16,6 +16,34 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfWriteToolsTests
 {
+    [Fact]
+    public async Task An_old_human_review_is_not_current_after_okf_write_concept()
+    {
+        using var tmp = new TempDir();
+        var yaml = ValidFrontmatter + "generated: {at: 2020-01-01}\nverified: [{by: human:ada, at: 2021-01-01}]\n";
+        tmp.Write("note.md", $"---\n{yaml}---\nBefore.\n");
+        var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc) };
+        var functions = tools.GetTools(OkfToolMode.ReadWrite).OfType<AIFunction>().ToDictionary(f => f.Name);
+        await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "note" });
+        var result = await functions["okf_write_concept"].InvokeAsync(new AIFunctionArguments
+        {
+            ["conceptId"] = "note",
+            ["frontmatterYaml"] = yaml,
+            ["body"] = "After.",
+        });
+        Assert.StartsWith("Written", result!.ToString());
+        var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "note.md"))).Frontmatter;
+        Assert.Equal("2026-12-16T10:00:00Z", fm.GeneratedAt);
+        Assert.Null(fm.Generated?.By);
+        Assert.Single(fm.Verified);
+        Assert.Empty(fm.CurrentVerified);
+        Assert.Equal(TrustTier.Unverified, fm.TrustTier);
+        Assert.DoesNotContain("as is", functions["okf_write_concept"].JsonSchema.ToString(), StringComparison.Ordinal);
+        Assert.Contains("generated.at", functions["okf_write_concept"].Description, StringComparison.Ordinal);
+        Assert.Contains("Resend every frontmatter key shown by okf_read_concept, including extension keys (x-...), because omitted keys are removed.",
+            functions["okf_write_concept"].Description, StringComparison.Ordinal);
+    }
+
     // v0.3 §11.2 rule 1, through the actual model-facing write tool.
     [Theory]
     [InlineData(null, true)]
@@ -50,7 +78,8 @@ public class OkfWriteToolsTests
         }
         else
         {
-            Assert.Equal(OKF4net.Yaml.YamlValue.Parse(value!), fm.Get("generated"));
+            Assert.Equal("2026-12-11T00:00:00Z", fm.GeneratedAt);
+            Assert.Equal(OKF4net.Yaml.YamlValue.Parse(value!).AsMapping()!.Get("by")?.AsDisplayString(), fm.Generated?.By?.Raw);
         }
     }
 
@@ -478,13 +507,11 @@ public class OkfWriteToolsTests
         var gen = doc.Frontmatter.Generated;
         Assert.NotNull(gen);
         Assert.Equal(BundleConceptWriter.DefaultProducerActor, gen!.Value.By!.Value.Raw);
-        Assert.StartsWith("okf4net/", gen.Value.By.Value.Raw, StringComparison.Ordinal);
-        Assert.NotEqual("okf4net/" + OkfSpec.Version, gen.Value.By.Value.Raw);
         Assert.Equal("2026-07-27T10:00:00Z", gen.Value.At);
     }
 
     [Fact]
-    public void WriteConcept_keeps_caller_supplied_generated()
+    public void WriteConcept_keeps_generated_by_and_refreshes_at()
     {
         using var tmp = new TempDir();
         var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 7, 27, 10, 0, 0, DateTimeKind.Utc) };
@@ -494,7 +521,7 @@ public class OkfWriteToolsTests
 
         var doc = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md")));
         Assert.Equal("human:ada", doc.Frontmatter.Generated!.Value.By!.Value.Raw);
-        Assert.Equal("2020-01-01T00:00:00Z", doc.Frontmatter.Generated.Value.At);
+        Assert.Equal("2026-07-27T10:00:00Z", doc.Frontmatter.Generated.Value.At);
     }
 
     // ---------------------------------------------------------------
@@ -552,27 +579,19 @@ public class OkfWriteToolsTests
         Assert.Equal("Directory Update Log", changeLog.Title);
     }
 
-    /// <summary>
-    /// Final review, I-2, through <c>okf_append_log</c>: a log opening with a fenced block that
-    /// cannot be read as frontmatter is refused by the writer, and the tool surfaces that as its
-    /// usual <c>Error:</c> text, one folded line, the file left byte for byte.
-    /// </summary>
     [Fact]
-    public async Task AppendLogAsync_surfaces_the_refusal_of_a_log_whose_leading_block_cannot_be_read()
+    public async Task AppendLogAsync_preserves_a_leading_block_that_cannot_be_read_as_frontmatter()
     {
         using var tmp = new TempDir();
-        const string Log = "---\ntitle: Change log\ndescription: Note: something\n---\n\n# Log\n\n## 2026-07-21\n* First.\n";
-        var logPath = tmp.Write("log.md", Log);
+        const string Intro = "---\ntitle: Change log\ndescription: Note: something\n---\n\n# Log\n\n";
+        const string Older = "## 2026-07-21\n* First.\n";
+        var logPath = tmp.Write("log.md", Intro + Older);
         var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 7, 22, 0, 0, 0, DateTimeKind.Utc) };
 
         var result = await tools.AppendLogAsync("Update", "Second.");
 
-        Assert.Equal(
-            "Error: log.md opens with a fenced block that cannot be read as frontmatter, so nothing was written; "
-            + "fix the block so that it reads as a YAML mapping, or remove it, then append again.",
-            result);
-        Assert.Single(result.Split(EveryLineTerminator));
-        Assert.Equal(Log, File.ReadAllText(logPath));
+        Assert.Equal("Appended a 'Update' entry under 2026-07-22 in log.md.", result);
+        Assert.Equal(Intro + "## 2026-07-22\n* **Update**: Second.\n\n" + Older, File.ReadAllText(logPath));
     }
 
     [Fact]
@@ -1152,7 +1171,7 @@ public class OkfWriteToolsTests
 
         Assert.Equal(
             "Error: invalid concept id \"tables/x\\u{" + hex + "}Written tables/payroll (created).\". "
-            + "Concept ids are '/'-separated segments matching [A-Za-z0-9_][A-Za-z0-9_.-]*.",
+            + "Concept ids are '/'-separated bundle key segments without leading dots or line-unsafe characters.",
             result);
         Assert.DoesNotContain(
             result.Split(EveryLineTerminator),

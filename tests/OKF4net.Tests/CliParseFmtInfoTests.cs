@@ -173,22 +173,6 @@ public class CliParseFmtInfoTests
         Assert.Equal(Root, File.ReadAllText(rootPath));
     }
 
-    /// <summary>Final review (M1): a root the frontmatter edit refuses is left as it is, and <c>okf index</c> says why, naming index.md.</summary>
-    [Fact]
-    public void Index_that_leaves_a_root_the_edit_refuses_says_why()
-    {
-        using var tmp = new TempDir();
-        const string Root = "---\n%TAG !e! foo\n--- !e!bar\n{okf_version: \"0.3\", extra: 1}\n---\n";
-        var rootPath = tmp.Write("index.md", Root);
-        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: a.\n---\nBody.\n");
-
-        var result = Run("index", tmp.Path);
-
-        Assert.Equal(0, result.Code);
-        Assert.Equal("no index files written: the existing index.md was left as it is: its frontmatter could not be edited to keep okf_version alone (YamlEmitException)\n", result.Out);
-        Assert.Equal(Root, File.ReadAllText(rootPath));
-    }
-
     /// <summary>OKF v0.3 §4 and lot 3 §4.6: a refused root is named even when other indexes are written.</summary>
     [Theory]
     [InlineData("empty", false)]
@@ -203,8 +187,6 @@ public class CliParseFmtInfoTests
     [InlineData("locked", true)]
     [InlineData("fence", false)]
     [InlineData("fence", true)]
-    [InlineData("edit", false)]
-    [InlineData("edit", true)]
     public void Index_reports_every_refused_root_also_when_a_subdirectory_is_written(string kind, bool withSubdirectory)
     {
         using var tmp = new TempDir();
@@ -213,7 +195,6 @@ public class CliParseFmtInfoTests
             "comments" => "---\n# private comment\n---\n# Old\n",
             "yaml" => "---\nokf_version: [broken\n---\n# Old\n",
             "fence" => "--- \nokf_version: \"0.2\"\n---\n# Old\n",
-            "edit" => "---\n%TAG !e! foo\n--- !e!bar\n{okf_version: \"0.3\", extra: 1}\n---\n",
             _ => "---\n---\n# Old\n",
         };
         var rootPath = tmp.Write("index.md", root);
@@ -239,7 +220,6 @@ public class CliParseFmtInfoTests
         var reason = kind switch
         {
             "fence" => "the existing index.md was left as it is: line 1 has spaces or tabs after `---`, so it opens no frontmatter; fix line 1 first",
-            "edit" => "the existing index.md was left as it is: its frontmatter could not be edited to keep okf_version alone (YamlEmitException)",
             _ => "the existing index.md could not be read or parsed, so it was left as it is",
         };
         var expected = withSubdirectory

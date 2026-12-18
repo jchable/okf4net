@@ -43,6 +43,8 @@
   // C5: the type glyph (chip context, drawn white on the ink chip) and the
   // trust glyph (flag context), from the fixed values the C# wrote.
   if (shapes) {
+    var malformedSlot = head.querySelector(".okf-chip-stale > .okf-chip-glyph[data-okf-malformed]");
+    if (malformedSlot) { malformedSlot.appendChild(shapes.icon("malformed", "flag")); }
     var typeSlot = head.querySelector(".okf-chip-type > .okf-chip-glyph[data-okf-slot]");
     if (typeSlot) {
       var slot = typeSlot.getAttribute("data-okf-slot");

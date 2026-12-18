@@ -164,7 +164,7 @@ release version:
 
 ```sh
 dotnet run --project src/OKF4net.Cli -- --version
-# Expected: okf X.Y.Z (OKF spec v0.2)
+# Expected: okf X.Y.Z (OKF spec v0.3)
 ```
 
 If step 7 touched `web/`, also run its own verification
@@ -216,7 +216,7 @@ dotnet tool install OKF4net.Cli --version X.Y.Z --tool-path "$TOOL_DIR"
 "$TOOL_DIR/okf" --version
 ```
 
-It must print `okf X.Y.Z (OKF spec v0.2)`. If the push refused
+It must print `okf X.Y.Z (OKF spec v0.3)`. If the push refused
 `OKF4net.Cli`, follow "Push refused partway" in the failure playbook.
 
 ## 6. GitHub Release page

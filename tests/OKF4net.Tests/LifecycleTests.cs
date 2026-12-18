@@ -3,6 +3,64 @@ namespace OKF4net.Tests;
 
 public class LifecycleTests
 {
+    [Theory]
+    [InlineData("archived", "archived")]
+    [InlineData("Deprecated", "Deprecated")]
+    [InlineData("[deprecated]", null)]
+    [InlineData("{}", null)]
+    [InlineData("false", "false")]
+    [InlineData("0", "0")]
+    public void An_unknown_status_is_not_stable(string yaml, string? raw)
+    {
+        var fm = Frontmatter.FromMapping((OKF4net.Yaml.YamlMapping)OKF4net.Yaml.YamlValue.Parse($"status: {yaml}"));
+        Assert.Equal(ConceptStatus.Unknown, fm.Lifecycle.Status);
+        Assert.False(fm.Lifecycle.StatusIsKnown);
+        Assert.Equal(raw, fm.Lifecycle.StatusRaw);
+    }
+
+    [Theory]
+    [InlineData("", Freshness.NoDeadline)]
+    [InlineData("stale_after: null", Freshness.NoDeadline)]
+    [InlineData("stale_after: ''", Freshness.NoDeadline)]
+    [InlineData("stale_after: []", Freshness.NoDeadline)]
+    [InlineData("stale_after: 2026-07-02", Freshness.Fresh)]
+    [InlineData("stale_after: 2026-07-01", Freshness.Stale)]
+    [InlineData("stale_after: 2026-07-01T02:00:00+02:00", Freshness.Stale)]
+    [InlineData("stale_after: 'next quarter'", Freshness.Unreadable)]
+    [InlineData("stale_after: 2020-13-01", Freshness.Unreadable)]
+    [InlineData("stale_after: 9999-12-31T23:59:60Z", Freshness.Unreadable)] // Unrepresentable leap second.
+    [InlineData("stale_after: 2016-12-31T23:59:60Z", Freshness.Stale)] // Shared §5 parser rolls forward.
+    [InlineData("stale_after: [2026-01-01]", Freshness.Unreadable)]
+    [InlineData("stale_after: {a: b}", Freshness.Unreadable)]
+    [InlineData("stale_after: {}", Freshness.Unreadable)]
+    [InlineData("stale_after: false", Freshness.Unreadable)]
+    [InlineData("stale_after: 0", Freshness.Unreadable)]
+    public void Freshness_has_four_states(string yaml, Freshness expected)
+    {
+        var fm = Frontmatter.FromMapping((OKF4net.Yaml.YamlMapping)OKF4net.Yaml.YamlValue.Parse("type: T\n" + yaml));
+        var before = fm.AsMapping().ToYamlString();
+        var lc = fm.Lifecycle;
+        Assert.Equal(expected, lc.FreshnessAt(Utc(2026, 7, 1)));
+        Assert.Equal(expected == Freshness.Stale, lc.IsStale(Utc(2026, 7, 1)));
+        Assert.Equal(expected == Freshness.Unreadable, lc.StaleAfterMalformed);
+        Assert.Equal(yaml.Contains("[2026", StringComparison.Ordinal) || yaml.Contains('{'), lc.StaleAfterIsNotScalar);
+        Assert.Equal(before, fm.AsMapping().ToYamlString());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("status: ''")]
+    [InlineData("status: null")]
+    [InlineData("status: []")]
+    [InlineData("status: stable")]
+    public void An_absent_or_stable_status_is_known_and_has_no_unknown_raw_value(string yaml)
+    {
+        var fm = Frontmatter.FromMapping((OKF4net.Yaml.YamlMapping)OKF4net.Yaml.YamlValue.Parse("type: T\n" + yaml));
+        Assert.Equal(ConceptStatus.Stable, fm.Lifecycle.Status);
+        Assert.True(fm.Lifecycle.StatusIsKnown);
+        Assert.Null(fm.Lifecycle.StatusRaw);
+    }
+
     private static DateTimeOffset Utc(int year, int month, int day, int hour = 0, int minute = 0, int second = 0)
         => new(year, month, day, hour, minute, second, TimeSpan.Zero);
 
@@ -11,7 +69,7 @@ public class LifecycleTests
     [InlineData("draft", ConceptStatus.Draft, true)]
     [InlineData("stable", ConceptStatus.Stable, true)]
     [InlineData("deprecated", ConceptStatus.Deprecated, true)]
-    [InlineData("archived", ConceptStatus.Stable, false)] // unknown ⇒ Stable, not known
+    [InlineData("archived", ConceptStatus.Unknown, false)] // v0.3 §5.4: unknown is not stable.
     public void Status_parses_with_default_and_unknown(string? raw, ConceptStatus expected, bool known)
     {
         var lc = Lifecycle.From(raw, null);
@@ -30,7 +88,7 @@ public class LifecycleTests
 
     [Fact]
     public void IsStale_false_when_stale_after_absent()
-        => Assert.False(Lifecycle.From(null, null).IsStale(Utc(2030, 1, 1)));
+        => Assert.False(Lifecycle.From((string?)null, null).IsStale(Utc(2030, 1, 1)));
 
     [Fact]
     public void Malformed_stale_after_is_flagged_and_never_stale()
@@ -127,7 +185,7 @@ public class LifecycleTests
     [Fact]
     public void An_absent_stale_after_is_neither_malformed_nor_legacy()
     {
-        var lc = Lifecycle.From(null, null);
+        var lc = Lifecycle.From((string?)null, null);
 
         Assert.False(lc.StaleAfterMalformed);
         Assert.Null(lc.StaleAfterDate);

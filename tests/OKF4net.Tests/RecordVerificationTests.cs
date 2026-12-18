@@ -65,7 +65,7 @@ public class RecordVerificationTests
     }
 
     [Fact]
-    public void Same_actor_replaces_its_own_stamp_in_place()
+    public void Verify_appends_a_second_event_for_the_same_actor()
     {
         using var tmp = new TempDir();
         tmp.Write(
@@ -76,14 +76,15 @@ public class RecordVerificationTests
         var outcome = WriterOver(tmp).RecordVerifications(["metrics/dau"], "human:ada");
 
         Assert.True(outcome.Recorded);
-        Assert.Equal("2026-01-01T00:00:00Z", outcome.Records.Single().ReplacedAt);
+        Assert.Null(outcome.Records.Single().ReplacedAt);
 
         var doc = OkfDocument.Parse(Read(tmp, "metrics/dau.md"));
         var stamps = doc.Frontmatter.Verified;
-        Assert.Equal(2, stamps.Count);
-        // Position preserved: ada stays first, nightly untouched.
+        Assert.Equal(3, stamps.Count);
+        // All history stays in document order; the new event goes last.
         Assert.Equal("human:ada", stamps[0].By!.Value.Raw);
-        Assert.Equal("2026-08-28T09:14:00Z", stamps[0].At);
+        Assert.Equal("2026-01-01T00:00:00Z", stamps[0].At);
+        Assert.Equal("2026-08-28T09:14:00Z", stamps[2].At);
         Assert.Equal("process:nightly", stamps[1].By!.Value.Raw);
         Assert.Equal("2026-02-02T00:00:00Z", stamps[1].At);
     }
@@ -106,12 +107,10 @@ public class RecordVerificationTests
     }
 
     /// <summary>
-    /// A permissive reader accepts duplicate entries for one actor (§5.2 says
-    /// nothing about uniqueness), so the writer replaces the FIRST match only
-    /// and never deletes an entry it is not replacing.
+    /// OKF v0.3 §5.3: duplicate actors do not collapse history. Every call appends.
     /// </summary>
     [Fact]
-    public void Only_the_first_duplicate_of_an_actor_is_replaced()
+    public void Existing_duplicate_events_are_kept_and_another_is_appended()
     {
         using var tmp = new TempDir();
         tmp.Write(
@@ -122,8 +121,9 @@ public class RecordVerificationTests
         WriterOver(tmp).RecordVerifications(["metrics/dau"], "human:ada");
 
         var stamps = OkfDocument.Parse(Read(tmp, "metrics/dau.md")).Frontmatter.Verified;
-        Assert.Equal(2, stamps.Count);
-        Assert.Equal("2026-08-28T09:14:00Z", stamps[0].At);
+        Assert.Equal(3, stamps.Count);
+        Assert.Equal("2026-01-01T00:00:00Z", stamps[0].At);
+        Assert.Equal("2026-08-28T09:14:00Z", stamps[2].At);
         Assert.Equal("2026-02-02T00:00:00Z", stamps[1].At);
     }
 
@@ -237,7 +237,7 @@ public class RecordVerificationTests
     }
 
     /// <summary>
-    /// C13: a §11 non-conformance failing later in a batch must name the
+    /// C13: a missing <c>type</c> (§3.2) later in a batch must name the
     /// OFFENDING concept, not the writer's old, unattributed
     /// "Error: Missing required frontmatter keys: type" (which
     /// <c>reparsed.ValidateConformance()</c> throws with no concept id at
@@ -257,7 +257,7 @@ public class RecordVerificationTests
 
         Assert.False(outcome.Recorded);
         Assert.Equal(
-            "Error: concept \"metrics/notype\" has no `type` and is not §11-conformant.",
+            "Error: concept \"metrics/notype\" has no `type` and does not qualify as a concept (§3.2).",
             outcome.Message);
         Assert.Empty(outcome.Records);
         Assert.Equal(before, Read(tmp, "metrics/dau.md"));
@@ -436,7 +436,7 @@ public class RecordVerificationTests
     }
 
     /// <summary>
-    /// Conformance-level validation (§11, non-empty type), NOT producer-grade:
+    /// Concept eligibility (§3.2, non-empty type), NOT producer-grade:
     /// refusing to record a human's review because a third party omitted a
     /// `description` would make exactly the concepts the worklist surfaces
     /// unstampable. See the design spec §4.2.
@@ -757,12 +757,8 @@ public class RecordVerificationTests
     }
 
     /// <summary>
-    /// Finding #C7-1, end to end: a space-before-the-colon spelling of the
-    /// key must be REPLACED in place (merging the existing <c>human:ada</c>
-    /// stamp), not left stale with a shadowed duplicate inserted before the
-    /// fence -- the exact "reports success while writing a stale, duplicated
-    /// key" failure mode the finding is named for. With the targeted edit only
-    /// the <c>at</c> scalar is rewritten, in place in its flow mapping.
+    /// The spaced verified key is edited, never shadowed by a duplicate key.
+    /// Appending to its flow list emits the list in block form, retaining both events.
     /// </summary>
     [Fact]
     public void A_space_before_the_colon_key_is_replaced_not_duplicated_end_to_end()
@@ -775,14 +771,14 @@ public class RecordVerificationTests
         var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
 
         Assert.True(outcome.Recorded);
-        Assert.Equal("2025-01-01T00:00:00Z", outcome.Records.Single().ReplacedAt);
+        Assert.Null(outcome.Records.Single().ReplacedAt);
         var after = Read(tmp, "metrics/x.md");
         Assert.Equal(
-            "---\ntype: M\nverified : [{by: human:ada, at: 2026-08-28T09:14:00Z}]\ntitle: T\n---\nbody\n",
+            "---\ntype: M\nverified :\n  -\n    by: human:ada\n    at: 2025-01-01T00:00:00Z\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\ntitle: T\n---\nbody\n",
             after);
         // Belt and braces on the exact corruption the finding described: only
-        // ONE `verified` stamp on disk, not a shadowed duplicate.
-        Assert.Single(OkfDocument.Parse(after).Frontmatter.Verified);
+        // ONE `verified` key, containing both historical and new events.
+        Assert.Equal(2, OkfDocument.Parse(after).Frontmatter.Verified.Count);
     }
 
     /// <summary>
@@ -817,7 +813,7 @@ public class RecordVerificationTests
     /// content now, so bob's entry is part of the frontmatter and the stamp merges
     /// into it: bob is kept as written, ada is appended, and <c>description</c> keeps its
     /// <c>---</c> line. The fixture gained <c>type: M</c> so the concept is
-    /// §11-conformant and the merge can be observed (without it, the concept is now
+    /// eligible under §3.2 and the merge can be observed (without it, the concept is now
     /// refused as having no <c>type</c>, which proves nothing about the fence).
     /// </summary>
     [Fact]
@@ -1099,12 +1095,11 @@ public class RecordVerificationTests
     private const string AdaLineOfA = "  - { by: human:ada, at: 2026-07-01T00:00:00Z }\n";
 
     /// <summary>
-    /// Design §6.5, row 1 of the per-path table: replacing an actor's stamp rewrites only the
-    /// <c>at</c> scalar, in place, inside its flow mapping. Every other byte of the file is kept:
-    /// the comments, the quotes of <c>title</c>, the flow <c>tags</c>, the other stamp.
+    /// OKF v0.3 §5.3: appending for the same actor preserves every historical byte,
+    /// including the old date, comments, quotes and flow mappings.
     /// </summary>
     [Fact]
-    public void A_stamp_touches_only_its_own_scalar()
+    public void A_stamp_appends_without_touching_historical_scalars()
     {
         using var tmp = new TempDir();
         tmp.Write("metrics/dau.md", DocumentA);
@@ -1112,8 +1107,8 @@ public class RecordVerificationTests
         var outcome = WriterOver(tmp).RecordVerifications(["metrics/dau"], "human:ada", "2026-08-28T09:14:00Z");
 
         Assert.True(outcome.Recorded, outcome.Message);
-        Assert.Equal("2026-07-01T00:00:00Z", outcome.Records.Single().ReplacedAt);
-        Assert.Equal(DocumentA.Replace(AdaLineOfA, "  - { by: human:ada, at: 2026-08-28T09:14:00Z }\n"), Read(tmp, "metrics/dau.md"));
+        Assert.Null(outcome.Records.Single().ReplacedAt);
+        Assert.Equal(DocumentA.Replace(AdaLineOfA, AdaLineOfA + "  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\n"), Read(tmp, "metrics/dau.md"));
     }
 
     /// <summary>A new actor's stamp is one entry inserted after the last stamp, in the emitter's form for a mapping in a sequence; nothing else moves.</summary>
@@ -1174,13 +1169,13 @@ public class RecordVerificationTests
     }
 
     /// <summary>
-    /// Moved from the deleted <c>FrontmatterBlockEditTests</c>: a stamp whose value is already the
-    /// one recorded changes nothing, so the file is written back byte for byte (LF and CRLF).
+    /// Two calls at the same instant are two events. Their identical values are
+    /// retained independently, with LF and CRLF bytes preserved outside the insertion.
     /// </summary>
     [Theory]
     [InlineData("---\ntype: Metric\n# a comment\nverified:\n  - by: human:ada\n    at: 2026-07-01T00:00:00Z\ntags: [a, b]\n---\nbody\n")]
     [InlineData("---\r\ntype: Metric\r\n# a comment\r\nverified:\r\n  - by: human:ada\r\n    at: 2026-07-01T00:00:00Z\r\ntags: [a, b]\r\n---\r\nbody\r\n")]
-    public void Restamping_with_the_same_value_leaves_the_file_byte_identical(string before)
+    public void Restamping_with_the_same_value_appends_an_identical_event(string before)
     {
         using var tmp = new TempDir();
         tmp.Write("metrics/x.md", before);
@@ -1188,7 +1183,9 @@ public class RecordVerificationTests
         var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada", "2026-07-01T00:00:00Z");
 
         Assert.True(outcome.Recorded, outcome.Message);
-        Assert.Equal(before, Read(tmp, "metrics/x.md"));
+        var eol = before.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var appended = "  -" + eol + "    by: human:ada" + eol + "    at: 2026-07-01T00:00:00Z" + eol;
+        Assert.Equal(before.Replace("tags:", appended + "tags:", StringComparison.Ordinal), Read(tmp, "metrics/x.md"));
     }
 
     /// <summary>
@@ -1307,7 +1304,7 @@ public class RecordVerificationTests
         var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
 
         Assert.True(outcome.Recorded, outcome.Message);
-        Assert.Equal(before.Replace("at: 2025-02-02T00:00:00Z", "at: 2026-08-28T09:14:00Z"), Read(tmp, "metrics/x.md"));
+        Assert.Equal(before.Replace("title: T", "  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\ntitle: T"), Read(tmp, "metrics/x.md"));
     }
 
     /// <summary>
@@ -1362,8 +1359,8 @@ public class RecordVerificationTests
     /// document (design §6.5, point 7), but that check is only as good as the wanted document the
     /// writer hands it; this test pins the writer's side, end to end. For each shape, the intended
     /// document is computed here, independently of the writer: the file's own frontmatter with
-    /// only <c>verified</c> upserted (first stamp of the actor replaced at its position, or one
-    /// appended; a bare mapping made the first item; the list's tag kept), every other key with
+    /// only <c>verified</c> extended by one event (a bare mapping made the first item;
+    /// the list's tag and every historical entry kept), every other key with
     /// its value and in the file's order, and the body. The file on disk must read back as exactly
     /// that, and every byte after the closing fence must be the input's.
     ///
@@ -1420,15 +1417,7 @@ public class RecordVerificationTests
         var stamp = new OKF4net.Yaml.YamlMapping();
         stamp.Insert("by", by);
         stamp.Insert("at", at);
-        var first = items.FindIndex(item => item is OKF4net.Yaml.YamlMapping m && m.Get("by")?.AsDisplayString() == by);
-        if (first >= 0)
-        {
-            items[first] = stamp;
-        }
-        else
-        {
-            items.Add(stamp);
-        }
+        items.Add(stamp);
 
         map.Insert("verified", new OKF4net.Yaml.YamlSequence(items) { Tag = (existing as OKF4net.Yaml.YamlSequence)?.Tag });
         return map;
@@ -1465,7 +1454,7 @@ public class RecordVerificationTests
     /// <summary>
     /// The <c>verified</c> sequence is rebuilt, and keeps the tag the file's one carried. With
     /// the targeted edit, a block list keeps its <c>!x</c> where it is written (the new stamp is
-    /// appended, or the replaced one's <c>at</c> rewritten in place); a flow list that gains an
+    /// appended); a flow list that gains an
     /// item is written again in block form with the tag.
     /// </summary>
     [Theory]
@@ -1480,7 +1469,7 @@ public class RecordVerificationTests
         "verified: !x\n  -\n    by: human:bob\n    at: 2025-01-01T00:00:00Z\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\n")]
     [InlineData(
         "verified: !x\n  - { by: human:ada, at: 2025-01-01T00:00:00Z }\n",
-        "verified: !x\n  - { by: human:ada, at: 2026-08-28T09:14:00Z }\n")]
+        "verified: !x\n  - { by: human:ada, at: 2025-01-01T00:00:00Z }\n  -\n    by: human:ada\n    at: 2026-08-28T09:14:00Z\n")]
     public void A_tagged_verified_sequence_keeps_its_tag(string verified, string expected)
     {
         using var tmp = new TempDir();
@@ -1544,9 +1533,8 @@ public class RecordVerificationTests
     }
 
     /// <summary>
-    /// What the stamp would replace or discard carries a tag the new <c>{ by, at }</c> cannot
-    /// keep (a tag on a new declaration would claim what nothing established): the whole batch
-    /// is refused and nothing is written.
+    /// Appending leaves the old event and all its tags intact, even for the same actor.
+    /// A bare mapping is normalized to the first list item; block entries keep their bytes.
     /// </summary>
     [Theory]
     [InlineData("verified:\n  - !x { by: human:ada, at: 2025-01-01T00:00:00Z }\n")]
@@ -1555,6 +1543,23 @@ public class RecordVerificationTests
     [InlineData("verified:\n  - { by: human:ada, at: !x 2025-01-01T00:00:00Z }\n")]
     [InlineData("verified:\n  - { by: human:ada, at: 2025-01-01T00:00:00Z, !x note: n }\n")]
     [InlineData("verified:\n  - { by: human:ada, at: 2025-01-01T00:00:00Z, note: [!x n] }\n")]
+    public void A_tagged_historical_event_is_kept_when_the_same_actor_records_again(string verified)
+    {
+        using var tmp = new TempDir();
+        var before = Fm + verified + "---\n\nbody\n";
+        tmp.Write("metrics/x.md", before);
+        var outcome = WriterOver(tmp).RecordVerifications(["metrics/x"], "human:ada");
+        Assert.True(outcome.Recorded, outcome.Message);
+        var expected = IntendedAfterStamp(before, "human:ada", "2026-08-28T09:14:00Z");
+        var after = OkfDocument.Parse(Read(tmp, "metrics/x.md"));
+        Assert.True(OKF4net.Yaml.YamlValue.EqualsTreatingNaNAsEqual(expected, after.Frontmatter.AsMapping()));
+        if (verified.StartsWith("verified:\n", StringComparison.Ordinal))
+        {
+            Assert.Contains(verified, Read(tmp, "metrics/x.md"), StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
     [InlineData("verified: !x 2025-01-01\n")]
     [InlineData("verified: !x\n")]
     public void A_stamp_that_would_drop_a_tag_is_refused_and_nothing_is_written(string verified)

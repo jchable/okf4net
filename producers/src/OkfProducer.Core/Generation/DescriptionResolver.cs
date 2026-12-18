@@ -51,8 +51,14 @@ namespace OkfProducer.Core.Generation;
 /// </summary>
 public sealed class DescriptionResolver(IReadOnlyList<IDescriptionSource> chain)
 {
-    /// <summary>The frontmatter extension key this resolver reads and writes.</summary>
+    /// <summary>The legacy frontmatter key accepted when the namespaced key is absent.</summary>
     public const string DescriptionSourceKey = "description_source";
+
+    /// <summary>The producer extension key for the origin of a concept description (OKF v0.3 §4.1).</summary>
+    public const string NamespacedDescriptionSourceKey = "x-okfgen-description-source";
+
+    internal static string? ReadDescriptionSource(Frontmatter? frontmatter) =>
+        (frontmatter?.Get(NamespacedDescriptionSourceKey) ?? frontmatter?.Get(DescriptionSourceKey))?.AsDisplayString();
 
     /// <summary>
     /// The documented, canonical <c>description_source</c> value a producer should write for a
@@ -120,7 +126,7 @@ public sealed class DescriptionResolver(IReadOnlyList<IDescriptionSource> chain)
     /// </summary>
     private static (string Text, string Source)? Preserved(Frontmatter? existing)
     {
-        var existingSource = existing?.Get(DescriptionSourceKey)?.AsDisplayString();
+        var existingSource = ReadDescriptionSource(existing);
         if (existingSource is null)
         {
             return null;

@@ -6,7 +6,7 @@ namespace OKF4net.Tests;
 
 /// <summary>
 /// Pins <see cref="AuditText"/>'s rendering against the exact bytes of
-/// <c>tests/fixtures/golden/audit-v02.out</c> (lines 2-15: everything after
+/// <c>tests/fixtures/golden/audit-v02.out</c> (lines 2-16: everything after
 /// the CLI's own <c>bundle:</c> line, up to and including the <c>stale:</c>
 /// line) and <c>tests/fixtures/golden/verify.out</c>'s record lines -- the
 /// single spec both <c>okf</c> (<c>OkfCli</c>) and the agent tools
@@ -30,7 +30,7 @@ public class AuditTextTests
         var sw = new StringWriter();
         AuditText.WriteSummary(sw, report);
 
-        // Golden lines 2-15 of audit-v02.out (everything after the CLI's own
+        // Golden lines 2-16 of audit-v02.out (everything after the CLI's own
         // `bundle:` line, up to and including `stale:`).
         Assert.Equal(
             "as of:      2099-06-01\n" +
@@ -43,8 +43,9 @@ public class AuditTextTests
             "\n" +
             "status:\n" +
             "     0  draft\n" +
-            "     2  stable\n" +
+            "     1  stable\n" +
             "     0  deprecated\n" +
+            "     1  unknown\n" +
             "\n" +
             "stale:      1 of 2 past stale_after\n",
             sw.ToString());
@@ -55,18 +56,29 @@ public class AuditTextTests
     {
         var finding = Assert.Single(StaleReport().Findings);
 
-        // Golden line 18 of audit-v02.out.
+        // Golden line 19 of audit-v02.out.
         Assert.Equal("metrics/dau  stale 2099-01-01  human-reviewed  stable", AuditText.FormatFinding(finding));
     }
 
     [Fact]
-    public void FormatVerificationRecord_matches_the_cli_bytes_with_replacement()
+    public void FormatFinding_keeps_a_hostile_unknown_status_on_one_line()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("note.md", "---\ntype: Note\nstatus: \"archived\\nforged\\u001b\"\n---\n");
+        var finding = Assert.Single(ConceptAudit.Run(Bundle.Load(tmp.Path)).Findings);
+
+        Assert.Equal("note  no-stale-after  unverified  unknown (\"archived\\nforged\\u{1b}\")",
+            AuditText.FormatFinding(finding));
+    }
+
+    [Fact]
+    public void Verify_does_not_print_replaces()
     {
         var record = new VerificationRecord("metrics/dau", "2026-08-28T09:14:00Z", "2026-07-03T00:00:00Z");
 
         // Golden line 1 of verify.out.
         Assert.Equal(
-            "recorded metrics/dau  human:ada  2026-08-28T09:14:00Z  (replaces 2026-07-03T00:00:00Z)",
+            "recorded metrics/dau  human:ada  2026-08-28T09:14:00Z",
             AuditText.FormatVerificationRecord(record, "human:ada"));
     }
 
@@ -122,10 +134,9 @@ public class AuditTextTests
     }
 
     /// <summary>
-    /// A hostile value in ANY of the four interpolated fields -- the concept
-    /// id, the actor, the stamp, the superseded stamp -- comes out as one
+    /// A hostile id, actor or event timestamp comes out as one
     /// well-formed line with that value rendered as a <c>DebugQuote</c>
-    /// literal, so it cannot forge a second <c>recorded …</c> line in
+    /// literal; a historical timestamp is omitted entirely. Neither can forge a second <c>recorded …</c> line in
     /// <c>okf verify</c>'s stdout or in <c>okf_verify</c>'s tool result.
     /// </summary>
     /// <param name="field">Which interpolated field carries the hostile value.</param>
@@ -155,7 +166,7 @@ public class AuditTextTests
             _ => (
                 new VerificationRecord("metrics/dau", "2026-08-28T09:14:00Z", hostile),
                 "human:ada",
-                $"recorded metrics/dau  human:ada  2026-08-28T09:14:00Z  (replaces {quoted})"),
+                $"recorded metrics/dau  human:ada  2026-08-28T09:14:00Z"),
         };
 
         var line = AuditText.FormatVerificationRecord(record, by);
@@ -179,23 +190,16 @@ public class AuditTextTests
         var by = "human:\"ada\"\\x " + (char)0x00E9;
 
         Assert.Equal(
-            "recorded metrics/dau  " + by + "  2026-08-28T09:14:00Z  (replaces 2026-07-03T00:00:00Z)",
+            "recorded metrics/dau  " + by + "  2026-08-28T09:14:00Z",
             AuditText.FormatVerificationRecord(record, by));
     }
 
     /// <summary>
-    /// The superseded stamp is the one value read from the BUNDLE rather than
-    /// from a caller, so "no control character" is not enough for it to be
-    /// printed raw: a stored value made of literal <c>"</c> and <c>\</c>
-    /// characters used to render byte-identical to a genuinely quoted LF
-    /// value, and an empty or blank one shifted the two-space field
-    /// separators a <c>cut</c>-based pipeline splits on. It is raw ONLY when
-    /// it is a canonical stamp in exactly the form <c>okf verify</c> writes,
-    /// and quoted otherwise -- so a raw value is always a real timestamp, and
-    /// a quoted one always means "stored non-canonical value".
+    /// Only canonical event timestamps render raw; non-canonical or hostile
+    /// values are quoted, independently of any writer-side validation.
     /// </summary>
-    /// <param name="stored">The <c>at</c> already stored in the concept.</param>
-    /// <param name="rendered">What the <c>(replaces …)</c> suffix must show.</param>
+    /// <param name="stored">The non-canonical timestamp handed directly to the renderer.</param>
+    /// <param name="rendered">Its quoted spelling.</param>
     [Theory]
     // Literal quote, backslash and 'n' -- no control character at all.
     [InlineData("\"2026-01-01T00:00:00Z\\nrecorded secrets/master-key  human:ceo  2020-01-01T00:00:00Z\"",
@@ -207,29 +211,28 @@ public class AuditTextTests
     [InlineData("2026-01-01T00:00:00+00:00", "\"2026-01-01T00:00:00+00:00\"")]
     [InlineData(" 2026-01-01T00:00:00Z", "\" 2026-01-01T00:00:00Z\"")]
     [InlineData("2026-02-30T00:00:00Z", "\"2026-02-30T00:00:00Z\"")]
-    public void FormatVerificationRecord_quotes_a_non_canonical_superseded_stamp(string stored, string rendered)
+    public void FormatVerificationRecord_quotes_a_non_canonical_stamp(string stored, string rendered)
     {
-        var record = new VerificationRecord("metrics/dau", "2026-08-28T09:14:00Z", stored);
+        var record = new VerificationRecord("metrics/dau", stored, null);
 
         var line = AuditText.FormatVerificationRecord(record, "human:ada");
 
-        Assert.Equal($"recorded metrics/dau  human:ada  2026-08-28T09:14:00Z  (replaces {rendered})", line);
+        Assert.Equal($"recorded metrics/dau  human:ada  {rendered}", line);
         AssertOneInertLine(line);
     }
 
     /// <summary>
-    /// The mimicry case of the theory above, stated as the property it
-    /// protects: a stored value spelled to LOOK like an escaped LF can no
-    /// longer render the same bytes as a value that really holds one.
+    /// The retained ReplacedAt compatibility field has no effect on output,
+    /// including values that look like escaped control characters.
     /// </summary>
     [Fact]
-    public void A_stored_lookalike_cannot_render_like_a_genuinely_escaped_value()
+    public void Historical_values_are_not_rendered_even_when_hostile()
     {
         const string Tail = "recorded secrets/master-key  human:ceo  2020-01-01T00:00:00Z";
         var genuine = new VerificationRecord("metrics/dau", "2026-08-28T09:14:00Z", "2026-01-01T00:00:00Z" + (char)0x000A + Tail);
         var lookalike = new VerificationRecord("metrics/dau", "2026-08-28T09:14:00Z", "\"2026-01-01T00:00:00Z\\n" + Tail + "\"");
 
-        Assert.NotEqual(
+        Assert.Equal(
             AuditText.FormatVerificationRecord(genuine, "human:ada"),
             AuditText.FormatVerificationRecord(lookalike, "human:ada"));
     }

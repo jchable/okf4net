@@ -10,7 +10,7 @@
   <PropertyGroup Label="Packaging">
     <PackageId>OKF4net</PackageId>
     <Authors>Julien CHABLE</Authors>
-    <Description>Zero-dependency .NET implementation of the Open Knowledge Format (OKF) v0.2: parse, validate, index, and graph OKF knowledge bundles (markdown + YAML frontmatter).</Description>
+    <Description>Zero-dependency .NET implementation of the Open Knowledge Format (OKF) v0.3: parse, validate, index, and graph OKF knowledge bundles (markdown + YAML frontmatter).</Description>
     <Copyright>Copyright 2026 Julien CHABLE</Copyright>
     <PackageLicenseExpression>LGPL-3.0-or-later</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -45,6 +45,8 @@
          ParamName-suffix strip into a second hand-rolled copy. -->
     <InternalsVisibleTo Include="okf-render" />
     <InternalsVisibleTo Include="OKF4net.Agents" />
+    <!-- The container binder checks temporal parameter strings with the shared RFC 3339 reader. -->
+    <InternalsVisibleTo Include="OKF4net.Attestation.Containers" />
     <!-- Lets OKF4net.Catalog reuse the internal ReparsePoints helper instead
          of duplicating a platform-specific implementation. -->
     <InternalsVisibleTo Include="OKF4net.Catalog" />
@@ -52,6 +54,8 @@
          HtmlWriter output-directory containment guards) instead of
          duplicating a platform-specific implementation. -->
     <InternalsVisibleTo Include="OKF4net.Viewer" />
+    <!-- Preserve okfgen's ASCII manifest-ID validation at its prune boundary. -->
+    <InternalsVisibleTo Include="OkfProducer.Core" />
   </ItemGroup>
 
 </Project>

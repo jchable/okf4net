@@ -1,7 +1,7 @@
 # OKF4net.Cli
 
 `okf`, the command-line validator for [Open Knowledge Format](https://github.com/jchable/okf4net)
-(OKF) v0.2 knowledge bundles, packaged as a .NET tool. Use this package when
+(OKF) v0.3 knowledge bundles, packaged as a .NET tool. Use this package when
 the machine already has the .NET SDK, and above all to pin `okf` per
 repository and run it in CI.
 
@@ -71,7 +71,7 @@ after they go stale.
 ## Commands
 
 ```text
-okf validate <bundle>    Check a bundle against OKF v0.2 conformance (§11)
+okf validate <bundle>    Check a bundle against OKF v0.3 conformance (§11)
 okf audit    <bundle>    Report trust, freshness and lifecycle across the bundle
 okf verify   <bundle> <id>…   Record a review of one or more concepts (--by <actor>)
 okf info     <bundle>    Summarize a bundle (concepts, types, links, version)

@@ -274,24 +274,19 @@ public class FileMemoryStoreTests
     }
 
     [Fact]
-    public async Task Malformed_bundle_reports_a_diagnostic_and_never_throws()
+    public async Task Invalid_utf8_does_not_hide_other_memory_concepts()
     {
         using var tmp = new TempDir();
         var store = UserStore(tmp);
         var scope = new KnowledgeAccessScope(tenantId: "acme", userId: "alice");
 
-        var scopeDir = MemPath(tmp.Path, MemoryTier.User, scope);
-        Directory.CreateDirectory(scopeDir);
-        // Invalid UTF-8 behind an exact opening fence still aborts the load
-        // (lot 3 design §4.7); without that fence this would be a non-concept.
-        File.WriteAllBytes(Path.Combine(scopeDir, "bad.md"), [.. "---\n"u8, 0x80, 0x81, 0x82]);
+        Assert.True((await store.WriteAsync(scope, Entry("orders and refunds notes"), MemoryTier.User)).Written);
+        File.WriteAllBytes(MemPath(tmp.Path, MemoryTier.User, scope, "a-bad.md"), [.. "---\n"u8, 0x80, 0x81, 0x82]);
 
-        var read = await store.ReadAsync(scope, new KnowledgeQuery("anything"));
+        var read = await store.ReadAsync(scope, new KnowledgeQuery("orders"));
 
-        Assert.Empty(read.Passages);
-        var diagnostic = Assert.Single(read.Diagnostics);
-        Assert.Equal(KnowledgeDiagnosticCode.SourceUnavailable, diagnostic.Code);
-        Assert.Contains("could not be loaded", diagnostic.Message);
+        Assert.Empty(read.Diagnostics);
+        Assert.Contains(read.Passages, p => p.SourceId == "memory:User");
     }
 
     [Fact]

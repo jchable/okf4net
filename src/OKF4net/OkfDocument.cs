@@ -10,7 +10,7 @@ namespace OKF4net;
 /// parse, serialize, and validation behaviour keeps documents round-tripping
 /// compatibly between OKF implementations.
 ///
-/// Link/citation extraction (§6.1/§13.1) is provided by <see cref="Links"/> and
+/// Link/citation extraction (§6.1 and Appendix B.1) is provided by <see cref="Links"/> and
 /// <see cref="Citations"/>, which delegate to <see cref="LinkScanner"/>.
 /// </summary>
 public sealed class OkfDocument : IEquatable<OkfDocument>
@@ -202,66 +202,39 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             return problem;
         }
 
-        for (var start = line.Line.TerminatorEnd; start < Body.Length;)
-        {
-            var next = TextLines.Next(Body, start);
-            var content = Body.AsSpan(next.Start, next.ContentEnd - next.Start);
-            if (IsFenceLike(content, out _, out _, out _))
-            {
-                return HoldsKeyShapedLine(Body, line.Line.TerminatorEnd, next.Start) ? problem : null;
-            }
-
-            start = next.TerminatorEnd;
-        }
-
-        return null;
+        var start = line.Line.TerminatorEnd;
+        var end = FindNextFenceLikeLine(Body, start);
+        return end < Body.Length && HoldsKeyShapedLine(Body, start, end) ? problem : null;
     }
 
     /// <summary>
-    /// For the root <c>index.md</c> of <see cref="IndexGenerator"/>: when this document, which
-    /// <see cref="Parse"/> read as having no frontmatter block, holds an <c>okf_version</c> a
-    /// regeneration would drop, what is wrong, as <see cref="DemotedFrontmatterProblem"/> words it;
-    /// <see langword="null"/> otherwise. That is its first non-blank line when it is line 1 and only
-    /// looks like a fence (ruling R20); or, when it is a later line, only when the lines it opens, up
-    /// to the next fence-like line or the end, hold an <c>okf_version</c> key (ruling R39).
+    /// Protects the root <c>index.md</c> during regeneration (OKF v0.3 §8.1).
+    /// A fence-like first non-blank line is enough to preserve a root without parsed frontmatter.
     /// </summary>
-    internal string? DemotedOkfVersionProblem()
+    internal string? DemotedRootIndexFrontmatterProblem()
     {
-        if (HasFrontmatterBlock || FindFenceLikeLine(Body) is not { Problem: { } problem } line)
-        {
-            return null;
-        }
+        return !HasFrontmatterBlock ? FindFenceLikeLine(Body, allowTrailingText: true)?.Problem : null;
+    }
 
-        if (line.Number == 1)
+    private static int FindNextFenceLikeLine(string text, int start)
+    {
+        while (start < text.Length)
         {
-            return problem;
-        }
-
-        for (var start = line.Line.TerminatorEnd; start < Body.Length;)
-        {
-            var next = TextLines.Next(Body, start);
-            var content = Body.AsSpan(next.Start, next.ContentEnd - next.Start);
-            if (IsFenceLike(content, out _, out _, out _))
+            var line = TextLines.Next(text, start);
+            if (IsFenceLike(text.AsSpan(line.Start, line.ContentEnd - line.Start), out _, out _, out _))
             {
-                return null;
+                return start;
             }
 
-            if (IsOkfVersionKey(content))
-            {
-                return problem;
-            }
-
-            start = next.TerminatorEnd;
+            start = line.TerminatorEnd;
         }
 
-        return null;
+        return text.Length;
     }
 
     /// <summary>
-    /// The one predicate for "the first non-blank line looks like a fence" (rulings R20, R33,
-    /// R34, R39): <c>okf fmt</c> (<see cref="DemotedFrontmatterProblem"/>), the root <c>index.md</c>
-    /// of <see cref="IndexGenerator"/> (<see cref="DemotedOkfVersionProblem"/>) and the leading
-    /// block of a <c>log.md</c> (<see cref="ChangeLog"/>) all ask it. Lines end at LF, CRLF or a
+    /// Finds the first non-blank line if it looks like a fence (rulings R20 and R39).
+    /// Lines end at LF, CRLF or a
     /// lone CR (<see cref="TextLines"/>). A line is blank when nothing is left of it once every
     /// U+FEFF and every white-space character (<see cref="char.IsWhiteSpace(char)"/>, a no-break
     /// space included) is removed: a line holding only a byte-order mark is blank. The first line
@@ -274,7 +247,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// tabs after `---`</c>; <see langword="null"/> for a line exactly <c>---</c>.</para>
     /// </summary>
     /// <param name="text">The whole text.</param>
-    internal static FenceLikeLine? FindFenceLikeLine(string text)
+    /// <param name="allowTrailingText">For root-index regeneration, accept any text after <c>---</c>.</param>
+    internal static FenceLikeLine? FindFenceLikeLine(string text, bool allowTrailingText = false)
     {
         var number = 1;
         for (var start = 0; start < text.Length; number++)
@@ -287,7 +261,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
                 continue;
             }
 
-            if (!IsFenceLike(content, out var bom, out var indented, out var comment))
+            if (!IsFenceLike(content, out var bom, out var indented, out var comment, allowTrailingText))
             {
                 return null;
             }
@@ -302,6 +276,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
                 _ when comment => "has a comment after `---`",
                 _ when trailing.IsEmpty => null,
                 _ when trailing.TrimStart(" \t").IsEmpty => "has spaces or tabs after `---`",
+                _ when !trailing.Trim().IsEmpty => "has trailing text after `---`",
                 _ => "has blank characters other than spaces or tabs after `---`",
             };
 
@@ -329,7 +304,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// and leading and trailing white space are removed, it is <c>---</c>, or <c>---</c> then white
     /// space and a YAML comment.
     /// </summary>
-    private static bool IsFenceLike(ReadOnlySpan<char> content, out bool bom, out bool indented, out bool comment)
+    private static bool IsFenceLike(ReadOnlySpan<char> content, out bool bom, out bool indented, out bool comment, bool allowTrailingText = false)
     {
         bom = content.Length > 0 && content[0] == ByteOrderMark;
         var rest = bom ? content[1..] : content;
@@ -343,7 +318,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
         var after = core[FrontmatterDelim.Length..];
         comment = after.Length > 0 && char.IsWhiteSpace(after[0]) && after.TrimStart().StartsWith('#');
-        return after.IsEmpty || comment;
+        return after.IsEmpty || comment || allowTrailingText;
     }
 
     /// <summary>
@@ -376,41 +351,6 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         }
 
         return false;
-    }
-
-    /// <summary>
-    /// Whether the line <paramref name="content"/> is an <c>okf_version</c> key: after optional
-    /// blanks, <c>okf_version</c>, bare or in single or double quotes, then optional blanks and a
-    /// <c>:</c>.
-    /// </summary>
-    private static bool IsOkfVersionKey(ReadOnlySpan<char> content)
-    {
-        var s = content.TrimStart();
-        var quote = s.Length > 0 && s[0] is '"' or '\'' ? s[0] : '\0';
-        if (quote != '\0')
-        {
-            s = s[1..];
-        }
-
-        const string Key = "okf_version";
-        if (!s.StartsWith(Key, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        s = s[Key.Length..];
-        if (quote != '\0')
-        {
-            if (s.IsEmpty || s[0] != quote)
-            {
-                return false;
-            }
-
-            s = s[1..];
-        }
-
-        s = s.TrimStart(" \t");
-        return !s.IsEmpty && s[0] == ':';
     }
 
     /// <summary>U+FEFF, which a UTF-8 file may open with.</summary>
@@ -561,7 +501,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// Producer-side validation: requires <c>type</c>, <c>title</c>, and
     /// <c>description</c> to all be present and non-empty.
     ///
-    /// For spec **conformance** (§11), which requires only a non-empty
+    /// To check whether the document qualifies as a concept (§3.2), which requires a non-empty
     /// <c>type</c>, use <see cref="ValidateConformance"/>.
     /// </summary>
     /// <exception cref="DocumentValidationException">One or more required keys are missing or empty.</exception>
@@ -598,8 +538,11 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         }
     }
 
-    /// <summary>Whether the document carries a non-empty <c>type</c> (OKF v0.3 §3.2).</summary>
-    internal bool HasConformantType => Frontmatter.Get("type") is { IsEmptyValue: false };
+    /// <summary>
+    /// Whether the document carries a non-empty <c>type</c> (OKF v0.3 §3.2).
+    /// In addition to the §11.2 absence rule, an empty mapping has no value for membership.
+    /// </summary>
+    internal bool HasConformantType => Frontmatter.Present(Frontmatter.Get("type")) is not (null or YamlMapping { IsEmpty: true });
 
     /// <summary>
     /// Extracts all inline markdown links from <see cref="Body"/>, skipping
@@ -610,7 +553,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     /// <summary>
     /// Extracts numbered citation entries from the <c># Citations</c>
-    /// section of <see cref="Body"/> (§13.1, legacy). Delegates to
+    /// section of <see cref="Body"/> (Appendix B.1, legacy). Delegates to
     /// <see cref="LinkScanner.ExtractCitations"/>.
     /// </summary>
     public IReadOnlyList<Citation> Citations() => LinkScanner.ExtractCitations(Body);
@@ -619,7 +562,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// The concept's provenance sources with v0.2 consumer semantics: the
     /// frontmatter <c>sources</c> field (§5.1) when present, otherwise the
     /// legacy <c># Citations</c> body list mapped to <see cref="Source"/>s
-    /// (§13.1 sanctions this fallback for v0.1 documents). Each citation maps
+    /// (Appendix B.1 sanctions this fallback for v0.1 documents). Each citation maps
     /// to a source with <see cref="Source.Resource"/> = its link target (or
     /// raw text) and <see cref="Source.Title"/> = its link text.
     /// </summary>
@@ -660,15 +603,24 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     public bool UsesLegacyCitations() => Frontmatter.Sources.Count == 0 && Citations().Count > 0;
 
     /// <summary>
-    /// Resolves the §10.3 sanctioned computation: the frontmatter
-    /// <c>computation</c> path (§10.2) when present, otherwise the first
-    /// fenced code block under a <c># Computation</c> heading in
-    /// <see cref="Body"/> (or <c>null</c> if neither is present).
+    /// Resolves the OKF v0.3 §10.3 sanctioned computation: the frontmatter
+    /// <c>computation</c> path (§10.2) when readable, otherwise the first
+    /// fenced code block in the <c>Computation</c> section in <see cref="Body"/>
+    /// when <c>computation</c> is absent. The section starts at a top-level ATX
+    /// heading of any level and ends at the next top-level heading of the same
+    /// or higher level. A malformed <c>computation</c> yields neither a path nor
+    /// inline code. An inline computation is unavailable if the Markdown container
+    /// nesting limit was exceeded.
     /// </summary>
     public SanctionedComputation Computation()
     {
-        var path = Frontmatter.ComputationContract.ComputationPath;
-        if (!string.IsNullOrEmpty(path))
+        var contract = Frontmatter.ComputationContract;
+        if (contract.HasMalformedComputation)
+        {
+            return default;
+        }
+
+        if (contract.ComputationPath is { } path)
         {
             return new SanctionedComputation(ComputationSource.File, null, path);
         }
@@ -681,18 +633,21 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// document, in a fixed order: the top-level <c>resource</c>, each
     /// <c>sources[i].resource</c> (labelled <c>sources[i].resource</c>), the
     /// §10.2 <c>computation</c>, <c>executor.resource</c>, and
-    /// <c>attester.resource</c>. Only non-empty string values are included;
+    /// <c>attester.resource</c>, followed by <c>superseded_by</c> (OKF v0.3 §6.2).
+    /// See <see cref="FrontmatterResourceKind.ScopeDescriptor"/> for the scope form.
+    /// Only non-empty string values are included;
     /// a field absent from the frontmatter is simply omitted.
     /// </summary>
     public IReadOnlyList<FrontmatterResource> FrontmatterResources()
     {
         var result = new List<FrontmatterResource>();
 
-        void AddIfPresent(string field, string? rawPath)
+        void AddIfPresent(string field, string? rawPath, bool isSource = false)
         {
             if (!string.IsNullOrEmpty(rawPath))
             {
-                result.Add(new FrontmatterResource(field, rawPath, FrontmatterResourceClassifier.KindOf(rawPath)));
+                var kind = isSource ? FrontmatterResourceClassifier.SourceKindOf(rawPath) : FrontmatterResourceClassifier.KindOf(rawPath);
+                result.Add(new FrontmatterResource(field, rawPath, kind));
             }
         }
 
@@ -703,7 +658,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         {
             if (item is YamlMapping mapping)
             {
-                AddIfPresent($"sources[{index}].resource", Frontmatter.Present(mapping.Get("resource"))?.AsDisplayString());
+                AddIfPresent($"sources[{index}].resource", Frontmatter.Present(mapping.Get("resource"))?.AsDisplayString(), isSource: true);
             }
         }
 
@@ -711,6 +666,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         AddIfPresent("computation", contract.ComputationPath);
         AddIfPresent("executor.resource", contract.Executor?.Resource);
         AddIfPresent("attester.resource", contract.Attester?.Resource);
+        AddIfPresent("superseded_by", Frontmatter.SupersededBy);
 
         return result;
     }

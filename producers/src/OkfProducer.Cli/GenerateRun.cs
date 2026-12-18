@@ -482,7 +482,7 @@ internal static class GenerateRun
         {
             // The last sentence used to read "Nothing about the rest of this bundle is affected." It is
             // false, and measured false end to end: generate, then rerun with --update --no-code, and
-            // `packages/demo.md` loses the `## Contains` section -- `- [Demo.Core](/code/csharp/demo/core)`
+            // `packages/demo.md` loses the `## Contains` section -- `- [Demo.Core](/code/csharp/demo/core.md)`
             // -- that the first run wrote. With no graph, ConceptGenerator takes its `CodeFamily.Empty`
             // branch, so BuildCodeConcepts (and with it AttributePackages, which owns the only note that
             // would mention the loss) is never called at all, and every package concept is built with an
@@ -624,12 +624,8 @@ internal static class GenerateRun
     ///
     /// <para><b>The validator's scanner AND its resolver.</b> The target is turned into an id by
     /// <see cref="ConceptLink.Resolve"/>, not by stripping the leading <c>/</c>: <c>Resolve</c> also
-    /// drops a <c>#anchor</c>, normalizes <c>.</c>/<c>..</c> segments, strips a <c>.md</c> suffix and
-    /// returns nothing for a directory link. This producer writes only the bare <c>](/{id})</c> form
-    /// today, so the two agree on every link it emits -- an anchor or a <c>.md</c> suffix separates
-    /// them, and a test builds exactly those two shapes. The claim above is "the validator's own
-    /// answer", and half of that answer is the resolver. Using it costs one call and makes the
-    /// sentence true rather than nearly true.</para>
+    /// ignores a query or anchor, decodes path segments, and requires a <c>.md</c> document key
+    /// (OKF v0.3 §6–§6.1). The producer emits root-relative URI references to those keys.</para>
     /// </summary>
     /// <param name="concepts">Everything the generator produced.</param>
     private static int ReachableOwnedConcepts(IReadOnlyList<GeneratedConcept> concepts)

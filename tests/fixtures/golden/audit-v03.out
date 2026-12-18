@@ -1,0 +1,22 @@
+bundle:     tests/fixtures/okf_v03
+as of:      2026-09-25
+concepts:   4
+non-concepts: 1
+
+trust:
+     1  human-reviewed
+     1  machine-confirmed
+     2  unverified
+
+status:
+     0  draft
+     1  stable
+     2  deprecated
+     1  unknown
+
+stale:      1 of 4 past stale_after
+1 unreadable stale_after
+
+needs attention (2):
+  metrics/old  stale 2026-09-25  unverified  deprecated
+  pending  malformed-stale-after  unverified  unknown (retired)

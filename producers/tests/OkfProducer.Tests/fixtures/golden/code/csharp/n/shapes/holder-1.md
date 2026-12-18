@@ -7,7 +7,7 @@ tags:
   - csharp
   - type
   - public
-description_source: doc-comment
+x-okfgen-description-source: doc-comment
 generated:
   by: okfgen/0.1.0
 ---
@@ -22,4 +22,4 @@ Arity one. A separate concept from Holder, which it was not before.
 
 ## Contains
 
-- [Holder&#96;1.Value](/code/csharp/n/shapes/holder-1/value)
+- [Holder&#96;1.Value](/code/csharp/n/shapes/holder-1/value.md)

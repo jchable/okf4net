@@ -91,11 +91,21 @@ internal static class AuditText
             lines.Add(new("status:"));
             foreach (var status in AuditVocabulary.StatusesInOrder)
             {
+                if (status == ConceptStatus.Unknown && report.StatusCounts[status] == 0)
+                {
+                    continue;
+                }
+
                 lines.Add(new($"  {report.StatusCounts[status],4}  {AuditVocabulary.Name(status)}"));
             }
 
             lines.Add(new(string.Empty));
             lines.Add(new($"stale:      {report.StaleCount} of {report.ConceptCount} past stale_after"));
+            if (report.UnreadableStaleAfterCount > 0)
+            {
+                lines.Add(new($"{report.UnreadableStaleAfterCount} unreadable stale_after"));
+            }
+
             return lines;
         }
 
@@ -104,8 +114,13 @@ internal static class AuditText
         internal static AuditLine Finding(AuditFinding finding)
         {
             var freshness = AuditVocabulary.Freshness(finding.Lifecycle, finding.IsStale);
+            var status = AuditVocabulary.Name(finding.Lifecycle.Status);
+            if (finding.StatusRaw is { } raw)
+            {
+                status += $" ({Field(raw)})";
+            }
 
-            return new($"{finding.Id}  {freshness}  {AuditVocabulary.Name(finding.Trust)}  {AuditVocabulary.Name(finding.Lifecycle.Status)}");
+            return new($"{finding.Id}  {freshness}  {AuditVocabulary.Name(finding.Trust)}  {status}");
         }
 
         /// <summary>One verification record line: see <see cref="FormatVerificationRecord"/>.</summary>
@@ -113,35 +128,38 @@ internal static class AuditText
         /// <param name="by">The actor the caller verified as.</param>
         internal static AuditLine Record(VerificationRecord record, string by)
         {
-            var replaces = record.ReplacedAt is { } previous ? $"  (replaces {Stamp(previous)})" : string.Empty;
-            return new($"recorded {Field(record.ConceptId)}  {Field(by)}  {Stamp(record.At)}{replaces}");
+            return new($"recorded {Field(record.ConceptId)}  {Field(by)}  {Stamp(record.At)}");
         }
     }
 
     /// <summary>
-    /// Renders one <c>okf verify</c>/<c>okf_verify</c> record line:
-    /// <c>recorded {id}  {by}  {at}</c>, with a trailing
-    /// <c>  (replaces {previous at})</c> when the stamp superseded an earlier
-    /// one.
-    ///
-    /// <para><b>Line-safe by itself, not by its callers (#123).</b> The id and
-    /// the actor go through <see cref="Field"/>, the two stamps through
-    /// <see cref="Stamp"/>, so none of the four can end this line or drive a
-    /// terminal whatever its caller checked first. The callers' own guards
-    /// still stand -- <c>--by</c> is refused by
-    /// <see cref="LineSafeText.ContainsControlCharacter"/>, the id has passed
-    /// <see cref="ConceptId"/>'s grammar, <c>at</c> is the writer's own
-    /// strictly-formatted stamp -- but none of that is visible here, and the
-    /// fourth value never had a guard at all: <c>ReplacedAt</c> is the
-    /// <c>at</c> already STORED in the concept's <c>verified</c> list, which a
-    /// hand edit or <c>okf_write_concept</c> can fill with anything, and a
-    /// <c>\n</c> in it printed a forged second <c>recorded …</c> line through
-    /// both <c>okf verify</c> and <c>okf_verify</c>.</para>
+    /// Renders one appended verification event as <c>recorded {id}  {by}  {at}</c>.
+    /// Each value is independently line-safe through <see cref="Field"/> or <see cref="Stamp"/>.
+    /// The compatibility member <c>ReplacedAt</c> is never rendered (OKF v0.3 §5.3).
     /// </summary>
     /// <param name="record">The record <see cref="BundleConceptWriter.RecordVerifications"/> reported.</param>
     /// <param name="by">The actor the caller verified as -- echoed as given, not re-read from the record.</param>
     public static string FormatVerificationRecord(VerificationRecord record, string by) =>
         AuditLine.Record(record, by).Text;
+
+    internal static IEnumerable<string> VerificationWarnings(VerificationRecord record, bool dryRun = false)
+    {
+        var recording = dryRun ? "would be recorded" : "was recorded";
+        if (record.PredatesGenerated)
+        {
+            yield return $"--at is before generated.at; the event {recording} but is not current.";
+        }
+        if (record.NeverCurrent)
+        {
+            yield return $"generated has no readable at; the event {recording} but cannot be current.";
+        }
+        if (record.IsFuture)
+        {
+            yield return dryRun
+                ? "--at is in the future; the event would be recorded and stay current through later rewrites."
+                : "--at is in the future; the event was recorded and stays current through later rewrites.";
+        }
+    }
 
     /// <summary>
     /// Renders one <c>okf verify --dry-run</c> line:

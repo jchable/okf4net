@@ -10,7 +10,7 @@ status: stable
 stale_after: 2027-06-30T00:00:00Z
 sources:
   - id: trip-counting
-    resource: policies/trip-counting.md
+    resource: /policies/trip-counting.md
     title: Trip Counting Policy (2026)
     author: human:dlemoine@meridian
     last_modified: 2026-08-20T00:00:00Z

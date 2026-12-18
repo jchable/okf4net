@@ -6,6 +6,20 @@ namespace OKF4net.Tests.Viewer;
 /// <summary>The centre column's model: display body (C4), page head (C5), frontmatter view (C6), bundle name.</summary>
 public class PageModelTests
 {
+    [Fact]
+    public void The_page_chip_names_the_event_with_the_latest_at()
+    {
+        using var tmp = new TempDir();
+        var head = Page(tmp, "type: Note\nverified:\n"
+            + "  - {by: 'tool:latest', at: '2026-07-01T08:00:00Z'}\n"
+            + "  - {by: 'human:equal', at: '2026-07-01T10:00:00+02:00'}\n"
+            + "  - {by: 'human:older', at: '2026-07-01T09:00:00+02:00'}\n").Head!;
+        Assert.Equal("human-reviewed", head.Trust);
+        Assert.Equal("tool:latest", head.Verifier);
+        Assert.Equal("2026-07-01", head.VerifiedDate);
+        Assert.Equal(2, head.MoreVerifications);
+    }
+
     private static ViewerPage Page(TempDir tmp, string frontmatter, string body = "")
     {
         tmp.Write("c.md", $"---\n{frontmatter}---\n{body}");
@@ -62,12 +76,12 @@ public class PageModelTests
     [Theory]
     [InlineData("", null)]
     [InlineData("status: \"\"\n", null)]
-    [InlineData("status: [draft]\n", null)]
+    [InlineData("status: [draft]\n", "unknown")]
     [InlineData("status: draft\n", "draft")]
     [InlineData("status: ~\n", null)]
-    [InlineData("status: { a: 1 }\n", null)]
-    [InlineData("status: \"   \"\n", null)]
-    [InlineData("status: \"<b>x</b>\"\n", "<b>x</b>")]
+    [InlineData("status: { a: 1 }\n", "unknown")]
+    [InlineData("status: \"   \"\n", "unknown (   )")]
+    [InlineData("status: \"<b>x</b>\"\n", "unknown (<b>x</b>)")]
     public void Status_is_shown_only_as_a_non_empty_scalar_and_raw(string extra, string? expected)
     {
         using var tmp = new TempDir();
@@ -88,7 +102,7 @@ public class PageModelTests
         Assert.Equal("human-reviewed", head.Trust);
         Assert.Equal("bob", head.Verifier);
         Assert.Equal("2026-07-01", head.VerifiedDate);
-        Assert.Equal(1, head.MoreVerifications);
+        Assert.Equal(2, head.MoreVerifications);
     }
 
     [Fact]
@@ -101,9 +115,12 @@ public class PageModelTests
             + "  - { by: \"process:nightly\", at: \"yesterday\" }\n").Head!;
 
         Assert.Equal("machine-confirmed", head.Trust);
-        Assert.Equal("process:nightly", head.Verifier);
-        Assert.Equal("yesterday", head.VerifiedDate);
-        Assert.Equal(1, head.MoreVerifications);
+        Assert.Equal("tool:okf-ci", head.Verifier);
+        Assert.Equal("2026-06-02", head.VerifiedDate);
+        Assert.Equal(0, head.MoreVerifications);
+        // Design §3 excludes unreadable dates from the chip; the raw history stays visible.
+        Assert.Contains("yesterday", Page(tmp,
+            "type: Note\nverified: {by: 'process:nightly', at: yesterday}\n").Frontmatter.Single(e => e.Key == "verified").Value);
     }
 
     [Fact]
@@ -112,7 +129,7 @@ public class PageModelTests
         using var tmp = new TempDir();
         var head = Page(tmp, "type: Note\ntitle: T\nverified:\n  - { by: \"human:\", at: \"2026-07-01\" }\n").Head!;
 
-        Assert.Equal("human-reviewed", head.Trust);
+        Assert.Equal("machine-confirmed", head.Trust);
         Assert.Equal("human:", head.Verifier);
         Assert.Equal("2026-07-01", head.VerifiedDate);
     }

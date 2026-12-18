@@ -27,17 +27,21 @@ namespace OKF4net.Catalog;
 /// </param>
 /// <param name="TrustTier">
 /// The matching concept's derived trust tier (<c>Frontmatter.TrustTier</c>,
-/// §5.3) -- defaults to <see cref="OKF4net.TrustTier.Unverified"/> so
+/// OKF v0.3 §5.3, current verification events only), for knowledge and memory alike
+/// -- defaults to <see cref="OKF4net.TrustTier.Unverified"/> so
 /// existing constructions predating this parameter keep their prior meaning.
 /// </param>
 /// <param name="Lifecycle">
 /// The matching concept's full lifecycle projection (<c>Frontmatter.Lifecycle</c>,
-/// §5.4/§5.5): status, raw and parsed <c>stale_after</c>, and derived staleness.
+/// OKF v0.3 §5.4/§5.5): status (including unknown and its raw scalar), raw and parsed
+/// <c>stale_after</c>, and four-state freshness via <c>Lifecycle.FreshnessAt</c>.
 /// Carried whole -- rather than split into flattened status/stale fields a
 /// consumer would have to reassemble -- so <see cref="IKnowledgeResolver"/>
 /// stale filtering (<see cref="StalePolicy.Admits"/>) reads it directly, and a
 /// malformed <c>stale_after</c> is still surfaced verbatim via
-/// <c>Lifecycle.StaleAfterRaw</c> rather than silently lost. Defaults to
+/// <c>Lifecycle.StaleAfterRaw</c> rather than silently lost; a non-scalar deadline
+/// carries <c>Lifecycle.StaleAfterIsNotScalar</c>. Unreadable deadlines are refused
+/// by Strict and Tolerate, admitted by Use. Defaults to
 /// <c>default</c> (no <c>stale_after</c>, so admitted under every policy).
 /// </param>
 public sealed record KnowledgePassage(

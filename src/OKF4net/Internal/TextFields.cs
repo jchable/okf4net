@@ -34,17 +34,14 @@ internal static class TextFields
         Concept(frontmatter).Where(f => IsNonText(f.Value));
 
     /// <summary>
-    /// The same for the bundle-root <c>index.md</c>, where the one value read
-    /// as text is <c>okf_version</c> (<see cref="Bundle.OkfVersion"/>); a
-    /// concept's <c>okf_version</c> is a producer's own key.
+    /// The same for the known metadata keys of the bundle-root <c>index.md</c> (v0.3 §8.1).
     /// </summary>
-    internal static IEnumerable<(string Field, YamlValue Value)> NonTextRootIndexScalars(YamlMapping frontmatter)
-    {
-        if (frontmatter.Get("okf_version") is { } version && IsNonText(version))
-        {
-            yield return ("okf_version", version);
-        }
-    }
+    internal static IEnumerable<(string Field, YamlValue Value)> NonTextRootIndexScalars(YamlMapping frontmatter) =>
+        RootIndex(frontmatter).Where(f => IsNonText(f.Value));
+
+    /// <summary>The root metadata values declared as text by §8.1, regardless of their actual YAML type.</summary>
+    internal static IEnumerable<(string Field, YamlValue Value)> RootIndex(YamlMapping frontmatter) =>
+        Scalars(frontmatter, string.Empty, "okf_version", "title", "description", "license");
 
     private static bool IsNonText(YamlValue? value) => value is YamlInt or YamlFloat or YamlBool;
 

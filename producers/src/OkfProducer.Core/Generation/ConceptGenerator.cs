@@ -37,6 +37,11 @@ namespace OkfProducer.Core.Generation;
 /// </summary>
 public sealed class ConceptGenerator : IConceptGenerator
 {
+    internal const string RevisionKey = "x-okfgen-revision";
+    internal const string LegacyRevisionKey = "revision";
+    internal const string EnginesKey = "x-okfgen-engines";
+    internal const string LegacyEnginesKey = "engines";
+
     /// <summary>
     /// The §7 actor this producer writes into <c>generated.by</c>. Derived from the assembly version
     /// rather than hard-coded so it cannot drift from the version the tool actually ships as; the
@@ -44,8 +49,8 @@ public sealed class ConceptGenerator : IConceptGenerator
     /// churn every concept on every build.
     ///
     /// <para><b>Not every concept carries it</b>, and the summary used to say otherwise. It is written
-    /// by <see cref="BuildOverview"/> (with <c>at</c>) and by the <c>code/</c> family --
-    /// <see cref="BuildCodeConcept"/> and <see cref="BuildContainerConcept"/>, <c>by</c> alone.
+    /// by <see cref="BuildOverview"/> and by the <c>code/</c> family, with <c>at</c> when the
+    /// source commit time is known (OKF v0.3 §5.2).
     /// <c>packages/*</c> and <c>docs/*</c> carry no <c>generated</c> block at all: they are a projection
     /// of a manifest and a file listing, and the run that produced them is already named on
     /// <c>overview</c>.</para>
@@ -136,9 +141,12 @@ public sealed class ConceptGenerator : IConceptGenerator
             docs.Add((UniqueConceptId("docs", doc.Title, registry), doc));
         }
 
+        // Resolve the source commit once so overview and code concepts use the same §5.2 timestamp.
+        var revision = GitRevision.HeadSha(snapshot.RepoPath);
+        var generatedAt = revision is null ? null : GitRevision.CommitInstant(snapshot.RepoPath, revision);
         var code = codeGraph is null
             ? CodeFamily.Empty
-            : BuildCodeConcepts(codeGraph, registry, options, packages);
+            : BuildCodeConcepts(codeGraph, registry, options, packages, generatedAt);
 
         var results = new List<GeneratedConcept>(1 + packages.Count + docs.Count + code.Concepts.Count);
 
@@ -150,12 +158,6 @@ public sealed class ConceptGenerator : IConceptGenerator
             .Concat(docs.Select(d => new Child(d.Id, d.Doc.Title)))
             .ToList();
 
-        // §6.1: resolved once per run, not once per concept -- and only `overview` ever sees either
-        // value (see BuildOverview). `generatedAt` is the HEAD commit's own instant, so a
-        // source-identical run reproduces the same bytes; `revision` is the exact sha, distinct from
-        // GenerateOptions.Rev's branch name (a later task builds permalinks from that one).
-        var generatedAt = GitRevision.HeadCommitInstant(snapshot.RepoPath);
-        var revision = GitRevision.HeadSha(snapshot.RepoPath);
         results.Add(new GeneratedConcept(
             overviewId,
             BuildOverview(snapshot, overviewChildren, generatedAt, revision, options.ExistingFrontmatter?.Invoke(overviewId), options.EngineVersions)));
@@ -254,7 +256,7 @@ public sealed class ConceptGenerator : IConceptGenerator
     private static OkfDocument BuildOverview(
         RepositorySnapshot snapshot,
         IReadOnlyList<Child> children,
-        string generatedAt,
+        string? generatedAt,
         string? revision,
         Frontmatter? existing,
         IReadOnlyList<string> engineVersions)
@@ -280,7 +282,7 @@ public sealed class ConceptGenerator : IConceptGenerator
         // warn about.
         if (revision is { Length: > 0 })
         {
-            body.Append("\nThe `revision` above names the committed HEAD, not the working tree: if the repository had "
+            body.Append("\nThe `").Append(RevisionKey).Append("` above names the committed HEAD, not the working tree: if the repository had "
                 + "uncommitted changes when this bundle was generated, that commit is not what it was generated from.\n");
         }
 
@@ -295,11 +297,6 @@ public sealed class ConceptGenerator : IConceptGenerator
 
         builder = WithPreservedSource(builder, preserved);
 
-        // §6.1: `overview` is the one concept that carries `at` -- code and container concepts keep
-        // `by` alone (see BuildCodeConcept/BuildContainerConcept), because all ~480 of them are
-        // generated in one pass, and a per-concept timestamp would store the same fact hundreds of
-        // times over, rewriting every file's `generated.at` on every regeneration regardless of what in
-        // the code actually changed.
         // §6.2: the extraction engines are named here and nowhere else in the bundle. Determinism holds
         // at a FIXED extractor version, not absolutely -- a grammar or Roslyn bump can move symbols,
         // spans and descriptions over unchanged source -- so a golden that moved is uninterpretable
@@ -319,12 +316,10 @@ public sealed class ConceptGenerator : IConceptGenerator
         // `engines` keeps §6.2's property without touching the actor: OKF frontmatter preserves
         // producer keys it does not know across a round-trip (`Frontmatter` wraps an order-preserving
         // `YamlMapping` rather than a fixed DTO), so the provenance survives and `by` stays an actor.
-        var generated = new YamlMapping();
-        generated.Insert("by", new YamlString(ProducerActor));
-        generated.Insert("at", new YamlString(generatedAt));
+        var generated = GenerationStamp(generatedAt);
         if (engineVersions.Count > 0)
         {
-            generated.Insert("engines", new YamlSequence([.. engineVersions.Select(v => new YamlString(v))]));
+            generated.Insert(EnginesKey, new YamlSequence([.. engineVersions.Select(v => new YamlString(v))]));
         }
 
         builder = builder.Extension("generated", generated);
@@ -336,7 +331,7 @@ public sealed class ConceptGenerator : IConceptGenerator
         // nothing.
         if (revision is { Length: > 0 })
         {
-            builder = builder.Extension("revision", new YamlString(revision));
+            builder = builder.Extension(RevisionKey, new YamlString(revision));
         }
 
         return builder.Build();
@@ -439,7 +434,7 @@ public sealed class ConceptGenerator : IConceptGenerator
     private static OkfDocumentBuilder WithPreservedSource(OkfDocumentBuilder builder, string? preservedSource) =>
         preservedSource is null
             ? builder
-            : builder.Extension(DescriptionResolver.DescriptionSourceKey, new YamlString(preservedSource));
+            : builder.Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new YamlString(preservedSource));
 
     /// <summary>
     /// The description source for a family whose text is a projection of repository metadata: it always
@@ -525,7 +520,8 @@ public sealed class ConceptGenerator : IConceptGenerator
         CodeGraphModel graph,
         ConceptIdRegistry registry,
         GenerateOptions options,
-        IReadOnlyList<(ConceptId Id, PackageManifest Manifest)> packages)
+        IReadOnlyList<(ConceptId Id, PackageManifest Manifest)> packages,
+        string? generatedAt)
     {
         var profiles = new Dictionary<string, LanguageProfile>(StringComparer.Ordinal);
 
@@ -814,7 +810,7 @@ public sealed class ConceptGenerator : IConceptGenerator
                 var extras = ExtrasFor(RawKey(rawSegments), childrenByParent, attribution, options.SourceOwnership, declarations);
 
                 concepts.Add(new GeneratedConcept(id, BuildCodeConcept(
-                    id, declarations, profile, edges ?? [], idsByName, primaryByName, options, extras))
+                    id, declarations, profile, edges ?? [], idsByName, primaryByName, options, extras, generatedAt))
                 {
                     SourceFiles = FilesOf(filesByRawPath, RawKey(rawSegments)),
                 });
@@ -830,7 +826,7 @@ public sealed class ConceptGenerator : IConceptGenerator
 
                 concepts.Add(new GeneratedConcept(
                     containerIds[containerKey],
-                    BuildContainerConcept(containerIds[containerKey], segments, titlesByRawPath[containerKey], extras, options))
+                    BuildContainerConcept(containerIds[containerKey], segments, titlesByRawPath[containerKey], extras, options, generatedAt))
                 {
                     SourceFiles = FilesOf(filesByRawPath, containerKey),
                 });
@@ -1200,7 +1196,8 @@ public sealed class ConceptGenerator : IConceptGenerator
         IReadOnlyDictionary<(string Container, string Name), ConceptId> idsByName,
         IReadOnlyDictionary<(string Container, string Name), SymbolFact> primaryByName,
         GenerateOptions options,
-        NodeExtras extras)
+        NodeExtras extras,
+        string? generatedAt)
     {
         var primary = declarations[0];
         var title = QualifiedTitle(primary, profile);
@@ -1224,17 +1221,21 @@ public sealed class ConceptGenerator : IConceptGenerator
         // No family emits one any more: `packages/` and `docs/` used to write a single entry whose
         // `resource` was the same string as the field above it, which is this rule's own case and cost
         // a second warning per concept for one fact.
-        builder = builder.Extension(DescriptionResolver.DescriptionSourceKey, new YamlString(descriptionSource));
+        builder = builder.Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new YamlString(descriptionSource));
 
-        // §4.4: `by` and never `at`. All ~470 concepts are generated in one pass, so a per-concept
-        // timestamp would store a single fact 470 times AND rewrite all 470 files on every
-        // regeneration -- the bundle's `git diff` would show 470 timestamps instead of what changed in
-        // the code. `at` (and `revision`) belong to `overview` alone.
+        return builder.Extension("generated", GenerationStamp(generatedAt)).Build();
+    }
+
+    private static YamlMapping GenerationStamp(string? generatedAt)
+    {
         var generated = new YamlMapping();
         generated.Insert("by", new YamlString(ProducerActor));
-        builder = builder.Extension("generated", generated);
+        if (generatedAt is not null)
+        {
+            generated.Insert("at", new YamlString(generatedAt));
+        }
 
-        return builder.Build();
+        return generated;
     }
 
     private static string BuildCodeBody(
@@ -1287,9 +1288,8 @@ public sealed class ConceptGenerator : IConceptGenerator
                     ? QualifiedTitle(targetFact, profile)
                     : targetName;
 
-                // Absolute (§6.1's recommended form): the generator never does relative-path
-                // arithmetic, and `okf graph` resolves the link from the id alone.
-                links.Add($"- [{LinkText(targetTitle)}](/{targetId})");
+                // Root-relative links keep the destination independent of the source concept's folder.
+                links.Add($"- [{LinkText(targetTitle)}]({ConceptHref(targetId)})");
             }
             else
             {
@@ -1332,7 +1332,8 @@ public sealed class ConceptGenerator : IConceptGenerator
         string[] segments,
         string title,
         NodeExtras extras,
-        GenerateOptions options)
+        GenerateOptions options,
+        string? generatedAt)
     {
         var language = segments[1];
         var (description, descriptionSource) =
@@ -1352,13 +1353,9 @@ public sealed class ConceptGenerator : IConceptGenerator
             .Description(description)
             .Tags(tags)
             .Body(body.ToString())
-            .Extension(DescriptionResolver.DescriptionSourceKey, new YamlString(descriptionSource));
+            .Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new YamlString(descriptionSource));
 
-        // §4.4, exactly as for a symbol concept: `by` and never `at`.
-        var generated = new YamlMapping();
-        generated.Insert("by", new YamlString(ProducerActor));
-
-        return builder.Extension("generated", generated).Build();
+        return builder.Extension("generated", GenerationStamp(generatedAt)).Build();
     }
 
     /// <summary>
@@ -1404,7 +1401,7 @@ public sealed class ConceptGenerator : IConceptGenerator
 
     /// <summary>The one level of containment below this concept (§5.2), as absolute links (§6.1).</summary>
     private static void AppendContains(StringBuilder body, IReadOnlyList<Child> children) =>
-        AppendSection(body, "## Contains", [.. children.Select(child => $"- [{LinkText(child.Title)}](/{child.Id})")]);
+        AppendSection(body, "## Contains", [.. children.Select(child => $"- [{LinkText(child.Title)}]({ConceptHref(child.Id)})")]);
 
     /// <summary>
     /// The other packages whose <c>Compile</c> item set also claims this concept's sources (§5.1).
@@ -1925,7 +1922,10 @@ public sealed class ConceptGenerator : IConceptGenerator
     /// it is about. Tied on cost and ahead on content, so the path stays.</para>
     /// </summary>
     private static string FileResource(string relativePath, GenerateOptions options) =>
-        BlobUrl(relativePath, options) ?? relativePath;
+        BlobUrl(relativePath, options) ?? EscapePath(relativePath);
+
+    // OKF v0.3 §6–§6.1: link to the document key as a URI reference.
+    private static string ConceptHref(ConceptId id) => "/" + EscapePath(id.ToKey().ToString());
 
     /// <summary>
     /// The forge blob URL for one repository-relative path, with no line span, or

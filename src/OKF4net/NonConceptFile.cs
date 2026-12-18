@@ -12,7 +12,7 @@ public enum NonConceptReason
     /// <summary>The frontmatter has no non-empty <c>type</c>.</summary>
     NoType,
 
-    /// <summary>The file is not UTF-8 and its bytes do not begin with an exact opening fence.</summary>
+    /// <summary>The file is not valid UTF-8.</summary>
     NotUtf8,
 }
 

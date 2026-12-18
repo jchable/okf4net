@@ -117,18 +117,27 @@ public class NoResidualFileIoTests
         });
         Add(t, "IndexGenerator.RegenerateIndexesWithAsync(IBundleProvider,Synthesize,BundleLoadOptions,CancellationToken)", async c =>
             Assert.NotNull(await IndexGenerator.RegenerateIndexesWithAsync(c.Mem, IndexGenerator.DefaultSynthesize)));
+        var indexOptions = new IndexOptions { OkfVersionWhenAbsent = "0.3" };
+        Add(t, "IndexGenerator.RegenerateIndexes(IBundleProvider,BundleLoadOptions,IndexOptions)", c =>
+            Assert.True(IndexGenerator.RegenerateIndexes(c.Mem, null, indexOptions).Succeeded));
+        Add(t, "IndexGenerator.RegenerateIndexesWith(IBundleProvider,Synthesize,BundleLoadOptions,IndexOptions)", c =>
+            Assert.True(IndexGenerator.RegenerateIndexesWith(c.Mem, IndexGenerator.DefaultSynthesize, null, indexOptions).Succeeded));
+        Add(t, "IndexGenerator.RegenerateIndexesAsync(IBundleProvider,BundleLoadOptions,CancellationToken,IndexOptions)", async c =>
+            Assert.True((await IndexGenerator.RegenerateIndexesAsync(c.Mem, null, default, indexOptions)).Succeeded));
+        Add(t, "IndexGenerator.RegenerateIndexesWithAsync(IBundleProvider,Synthesize,BundleLoadOptions,CancellationToken,IndexOptions)", async c =>
+            Assert.True((await IndexGenerator.RegenerateIndexesWithAsync(c.Mem, IndexGenerator.DefaultSynthesize, null, default, indexOptions)).Succeeded));
 
         // ----- the writer -----
         Add(t, "BundleConceptWriter..ctor(BundleHandle,Action)", c => Written(c, new BundleConceptWriter(c.Handle).WriteConcept("p/h", Fm, "b\n"), "p/h"));
         Add(t, "BundleConceptWriter..ctor(IBundleProvider,Action,BundleLoadOptions)", c => Written(c, new BundleConceptWriter(c.Mem).WriteConcept("p/pr", Fm, "b\n"), "p/pr"));
-        Add(t, "BundleConceptWriter.WriteConcept(String,String,String)", c => Written(c, Writer(c).WriteConcept("p/w1", Fm, "b\n"), "p/w1"));
-        Add(t, "BundleConceptWriter.WriteConcept(String,String,String,BundleWriteCondition)", c =>
+        Add(t, "BundleConceptWriter.WriteConcept(String,String,String,ContentChange)", c => Written(c, Writer(c).WriteConcept("p/w1", Fm, "b\n"), "p/w1"));
+        Add(t, "BundleConceptWriter.WriteConcept(String,String,String,BundleWriteCondition,ContentChange)", c =>
             Written(c, Writer(c).WriteConcept("p/w2", Fm, "b\n", BundleWriteCondition.MustNotExist), "p/w2"));
-        Add(t, "BundleConceptWriter.WriteConcept(String,Frontmatter,String)", c =>
+        Add(t, "BundleConceptWriter.WriteConcept(String,Frontmatter,String,ContentChange)", c =>
             Written(c, Writer(c).WriteConcept("p/w3", Doc().Frontmatter, "b\n"), "p/w3"));
-        Add(t, "BundleConceptWriter.WriteConcept(String,Frontmatter,String,BundleWriteCondition)", c =>
+        Add(t, "BundleConceptWriter.WriteConcept(String,Frontmatter,String,BundleWriteCondition,ContentChange)", c =>
             Written(c, Writer(c).WriteConcept("p/w4", Doc().Frontmatter, "b\n", BundleWriteCondition.MustNotExist), "p/w4"));
-        Add(t, "BundleConceptWriter.AppendToConceptAtomic(String,String,Func`2)", c =>
+        Add(t, "BundleConceptWriter.AppendToConceptAtomic(String,String,Func`2,ContentChange)", c =>
             Written(c, Writer(c).AppendToConceptAtomic("p/a", Fm, existing => (existing ?? string.Empty) + "line\n"), "p/a"));
         Add(t, "BundleConceptWriter.RecordVerifications(IReadOnlyList`1,String,String)", c =>
         {
@@ -142,15 +151,15 @@ public class NoResidualFileIoTests
         });
 
         // ----- the writer, asynchronous spellings (#152) -----
-        Add(t, "BundleConceptWriter.WriteConceptAsync(String,String,String,CancellationToken)", async c =>
+        Add(t, "BundleConceptWriter.WriteConceptAsync(String,String,String,CancellationToken,ContentChange)", async c =>
             Written(c, await Writer(c).WriteConceptAsync("p/aw1", Fm, "b\n"), "p/aw1"));
-        Add(t, "BundleConceptWriter.WriteConceptAsync(String,String,String,BundleWriteCondition,CancellationToken)", async c =>
+        Add(t, "BundleConceptWriter.WriteConceptAsync(String,String,String,BundleWriteCondition,CancellationToken,ContentChange)", async c =>
             Written(c, await Writer(c).WriteConceptAsync("p/aw2", Fm, "b\n", BundleWriteCondition.MustNotExist), "p/aw2"));
-        Add(t, "BundleConceptWriter.WriteConceptAsync(String,Frontmatter,String,CancellationToken)", async c =>
+        Add(t, "BundleConceptWriter.WriteConceptAsync(String,Frontmatter,String,CancellationToken,ContentChange)", async c =>
             Written(c, await Writer(c).WriteConceptAsync("p/aw3", Doc().Frontmatter, "b\n"), "p/aw3"));
-        Add(t, "BundleConceptWriter.WriteConceptAsync(String,Frontmatter,String,BundleWriteCondition,CancellationToken)", async c =>
+        Add(t, "BundleConceptWriter.WriteConceptAsync(String,Frontmatter,String,BundleWriteCondition,CancellationToken,ContentChange)", async c =>
             Written(c, await Writer(c).WriteConceptAsync("p/aw4", Doc().Frontmatter, "b\n", BundleWriteCondition.MustNotExist), "p/aw4"));
-        Add(t, "BundleConceptWriter.AppendToConceptAtomicAsync(String,String,Func`2,CancellationToken)", async c =>
+        Add(t, "BundleConceptWriter.AppendToConceptAtomicAsync(String,String,Func`2,CancellationToken,ContentChange)", async c =>
             Written(c, await Writer(c).AppendToConceptAtomicAsync("p/aa", Fm, existing => (existing ?? string.Empty) + "line\n"), "p/aa"));
         Add(t, "BundleConceptWriter.RecordVerificationsAsync(IReadOnlyList`1,String,String,CancellationToken)", async c =>
         {

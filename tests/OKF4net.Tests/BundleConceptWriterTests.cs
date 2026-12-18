@@ -227,9 +227,9 @@ public class BundleConceptWriterTests
                 Assert.StartsWith("Written", result);
                 var written = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "note.md"))).Frontmatter;
                 Assert.Equal(original, fm.AsMapping().ToYamlString());
-                if (autoStamp && absent)
+                if (!absent || autoStamp)
                 {
-                    Assert.Equal(BundleConceptWriter.DefaultProducerActor, written.Generated?.By?.Raw);
+                    Assert.Equal(absent ? BundleConceptWriter.DefaultProducerActor : fm.Generated?.By?.Raw, written.Generated?.By?.Raw);
                     Assert.Equal("2026-12-11T00:00:00Z", written.GeneratedAt);
                 }
                 else
@@ -799,8 +799,8 @@ public class BundleConceptWriterTests
 
     /// <summary>
     /// <see cref="BundleConceptWriter.AutoStampGenerated"/> on, the caller's frontmatter without
-    /// <c>generated</c>: the stamp is one inserted key at the end of the root mapping, every other
-    /// byte the file's own.
+    /// <c>generated</c>: when the body changes, the stamp is one inserted key at the end of the root
+    /// mapping, with every other frontmatter byte preserved.
     /// </summary>
     [Theory]
     [InlineData("yaml")]
@@ -819,15 +819,16 @@ public class BundleConceptWriterTests
             tmp,
             DocumentA,
             w => overload == "yaml"
-                ? w.WriteConcept("metrics/dau", wanted.ToYamlString(), "Body.\n")
-                : w.WriteConcept("metrics/dau", Frontmatter.FromMapping(wanted), "Body.\n"),
+                ? w.WriteConcept("metrics/dau", wanted.ToYamlString(), "New body.\n")
+                : w.WriteConcept("metrics/dau", Frontmatter.FromMapping(wanted), "New body.\n"),
             writer);
 
-        var split = DocumentA.IndexOf("---\n\nBody.", StringComparison.Ordinal);
-        Assert.StartsWith(DocumentA[..split], after, StringComparison.Ordinal);
-        Assert.EndsWith(DocumentA[split..], after, StringComparison.Ordinal);
-        var inserted = after[split..^(DocumentA.Length - split)];
-        Assert.Equal($"generated:\n  by: {writer.ProducerActor}\n  at: 2026-07-31T00:00:00Z\n", inserted);
+        var expected = DocumentA.Replace("Body.\n", "New body.\n", StringComparison.Ordinal);
+        var split = expected.IndexOf("---\n\nNew body.", StringComparison.Ordinal);
+        Assert.StartsWith(expected[..split], after, StringComparison.Ordinal);
+        Assert.EndsWith(expected[split..], after, StringComparison.Ordinal);
+        var inserted = after[split..^(expected.Length - split)];
+        Assert.Equal($"generated:\n  by: {BundleConceptWriter.DefaultProducerActor}\n  at: 2026-07-31T00:00:00Z\n", inserted);
     }
 
     /// <summary>

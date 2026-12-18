@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using OKF4net.Internal;
+using OKF4net.Providers;
 using OKF4net.Yaml;
 
 namespace OKF4net.Viewer;
@@ -12,10 +15,18 @@ namespace OKF4net.Viewer;
 /// </summary>
 public static class SiteModel
 {
+    internal const string ImageDirectory = "~okf-images";
+
+    /// <summary>Maximum distinct image bytes copied to one generated site (32 MiB).</summary>
+    internal const int MaxCopiedAssetBytes = 32 * 1024 * 1024;
+
+    /// <summary>Maximum bytes copied for an individual image (8 MiB).</summary>
+    internal const int MaxCopiedAssetFileBytes = 8 * 1024 * 1024;
+
     /// <summary>
     /// The href of <paramref name="to"/>'s generated page, relative to
     /// <paramref name="from"/>'s. Always <c>/</c>-separated and suffixed
-    /// <c>.html</c>, so the generated site is navigable straight off the
+    /// <c>.html</c>, with each segment URI-encoded, so the generated site is navigable straight off the
     /// filesystem (<c>file://</c>) at any nesting depth.
     /// </summary>
     /// <param name="from">The concept whose page contains the link.</param>
@@ -24,20 +35,20 @@ public static class SiteModel
     {
         // Only the directory part of `from` matters: a page at a/b/c.html
         // sits in directory a/b, so it is 2 levels deep.
-        var fromDir = from.Segments.Take(from.Segments.Count - 1).ToList();
+        var fromDir = from.Segments;
         var toPath = to.Segments;
 
         var common = 0;
-        while (common < fromDir.Count
+        while (common < fromDir.Count - 1
                && common < toPath.Count - 1
                && string.Equals(fromDir[common], toPath[common], StringComparison.Ordinal))
         {
             common++;
         }
 
-        var up = Enumerable.Repeat("..", fromDir.Count - common);
-        var down = toPath.Skip(common);
-        return string.Join('/', up.Concat(down)) + ".html";
+        var up = Enumerable.Repeat("..", fromDir.Count - 1 - common);
+        var down = PageSegments(to).Skip(common);
+        return OkfPathResolver.EncodePath(string.Join('/', up.Concat(down)));
     }
 
     /// <summary>
@@ -79,7 +90,7 @@ public static class SiteModel
             entries.Add(new IndexEntry(
                 Type: concept.Document.Frontmatter.Type ?? string.Empty,
                 Title: page.Title,
-                Link: page.RelativeHtmlPath,
+                Link: OkfPathResolver.EncodePath(page.RelativeHtmlPath),
                 Description: concept.Document.Frontmatter.Description ?? string.Empty));
         }
 
@@ -94,6 +105,7 @@ public static class SiteModel
             Index = index,
             BundleName = BundleNameOf(bundle.Location),
             GraphPagePath = FreeGraphPagePath(pages),
+            SourceBundle = bundle,
         };
     }
 
@@ -104,7 +116,8 @@ public static class SiteModel
         var title = DisplayTitle(concept);
 
         var links = bundle.LinksFrom(concept.Id)
-            .Select(l => new ViewerLink(l.Raw, RelativeHref(concept.Id, l.Target) + FragmentOf(l.Raw), l.Exists)
+            .Where(l => l.Field is null && (l.GraphTarget is not null || l.TargetIsNonConceptFile))
+            .Select(l => new ViewerLink(l.Raw, l.Target is { } target ? RelativeHref(concept.Id, target) + FragmentOf(l.Raw) : string.Empty, l.Exists)
             {
                 TargetIsNonConceptFile = l.TargetIsNonConceptFile,
             })
@@ -117,6 +130,7 @@ public static class SiteModel
                 Exists: true))
             .ToList();
 
+        var displayBody = StripDuplicateTitle(concept.Document.Body, title);
         return new ViewerPage(
             concept.Id,
             title,
@@ -126,9 +140,28 @@ public static class SiteModel
             links,
             backlinks)
         {
-            DisplayBody = StripDuplicateTitle(concept.Document.Body, title),
+            DisplayBody = displayBody,
             Head = BuildHead(frontmatter, indexed),
+            ImageTargets = ResolveImages(bundle, concept.Key ?? concept.Id.ToKey(), displayBody),
         };
+    }
+
+    private static Dictionary<string, PathResolution> ResolveImages(Bundle bundle, BundleKey fileKey, string body)
+    {
+        var images = new Dictionary<string, PathResolution>(StringComparer.Ordinal);
+        foreach (var raw in LinkScanner.ExtractImageTargets(body).Distinct(StringComparer.Ordinal))
+        {
+            var path = OkfPathResolver.Resolve(fileKey, raw, PathContext.Link);
+            if (path.Kind == PathResolutionKind.Key && (path.Key is not { IsMarkdown: false } candidate
+                || BundleNames.HasDotSegment(candidate.ToString()) || !bundle.IsKeyAllowed(candidate, out _)))
+            {
+                path = new(PathResolutionKind.Unresolvable);
+            }
+
+            images.TryAdd(raw, path);
+        }
+
+        return images;
     }
 
     /// <summary>The display title: the frontmatter <c>title</c>, else the concept id.</summary>
@@ -138,17 +171,47 @@ public static class SiteModel
         return string.IsNullOrWhiteSpace(title) ? concept.Id.ToString() : title;
     }
 
-    /// <summary>The generated page's path relative to the site root.</summary>
-    internal static string PagePath(ConceptId id) => id + ".html";
+    /// <summary>The generated page's filesystem path relative to the site root.</summary>
+    internal static string PagePath(ConceptId id) => string.Join('/', PageSegments(id));
+
+    private static readonly BundleKeyValidator PageNameValidator = new(
+        BundleKeyConstraintSets.Windows | BundleKeyConstraints.WindowsReservedNames
+        | BundleKeyConstraints.WellFormedUnicode | BundleKeyConstraints.RequireNfc, BundleKeyPolicy.Native);
+
+    private static IEnumerable<string> PageSegments(ConceptId id)
+    {
+        for (var i = 0; i < id.Segments.Count; i++)
+        {
+            var segment = id.Segments[i];
+            var extension = i == id.Segments.Count - 1 ? ".html" : string.Empty;
+            var name = segment + extension;
+            // Every page leaf ends in .html. Keep those names available for pages
+            // at every depth, including the generated index and graph at the root.
+            if (name[0] != '~'
+                && (extension.Length != 0 || !name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+                && !(id.Segments[0].Equals("assets", StringComparison.OrdinalIgnoreCase)
+                     && ViewerAssets.OutputFiles.Contains(string.Join('/', id.Segments.Take(i + 1)) + extension))
+                && BundleKey.TryParse(name, out var key, out _)
+                && key.Utf8ByteCount <= 255 && PageNameValidator.CheckKey(key) is null)
+            {
+                yield return name;
+            }
+            else
+            {
+                // Reserve '~' for names remapped to a bounded, portable component. Hash the
+                // original code units so the result preserves distinctions between spellings.
+                var bytes = MemoryMarshal.AsBytes(segment.AsSpan());
+                yield return "~" + Convert.ToHexStringLower(SHA256.HashData(bytes)) + extension;
+            }
+        }
+    }
 
     /// <summary>
     /// The <c>#fragment</c> suffix of a raw link target, including the
     /// <c>#</c>, or the empty string when the target carries none.
     ///
-    /// <see cref="ConceptLink.Resolve"/> strips the fragment before turning
-    /// the target into a <see cref="ConceptId"/> (concept ids cannot contain
-    /// <c>#</c>), so <see cref="RelativeHref"/> -- which operates on that
-    /// resolved id -- never sees it. Re-attaching it here, onto the
+    /// <see cref="ConceptLink.Resolve"/> strips the fragment before decoding
+    /// the ID. Re-attaching it here, onto the
     /// generated href, is what keeps a deep link such as
     /// <c>[usage](a/b.md#usage)</c> landing on <c>a/b.html#usage</c> instead
     /// of the top of the target page. Applied unconditionally, including for
@@ -332,31 +395,31 @@ public static class SiteModel
 
     /// <summary>
     /// The chips' data (spec §11.3, C5). The tier and the stale date come from
-    /// the index. Retained verifications are those with a <c>by</c>; the
-    /// tier's set is the retained human ones for the human tier, all retained
-    /// ones for the machine tier, none otherwise; the last of the set, in
-    /// document order, is shown.
+    /// the index. OKF v0.3 §5.2–§5.4: the latest readable event is shown,
+    /// preferring current events to history; unknown status retains its raw scalar.
     /// </summary>
     private static ViewerPageHead BuildHead(Frontmatter frontmatter, IndexConcept indexed)
     {
+        var lifecycle = frontmatter.Lifecycle;
         var status = frontmatter.Get("status")?.AsDisplayString();
-        if (string.IsNullOrWhiteSpace(status))
+        if (lifecycle.Status == ConceptStatus.Unknown)
+        {
+            status = AuditVocabulary.Name(lifecycle.Status);
+            if (lifecycle.StatusRaw is { } raw) { status += $" ({raw})"; }
+        }
+        else if (string.IsNullOrWhiteSpace(status))
         {
             status = null;
         }
 
-        var retained = frontmatter.Verified.Where(s => s.By is not null).ToList();
-        var set = indexed.Trust == AuditVocabulary.Name(TrustTier.HumanReviewed)
-            ? retained.Where(s => s.By!.Value.IsHuman).ToList()
-            : indexed.Trust == AuditVocabulary.Name(TrustTier.MachineConfirmed)
-                ? retained
-                : new List<Stamp>();
+        var current = frontmatter.CurrentVerified;
+        var set = current.Count > 0 ? current : frontmatter.Verified;
 
         string? verifier = null;
         string? date = null;
-        if (set.Count > 0)
+        var latest = Trust.LatestEvent(set);
+        if (latest is { } last)
         {
-            var last = set[^1];
             var by = last.By!.Value;
             // Trimmed; an empty or whitespace-only verifier is absent, so the
             // chip never renders an empty segment. The tier (above) is untouched.
@@ -375,8 +438,11 @@ public static class SiteModel
             indexed.Trust,
             verifier,
             date,
-            Math.Max(0, set.Count - 1),
-            indexed.StaleAfterDate);
+            latest is null ? 0 : Math.Max(0, set.Count - 1),
+            indexed.StaleAfterDate)
+        {
+            StaleAfterMalformedText = indexed.StaleAfterMalformed ? AuditVocabulary.Freshness(lifecycle, false) : null,
+        };
     }
 
     /// <summary>A verification date for display: <c>YYYY-MM-DD</c> when <paramref name="at"/> starts so, else as written; null when absent.</summary>

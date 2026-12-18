@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // pins the obsolete path-based projections (lot D): the strings they always were, until their removal
-using OKF4net.Yaml;
+
+using OKF4net.Providers;
 
 namespace OKF4net.Tests;
 
@@ -15,6 +16,63 @@ namespace OKF4net.Tests;
 /// </summary>
 public class ValidateTests
 {
+    [Theory]
+    [InlineData("", "\n")]
+    [InlineData("```md\n# Hidden\n```\n\n", "\n")]
+    [InlineData("    # Indented\n\n", "\n")]
+    [InlineData("<!--\n# Comment\n-->\n\n", "\r\n")]
+    [InlineData("<div>\n# HTML\n</div>\n\n", "\r")]
+    [InlineData("> # Quoted\n\n", "\n")]
+    [InlineData("* # Nested\n\n", "\n")]
+    [InlineData("\uFEFF<!--\n# Comment\n-->\n\n", "\r\n")]
+    public void An_index_body_with_entries_and_no_section_heading_warns(string prefix, string lineEnd)
+    {
+        using var tmp = new TempDir();
+        const string entry = "* [A](a.md) - First.\n";
+        tmp.Write("index.md", (prefix + entry).Replace("\n", lineEnd, StringComparison.Ordinal));
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: First.\n---\n");
+        // A real ATX or setext heading groups entries. Prose and hidden entries do not need a heading.
+        tmp.Write("atx/index.md", "## Section ###\r" + entry.Replace("\n", "\r", StringComparison.Ordinal));
+        tmp.Write("setext/index.md", "Section\r\n=======\r\n" + entry.Replace("\n", "\r\n", StringComparison.Ordinal));
+        tmp.Write("empty/index.md", "Intro prose.\n\n```md\n" + entry + "```\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.IndexMissingSectionHeading);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.Equal(Path.Combine(tmp.Path, "index.md"), diagnostic.Path);
+        Assert.Null(diagnostic.Field);
+        Assert.True(report.IsConformant);
+    }
+
+    [Fact]
+    public void A_non_link_index_entry_before_the_first_section_warns_for_both_problems()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "* Entry\n\n# Section\n* [Title](a.md) - D\n");
+        tmp.Write("a.md", "---\ntype: Note\n---\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.Contains(report.Of(Severity.Warning), d => d.Code == DiagnosticCode.IndexMissingSectionHeading);
+        Assert.Contains(report.Of(Severity.Warning), d => d.Code == DiagnosticCode.IndexEntryNotALink);
+    }
+
+    [Fact]
+    public void An_index_entry_before_the_first_section_heading_warns()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "* [A](a.md) - First.\n\n# Later section\n\n* [A](a.md) - Grouped.\n");
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: First.\n---\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.IndexMissingSectionHeading);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.Equal(Path.Combine(tmp.Path, "index.md"), diagnostic.Path);
+        Assert.True(report.IsConformant);
+    }
+
     [Theory]
     [InlineData("bob")]
     [InlineData(":x")]
@@ -161,6 +219,26 @@ public class ValidateTests
         Assert.Equal(message, hint.Message);
         Assert.Null(hint.Field);
         Assert.Contains(report.Diagnostics, d => d.Code == DiagnosticCode.MissingType);
+    }
+
+    [Theory]
+    [InlineData("index.md", "\uFEFF---", "starts with a byte-order mark")]
+    [InlineData("nested/index.md", "\uFEFF\t---", "starts with a byte-order mark and is not at column 0")]
+    public void An_index_fence_preceded_by_a_bom_gets_the_same_hint_as_a_concept(string path, string opening, string cause)
+    {
+        using var tmp = new TempDir();
+        tmp.Write(path, opening + "\r\ntitle: Hidden title\r\n---\r\n\r\n# Contents\r\n");
+        var bundle = Bundle.Load(tmp.Path);
+        var report = BundleValidator.Validate(bundle);
+
+        var hint = Assert.Single(report.Diagnostics);
+        Assert.Equal(DiagnosticCode.FrontmatterFenceNotAtColumn0, hint.Code);
+        Assert.Equal(Severity.Warning, hint.Severity);
+        Assert.Equal(BundleKey.Parse(path), hint.Key);
+        Assert.Null(hint.Field);
+        Assert.Equal($"line 1 looks like a frontmatter fence but {cause}, so the file has no frontmatter (§4)", hint.Message);
+        Assert.Null(bundle.Metadata.Title);
+        Assert.True(report.IsConformant);
     }
 
     /// <summary>
@@ -377,73 +455,25 @@ public class ValidateTests
         Assert.DoesNotContain(report.Diagnostics, d => d.Message.Contains("index.md"));
     }
 
-    [Fact]
-    public void Root_index_frontmatter_with_extra_keys_is_an_error()
-    {
-        using var tmp = new TempDir();
-        tmp.Write("a.md", "---\ntype: Note\ntitle: T\ndescription: D\ntimestamp: 2026-05-28\n---\nbody\n");
-        tmp.Write("index.md", "---\nokf_version: \"0.2\"\ntitle: extra\n---\n\n# Listing\n");
-        var bundle = Bundle.Load(tmp.Path);
-        var report = BundleValidator.Validate(bundle);
-
-        Assert.Contains(report.Of(Severity.Error), d => d.Message == "root index.md frontmatter must declare only `okf_version` (§12)" && d.Code == DiagnosticCode.RootIndexExtraFrontmatter && d.Field == "okf_version");
-        Assert.False(report.IsConformant);
-    }
-
-    // A key carrying a tag is not `okf_version`, whatever its text (§12). The
-    // mapping is built in code and the predicate asked directly; the test below
-    // reads the same keys from an index.md on disk, now that the reader keeps tags.
-    [Theory]
-    [InlineData("other", true)]
-    [InlineData("other", false)]
-    [InlineData("okf_version", true)]
-    [InlineData("okf_version", false)]
-    public void Root_index_frontmatter_with_a_tagged_key_declares_more_than_okf_version(string taggedKey, bool besideOkfVersion)
-    {
-        var frontmatter = new YamlMapping();
-        if (besideOkfVersion)
-        {
-            frontmatter.Insert("okf_version", new YamlString("0.2"));
-        }
-
-        frontmatter.PushRaw(new YamlString(taggedKey) { Tag = "!x" }, new YamlString("0.2"));
-
-        Assert.False(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
-    }
-
     /// <summary>
     /// End to end: the YAML 1.2 reader keeps a tag outside the core schema on the
     /// key (design §6.1), so a tagged key on disk is another key than
-    /// <c>okf_version</c>, beside it or alone: still extra frontmatter (§12).
+    /// <c>okf_version</c>, beside it or alone: a bundle extension (v0.3 §8.1).
     /// </summary>
     [Theory]
     [InlineData("---\nokf_version: \"0.2\"\n!x other: 1\n---\n\n# Listing\n")]
     [InlineData("---\n!x okf_version: \"0.2\"\n---\n\n# Listing\n")]
     [InlineData("---\nokf_version: \"0.2\"\n!x okf_version: \"0.2\"\n---\n\n# Listing\n")]
-    public void Root_index_frontmatter_with_a_tagged_key_on_disk_is_an_error(string index)
+    public void Root_index_frontmatter_with_a_tagged_key_is_conformant(string index)
     {
         using var tmp = new TempDir();
-        tmp.Write("a.md", "---\ntype: Note\n---\nbody\n");
         tmp.Write("index.md", index);
-        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+        var bundle = Bundle.Load(tmp.Path);
+        var report = BundleValidator.Validate(bundle);
 
-        Assert.Contains(report.Of(Severity.Error), d => d.Code == DiagnosticCode.RootIndexExtraFrontmatter && d.Field == "okf_version");
-        Assert.False(report.IsConformant);
-    }
-
-    [Fact]
-    public void Root_index_frontmatter_check_is_unchanged_for_untagged_and_non_string_keys()
-    {
-        var frontmatter = new YamlMapping();
-        frontmatter.Insert("okf_version", new YamlString("0.2"));
-        Assert.True(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
-
-        // A non-string key was never looked at, and still is not.
-        frontmatter.PushRaw(new YamlInt(1), new YamlInt(2));
-        Assert.True(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
-
-        frontmatter.Insert("other", new YamlInt(1));
-        Assert.False(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
+        Assert.True(report.IsConformant);
+        Assert.Equal(DiagnosticCode.CustomYamlTag, Assert.Single(report.Diagnostics).Code);
+        Assert.Equal("!x", Assert.Single(bundle.Metadata.Extensions.Entries).Key.Tag);
     }
 
     [Fact]
@@ -472,17 +502,119 @@ public class ValidateTests
 
         var diag = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.LogDateInvalid);
         Assert.Equal("log date heading is not ISO-8601 `YYYY-MM-DD`: \"2026-13-45\"", diag.Message);
+        Assert.Contains(report.Of(Severity.Error), d => d.Code == DiagnosticCode.LogHasFrontmatter);
     }
 
-    /// <summary>#258: a real frontmatter block in a log is not log content: a block-scalar line in it that looks like a day heading is not checked as one.</summary>
-    [Fact]
-    public void A_log_frontmatter_line_is_not_checked_as_a_date_heading()
+    [Theory]
+    [InlineData("log.md", "type: Log\nnotes: |\n  ## not-a-date")]
+    [InlineData("nested/log.md", "{}")]
+    [InlineData("nested/log.md", "# YAML comment looks like a log title\n## not-a-date\ntype: Log")]
+    public void A_log_with_frontmatter_is_an_error_and_the_block_is_ignored(string path, string yaml)
     {
         using var tmp = new TempDir();
-        tmp.Write("log.md", "---\ntype: Log\nnotes: |\n  ## not-a-date\n---\n\n## 2026-07-21\n* b\n");
+        var text = $"---\n{yaml}\n---\n\n## 2026-07-21\n* b\n";
+        tmp.Write(path, text);
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
 
-        Assert.DoesNotContain(report.Diagnostics, d => d.Code == DiagnosticCode.LogDateInvalid);
+        Assert.False(report.IsConformant);
+        Assert.Equal(DiagnosticCode.LogHasFrontmatter, Assert.Single(report.Diagnostics).Code);
+        var log = ChangeLog.Parse(text);
+        Assert.Null(log.Title);
+        Assert.Equal("2026-07-21", Assert.Single(log.Days).Date);
+    }
+
+    [Fact]
+    public void A_log_with_a_non_mapping_envelope_is_an_error_even_when_its_body_is_readable()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("log.md", "---\n# comment only\n---\n## 2026-07-21\n* Entry\n");
+        tmp.Write("list/log.md", "---\n- one\n- two\n---\n## 2026-07-21\n* Entry\n");
+        tmp.Write("scalar/log.md", "\uFEFF---\r123\r---\r## 2026-07-21\r* Entry\r");
+        tmp.Write("invalid/log.md", "---\nbroken: [\n---\n## 2026-07-21\n* Entry\n");
+        tmp.Write("empty/log.md", "---\n---\n## 2026-07-21\n* Entry\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var frontmatterErrors = report.Of(Severity.Error).Where(d => d.Code == DiagnosticCode.LogHasFrontmatter);
+        Assert.Equal(5, frontmatterErrors.Count());
+    }
+
+    [Fact]
+    public void Out_of_order_duplicate_and_ungrouped_entries_warn()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("log.md", "# Log\n\n* Orphan.\n\n"
+            + "## 2026-07-20\n* Old.\n\n## 2026-07-21\n* New.\n\n## 2026-07-20\n* Duplicate.\n");
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.True(report.IsConformant);
+        Assert.Equal(
+            [DiagnosticCode.LogDayOutOfOrder, DiagnosticCode.LogDateDuplicate, DiagnosticCode.LogEntryOutsideDay],
+            report.Of(Severity.Warning).Select(d => d.Code).Order());
+    }
+
+    [Theory]
+    [InlineData("meridian_transit")]
+    [InlineData("acme_retail")]
+    public void The_migrated_bundle_logs_have_no_log_errors(string name)
+    {
+        var path = Path.Combine(TestPaths.RepoRoot(), "bundles", name);
+        var report = BundleValidator.Validate(Bundle.Load(path), new FixedClock(new DateOnly(2026, 12, 18)));
+
+        Assert.DoesNotContain(report.Of(Severity.Error), d => Path.GetFileName(d.Path) == "log.md");
+        Assert.StartsWith("# Bundle history", File.ReadAllText(Path.Combine(path, "log.md")), StringComparison.Ordinal);
+        if (name == "acme_retail")
+        {
+            Assert.Equal(4, report.Diagnostics.Count);
+            Assert.All(report.Diagnostics, diagnostic =>
+            {
+                Assert.Equal(Severity.Warning, diagnostic.Severity);
+                Assert.Equal(DiagnosticCode.MissingRecommendedField, diagnostic.Code);
+                Assert.Equal("resource", diagnostic.Field);
+            });
+        }
+    }
+
+    [Theory]
+    [InlineData("bundles/meridian_transit", 4)]
+    [InlineData("bundles/attestation_containers_demo", 1)]
+    [InlineData("bundles/ga4", 0)]
+    [InlineData("samples/second-brain/bundle", 5)]
+    public void The_sample_bundle_declares_0_3_and_has_only_its_expected_warnings(string relativePath, int warnings)
+    {
+        var bundle = Bundle.Load(Path.Combine(TestPaths.RepoRoot(), relativePath));
+        var report = BundleValidator.Validate(bundle, new FixedClock(new DateOnly(2026, 12, 18)));
+
+        Assert.Equal("0.3", bundle.OkfVersion); // §8.1
+        Assert.True(report.IsConformant);
+        Assert.Equal(warnings, report.Diagnostics.Count);
+        Assert.All(report.Diagnostics, diagnostic =>
+        {
+            Assert.Equal(Severity.Warning, diagnostic.Severity);
+            Assert.Equal(DiagnosticCode.MissingRecommendedField, diagnostic.Code);
+            Assert.Equal("resource", diagnostic.Field);
+        });
+    }
+
+    [Theory]
+    [InlineData("computations/capped-fare", "attester.resource", "attesters/fare_cap.py")]
+    [InlineData("computations/capped-fare", "sources[0].resource", "policies/fare-capping.md")]
+    [InlineData("computations/daily-ridership", "attester.resource", "attesters/ridership_shape.py")]
+    [InlineData("computations/daily-ridership", "sources[0].resource", "policies/trip-counting.md")]
+    [InlineData("computations/daily-ridership", "sources[1].resource", "tables/trips.md")]
+    [InlineData("metrics/capped-fare", "sources[0].resource", "policies/fare-capping.md")]
+    [InlineData("metrics/daily-ridership", "sources[0].resource", "policies/trip-counting.md")]
+    public void Meridian_path_fields_resolve_from_the_root_without_the_legacy_fallback(string id, string field, string path)
+    {
+        var bundle = Bundle.Load(Path.Combine(TestPaths.RepoRoot(), "bundles", "meridian_transit"));
+        var conceptId = ConceptId.Parse(id);
+        var concept = Assert.Single(bundle.Concepts, c => c.Id.Equals(conceptId));
+        var resource = Assert.Single(concept.Document.FrontmatterResources(), r => r.Field == field);
+
+        Assert.Equal("/" + path, resource.RawPath); // §6.2, §12.1
+        Assert.True(bundle.TryResolveResourceKey(concept, resource.RawPath, out var key, out var status));
+        Assert.Equal(ResourceResolutionStatus.Resolved, status);
+        Assert.Equal(BundleKey.Parse(path), key);
     }
 
     /// <summary>
@@ -623,6 +755,29 @@ public class ValidateTests
         using var tmp = new TempDir();
         tmp.Write("c.md", $"---\n{frontmatter}---\nbody\n");
         return BundleValidator.Validate(Bundle.Load(tmp.Path), clock);
+    }
+
+    [Fact]
+    public void The_validator_no_longer_says_treated_as_stable()
+    {
+        var report = ValidateConcept("type: T\nstatus: archived\n");
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.StatusUnknown);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.DoesNotContain("treated as stable", diagnostic.Message);
+        Assert.Contains("excluded", diagnostic.Message);
+        Assert.Contains("current knowledge", diagnostic.Message);
+    }
+
+    [Theory]
+    [InlineData("[2026-01-01]")]
+    [InlineData("{a: b}")]
+    [InlineData("{}")]
+    public void A_non_scalar_stale_after_is_warned_with_the_field_code(string yaml)
+    {
+        var report = ValidateConcept($"type: T\nstale_after: {yaml}\n");
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Field == "stale_after");
+        Assert.Equal(DiagnosticCode.StaleAfterInvalid, diagnostic.Code);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
     }
 
     private static bool HasWarning(ValidationReport r, string needle)
@@ -810,19 +965,50 @@ public class ValidateTests
     }
 
     [Fact]
-    public void Root_okf_version_other_than_current_warns_but_stays_conformant()
+    public void A_bundle_declaring_0_2_is_silent()
     {
-        // §12 deliberately keeps this Warning (not Error, unlike the other
-        // reserved-file structural violations): "Consumers that do not
-        // understand the declared version SHOULD attempt best-effort
-        // consumption rather than refusing the bundle." Pinned as its own
-        // assertion so a future accidental promotion of this one path is
-        // caught here, not just left to whoever notices.
-        var dir = Directory.CreateTempSubdirectory("okfv02root").FullName;
-        File.WriteAllText(Path.Combine(dir, "index.md"), "---\nokf_version: \"0.9\"\n---\n\n# Index\n");
-        File.WriteAllText(Path.Combine(dir, "c.md"), "---\ntype: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\n---\nbody\n");
-        var r = BundleValidator.Validate(Bundle.Load(dir));
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("declared okf_version") && d.Code == DiagnosticCode.UnsupportedOkfVersion && d.Field == "okf_version");
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\nokf_version: \"0.2\"\n---\n# Index\n");
+
+        Assert.Empty(BundleValidator.Validate(Bundle.Load(tmp.Path)).Diagnostics);
+    }
+
+    [Fact]
+    public void A_bundle_declaring_0_3_is_silent()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\nokf_version: \"0.3\"\n---\n# Index\n");
+
+        Assert.Empty(BundleValidator.Validate(Bundle.Load(tmp.Path)).Diagnostics);
+    }
+
+    [Fact]
+    public void A_bundle_declaring_an_unknown_future_version_warns()
+    {
+        AssertUnknownVersionWarns("9.9");
+    }
+
+    [Fact]
+    public void A_bundle_declaring_0_1_warns()
+    {
+        AssertUnknownVersionWarns("0.1");
+    }
+
+    private static void AssertUnknownVersionWarns(string version)
+    {
+        // §12 asks consumers to keep reading a bundle whose version they do not recognize.
+        using var tmp = new TempDir();
+        tmp.Write("index.md", $"---\nokf_version: \"{version}\"\n---\n# Index\n");
+        tmp.Write("c.md", "---\ntype: T\ntitle: X\ndescription: D\nresource: https://example.com\ntags: [a]\n---\nbody\n");
+        var bundle = Bundle.Load(tmp.Path);
+        var r = BundleValidator.Validate(bundle);
+
+        Assert.Single(bundle.Concepts);
+        var diagnostic = Assert.Single(r.Diagnostics, d => d.Code == DiagnosticCode.UnsupportedOkfVersion);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.Equal("okf_version", diagnostic.Field);
+        Assert.Contains($"declared okf_version \"{version}\"", diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains("consuming best-effort as v0.3", diagnostic.Message, StringComparison.Ordinal);
         Assert.True(r.IsConformant);
     }
 
@@ -832,9 +1018,11 @@ public class ValidateTests
         using var tmp = new TempDir();
         tmp.Write("c/comp.md", "---\ntype: Attested Computation\n# Computation absent + pas de computation:\n---\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
-        Assert.True(report.IsConformant);                                   // Error reste §11-only
+        Assert.True(report.IsConformant);                                   // Errors are reserved for §11.1 violations.
         Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("runtime") && d.Code == DiagnosticCode.ComputationMissingRuntime && d.Field == "runtime");
-        Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("no computation") && d.Code == DiagnosticCode.ComputationMissingBody);
+        var missing = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.ComputationMissingBody);
+        Assert.Equal(Severity.Warning, missing.Severity);
+        Assert.Equal("attested computation has no computation (inline Computation section or 'computation:' path)", missing.Message);
     }
 
     [Fact]
@@ -879,38 +1067,19 @@ public class ValidateTests
         Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("not found") && d.Code == DiagnosticCode.FrontmatterPathMissing && d.Field == "executor.resource");
     }
 
-    /// <summary>
-    /// The §6.2 concept-relative hint: a bare path that resolves from the
-    /// bundle root (S6.2-1) and doesn't exist there, but a file sits beside
-    /// the concept under that exact name -- the location a bare path resolved
-    /// to before this branch's bundle-root read. There is deliberately no
-    /// resolution fallback (Appendix A resolves bare paths from the root);
-    /// instead the diagnostic says where the file was found and what to write.
-    /// </summary>
     [Fact]
-    public void A_missing_bare_path_that_exists_beside_the_concept_gets_a_concept_relative_hint()
+    public void A_bare_path_beside_the_concept_has_no_missing_path_diagnostic()
     {
         using var tmp = new TempDir();
         tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: query.sql\n---\n");
         tmp.Write("computations/query.sql", "SELECT 1");
         tmp.Write("index.md", "---\ntype: Index\ntitle: I\ndescription: D\n---\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
-        var d = Assert.Single(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
-        Assert.Contains("a file exists at computations/query.sql; a bare path resolves from the bundle root (this implementation's reading of §6.2) — write ./query.sql for the concept-relative form", d.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
     }
 
-    /// <summary>
-    /// The hint's first guard: a leading <c>/</c> or <c>\</c> is an explicit
-    /// statement that the path is root-relative (still
-    /// <see cref="FrontmatterResourceKind.BundleRelative"/>, per
-    /// <c>FrontmatterResourceClassifier.KindOf</c>), so suggesting the
-    /// concept-relative <c>./</c> form would contradict what was written --
-    /// even though a file happens to sit beside the concept under the bare
-    /// name. The backslash spelling is refused outright, on every OS, and has its own test
-    /// (<c>A_backslash_rooted_path_is_unsafe_on_every_os_and_gets_no_hint</c>).
-    /// </summary>
     [Fact]
-    public void A_rooted_bare_path_gets_no_concept_relative_hint_even_if_a_sibling_file_exists()
+    public void A_rooted_path_is_missing_even_if_a_sibling_file_exists()
     {
         using var tmp = new TempDir();
         tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: /query.sql\n---\n");
@@ -918,17 +1087,11 @@ public class ValidateTests
         tmp.Write("index.md", "---\ntype: Index\ntitle: I\ndescription: D\n---\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
         var d = Assert.Single(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
-        Assert.DoesNotContain("a file exists at", d.Message);
+        Assert.EndsWith("not found", d.Message);
     }
 
-    /// <summary>
-    /// The backslash spelling of the same root-relative statement: a backslash is no
-    /// separator in a key, so the resolver refuses it on every OS (spec §2, point 7) and
-    /// the validator reports <see cref="DiagnosticCode.FrontmatterPathUnsafe"/> instead of
-    /// a missing file — still with no concept-relative hint.
-    /// </summary>
     [Fact]
-    public void A_backslash_rooted_path_is_unsafe_on_every_os_and_gets_no_hint()
+    public void A_backslash_rooted_path_is_unsafe_on_every_os()
     {
         using var tmp = new TempDir();
         tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: \\query.sql\n---\n");
@@ -936,7 +1099,7 @@ public class ValidateTests
         tmp.Write("index.md", "---\ntype: Index\ntitle: I\ndescription: D\n---\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
         var d = Assert.Single(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathUnsafe);
-        Assert.DoesNotContain("a file exists at", d.Message);
+        Assert.EndsWith("escapes the bundle", d.Message);
         Assert.DoesNotContain(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
     }
 
@@ -950,7 +1113,6 @@ public class ValidateTests
     /// </summary>
     [Theory]
     [InlineData("p.md", "/", DiagnosticCode.FrontmatterPathMissing)]
-    [InlineData("p.md", "//", DiagnosticCode.FrontmatterPathMissing)]
     [InlineData("p.md", ".", DiagnosticCode.FrontmatterPathMissing)]
     [InlineData("p.md", "./", DiagnosticCode.FrontmatterPathMissing)]
     [InlineData("p.md", "sub/..", DiagnosticCode.FrontmatterPathMissing)]
@@ -1046,63 +1208,6 @@ public class ValidateTests
         Assert.Equal(DiagnosticCode.FrontmatterPathUnsafe, d.Code);
     }
 
-    /// <summary>
-    /// The hint's second guard, pinned at the black-box (<see cref="BundleValidator.Validate"/>)
-    /// level: an unadorned missing <c>./</c> path never gets a hint. This alone
-    /// does not prove the <see cref="FrontmatterResourceKind.ConceptRelative"/>
-    /// guard is load-bearing -- see
-    /// <see cref="ConceptRelativeHint_never_fires_for_an_already_concept_relative_path"/>
-    /// for why no <see cref="BundleValidator.Validate"/>-level test can prove
-    /// that, and for the test that actually does.
-    /// </summary>
-    [Fact]
-    public void A_missing_concept_relative_path_gets_no_hint()
-    {
-        using var tmp = new TempDir();
-        tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: ./query.sql\n---\n");
-        tmp.Write("index.md", "---\ntype: Index\ntitle: I\ndescription: D\n---\n");
-        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
-        var d = Assert.Single(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
-        Assert.DoesNotContain("a file exists at", d.Message);
-    }
-
-    /// <summary>
-    /// The hint's second guard, genuinely pinned: <c>BundleValidator.ConceptRelativeHint</c>
-    /// is called directly with a hand-built <see cref="FrontmatterResourceKind.ConceptRelative"/>
-    /// resource whose candidate file DOES exist, bypassing <see cref="Bundle.TryResolveResource"/>
-    /// entirely.
-    ///
-    /// This is not a style choice: no test that goes through
-    /// <see cref="BundleValidator.Validate"/> can turn red by deleting the
-    /// <see cref="FrontmatterResourceKind.ConceptRelative"/> guard. For that
-    /// route, the hint's candidate for a concept-relative resource is the
-    /// concept's own directory combined with the raw path -- byte-for-byte the
-    /// SAME candidate <see cref="Bundle.TryResolveResource"/> already tries for
-    /// that resource, since both use the concept's directory as the base for a
-    /// <see cref="FrontmatterResourceKind.ConceptRelative"/> path. Confirmed
-    /// empirically before writing this test: with the Kind check deleted from
-    /// <c>ConceptRelativeHint</c>, running this method's exact setup (a
-    /// concept at <c>computations/rev.md</c> with <c>computation: ./query.sql</c>
-    /// and a sibling <c>computations/query.sql</c>) through
-    /// <c>BundleValidator.Validate</c> produced zero
-    /// <see cref="DiagnosticCode.FrontmatterPathMissing"/> diagnostics -- the
-    /// sibling file resolves the reference outright
-    /// (<see cref="ResourceResolutionStatus.Resolved"/>), so
-    /// <c>ConceptRelativeHint</c> is never even reached, guard or no guard.
-    /// </summary>
-    [Fact]
-    public void ConceptRelativeHint_never_fires_for_an_already_concept_relative_path()
-    {
-        using var tmp = new TempDir();
-        tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: ./query.sql\n---\n");
-        tmp.Write("computations/query.sql", "SELECT 1");
-        var bundle = Bundle.Load(tmp.Path);
-        var concept = Assert.Single(bundle.Concepts);
-        var resource = new FrontmatterResource("computation", "./query.sql", FrontmatterResourceKind.ConceptRelative);
-
-        Assert.Null(BundleValidator.ConceptRelativeHint(bundle, concept, resource));
-    }
-
     [Fact]
     public void Parameter_without_name_warns()
     {
@@ -1111,6 +1216,23 @@ public class ValidateTests
             "---\ntype: Attested Computation\nruntime: bigquery\nparameters:\n  - type: integer\n    required: true\n---\n# Computation\n\n```\nSELECT 1\n```\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
         Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("missing") && d.Message.Contains("name") && d.Code == DiagnosticCode.ComputationParameterMissingName && d.Field == "parameters");
+        Assert.True(report.IsConformant);
+    }
+
+    [Fact]
+    public void The_validator_warns_for_a_malformed_computation_and_an_ignored_receipt_item()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/comp.md", "---\ntype: Attested Computation\nruntime: bigquery\n" +
+            "computation: [/refs/query.sql]\nexecutor: {receipt: [job_id, {field: result}]}\n" +
+            "---\n# Computation\n\n```sql\nSELECT 1\n```\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning
+            && d.Code == DiagnosticCode.ComputationMalformed && d.Field == "computation");
+        Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning
+            && d.Code == DiagnosticCode.ExecutorReceiptItemIgnored && d.Field == "executor.receipt");
         Assert.True(report.IsConformant);
     }
 
@@ -1595,7 +1717,7 @@ public class ValidateTests
         var diag = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.IndexEntryMissingDescription);
         Assert.Equal(Severity.Warning, diag.Severity);
         Assert.Contains("revenue.md", diag.Message, StringComparison.Ordinal);
-        // A SHOULD: warned, never a conformance failure (§11).
+        // A SHOULD: warned, never a conformance failure (§11.1).
         Assert.True(report.IsConformant);
     }
 
@@ -1827,6 +1949,7 @@ public class ValidateTests
     [InlineData("# Metrics\n\n* **[Revenue](revenue.md)** - Revenue, recognized.\n")]
     [InlineData("# Metrics\n\n* ![icon](icon.png) [Revenue](revenue.md) - Revenue, recognized.\n")]
     [InlineData("# Metrics\n\n* Revenue, recognized:\n  [Revenue](revenue.md)\n")]
+    [InlineData("# Metrics\n\n* ## [Revenue](revenue.md)\n")]
     public void Index_list_item_containing_a_link_anywhere_is_not_warned_as_having_none(string index)
     {
         using var tmp = new TempDir();

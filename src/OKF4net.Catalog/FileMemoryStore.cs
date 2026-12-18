@@ -218,6 +218,7 @@ public sealed class FileMemoryStore : IMemoryStore
                     Excerpt: ConceptSearch.Excerpt(hit.Concept.Document.Body, query.Text) ?? string.Empty,
                     Score: hit.Score,
                     BundleRelativePath: OkfBundleKnowledgeSource.RelativePathOf(bundle, hit.Concept),
+                    TrustTier: fm.TrustTier,
                     Lifecycle: fm.Lifecycle));
             }
         }
@@ -247,7 +248,7 @@ public sealed class FileMemoryStore : IMemoryStore
                 conceptId,
                 entry.FrontmatterYamlIfCreating,
                 current => current is null ? section : current.TrimEnd('\n') + "\n\n" + section,
-                ct).ConfigureAwait(false);
+                ct, change: ContentChange.Meaningful).ConfigureAwait(false);
         }
         catch (BundleReadOnlyException e)
         {

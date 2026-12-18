@@ -73,13 +73,9 @@ one call rather than by opening concepts one at a time:
   and how much is stale?*
 - *Is anything deprecated?*
 
-Note on the freshness question specifically: no concept in this bundle is
-past its `stale_after` date *yet*, so "what is stale?" correctly answers
-"nothing" today. Most concepts carry `stale_after: 2026-12-31`, so this
-sample starts reporting seven stale concepts on 2027-01-01 — which is the
-point the bundle is making, not a bug in it. To see the stale path before
-then, the CLI can pin the date: `okf audit bundles/acme_retail --as-of
-2027-06-01`.
+Seven concepts become stale at `2026-12-31T00:00:00Z`. The answer to “what is
+stale?” depends on when you run the sample. To reproduce the seven-concept
+worklist, run `okf audit bundles/acme_retail --as-of 2026-12-31 --stale`.
 
 ## What it does
 

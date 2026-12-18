@@ -1,6 +1,6 @@
 # Second brain sample
 
-A personal-notes OKF v0.2 bundle that Claude Desktop reads **and writes**
+A personal-notes OKF v0.3 bundle that Claude Desktop reads **and writes**
 through [`okf-mcp`](../../src/OKF4net.Mcp/README.md), the local MCP server
 of this repository. You talk to Claude; Claude searches your notes, creates
 new ones, appends to existing ones, regenerates the `index.md` listings (§8)
@@ -254,17 +254,17 @@ dotnet run samples/second-brain/smoke.cs -- --keep    # keep the copy to look at
 
 It exits with 0 when every check passed, and stops `okf-mcp` and deletes the
 copy (unless `--keep`) even when a check fails or the run throws. A real run of
-the repository build, on 2026-11-18:
+the repository build, on 2026-12-18:
 
 <details>
 <summary>Output</summary>
 
 ````text
-bundle copy: <temp>/okf-second-brain-c5ecaa3b
+bundle copy: <temp>/okf-second-brain-7a8f4a95
 server: dotnet run --no-build --project <repo>\src\OKF4net.Mcp -- <copy>
 
 == initialize
-  server: okf 0.7.0, protocol 2025-06-18
+  server: okf 0.8.1, protocol 2025-06-18
 
 == tools/list
   12 tools: okf_read_concept, okf_browse, okf_graph, okf_search, okf_audit, okf_write_concept, okf_verify, okf_append_log, okf_regenerate_indexes, okf_validate_bundle, okf_changes_since, okf_get_computation
@@ -327,7 +327,7 @@ server: dotnet run --no-build --project <repo>\src\OKF4net.Mcp -- <copy>
 
 
 > okf_write_concept {"conceptId":"notes/reading-list","frontmatterYaml":"type: Note\ntitle: Reading list\ndescription: Books and articles to read, with a line on why each one is on the list.\ntags:\n  - reading\n  - list\ngenerated:\n  by: human:me\n  at: 2026-11-15T09:00:00Z","body":"# To read\n\n- *The Pragmatic Programmer* — reread the chapter on tracer bullets.\n- *How to Take Smart Notes* (Sönke Ahrens) — the idea behind keeping this bundle.\n- *A Philosophy of Software Design* (John Ousterhout) — recommended by Sam.\n\n# Read\n\n- *Shape Up* (Basecamp) — six-week cycles; the \"appetite\" framing helped scope\n  the [kitchen renovation](../projects/kitchen-renovation.md).\n"}
-    Written notes/reading-list (updated, 603 bytes). Remember to run okf_regenerate_indexes.
+    Written notes/reading-list (updated, 617 bytes). Remember to run okf_regenerate_indexes.
 
   [ok] the appended line is on disk
   [ok] the frontmatter copied back as shown keeps `generated.by: human:me`
@@ -355,16 +355,16 @@ server: dotnet run --no-build --project <repo>\src\OKF4net.Mcp -- <copy>
 
 
 > okf_append_log {"kind":"Creation","text":"added the [standing desk idea](/notes/standing-desk-idea.md); one book on the [reading list](/notes/reading-list.md)."}
-    Appended a 'Creation' entry under 2026-11-18 in log.md.
+    Appended a 'Creation' entry under 2026-12-18 in log.md.
 
   [ok] notes/index.md now lists the new note
   [ok] log.md has the new entry
 
-> okf_changes_since {"sinceDate":"2026-11-18"}
-    # Changes since 2026-11-18
+> okf_changes_since {"sinceDate":"2026-12-18"}
+    # Changes since 2026-12-18
     
     ## log.md
-    ### 2026-11-18
+    ### 2026-12-18
     - **Creation**: added the [standing desk idea](/notes/standing-desk-idea.md); one book on the [reading list](/notes/reading-list.md).
 
 
@@ -375,7 +375,7 @@ server: dotnet run --no-build --project <repo>\src\OKF4net.Mcp -- <copy>
 == log.md on disk
     # Bundle history
     
-    ## 2026-11-18
+    ## 2026-12-18
     * **Creation**: added the [standing desk idea](/notes/standing-desk-idea.md); one book on the [reading list](/notes/reading-list.md).
     
     ## 2026-11-16
@@ -393,7 +393,7 @@ server: dotnet run --no-build --project <repo>\src\OKF4net.Mcp -- <copy>
     [warning] <copy>\projects\kitchen-renovation.md: missing recommended frontmatter field `resource`
     
     6 concept(s); 0 error(s), 6 warning(s), 0 info.
-    ✓ conformant with OKF v0.2
+    ✓ conformant with OKF v0.3
 
   [ok] okf validate exit code 0
 
@@ -408,11 +408,6 @@ ALL CHECKS PASSED
 dotnet run --project src/OKF4net.Cli -- validate samples/second-brain/bundle
 ```
 
-The bundle is conformant, with 0 errors and exit code 0. It shows one
-warning per note, `missing recommended frontmatter field resource`, and
-these are expected. §4.1 recommends `resource` but says it is "absent for
-concepts that describe abstract ideas rather than physical resources", and a
-personal note is one. The validator exempts only Attested Computations from
-that warning (see S4.1-8 in
-[the spec gap report](../../docs/spec-conformance/2026-07-31-okf-spec-gap-report.md)),
-so every note Claude adds will carry the same warning.
+The bundle is conformant, with 0 errors and exit code 0. OKF4net reports
+missing `resource` as a recommended-field warning. Under §4.1, `resource`
+is optional and personal notes about abstract ideas can omit it.

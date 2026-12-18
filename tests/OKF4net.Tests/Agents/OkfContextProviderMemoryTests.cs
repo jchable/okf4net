@@ -79,14 +79,14 @@ public class OkfContextProviderMemoryTests
         await provider.StoreForTest(BuildInvokedContext("Question", "Answer"));
 
         Assert.Null(provider.LastMemoryError);
-        var before = System.Text.Encoding.UTF8.GetBytes(IncompleteEntryTests.StoredDocument);
+        var before = System.Text.Encoding.UTF8.GetBytes(IncompleteEntryTests.StoredDocument.Replace("at: 2026-01-01", "at: 2026-12-11T09:00:00Z", StringComparison.Ordinal));
         var after = File.ReadAllBytes(path);
         Assert.Equal(before, after[..before.Length]);
         Assert.Contains("> Answer", File.ReadAllText(path), StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// A captured memory concept carried <c>timestamp</c> — the legacy §13.1
+    /// A captured memory concept carried <c>timestamp</c> — the legacy Appendix B.1
     /// field — so every concept the provider wrote tripped
     /// <see cref="DiagnosticCode.LegacyTimestamp"/> the moment the bundle was
     /// validated. Since the v0.2 bump provenance is the <c>generated</c> stamp,
@@ -145,7 +145,7 @@ public class OkfContextProviderMemoryTests
         Assert.Equal("Agent memory 2026-07-22", doc.Frontmatter.Title);
         Assert.False(string.IsNullOrWhiteSpace(doc.Frontmatter.Description));
         // Provenance is the §5.2 `generated` stamp; `timestamp` is the legacy
-        // §13.1 field this path used to write. See
+        // Appendix B.1 field this path used to write. See
         // Captured_memory_carries_a_generated_stamp_not_a_legacy_timestamp.
         Assert.False(string.IsNullOrWhiteSpace(doc.Frontmatter.GeneratedAt));
 

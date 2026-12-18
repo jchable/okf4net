@@ -10,7 +10,7 @@ public enum StaleMode
     /// <summary>Admit stale concepts only within <see cref="StalePolicy.GraceDays"/> of <c>stale_after</c>.</summary>
     Tolerate,
 
-    /// <summary>Exclude stale concepts.</summary>
+    /// <summary>Exclude stale concepts and unreadable deadlines.</summary>
     Strict,
 }
 
@@ -20,10 +20,10 @@ public readonly record struct StalePolicy(StaleMode Mode, int GraceDays)
     /// <summary>Admit every concept, stale or not (default).</summary>
     public static StalePolicy Use => new(StaleMode.Use, 0);
 
-    /// <summary>Exclude stale concepts.</summary>
+    /// <summary>Exclude stale concepts and unreadable deadlines (OKF v0.3 §5.5, §11.2).</summary>
     public static StalePolicy Strict => new(StaleMode.Strict, 0);
 
-    /// <summary>Admit stale concepts up to <paramref name="graceDays"/> days past <c>stale_after</c>.</summary>
+    /// <summary>Admit stale concepts up to <paramref name="graceDays"/> days past <c>stale_after</c>; refuse unreadable deadlines (OKF v0.3 §5.5, §11.2).</summary>
     public static StalePolicy Tolerate(int graceDays) => new(StaleMode.Tolerate, graceDays);
 
     /// <summary>Whether a concept with lifecycle <paramref name="lc"/> should be surfaced as of <paramref name="now"/>.</summary>
@@ -32,11 +32,16 @@ public readonly record struct StalePolicy(StaleMode Mode, int GraceDays)
     public bool Admits(Lifecycle lc, DateTimeOffset now) => Mode switch
     {
         StaleMode.Use => true,
-        StaleMode.Strict => !lc.IsStale(now),
+        StaleMode.Strict => lc.FreshnessAt(now) is Freshness.NoDeadline or Freshness.Fresh,
         // IsStale is `now >= stale_after` (§5.5), so the grace window's far
         // edge is exclusive too: Tolerate(0) and Strict now answer
         // identically at the boundary.
-        StaleMode.Tolerate => lc.StaleAfter is not { } d || now < d.AddDays(GraceDays),
+        StaleMode.Tolerate => lc.FreshnessAt(now) switch
+        {
+            Freshness.NoDeadline or Freshness.Fresh => true,
+            Freshness.Stale => now - lc.StaleAfter!.Value < TimeSpan.FromDays(GraceDays),
+            _ => false,
+        },
         _ => true,
     };
 }

@@ -7,7 +7,7 @@ namespace OKF4net.Attestation;
 /// <summary>Which sanctioned code a digest was computed over (#154).</summary>
 public enum SanctionedCodeRole
 {
-    /// <summary>The sanctioned computation: the inline <c># Computation</c> fence, or the <c>computation</c> file's text.</summary>
+    /// <summary>The sanctioned computation: the fence in the inline <c>Computation</c> section, or the <c>computation</c> file's text.</summary>
     Computation,
 
     /// <summary>The attester's source (<c>attester.resource</c>).</summary>

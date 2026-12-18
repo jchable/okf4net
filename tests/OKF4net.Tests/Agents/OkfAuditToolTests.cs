@@ -12,6 +12,47 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfAuditToolTests
 {
+    [Theory]
+    [InlineData("archived", "next quarter", "unknown (archived)")]
+    [InlineData("Deprecated", "[2026-01-01]", "unknown (Deprecated)")]
+    [InlineData("[deprecated]", "{a: b}", "unknown")]
+    public async Task okf_read_concept_header_shows_unknown_status_with_its_raw_value_and_a_malformed_deadline(string status, string deadline, string label)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", $"---\ntype: Note\nstatus: {status}\nstale_after: {deadline}\n---\n");
+        var text = await ToolsOver(tmp, new DateOnly(2026, 8, 21)).ReadConceptAsync("a");
+        var header = Assert.Single(text.Split('\n'), l => l.StartsWith("> status:", StringComparison.Ordinal));
+        Assert.Contains($"status: {label}", header);
+        Assert.Contains("malformed-stale-after", header);
+        Assert.DoesNotContain("stale: no", header);
+    }
+
+    [Fact]
+    public async Task okf_audit_matches_the_core_for_unreadable_deadlines_and_unknown_status()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", "---\ntype: Note\nstatus: archived\nstale_after: next quarter\n---\n");
+        var tools = ToolsOver(tmp, new DateOnly(2026, 8, 21));
+        var report = ConceptAudit.Run(Bundle.Load(tmp.Path), new AuditQuery(StaleOnly: true), new FixedClock(new DateOnly(2026, 8, 21)));
+        Assert.Equal(Freshness.Unreadable, Assert.Single(report.Findings).Freshness);
+        var text = await tools.AuditAsync();
+        Assert.Contains("1 unreadable stale_after", text);
+        Assert.Contains("a  malformed-stale-after  unverified  unknown (archived)", text);
+        Assert.Contains("unknown (archived)", await tools.AuditAsync(status: "unknown"));
+        Assert.DoesNotContain("unknown (archived)", await tools.AuditAsync(status: "stable"));
+    }
+
+    [Fact]
+    public void The_okf_audit_tool_description_no_longer_says_not_a_change_of_trust_tier()
+    {
+        using var tmp = new TempDir();
+        var tool = Assert.Single(new OkfBundleTools(tmp.Path).GetTools().OfType<AIFunction>(), t => t.Name == "okf_audit");
+        var schema = tool.JsonSchema.ToString();
+        Assert.DoesNotContain("not a change of trust tier", schema);
+        Assert.Contains("none current", schema);
+        Assert.Contains("unknown", schema);
+    }
+
     private static OkfBundleTools ToolsOver(TempDir tmp, DateOnly today)
         => new(tmp.Path)
         {

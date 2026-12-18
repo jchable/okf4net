@@ -7,7 +7,7 @@ tags:
   - csharp
   - member
   - public
-description_source: generated
+x-okfgen-description-source: generated
 generated:
   by: okfgen/0.1.0
 ---

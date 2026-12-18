@@ -68,7 +68,7 @@ export default function Contributing() {
               bundle served to Claude Desktop through <code>okf-mcp</code>).
             </li>
             <li>
-              <strong>Later:</strong> ecosystem integrations, tracking the spec past v0.2, and growing{' '}
+              <strong>Later:</strong> ecosystem integrations, tracking the spec past v0.3, and growing{' '}
               <a href="https://github.com/jchable/okf4net/tree/main/producers/OkfProducer">producers/OkfProducer</a>
               {' '}— an early, repo-scanning bundle generator — past its first walking-skeleton slice.
             </li>
@@ -112,7 +112,7 @@ export default function Contributing() {
         <Chapter id="spec" title="Spec fidelity" refText="cite your §">
           <p>
             OKF4net implements the{' '}
-            <a href="https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md">OKF v0.2 spec</a>
+            <a href="https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md">OKF v0.3 spec</a>
             . Behavioural changes must stay conformant — <strong>cite the relevant section (§) in your PR description</strong>.
             The spec is the authority; where this implementation deliberately reads it differently, or departs from the OKF
             reference implementation's behaviour, the reason is recorded in <code>docs/spec-conformance/</code>.

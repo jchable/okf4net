@@ -78,10 +78,12 @@ internal static class FrontmatterEdit
     /// <paramref name="wanted"/> and body <paramref name="wantedBody"/> (design §6.5). A text with
     /// no frontmatter block, or one <see cref="OkfDocument.Parse"/> refuses, has no base: the result
     /// is the wanted document's <see cref="OkfDocument.Serialize"/> (<see cref="EditGrain.NoBase"/>).
+    /// The optional preparation runs only when creating or changing the document (OKF v0.3 §5.2).
     /// </summary>
     /// <exception cref="DocumentValidationException">Even the whole frontmatter emitted again does not read back as the expected document.</exception>
     /// <exception cref="YamlEmitException">The emitter refuses a value of <paramref name="wanted"/> (two equal keys in one mapping among them), as <see cref="OkfDocument.Serialize"/> would.</exception>
-    internal static FrontmatterEditResult Apply(string existingText, YamlMapping wanted, string wantedBody)
+    internal static FrontmatterEditResult Apply(string existingText, YamlMapping wanted, string wantedBody,
+        Func<YamlMapping, YamlMapping>? prepareChangedFrontmatter = null)
     {
         ArgumentNullException.ThrowIfNull(existingText);
         ArgumentNullException.ThrowIfNull(wanted);
@@ -91,13 +93,9 @@ internal static class FrontmatterEdit
             || !current.HasFrontmatterBlock
             || FrontmatterEnvelope.Find(existingText, out var envelope, out _) != FrontmatterEnvelopeKind.Found)
         {
+            wanted = prepareChangedFrontmatter?.Invoke(wanted) ?? wanted;
             return new FrontmatterEditResult(new OkfDocument(Frontmatter.FromMapping(wanted), wantedBody).Serialize(), EditGrain.NoBase, 0);
         }
-
-        // The same read Parse made, kept this time for its node positions.
-        var read = YamlReader.ReadSingle(existingText, envelope.BlockStart, envelope.BlockEnd);
-        var keys = new YamlKeyInterner(int.MaxValue);
-        var expected = (YamlMapping)Merge(read.Value, wanted, keys);
 
         // After an opening fence ending with a lone CR the reader takes every CR of a body for
         // a line break (design §6.5, point 6), so the wanted body is read the same way. After
@@ -110,9 +108,23 @@ internal static class FrontmatterEdit
         // R27, R29: a body equal to the one read is unchanged and keeps every byte (a final blank
         // line, a CRLF, a content CR). The body read is compared as read, never normalised again:
         // normalising it twice would take a content CR before a line break for part of it.
-        var expectedBody = NormalisedBody(wantedBody);
         var bodyUnchanged = BodyMatches(current.Body, wantedBody);
-        var edit = new Edit(existingText, envelope, read.Root, keys, expected, bodyUnchanged ? null : expectedBody, current.Body);
+        if (prepareChangedFrontmatter is not null)
+        {
+            if (bodyUnchanged && YamlValue.EqualsTreatingNaNAsEqual(current.Frontmatter.AsMapping(), wanted))
+            {
+                return new FrontmatterEditResult(existingText, EditGrain.None, 0);
+            }
+
+            wanted = prepareChangedFrontmatter(wanted);
+        }
+
+        // The same read Parse made, kept this time for its node positions.
+        var read = YamlReader.ReadSingle(existingText, envelope.BlockStart, envelope.BlockEnd);
+        var keys = new YamlKeyInterner(int.MaxValue);
+        var expected = (YamlMapping)Merge(read.Value, wanted, keys);
+        var edit = new Edit(existingText, envelope, read.Root, keys, expected,
+            bodyUnchanged ? null : NormalisedBody(wantedBody), current.Body);
 
         var escalations = 0;
         var first = edit.Plan(wanted, int.MaxValue);

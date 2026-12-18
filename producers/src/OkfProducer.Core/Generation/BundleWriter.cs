@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Text;
 using OKF4net;
+using OKF4net.Providers;
+using OKF4net.Yaml;
 using OkfProducer.Core.CodeGraph;
 
 namespace OkfProducer.Core.Generation;
@@ -110,7 +113,7 @@ public sealed class BundleWriter : IBundleWriter
             var writer = new BundleConceptWriter(staging);
             foreach (var concept in concepts)
             {
-                var result = writer.WriteConcept(concept.Id.ToString(), concept.Document.Frontmatter, concept.Document.Body);
+                var result = writer.WriteConcept(concept.Id.ToString(), concept.Document.Frontmatter, concept.Document.Body, change: ContentChange.Trivial);
                 if (result.StartsWith("Error:", StringComparison.Ordinal))
                 {
                     failures.Add((concept.Id, result));
@@ -149,7 +152,7 @@ public sealed class BundleWriter : IBundleWriter
             // consequences for free -- the id is excluded from the manifest this run writes (so it is
             // never claimed as owned, and never becomes a licence to delete whatever appears at that
             // path), and a non-zero failure count disqualifies the run from pruning.
-            foreach (var (relative, reason) in CommitStaging(staging, outPath, notes))
+            foreach (var (relative, reason) in CommitStaging(staging, outPath, policy, notes))
             {
                 written--;
                 var destination = Path.Combine(outPath, relative.Replace('/', Path.DirectorySeparatorChar));
@@ -332,7 +335,8 @@ public sealed class BundleWriter : IBundleWriter
         // every name starting with a dot, so a directory holding nothing else is listed only
         // through that index (see IndexDirectoriesKeptForOrphans).
         IndexDirectoriesKeptForOrphans(outPath, orphansKept, notes);
-        IndexGenerator.RegenerateIndexes(outPath);
+        IndexGenerator.RegenerateIndexes(new FileSystemBundleProvider(outPath), options: null,
+            indexOptions: new IndexOptions { OkfVersionWhenAbsent = "0.3" });
 
         return new WriteResult(written, failures)
         {
@@ -842,7 +846,8 @@ public sealed class BundleWriter : IBundleWriter
         path = string.Empty;
         detail = string.Empty;
 
-        if (!ConceptId.TryParse(id, out var parsed) || !string.Equals(parsed.ToString(), id, StringComparison.Ordinal))
+        if (!ConceptId.TryParse(id, out var parsed) || !string.Equals(parsed.ToString(), id, StringComparison.Ordinal)
+            || !parsed.Segments.All(OKF4net.Internal.CatalogIdentifier.IsValidSegment))
         {
             return null;
         }
@@ -1296,14 +1301,12 @@ public sealed class BundleWriter : IBundleWriter
     ///
     /// <para>Rule 2 protects such a file from DELETION -- pruning only ever considers ids the previous
     /// manifest recorded, so a concept a human wrote by hand is never this producer's to delete, and
-    /// <see cref="ReportUnownedFiles"/> says so. Nothing protected it from being written over. The
-    /// moment the generator produces the same id, <see cref="CommitStaging"/> moves the staged file
-    /// with <c>overwrite: true</c> and the hand-written body, description and every unknown key are
-    /// gone -- silently, because by then this run's own manifest claims the id, so
-    /// <see cref="ReportUnownedFiles"/> sees an owned file and says nothing.</para>
+    /// <see cref="ReportUnownedFiles"/> says so. When the generator produces the same id,
+    /// <see cref="CommitStaging"/> replaces the body and producer-owned fields. This report names
+    /// the change before the new manifest claims the id.</para>
     ///
     /// <para><b>§4.2 does not cover it either, and cannot.</b> Field preservation keys on
-    /// <c>description_source</c>: a file a human wrote has no such key, so
+    /// <c>x-okfgen-description-source</c> or its legacy spelling: when neither is present,
     /// <see cref="DescriptionResolver"/> takes its ordinary derive path. That is the correct reading of
     /// an absent key -- it is also what "fresh concept" looks like -- and it is why this note exists
     /// rather than a wider preservation rule guessing between the two.</para>
@@ -1501,30 +1504,32 @@ public sealed class BundleWriter : IBundleWriter
     /// <param name="incoming">The description of the staged document replacing it, or <see langword="null"/> when it has none or could not be read.</param>
     private static (string Provenance, string Loss) Overwrite(string path, string? incoming)
     {
-        const string EverythingLost =
-            "its previous body, description and any keys this producer does not write are gone.";
+        const string FieldsReplaced = "its previous body and description were replaced.";
+        const string UnreadableContent = "its previous content was replaced.";
 
         try
         {
             if (!OkfDocument.TryParse(File.ReadAllText(path), out var document, out _))
             {
-                return ("it does not parse as an OKF concept, so nothing can be said about what wrote it", EverythingLost);
+                return ("it does not parse as an OKF concept, so nothing can be said about what wrote it", UnreadableContent);
             }
 
             var existing = document.Frontmatter.Description;
             var loss = existing is { Length: > 0 } && string.Equals(existing, incoming, StringComparison.Ordinal)
-                ? "its previous body and any keys this producer does not write are gone; its description is not,"
-                    + " because the text this run is about to write is the same text."
-                : EverythingLost;
+                ? "its previous body was replaced and its description was kept."
+                : FieldsReplaced;
 
-            var source = document.Frontmatter.Get(DescriptionResolver.DescriptionSourceKey)?.AsDisplayString();
+            var source = DescriptionResolver.ReadDescriptionSource(document.Frontmatter);
+            var key = document.Frontmatter.Get(DescriptionResolver.NamespacedDescriptionSourceKey) is null
+                ? DescriptionResolver.DescriptionSourceKey
+                : DescriptionResolver.NamespacedDescriptionSourceKey;
             return source is { Length: > 0 }
-                ? ($"its `description_source` was `{source}`", loss)
-                : ("it carried no `description_source`, so this producer had not written it", loss);
+                ? ($"its `{key}` was `{source}`", loss)
+                : ("it carried no okfgen description source label", loss);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OkfException)
         {
-            return ("it could not be read to say what wrote it", EverythingLost);
+            return ("it could not be read to say what wrote it", UnreadableContent);
         }
     }
 
@@ -1664,7 +1669,7 @@ public sealed class BundleWriter : IBundleWriter
     /// One entry per staged file that never reached the bundle, each carrying the reason, sorted
     /// <see cref="StringComparer.Ordinal"/> by path; empty on an ordinary commit.
     /// </returns>
-    private static IReadOnlyList<Uncommitted> CommitStaging(string staging, string outPath, List<string> notes)
+    private static IReadOnlyList<Uncommitted> CommitStaging(string staging, string outPath, WritePolicy policy, List<string> notes)
     {
         var staged = Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories)
             .OrderBy(p => p, StringComparer.Ordinal)
@@ -1686,6 +1691,8 @@ public sealed class BundleWriter : IBundleWriter
         }
 
         var root = BundlePaths.ResolveRoot(outPath);
+        var updateProvider = root is not null && policy == WritePolicy.Update ? new FileSystemBundleProvider(root) : null;
+        var updateWriter = updateProvider is null ? null : new BundleConceptWriter(updateProvider);
         var refused = new List<Uncommitted>();
 
         foreach (var source in staged)
@@ -1799,7 +1806,17 @@ public sealed class BundleWriter : IBundleWriter
 
             try
             {
-                File.Move(source, destination, overwrite: true);
+                if (updateProvider is not null)
+                {
+                    if (CommitUpdate(updateProvider, updateWriter!, source, reported) is { } error)
+                    {
+                        refused.Add(new Uncommitted(reported, error));
+                    }
+                }
+                else
+                {
+                    File.Move(source, destination, overwrite: true);
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -1808,6 +1825,82 @@ public sealed class BundleWriter : IBundleWriter
         }
 
         return refused;
+    }
+
+    private static string? CommitUpdate(FileSystemBundleProvider provider, BundleConceptWriter writer, string source, string relative)
+    {
+        var wanted = OkfDocument.Parse(File.ReadAllText(source));
+        var frontmatter = wanted.Frontmatter;
+        var key = BundleKey.Parse(relative);
+        var condition = BundleWriteCondition.MustNotExist;
+        try
+        {
+            using var current = provider.ReadAsync(key, expected: null, CancellationToken.None).GetAwaiter().GetResult();
+            condition = BundleWriteCondition.IfMatch(current.Version);
+            using var reader = new StreamReader(current.Content, new UTF8Encoding(true, true), detectEncodingFromByteOrderMarks: false);
+            if (OkfDocument.TryParse(reader.ReadToEnd(), out var existing, out _))
+            {
+                frontmatter = MergeFrontmatter(existing.Frontmatter, frontmatter, relative == "overview.md");
+            }
+        }
+        catch (BundleObjectNotFoundException)
+        {
+            // A concurrent creation must still satisfy MustNotExist at the write.
+        }
+        catch (Exception ex) when (ex is BundleProviderException or DecoderFallbackException)
+        {
+            return $"could not read the existing concept ({ex.GetType().Name})";
+        }
+
+        // The source stamp is already set. FrontmatterEdit applies the merged values to the
+        // exact version read above (OKF v0.3 §4, §4.1 and §5.2).
+        var result = writer.WriteConcept(relative[..^".md".Length], frontmatter, wanted.Body, condition, ContentChange.Trivial);
+        return result.StartsWith("Error: ", StringComparison.Ordinal) ? result["Error: ".Length..] : null;
+    }
+
+    private static Frontmatter MergeFrontmatter(Frontmatter existing, Frontmatter wanted, bool overview)
+    {
+        var merged = existing.AsMapping();
+        merged.Remove(DescriptionResolver.DescriptionSourceKey);
+        if (wanted.Get(DescriptionResolver.NamespacedDescriptionSourceKey) is null)
+        {
+            merged.Remove(DescriptionResolver.NamespacedDescriptionSourceKey);
+        }
+        if (overview)
+        {
+            merged.Remove(ConceptGenerator.LegacyRevisionKey);
+            if (wanted.Get(ConceptGenerator.RevisionKey) is null)
+            {
+                merged.Remove(ConceptGenerator.RevisionKey);
+            }
+        }
+
+        foreach (var key in wanted.AsMapping().Keys)
+        {
+            var value = wanted.Get(key)!;
+            if (key == "generated" && value.AsMapping() is { } stamp && merged.Get(key)?.AsMapping() is { } oldStamp)
+            {
+                if (!stamp.ContainsKey("at"))
+                {
+                    oldStamp.Remove("at");
+                }
+                if (overview)
+                {
+                    oldStamp.Remove(ConceptGenerator.LegacyEnginesKey);
+                    if (!stamp.ContainsKey(ConceptGenerator.EnginesKey))
+                    {
+                        oldStamp.Remove(ConceptGenerator.EnginesKey);
+                    }
+                }
+                foreach (var field in stamp.Keys)
+                {
+                    oldStamp.Insert(field, stamp.Get(field)!);
+                }
+                continue;
+            }
+            merged.Insert(key, value);
+        }
+        return existing;
     }
 
     /// <summary>One staged file that never reached the bundle, and the sentence saying why.</summary>

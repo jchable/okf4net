@@ -56,7 +56,13 @@
       trust.appendChild(el("span", "okf-sr", concept.trust));
       row.appendChild(trust);
     }
-    if (typeof concept.staleAfterMs === "number") {
+    if (concept.staleAfterMalformed === true) {
+      var malformed = el("span", "okf-flag okf-flag-stale");
+      malformed.setAttribute("title", shapes.MALFORMED_LABEL);
+      malformed.appendChild(shapes.icon("malformed", "flag"));
+      malformed.appendChild(el("span", "okf-sr", shapes.MALFORMED_LABEL));
+      row.appendChild(malformed);
+    } else if (typeof concept.staleAfterMs === "number") {
       var stale = el("span", "okf-flag okf-flag-stale");
       stale.setAttribute("title", "stale after " + (concept.staleAfterDate || ""));
       stale.appendChild(shapes.icon("stale", "flag"));
@@ -253,7 +259,7 @@
 
   // E12: the legend of the row flags.
   var foot = el("div", "okf-explorer-foot");
-  foot.appendChild(shapes.legend([{ role: "trust", trust: "human-reviewed" }, { role: "trust", trust: "machine-confirmed" }, { role: "stale" }]));
+  foot.appendChild(shapes.legend([{ role: "trust", trust: "human-reviewed" }, { role: "trust", trust: "machine-confirmed" }, { role: "stale" }, { role: "malformed" }]));
 
   nav.appendChild(head);
   nav.appendChild(list);

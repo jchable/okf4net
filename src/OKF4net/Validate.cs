@@ -16,13 +16,13 @@ namespace OKF4net;
 /// missing optional fields, unknown types/keys, broken links, or missing
 /// <c>index.md</c> files.
 ///
-/// Accordingly, <see cref="BundleValidator.Validate"/> reports only true §11
+/// Accordingly, <see cref="BundleValidator.Validate"/> reports only true §11.1
 /// violations as <see cref="Severity.Error"/>; all softer issues are
 /// <see cref="Severity.Warning"/> or <see cref="Severity.Info"/>.
 /// </summary>
 public enum Severity
 {
-    /// <summary>A §11 conformance violation.</summary>
+    /// <summary>A §11.1 conformance violation.</summary>
     Error,
 
     /// <summary>A soft-guidance deviation (the bundle is still conformant).</summary>
@@ -140,10 +140,10 @@ public enum DiagnosticCode
     /// <summary>The concept is past its <c>stale_after</c> instant.</summary>
     ConceptStale,
 
-    /// <summary>The body uses the legacy <c># Citations</c> heading instead of the <c>sources</c> frontmatter field (§13.1).</summary>
+    /// <summary>The body uses the legacy <c># Citations</c> heading instead of the <c>sources</c> frontmatter field (Appendix B.1).</summary>
     LegacyCitations,
 
-    /// <summary>Frontmatter uses the legacy <c>timestamp</c> field instead of <c>generated.at</c> (§13.1).</summary>
+    /// <summary>Frontmatter uses the legacy <c>timestamp</c> field instead of <c>generated.at</c> (Appendix B.1).</summary>
     LegacyTimestamp,
 
     /// <summary>A §10 Attested Computation is missing its required <c>runtime</c>.</summary>
@@ -152,10 +152,10 @@ public enum DiagnosticCode
     /// <summary>A §10 <c>parameters</c> entry is missing its required <c>name</c>.</summary>
     ComputationParameterMissingName,
 
-    /// <summary>A §10 Attested Computation declares neither an inline <c># Computation</c> fence nor a <c>computation:</c> path.</summary>
+    /// <summary>A §10 Attested Computation declares neither an inline <c>Computation</c> section nor a <c>computation:</c> path.</summary>
     ComputationMissingBody,
 
-    /// <summary>A §10 Attested Computation declares both an inline <c># Computation</c> fence and a <c>computation:</c> path.</summary>
+    /// <summary>A §10 Attested Computation declares both an inline <c>Computation</c> section and a <c>computation:</c> path.</summary>
     ComputationAmbiguous,
 
     /// <summary>§10 <c>executor.receipt</c> is present but neither a list of field names nor a single scalar.</summary>
@@ -170,19 +170,20 @@ public enum DiagnosticCode
     /// <summary>A §6.2 path-valued frontmatter field resolves outside the bundle root.</summary>
     FrontmatterPathUnsafe,
 
-    /// <summary>A reserved <c>index.md</c> could not be read or parsed (§8, §11).</summary>
+    /// <summary>A reserved <c>index.md</c> could not be read or parsed (§8, §11.1).</summary>
     UnparseableIndex,
 
     /// <summary>A non-root <c>index.md</c> declares frontmatter, which §8 reserves for the bundle-root index only.</summary>
     IndexHasFrontmatter,
 
-    /// <summary>The bundle-root <c>index.md</c>'s frontmatter declares keys other than <c>okf_version</c> (§12).</summary>
+    /// <summary>Former diagnostic for extra frontmatter in the root index. OKF v0.3 §8.1 permits it.</summary>
+    [Obsolete("Root index metadata and extension keys are permitted in OKF v0.3 §8.1.")]
     RootIndexExtraFrontmatter,
 
     /// <summary>The bundle-root <c>index.md</c> declares an <c>okf_version</c> this build does not recognize.</summary>
     UnsupportedOkfVersion,
 
-    /// <summary>A reserved <c>log.md</c> could not be read (§9, §11).</summary>
+    /// <summary>A reserved <c>log.md</c> could not be read (§9, §11.1).</summary>
     UnparseableLog,
 
     /// <summary>A <c>log.md</c> date heading is not ISO-8601 <c>YYYY-MM-DD</c> (§9).</summary>
@@ -239,7 +240,7 @@ public enum DiagnosticCode
     /// (<see cref="Providers.BundleKeyPolicy.Strict"/>) would have refused: a reserved Windows
     /// device name, a trailing dot or space, a character Windows forbids, a decomposed
     /// Unicode form, or a sibling that differs only by case or Unicode form
-    /// (<see cref="Bundle.PortabilityIssues"/>). A <see cref="Severity.Warning"/>: OKF §11
+    /// (<see cref="Bundle.PortabilityIssues"/>). A <see cref="Severity.Warning"/>: OKF §11.1
     /// imposes no naming constraint, so the bundle stays conformant, but the name would not
     /// survive every filesystem.
     /// </summary>
@@ -290,7 +291,7 @@ public enum DiagnosticCode
     /// </summary>
     YamlVersionDirective,
 
-    /// <summary>A non-concept Markdown file is not valid UTF-8 and has no exact opening frontmatter fence (v0.3 §3.2).</summary>
+    /// <summary>A Markdown file is not valid UTF-8. An exact opening frontmatter fence makes this a conformance error (v0.3 §3.2, §4, §11.1).</summary>
     NotUtf8,
 
     /// <summary>A <c>verified</c> entry is missing its required <c>at</c> (v0.3 §11.2 rule 3).</summary>
@@ -307,6 +308,51 @@ public enum DiagnosticCode
 
     /// <summary>A well-formed actor uses a case variant of a defined scheme, which is a different, non-human scheme (v0.3 §7).</summary>
     ActorSchemeCaseVariant,
+
+    /// <summary><c>superseded_by</c> is present without a readable single path (OKF v0.3 §5.4).</summary>
+    SupersededByNotAPath,
+
+    /// <summary><c>superseded_by</c> is set on a concept whose status is not deprecated (OKF v0.3 §5.4).</summary>
+    SupersededByWithoutDeprecated,
+
+    /// <summary>A replacement path names an absent or non-concept target (OKF v0.3 §5.4).</summary>
+    SupersededByTargetInvalid,
+
+    /// <summary>Following a replacement path would revisit a concept (OKF v0.3 §5.4).</summary>
+    SupersededByCycle,
+
+    /// <summary>A source resource is read as a scope descriptor (OKF v0.3 §5.1, §6.2).</summary>
+    SourceScopeDescriptor,
+
+    /// <summary>A present <c>computation</c> value must be a YAML string naming the computation file (v0.3 §10.3).</summary>
+    ComputationMalformed,
+
+    /// <summary>A present non-scalar entry in the <c>executor.receipt</c> list was ignored (v0.3 §10.2, §11.2).</summary>
+    ExecutorReceiptItemIgnored,
+
+    /// <summary>A bundle metadata field is a nonempty sequence or a mapping where text is expected (v0.3 §8.1).</summary>
+    BundleMetadataNotText,
+
+    /// <summary>The bundle license resolves neither to a file in the bundle nor to SPDX expression syntax (v0.3 §8.1).</summary>
+    InvalidBundleLicense,
+
+    /// <summary>A reserved <c>log.md</c> has a frontmatter mapping (OKF v0.3 §9, §11.1).</summary>
+    LogHasFrontmatter,
+
+    /// <summary>A valid <c>log.md</c> date is newer than the preceding valid date (§9).</summary>
+    LogDayOutOfOrder,
+
+    /// <summary>A valid <c>log.md</c> date has more than one heading (§9).</summary>
+    LogDateDuplicate,
+
+    /// <summary>A <c>log.md</c> entry appears before the first day heading (§9).</summary>
+    LogEntryOutsideDay,
+
+    /// <summary>An <c>index.md</c> body lists entries without a section heading (OKF v0.3 §8).</summary>
+    IndexMissingSectionHeading,
+
+    /// <summary>The Markdown container limit prevented inspection of the inline computation (OKF v0.3 §10.3).</summary>
+    ComputationOutlineLimitReached,
 }
 
 /// <summary>
@@ -386,7 +432,7 @@ public sealed class ValidationReport
 
     /// <summary>
     /// <c>true</c> if there are no <see cref="Severity.Error"/> diagnostics
-    /// -- i.e. the bundle conforms to §11.
+    /// -- i.e. the bundle conforms to §11.1.
     /// </summary>
     public bool IsConformant => !Diagnostics.Any(d => d.Severity == Severity.Error);
 
@@ -446,14 +492,20 @@ public static class BundleValidator
         var diagnostics = new List<Diagnostic>();
 
         // (1) Files whose frontmatter could not be parsed are conformance errors.
+        var encodingErrors = new HashSet<BundleKey>();
         foreach (var problem in bundle.ParseProblems)
         {
+            if (problem.Code == DiagnosticCode.NotUtf8 && problem.Key is { } key)
+            {
+                encodingErrors.Add(key);
+            }
+
             diagnostics.Add(new Diagnostic(
                 Severity.Error,
                 bundle.DisplayPath(problem),
                 null,
                 $"unparseable concept document: {problem.Error}",
-                DiagnosticCode.UnparseableDocument)
+                problem.Code)
             {
                 // The key the load gave the name, if it did: never recovered from the display
                 // path, which a refused name can share with a real concept (spec §9).
@@ -462,7 +514,7 @@ public static class BundleValidator
         }
 
         // (1b) Names the load accepted but the portable profile would refuse (spec §2,
-        // layer 3): a warning, since §11 imposes no naming constraint. A concept's is reported
+        // layer 3): a warning, since §11.1 imposes no naming constraint. A concept's is reported
         // among its own warnings below; any other `.md` (index.md, log.md, a document that did
         // not parse) here, under its display path.
         var notPortable = new Dictionary<BundleKey, string>();
@@ -491,10 +543,15 @@ public static class BundleValidator
             }
         }
 
-        // OKF v0.3 §3.2 / §11.1: non-concepts do not affect conformance and receive no
-        // concept checks. Only the opening-fence hints and portability warnings survive.
+        // OKF v0.3 §3.2 / §11.1: non-concepts receive no concept checks.
+        // An encoding failure with an exact opening fence has already been reported above.
         foreach (var file in bundle.NonConceptFiles)
         {
+            if (encodingErrors.Contains(file.Key))
+            {
+                continue;
+            }
+
             var path = BundleDisplayPath.Compose(bundle.Location, file.Key);
             var reason = file.Reason switch
             {
@@ -510,10 +567,7 @@ public static class BundleValidator
             { Key = file.Key });
             if (file.DisplacedFenceCause is { } fenceCause)
             {
-                diagnostics.Add(new Diagnostic(Severity.Warning, path, null,
-                    $"line 1 looks like a frontmatter fence but {fenceCause}, so the file has no frontmatter (§4)",
-                    DiagnosticCode.FrontmatterFenceNotAtColumn0)
-                { Key = file.Key });
+                diagnostics.Add(DisplacedFenceWarning(path, file.Key, fenceCause));
             }
 
             if (file.FenceHasTrailingBlanks)
@@ -732,14 +786,18 @@ public static class BundleValidator
             }
 
             var lc = fm.Lifecycle;
-            if (!lc.StatusIsKnown)
+            if (!lc.StatusIsKnown && lc.StatusRaw is { } unknownStatus)
             {
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"unknown status {DebugQuote.Quote(statusRaw!.AsDisplayString() ?? string.Empty)}; treated as stable", DiagnosticCode.StatusUnknown, "status"));
+                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"unknown status {DebugQuote.Quote(unknownStatus)}; excluded from current knowledge filters (§5.4)", DiagnosticCode.StatusUnknown, "status"));
             }
 
             if (lc.StaleAfterRaw is { } staleAfterRaw)
             {
                 CheckTemporal(diagnostics, concept, staleAfterRaw, "stale_after", "stale_after", DiagnosticCode.StaleAfterInvalid);
+            }
+            else if (lc.StaleAfterIsNotScalar)
+            {
+                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "stale_after is not a scalar RFC 3339 date-time with an offset or a full date (§5)", DiagnosticCode.StaleAfterInvalid, "stale_after"));
             }
 
             if (lc.IsStale(now))
@@ -758,7 +816,7 @@ public static class BundleValidator
             }
 
             // §10 Attested Computation: soft guidance only -- §10 is not part
-            // of the §11 conformance floor, so a malformed Attested
+            // of the §11.1 conformance floor, so a malformed Attested
             // Computation concept still stays conformant (Warning, never
             // Error).
             if (fm.IsAttestedComputation)
@@ -790,25 +848,35 @@ public static class BundleValidator
                     }
                 }
 
-                var inlineCode = ComputationExtractor.ExtractInline(concept.Document.Body);
-                if (string.IsNullOrEmpty(contract.ComputationPath) && inlineCode is null)
+                if (contract.HasMalformedComputation)
                 {
-                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation has no computation (inline '# Computation' or 'computation:' path)", DiagnosticCode.ComputationMissingBody));
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "'computation' must name a file when present", DiagnosticCode.ComputationMalformed, "computation"));
                 }
-                else if (!string.IsNullOrEmpty(contract.ComputationPath) && inlineCode is not null)
+                else
                 {
-                    // Computation() itself prioritizes the `computation:` path
-                    // over an inline `# Computation` block (§10.3), so the
-                    // inline presence has to be checked independently here to
-                    // flag the ambiguity rather than silently picking one.
-                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "computation specified both inline and via 'computation:'", DiagnosticCode.ComputationAmbiguous, "computation"));
+                    // v0.3 §10.3: inspect the body independently to warn about both forms being present.
+                    var inlineCode = ComputationExtractor.ExtractInline(concept.Document.Body, out var containerLimitReached);
+                    if (containerLimitReached && contract.ComputationPath is null)
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id,
+                            "Markdown container nesting limit exceeded; cannot identify the inline computation", DiagnosticCode.ComputationOutlineLimitReached));
+                    }
+                    else if (contract.ComputationPath is null && inlineCode is null)
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation has no computation (inline Computation section or 'computation:' path)", DiagnosticCode.ComputationMissingBody));
+                    }
+                    else if (contract.ComputationPath is not null && inlineCode is not null)
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "computation specified both inline and via 'computation:'", DiagnosticCode.ComputationAmbiguous, "computation"));
+                    }
                 }
 
-                if (Frontmatter.Present(fm.Get("executor")) is YamlMapping executorMap
-                    && Frontmatter.Present(executorMap.Get("receipt")) is { } receiptRaw and not YamlSequence
-                    && receiptRaw.AsDisplayString() is null)
+                if (contract.Executor is { HasIgnoredReceiptItems: true }
+                    && fm.Get("executor") is YamlMapping executorMap)
                 {
-                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt is not a list of receipt field names or a single field name", DiagnosticCode.ExecutorReceiptInvalid, "executor.receipt"));
+                    diagnostics.Add(executorMap.Get("receipt") is YamlSequence
+                        ? new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt has an ignored non-scalar item", DiagnosticCode.ExecutorReceiptItemIgnored, "executor.receipt")
+                        : new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt is not a list of receipt field names or a single field name", DiagnosticCode.ExecutorReceiptInvalid, "executor.receipt"));
                 }
 
                 if (contract.Attester is { } attester && string.IsNullOrEmpty(attester.Resource))
@@ -818,11 +886,18 @@ public static class BundleValidator
             }
 
             // §6.2 path-valued frontmatter fields: a broken or bundle-escaping
-            // path is soft guidance (never a §11 conformance error).
+            // path is soft guidance (never a §11.1 conformance error).
             foreach (var resource in concept.Document.FrontmatterResources())
             {
-                if (resource.Kind == FrontmatterResourceKind.Url)
+                if (resource.Kind == FrontmatterResourceKind.Url || resource.Field == "superseded_by")
                 {
+                    continue;
+                }
+
+                if (resource.Kind == FrontmatterResourceKind.ScopeDescriptor)
+                {
+                    diagnostics.Add(new Diagnostic(Severity.Info, concept.Path, concept.Id,
+                        $"'{resource.Field}' is treated as a scope descriptor (§5.1); encode spaces as %20 for a path", DiagnosticCode.SourceScopeDescriptor, resource.Field));
                     continue;
                 }
 
@@ -830,12 +905,6 @@ public static class BundleValidator
                 if (resolutionStatus == ResourceResolutionStatus.Missing)
                 {
                     var message = $"frontmatter path '{resource.Field}' → '{resource.RawPath}' not found";
-                    var hint = await ConceptRelativeHintAsync(bundle, concept, resource, ct).ConfigureAwait(false);
-                    if (hint is not null)
-                    {
-                        message += hint;
-                    }
-
                     diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, message, DiagnosticCode.FrontmatterPathMissing, resource.Field));
                 }
                 else if (resolutionStatus == ResourceResolutionStatus.Unsafe)
@@ -844,13 +913,14 @@ public static class BundleValidator
                 }
             }
 
+            ValidateReplacement(bundle, concept, diagnostics);
             StampKey(diagnostics, firstOfConcept, concept.Key);
         }
 
         // (3) Reserved files must follow their structure when present.
         await ValidateReservedAsync(bundle, diagnostics, ct).ConfigureAwait(false);
 
-        // Broken cross-links are permitted (§5.3); report them as info only.
+        // OKF v0.3 §6.1 permits broken links to missing concept documents. Report them as info.
         foreach (var (source, raw) in bundle.BrokenLinks())
         {
             diagnostics.Add(new Diagnostic(
@@ -866,6 +936,43 @@ public static class BundleValidator
         }
 
         return new ValidationReport(diagnostics);
+    }
+
+    private static void ValidateReplacement(Bundle bundle, Concept concept, List<Diagnostic> diagnostics)
+    {
+        const string field = "superseded_by";
+        var frontmatter = concept.Document.Frontmatter;
+        if (Frontmatter.Present(frontmatter.Get(field)) is null)
+        {
+            return;
+        }
+
+        if (bundle.HasMalformedReplacementPath(concept))
+        {
+            Warn(DiagnosticCode.SupersededByNotAPath, "'superseded_by' must be a single path (§5.4)");
+        }
+        else if (frontmatter.Lifecycle.Status != ConceptStatus.Deprecated)
+        {
+            Warn(DiagnosticCode.SupersededByWithoutDeprecated, "'superseded_by' only names a replacement for a deprecated concept (§5.4)");
+        }
+        else
+        {
+            switch (bundle.ReplacementOf(concept.Id).Reason)
+            {
+                case ReplacementReason.Missing:
+                    Warn(DiagnosticCode.SupersededByTargetInvalid, "'superseded_by' leads to a missing target (§5.4)");
+                    break;
+                case ReplacementReason.NotAConcept:
+                    Warn(DiagnosticCode.SupersededByTargetInvalid, "'superseded_by' leads to a target that cannot serve as a concept (§5.4)");
+                    break;
+                case ReplacementReason.Cycle:
+                    Warn(DiagnosticCode.SupersededByCycle, "following 'superseded_by' leads to a cycle (§5.4)");
+                    break;
+            }
+        }
+
+        void Warn(DiagnosticCode code, string message) =>
+            diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, message, code, field));
     }
 
     // v0.3 §7: other schemes remain valid and non-human, including case variants.
@@ -906,62 +1013,6 @@ public static class BundleValidator
         {
             diagnostics[i] = diagnostics[i] with { Key = stamped };
         }
-    }
-
-    /// <summary>
-    /// For a bare §6.2 path that resolved to <see cref="ResourceResolutionStatus.Missing"/>,
-    /// asks whether the same path written concept-relative (<c>./</c> + the raw path) names
-    /// an object — the location a caller's likely mental model expects (beside the concept,
-    /// the pre-existing behaviour before bare paths were read as bundle-rooted). It asks
-    /// <see cref="Bundle.TryResolveResourceKey"/>, so the candidate is a key resolved
-    /// lexically from the concept's prefix, under the bundle's key policy, through the
-    /// bundle's provider; only a <see cref="ResourceResolutionStatus.Resolved"/> answer gives
-    /// a suffix, which names that key. Returns <see langword="null"/> when no hint applies:
-    /// <paramref name="resource"/> is not <see cref="FrontmatterResourceKind.BundleRelative"/>,
-    /// its raw path is already rooted (a leading <c>/</c> or <c>\</c> is an explicit
-    /// root-relative statement -- suggesting <c>./</c> would contradict it), or the
-    /// concept-relative path escapes the bundle, or its key is missing, not allowed, or
-    /// refused by the provider.
-    ///
-    /// The <see cref="FrontmatterResourceKind.BundleRelative"/> guard cannot be
-    /// exercised end-to-end through <see cref="Validate"/>: for a
-    /// <see cref="FrontmatterResourceKind.ConceptRelative"/> resource, <c>./</c> + its raw path
-    /// (<c>././x</c>, <c>./../x</c>) resolves to the very key
-    /// <see cref="Bundle.TryResolveResourceKey"/> already resolved for that resource, since
-    /// both start from the concept's prefix. An object under that key therefore flips the
-    /// caller's resolution status to <see cref="ResourceResolutionStatus.Resolved"/>
-    /// before this method is ever reached, for identical reasons with or
-    /// without the guard, so no <see cref="Validate"/>-level test can turn red
-    /// by only deleting the guard. <c>internal</c> so
-    /// <c>OKF4net.Tests</c> can call it directly with a hand-built
-    /// <see cref="FrontmatterResourceKind.ConceptRelative"/> resource whose key names an
-    /// existing object, independent of how the validator reached it.
-    /// </summary>
-    internal static string? ConceptRelativeHint(Bundle bundle, Concept concept, FrontmatterResource resource) =>
-        SyncBridge.RunCancellable(ct => ConceptRelativeHintAsync(bundle, concept, resource, ct));
-
-    private static async ValueTask<string?> ConceptRelativeHintAsync(Bundle bundle, Concept concept, FrontmatterResource resource, CancellationToken ct)
-    {
-        if (resource.Kind != FrontmatterResourceKind.BundleRelative
-            || resource.RawPath.StartsWith('/') || resource.RawPath.StartsWith('\\'))
-        {
-            return null;
-        }
-
-        // Would the same bare path exist next to the concept? Ask the resolver for its
-        // concept-relative form, under the same policy and through the same provider.
-        var (siblingKey, siblingStatus) = await bundle.ResolveResourceKeyAsync(concept, "./" + resource.RawPath, ct).ConfigureAwait(false);
-        if (siblingStatus != ResourceResolutionStatus.Resolved || siblingKey is null)
-        {
-            return null;
-        }
-
-        // "this implementation's reading of §6.2", not a bare "(§6.2)": §6.2
-        // lists the accepted SHAPES of a path-valued field ("a relative path")
-        // and names no base for one. Resolving it from the bundle root is a
-        // reading this repo chose (docs/spec-conformance/, S6.2-1), and the
-        // hint says so rather than telling a producer the spec settled it.
-        return $" — a file exists at {siblingKey}; a bare path resolves from the bundle root (this implementation's reading of §6.2) — write ./{resource.RawPath} for the concept-relative form";
     }
 
     // §4.2's conventional headings this heuristic watches for, each with the words that
@@ -1013,9 +1064,26 @@ public static class BundleValidator
     /// a link without opening on one — <c>**[A](a.md)**</c>, an icon before the link —
     /// still gives a reader something to follow, and is not warned.
     /// </summary>
-    private static void CheckIndexEntriesAreLinks(string indexPath, string body, List<Diagnostic> diagnostics)
+    private static void CheckIndexEntryStructure(string indexPath, string body, List<Diagnostic> diagnostics)
     {
-        foreach (var (link, text, containsLink) in LinkScanner.ExtractIndexListItems(body))
+        var headings = new List<OutlineHeading>();
+        var items = LinkScanner.ExtractIndexListItems(body, headings);
+        var firstSection = headings.FirstOrDefault(heading => heading.ContainerDepth == 0);
+        if (firstSection is null
+            ? items.Count != 0
+            : items.Any(item => item.Line < firstSection.Line))
+        {
+            diagnostics.Add(new Diagnostic(
+                Severity.Warning,
+                indexPath,
+                null,
+                firstSection is null
+                    ? "index body has entries but no section heading (§8)"
+                    : "index body has entries before its first section heading (§8)",
+                DiagnosticCode.IndexMissingSectionHeading));
+        }
+
+        foreach (var (link, text, containsLink, _) in items)
         {
             if (link is not null || containsLink)
             {
@@ -1104,7 +1172,7 @@ public static class BundleValidator
         }
     }
 
-    /// <summary>Checks one <c>index.md</c> (§8, §12).</summary>
+    /// <summary>Checks one <c>index.md</c> (§8, including version metadata in §8.1 and §12).</summary>
     private static async ValueTask ValidateIndexAsync(Bundle bundle, BundleKey key, List<Diagnostic> diagnostics, CancellationToken ct)
     {
         var path = BundleDisplayPath.Compose(bundle.Location, key);
@@ -1132,31 +1200,20 @@ public static class BundleValidator
             return;
         }
 
-        // Entries are checked for EVERY index, before the frontmatter early-return
-        // below. That early-return used to be the first thing after parsing, and a
-        // well-formed index has no frontmatter at all -- so the body of every
-        // conformant index was skipped, and an entry could omit its description
-        // with nothing to say so.
+        if (text.StartsWith('\uFEFF') && doc.DisplacedFirstLineFenceCause() is { } fenceCause)
+        {
+            diagnostics.Add(DisplacedFenceWarning(path, key, fenceCause));
+        }
+
+        // Check the entries even when the index has no frontmatter (§8).
         CheckIndexEntryDescriptions(bundle, key, path, doc.Body, diagnostics);
-        CheckIndexEntriesAreLinks(path, doc.Body, diagnostics);
+        CheckIndexEntryStructure(path, doc.Body, diagnostics);
 
-        // The bundle-root index.md is the one index that may have frontmatter, so the one
-        // whose frontmatter syntax is checked. Before the early return below: a `---` line
-        // followed by blanks, and a `%YAML` directive, can leave the frontmatter empty.
-        var isRoot = key.Segments.Count == 1;
-        if (isRoot)
+        if (key.Segments.Count == 1)
         {
-            CheckFrontmatterSyntax(doc, path, null, TextFields.NonTextRootIndexScalars(doc.Frontmatter.AsMapping()), diagnostics);
+            await CheckRootIndexMetadataAsync(bundle, key, path, doc, diagnostics, ct).ConfigureAwait(false);
         }
-
-        if (doc.Frontmatter.IsEmpty)
-        {
-            return;
-        }
-
-        // Frontmatter is only permitted in the bundle-root index.md, and only
-        // to declare `okf_version` (§12).
-        if (!isRoot)
+        else if (doc.HasFrontmatterBlock)
         {
             diagnostics.Add(new Diagnostic(
                 Severity.Error,
@@ -1165,30 +1222,57 @@ public static class BundleValidator
                 "index.md must not contain frontmatter (§8)",
                 DiagnosticCode.IndexHasFrontmatter));
         }
-        else
-        {
-            if (!DeclaresOnlyOkfVersion(doc.Frontmatter.AsMapping()))
-            {
-                diagnostics.Add(new Diagnostic(
-                    Severity.Error,
-                    path,
-                    null,
-                    "root index.md frontmatter must declare only `okf_version` (§12)",
-                    DiagnosticCode.RootIndexExtraFrontmatter,
-                    "okf_version"));
-            }
+    }
 
-            var declaredVersion = Frontmatter.Present(doc.Frontmatter.Get("okf_version"))?.AsDisplayString();
-            if (declaredVersion is not null && !string.Equals(declaredVersion, OkfSpec.Version, StringComparison.Ordinal))
+    private static Diagnostic DisplacedFenceWarning(string path, BundleKey key, string cause) =>
+        new(Severity.Warning, path, null,
+            $"line 1 looks like a frontmatter fence but {cause}, so the file has no frontmatter (§4)",
+            DiagnosticCode.FrontmatterFenceNotAtColumn0)
+        { Key = key };
+
+    /// <summary>Checks the shape of the known metadata keys and the two forms of license (v0.3 §8.1, §11.2).</summary>
+    private static async ValueTask CheckRootIndexMetadataAsync(Bundle bundle, BundleKey key, string path, OkfDocument doc, List<Diagnostic> diagnostics, CancellationToken ct)
+    {
+        var frontmatter = doc.Frontmatter.AsMapping();
+        CheckFrontmatterSyntax(doc, path, null, TextFields.NonTextRootIndexScalars(frontmatter), diagnostics);
+        foreach (var (field, value) in TextFields.RootIndex(frontmatter))
+        {
+            if (Frontmatter.Present(value) is YamlSequence or YamlMapping)
             {
                 diagnostics.Add(new Diagnostic(
                     Severity.Warning,
                     path,
                     null,
-                    $"declared okf_version {DebugQuote.Quote(declaredVersion)} is not supported; consuming best-effort as v{OkfSpec.Version}",
-                    DiagnosticCode.UnsupportedOkfVersion,
-                    "okf_version"));
+                    $"`{field}` in root index.md should be text (v0.3 §8.1)",
+                    DiagnosticCode.BundleMetadataNotText,
+                    field));
             }
+        }
+
+        var declaredVersion = BundleMetadata.ReadText(frontmatter, "okf_version");
+        // OKF v0.3 §8.1 and §12: accept known declarations and consume unknown versions best-effort.
+        if (declaredVersion is not (null or OkfSpec.Version or "0.2"))
+        {
+            diagnostics.Add(new Diagnostic(
+                Severity.Warning,
+                path,
+                null,
+                $"declared okf_version {DebugQuote.Quote(declaredVersion)} is not supported; consuming best-effort as v{OkfSpec.Version}",
+                DiagnosticCode.UnsupportedOkfVersion,
+                "okf_version"));
+        }
+
+        if (Frontmatter.Present(frontmatter.Get("license")) is YamlString { Value: var license }
+            && await bundle.ResolveRootIndexResourceAsync(key, license, ct).ConfigureAwait(false) != ResourceResolutionStatus.Resolved
+            && !SpdxExpression.HasValidSyntax(license))
+        {
+            diagnostics.Add(new Diagnostic(
+                Severity.Warning,
+                path,
+                null,
+                "`license` should name a file in the bundle or be an SPDX expression (v0.3 §8.1)",
+                DiagnosticCode.InvalidBundleLicense,
+                "license"));
         }
     }
 
@@ -1290,16 +1374,7 @@ public static class BundleValidator
         return (tags, hasMergeKey);
     }
 
-    /// <summary>
-    /// Whether a root <c>index.md</c> frontmatter declares nothing but
-    /// <c>okf_version</c> (§12), as far as its string keys go: a non-string key
-    /// is not looked at. A tagged string key is another key than
-    /// <c>okf_version</c> whatever its text, and <see cref="YamlMapping.Keys"/>
-    /// does not list it, so it is looked for in the entries.
-    /// </summary>
-    internal static bool DeclaresOnlyOkfVersion(YamlMapping frontmatter) =>
-        frontmatter.Keys.All(k => k == "okf_version")
-        && !frontmatter.Entries.Any(e => e.Key is YamlString { Tag: not null });
+    // Reserved log diagnostics (OKF v0.3 §9 and §11.1).
 
     /// <summary>Checks one <c>log.md</c> (§9).</summary>
     private static async ValueTask ValidateLogAsync(Bundle bundle, BundleKey key, List<Diagnostic> diagnostics, CancellationToken ct)
@@ -1318,26 +1393,58 @@ public static class BundleValidator
         }
 
         var log = ChangeLog.Parse(text);
-        foreach (var bad in log.InvalidDates())
+        if (log.HasFrontmatter)
         {
             diagnostics.Add(new Diagnostic(
-                Severity.Error,
-                path,
-                null,
-                $"log date heading is not ISO-8601 `YYYY-MM-DD`: {DebugQuote.Quote(bad)}",
-                DiagnosticCode.LogDateInvalid));
+                Severity.Error, path, null, "log.md must not have frontmatter", DiagnosticCode.LogHasFrontmatter));
+        }
+
+        if (log.HasEntriesOutsideDays)
+        {
+            diagnostics.Add(new Diagnostic(
+                Severity.Warning, path, null, "log entries appear outside a date section", DiagnosticCode.LogEntryOutsideDay));
+        }
+
+        var dates = new HashSet<string>(StringComparer.Ordinal);
+        string? previous = null;
+        foreach (var day in log.Days)
+        {
+            if (!ChangeLog.IsIsoDate(day.Date))
+            {
+                diagnostics.Add(new Diagnostic(
+                    Severity.Error, path, null,
+                    $"log date heading is not ISO-8601 `YYYY-MM-DD`: {DebugQuote.Quote(day.Date)}",
+                    DiagnosticCode.LogDateInvalid));
+                continue;
+            }
+
+            if (!dates.Add(day.Date))
+            {
+                diagnostics.Add(new Diagnostic(
+                    Severity.Warning, path, null, $"duplicate log date heading: {day.Date}",
+                    DiagnosticCode.LogDateDuplicate));
+            }
+
+            if (previous is not null && string.CompareOrdinal(day.Date, previous) > 0)
+            {
+                diagnostics.Add(new Diagnostic(
+                    Severity.Warning, path, null, $"log date {day.Date} follows older date {previous}",
+                    DiagnosticCode.LogDayOutOfOrder));
+            }
+
+            previous = day.Date;
         }
     }
 
     /// <summary>
-    /// Light ISO-8601 datetime check: a valid <c>YYYY-MM-DD</c> date,
+    /// Light ISO-8601 datetime check: a <c>YYYY-MM-DD</c> date shape,
     /// optionally followed by <c>T&lt;time&gt;</c> with an optional zone.
-    /// This is intentionally permissive -- the spec treats the legacy §13.1
-    /// <c>timestamp</c> formatting as soft guidance.
+    /// This is a permissive shape check retained for the legacy
+    /// <c>timestamp</c> field (Appendix B.1).
     /// </summary>
     /// <remarks>
-    /// It validates the <em>date part only</em>, so it accepts a broken time
-    /// (<c>2026-01-01T25:00:00Z</c>). That is why the validator no longer uses
+    /// It checks only the date shape and month/day ranges, so it accepts an impossible
+    /// calendar date or a broken time. That is why the validator no longer uses
     /// it for §5 timestamp keys: those go through the shared internal
     /// <c>OkfTimestamp</c> classifier, which reads the whole value. Retained as
     /// public API for consumers that want the loose shape check.
@@ -1347,7 +1454,7 @@ public static class BundleValidator
     {
         var sepIndex = s.IndexOfAny(['T', ' ']);
         var datePart = sepIndex >= 0 ? s[..sepIndex] : s;
-        return ChangeLog.IsIsoDate(datePart);
+        return ChangeLog.HasLegacyDateShape(datePart);
     }
 
     /// <summary>

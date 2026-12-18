@@ -2,15 +2,34 @@
 
 > **Note.** This report was written before the v0.3 text was vendored. Where it cites `docs/spec/SPEC.md` as the v0.2 text (the "Previously implemented text" row of the summary, and the "superseded" citations in the detail), read [`docs/spec/SPEC-v0.2.md`](../spec/SPEC-v0.2.md). The upstream v0.3 text it audits is, byte for byte, today's `docs/spec/SPEC.md`.
 >
-> **Rows closed since.** A row the upgrade closes keeps its audit text and gains a dated **Closed** line (the change, the evidence re-run, the tests that prove it); a row it only touches gains an **Update** line. The counts and tables below are those of the audit. A row closed but for one part names that part in its line ("Closed except …") and stays open for it. Closed: [4-2](#row-4-2), [4-3](#row-4-3), [4-4-X1](#row-4-4-x1), [4-5](#row-4-5), [4-7](#row-4-7) (lot 2); [3.1-2](#row-3-1-2), [3.2-2](#row-3-2-2), [3.2-3](#row-3-2-3), [3.2-4](#row-3-2-4), [3.2-7](#row-3-2-7), [4-4](#row-4-4), [11.2-6](#row-11-2-6) (lot 3). Updated: [4-6](#row-4-6), [4-8](#row-4-8), [11.1-1](#row-11-1-1) (still open for identifier characters, lot 6).
+> **Rows closed since.** A row the upgrade closes keeps its audit text and gains a dated **Closed** line (the change, the evidence re-run, the tests that prove it); a row it only touches gains an **Update** line. The counts and tables below are those of the audit. A row closed but for one part names that part in its line ("Closed except …") and stays open for it. Closed: [4-2](#row-4-2), [4-3](#row-4-3), [4-4-X1](#row-4-4-x1), [4-5](#row-4-5), [4-7](#row-4-7) (lot 2); [3.1-2](#row-3-1-2), [3.2-2](#row-3-2-2), [3.2-3](#row-3-2-3), [3.2-4](#row-3-2-4), [3.2-7](#row-3-2-7), [4-4](#row-4-4), [11.2-6](#row-11-2-6) (lot 3). Updated: [4-6](#row-4-6), [4-8](#row-4-8), [11.1-1](#row-11-1-1) (identifier characters closed in lot 6, fenced invalid UTF-8 remains open).
 
 > **Lot 3 probe notation (2026-12-11).** `okf` below is the built `src/OKF4net.Cli/bin/Debug/net10.0/okf.dll`, invoked with `dotnet`, after `dotnet build OKF4net.sln -p:NuGetAudit=false` (exit 0, no warnings). `<P>` holds disposable bundles, not fixtures. The binary still reports OKF v0.2 by design. The focused `NonConceptFileTests`, `NonConceptToolTests`, `DotNameTests`, `IndexTests` and `DocumentTests` run passed (227 passed, 0 failed, 2 file-symlink tests skipped).
 
-> **Lot 4 (2026-12-11).** Closed: [5-2](#row-5-2), [5.5-4](#row-5-5-4), [7-1](#row-7-1), [7-2](#row-7-2), [7-3](#row-7-3), [11.2-2](#row-11-2-2), [11.2-3](#row-11-2-3), [11.2-4](#row-11-2-4). Updated, still open: [5.1-1](#row-5-1-1) (scope descriptors, lot 6), [10.2-2](#row-10-2-2) (container `timestamp` type checking, lot 7), [10.2-4](#row-10-2-4) (only singleton receipt handling covered here). The original audit text and counts below remain historical.
+> **Lot 4 (2026-12-11).** Closed: [5-2](#row-5-2), [5.5-4](#row-5-5-4), [7-1](#row-7-1), [7-2](#row-7-2), [7-3](#row-7-3), [11.2-2](#row-11-2-2), [11.2-3](#row-11-2-3), [11.2-4](#row-11-2-4). Updated: [5.1-1](#row-5-1-1) (scope descriptors closed in lot 6). The [10.2-2](#row-10-2-2) container check and the [10.2-4](#row-10-2-4) malformed receipt check were left to lot 7 and are now closed there. The original audit text and counts below remain historical.
 >
 > **Lot 4 probe notation.** `okf` is again `dotnet src/OKF4net.Cli/bin/Debug/net10.0/okf.dll`, built with `dotnet build OKF4net.sln -p:NuGetAudit=false` (exit 0, 0 warnings/errors). `<P>` is the disposable `.review-task6-20261211/bundles` directory, outside fixtures. The scratch API command is `dotnet run --project .review-task6-20261211/api/Probe.csproj -p:NuGetAudit=false -- <P>` against the built core and attestation DLLs (87 checks passed, 0 failed/skipped, exit 0); its `O` cases use a fake runtime, not containers. Every CLI command cited below exited 0. Unless stated otherwise, validation used `--as-of 2026-11-30 --json`; the synthetic concepts also produce unrelated `ComputationMissingBody` or recommended-field warnings. The focused `OkfTimestampTests`, `LifecycleTests`, `AbsentValueTests`, `SingleItemListTests`, `IncompleteEntryTests`, `ActorTests`, `ValidateTests` and matching verify tests passed: 626 passed, 0 failed/skipped. These probes establish only the stated lot 4 changes; trust currency and unreadable-deadline freshness remain lot 5.
 
 > **Lot 4 interim limitation, final review (2026-12-11).** Previously tolerated `stale_after`, `generated.at` and `verified[].at` values that are unreadable under the new §5 grammar have no instant. The "concept is stale" signal and the viewer's stale chip can disappear; the "review outdated" audit filter and flag can stop identifying a concept, and `lastVerifiedAt` can become earlier or null. `StalePolicy.Strict` can admit an otherwise attested value whose deadline is unreadable: the orchestrator reports freshness `Unknown`. The validator does warn with the field's invalid-date code. Lot 5 closes these gaps (rows 5.5-5 and 5.2-x). **Do not release `dev` between lot 4 and lot 5.** This note documents the interim behavior; it does not close those rows.
+>
+> **Update (2026-12-17).** Of the rows named in this banner, only the [5.2-2](#row-5-2-2) `okfgen` preview remained open at lot 5. Its `generated.at` follows the HEAD commit. The producer's staging writer passes `ContentChange.Trivial` (`producers/src/OkfProducer.Core/Generation/BundleWriter.cs`), so `okfgen generate --check` stays deterministic under the lot 5 default; `dotnet test producers/OkfProducer.sln`: 851 passed, 0 failed, 17 skipped.
+
+> **Lot 5 (2026-12-17).** Closed: [5.2-1](#row-5-2-1), [5.2-4](#row-5-2-4), [5.2-5](#row-5-2-5), [5.3-1](#row-5-3-1), [5.3-2](#row-5-3-2), [5.3-3](#row-5-3-3), [5.3-X1](#row-5-3-x1), [5.3-X2](#row-5-3-x2), [5.4-2](#row-5-4-2), [5.5-5](#row-5-5-5). Updated, still open: [4.1-7](#row-4-1-7) (`okf verify` covered), [5.1-5](#row-5-1-5) (optional recursive source traversal remains open), [5.2-2](#row-5-2-2) (`okfgen` preview). The original audit text and counts below remain historical.
+>
+> **Lot 5 probe notation.** `okf` is `dotnet src/OKF4net.Cli/bin/Debug/net10.0/okf.dll` and `okf-render` is `dotnet src/OKF4net.Render/bin/Debug/net10.0/okf-render.dll`, built with `dotnet build OKF4net.sln -p:NuGetAudit=false` (exit 0, 0 warnings/errors). `<P>` is a disposable directory outside the repository. The `okf` and `okf-render` probes below exited 0. The scratch host probe, `dotnet run --project <P>/api/Probe.csproj -p:NuGetAudit=false -- <P>/host`, calls the built writer and sets its internal clock and auto-stamp switch for the probe. The focused core, writer, audit, viewer, agent, catalog and attestation test run passed (890 passed, 0 failed/skipped). The viewer JavaScript guard also passed (460 passed, 0 failed). The binary still reports OKF v0.2.
+
+> **Lot 6 (2026-12-18).** Closed: [2-2](#row-2-2), [3.2-1](#row-3-2-1), [4.2-1](#row-4-2-1), [5.1-1](#row-5-1-1), [5.4-3](#row-5-4-3), [5.4-4](#row-5-4-4), [6-1](#row-6-1), [6-3](#row-6-3), [6-4](#row-6-4), [6-X1](#row-6-x1), [6-6](#row-6-6), [6-8](#row-6-8), [6.1-2](#row-6-1-2), [6.1-4](#row-6-1-4), [6.2-1](#row-6-2-1), [6.2-2](#row-6-2-2), [6.2-3](#row-6-2-3), [6.4-2](#row-6-4-2), [10.2-3](#row-10-2-3), [10.2-5](#row-10-2-5). Partly closed: [3.2-6](#row-3-2-6) (static viewer direct asset links and generic image suffix), [11.1-1](#row-11-1-1) (identifier characters closed, fenced invalid UTF-8 still aborts). The audit text and counts below remain historical.
+
+>
+> **Lot 6 probe notation.** `okf` is `dotnet src/OKF4net.Cli/bin/Debug/net10.0/okf.dll` and `okf-render` is `dotnet src/OKF4net.Render/bin/Debug/net10.0/okf-render.dll`, built with `dotnet build OKF4net.sln -p:NuGetAudit=false` (exit 0, 0 warnings/errors). `<P>` is a disposable directory outside the repository. The scratch API command is `dotnet run --project <P>/api/Probe.csproj -p:NuGetAudit=false -- <P>` against the built core and attestation DLLs. Its attestation probe uses a fake runtime that records inputs. Generated viewer pages were also loaded in jsdom, and the viewer JavaScript guard passed (468 passed, 0 failed). The focused lot 6 and golden parity run passed (448 passed, 0 failed or skipped). The binary still reports OKF v0.2.
+
+> **Lot 7 (2026-12-18).** Closed: [4.1-6](#row-4-1-6), [8-2](#row-8-2), [8-3](#row-8-3), [8.1-1](#row-8-1-1), [8.1-2](#row-8-1-2), [8.1-3](#row-8-1-3), [8.1-5](#row-8-1-5), [9-2](#row-9-2), [9-3](#row-9-3), [9-4](#row-9-4), [9-5](#row-9-5), [10.2-2](#row-10-2-2), [10.2-4](#row-10-2-4), [10.3-1](#row-10-3-1), [10.3-2](#row-10-3-2), [10.3-3](#row-10-3-3), [10.3-5](#row-10-3-5), [11.1-2](#row-11-1-2), [11.2-9](#row-11-2-9). Closed as a reading: [2-1](#row-2-1). Closed as a documented divergence: [10.3-6](#row-10-3-6). Partly closed: [4.1-7](#row-4-1-7) (index regeneration follows the lot 5 verification change). Its `okfgen --update` part, [4.1-8](#row-4-1-8) and [8.1-4](#row-8-1-4) remain open for lot 8. The audit text and counts below remain historical.
+>
+> **Lot 7 probe notation.** `okf` is `dotnet src/OKF4net.Cli/bin/Debug/net10.0/okf.dll` after `dotnet build OKF4net.sln -p:NuGetAudit=false` (0 warnings and errors). The sandbox blocked writes to the worktree's build directories, so verification used a disposable copy of the inputs in the temporary directory and a build with redirected output. `<P>` is the disposable bundles directory outside the repository. Validation uses `--as-of 2026-12-18 --json` unless stated otherwise. The scratch API command is `dotnet run --project <scratch>/api/Probe.csproj -p:NuGetAudit=false -- <P>` and exercises the built libraries, the real container binder and agent tools, and a fake execution runtime. The focused run passed 774 tests with 2 symlink cases skipped. The reserved-file, index-generation and computation goldens passed. The binary still reports OKF v0.2.
+
+> **Lot 8 (2026-12-18).** This lot closes [4.1-8](#row-4-1-8), [8.1-4](#row-8-1-4), [4.1-7](#row-4-1-7) and [4-9](#row-4-9) (the `okfgen --update` portions), [5.2-2](#row-5-2-2) (the `okfgen` portion), and [11.1-1](#row-11-1-1) (fenced invalid UTF-8). The two open rows are [3.2-6](#row-3-2-6) (direct asset links in the static viewer and image formats served under the generic `.img` suffix) and [5.1-5](#row-5-1-5) (optional recursive traversal of in-bundle sources). [10.3-6](#row-10-3-6) remains a documented divergence, closed in lot 7. The audit text and counts below remain historical.
+>
+> **Lot 8 probe notation.** `okf` and `okfgen` are the built Debug/net10.0 CLI assemblies (`okf.dll` and `OkfProducer.Cli.dll`), invoked with `dotnet`. `<P>` is a disposable directory outside the repository. The built tools and their probes report or emit OKF v0.3 where applicable.
 
 Generated by `/spec-gap-report`. It compares the upstream **OKF v0.3** spec with **OKF4net 0.8.0**, which targets **v0.2**. It is a report for a human to act on: not a CI check and not a test suite. It fixes nothing, and no finding here is a reason to edit `tests/fixtures/`.
 
@@ -173,6 +192,8 @@ A bundle-root `index.md` with frontmatter identifies the bundle root when the bu
 - Evidence: discovery read, not probed (no `okf-mcp` binary). Every other consumer takes the root explicitly (`Bundle.Load(root)`).
 - Note: discovery recognises only `okf_version`, so a root index carrying only `title`, `description`, `license` or an extension key is not found. The stated reason (same file, lines 12-15, "the only zero-false-positive marker available", because a writable server must not adopt any docs directory) was written when v0.2 allowed no other root key. Widening it touches `OkfBundleDiscovery`, the two messages in `OkfMcpConfig.cs` and the Mcp tests, and needs a decision on that false-positive risk.
 
+- **Closed as a documented reading** (2026-12-18, lot 7, v0.3 §2, §8.1, design Q2). Re-run: `okf validate <P>/extensions --json` accepts the extension-only root (exit 0). The API probe's `OkfBundleDiscovery.TryDiscover` returns `False` there and `True` on `<P>/meta` with `okf_version`. Running the built `okf-mcp.dll` with EOF on stdin from each directory confirms those results (exit 2 for the unmarked directory, exit 0 for the marked one). Passing `<P>/extensions` as the root starts the server there (exit 0). The marker avoids adopting unrelated documentation directories for writes. An explicit root or `OKF_BUNDLE_ROOT` selects an unmarked bundle. Tests: `OkfBundleDiscoveryTests.Index_without_okf_version_is_not_a_bundle`, `OkfBundleDiscoveryTests.Start_directory_that_is_a_marked_bundle_wins`. [Lot 7 readings](2026-12-18-lot7-readings.md)
+
 <a id="row-2-2"></a>
 
 #### 2-2 — Partial — Major
@@ -189,6 +210,8 @@ Concept ID = path of the concept file within the bundle, `.md` removed.
 ```
 - Evidence: `okf validate names` (typed concepts `my concept.md`, `café.md`, `-draft.md`, `a(1).md`, `a+b.md`, `ventes%20q1.md`, `~old.md`, `@x.md`, `données/x.md`): `0 concept(s); 9 error(s)`, each `Invalid concept id segment`. For ASCII-safe names the id is the path minus `.md`.
 - Note: the id is correct when it exists, but a path outside `[A-Za-z0-9_][A-Za-z0-9_.-]*` gets none; the conformance effect is counted in 3.2-1. Closing touches public API (`ConceptId.ValidateSegment`, `Parse`, `Slugify`), the writer's refusal message, `okfgen` id derivation, catalog/memory scope segments that reuse the validator, and the viewer's page paths.
+
+- **Closed** (2026-12-18, lot 6, v0.3 §2, §3.2). Re-run: `okf validate <P>/names --json` reports nine concepts and zero errors. IDs keep the path spelling minus `.md`, including `my concept`, `café`, `ventes%20q1` and `données/x`. `okf-render <P>/names --out <P>/names-site` writes all nine pages, and the rendered index links to `my%20concept.html`, `ventes%2520q1.html` and the hashed alias for `~old`. Tests: `Lot6NameTests.A_concept_named_with_a_space_or_an_accent_is_a_concept`, `Names_keep_their_unicode_forms_and_the_bundle_key_length_limit`, `Catalog_identifiers_keep_the_ascii_rule`, `A_page_for_a_name_with_a_space_has_an_encoded_href_and_a_safe_file_name`.
 
 ### §3 Bundle structure
 
@@ -257,6 +280,8 @@ A non-reserved `.md` file with frontmatter and a non-empty `type` is a concept.
 - Evidence: `okf validate names` -> 9 typed concepts rejected as `[error] ... unparseable concept document: Missing required frontmatter keys: Invalid concept id segment: "café"`, `✗ not conformant`, exit 1. `names2` shows an untyped `Meeting notes.md` also errors.
 - Note: any space, non-ASCII letter, leading `-` or punctuation in a file or directory name makes the file vanish from the bundle and the bundle non-conformant, with a message that wrongly blames frontmatter keys. It contradicts `Providers/BundleLoadOptions.cs:15-18` ("OKF §11 makes a bundle conformant whatever its names"); `docs/outreach/upstream-issues/2026-07-31-concept-id-character-set-clarification.md` already calls the rule stricter than the spec, and `docs/superpowers/specs/2026-07-31-okf4net-producer-ergonomics-api-design.md:168` defers widening it. See 2-2 for what closing touches.
 
+- **Closed** (2026-12-18, lot 6, v0.3 §3.2, §11.1). Re-run: `okf validate <P>/names --json` accepts all nine typed concepts (exit 0, zero errors). `okf validate <P>/names2 --json` reports zero concepts and one `MissingType` for `Meeting notes.md` (exit 0). The identifier error and its misleading frontmatter prefix are gone for these names. Test: `Lot6NameTests.A_concept_named_with_a_space_or_an_accent_is_a_concept`.
+
 <a id="row-3-2-2"></a>
 
 #### 3.2-2 — Diverges-Superseded — Major
@@ -292,7 +317,7 @@ A `.md` file without frontmatter or without `type` does not affect conformance.
 - Evidence: `okf validate nonconcept` -> 4 x `[error] ... missing required frontmatter field `type``, `✗ not conformant with OKF v0.2`, exit 1. `okf validate utf` (frontmatter-less Latin-1 `README.md`) -> `error: I/O error: stream did not contain valid UTF-8`, exit 1: the whole load aborts (`Bundle.cs:432-435`, pinned for a concept by `BundleTests.cs:193-201`).
 - Note: a bundle with an ordinary `README.md`/`AGENTS.md`/`CONTRIBUTING.md`/`SKILL.md` is rejected, exactly the case §3.2 names. Closing touches `BundleValidator`, `DiagnosticCode.MissingType` (public), `ValidateTests.cs`/`CliTests.cs` (no `.out` snapshot contains the message, per grep) and the UTF-8 abort for non-concept files.
 
-- **Closed** (2026-12-11, lot 3, v0.3 §3.2, §11.1). Re-run: `okf validate <P>/nonconcept` gives 1 concept, 0 errors, 4 non-concept warnings (exit 0). `okf validate <P>/utf --json`, with Latin-1 README bytes `63 61 66 E9` and UTF-16 SKILL bytes `FF FE 61 00`, gives 0 concepts, 0 errors, 2 `MissingType` warnings, conformant (exit 0). Control: invalid UTF-8 after an exact `---` plus LF still aborts `okf validate <P>/utf-fenced` (exit 1). Tests: `NonConceptFileTests.A_non_utf8_file_without_an_opening_fence_is_skipped`, `A_non_utf8_file_with_an_opening_fence_still_aborts`, `A_bundle_of_non_concepts_only_is_conformant`.
+- **Closed** (2026-12-11, lot 3, v0.3 §3.2, §11.1). Re-run: `okf validate <P>/nonconcept` gives 1 concept, 0 errors, 4 non-concept warnings (exit 0). `okf validate <P>/utf --json`, with Latin-1 README bytes `63 61 66 E9` and UTF-16 SKILL bytes `FF FE 61 00`, gives 0 concepts, 0 errors, 2 `MissingType` warnings, conformant (exit 0). At lot 3 the fenced control still aborted (exit 1). Lot 8 closed that case in [11.1-1](#row-11-1-1). The unfenced and non-concept cases are covered by `NonConceptFileTests.A_non_utf8_file_without_an_opening_fence_is_skipped` and `A_bundle_of_non_concepts_only_is_conformant`.
 
 - **Update** (2026-12-11, lot 3 review §8). Non-UTF-8 non-concepts now receive the appended `NotUtf8` diagnostic with no field, superseding the `MissingType` observation above (`NonConceptDiagnosticTests`); other non-concepts keep `MissingType`.
 
@@ -342,6 +367,8 @@ An asset MAY be the target of a link or path field; a body MAY embed an image as
 ```
 - Evidence: path fields to `scripts/a.py`, `/img/chart.png`, `./data.csv` -> no diagnostic. Links: `okf validate assets` says `link target does not resolve to a concept` (info) for the image, `.py`, `.csv`, `LICENSE`, and `graph` shows them as broken `-x`; after adding `data.csv.md`, the asset link `./data.csv` becomes `-> data.csv` (a concept it does not name). Viewer, read not probed: `HtmlWriter.WriteAssets` (`HtmlWriter.cs:242-249`) writes only the viewer's own assets, and a grep of `src/OKF4net.Viewer/*.cs` for `.Provider`, `ReadResource`, `ReadAsync`, `File.Copy` finds no copy of bundle files.
 - Note: nothing rejects an asset target, but asset links are modelled as broken or ghost concept links, can bind to `<asset>.md` (see 6.1-2), and an embedded bundle image is absent from an `okf-render` site. Closing touches `ConceptLink.Resolve`, `graph` and viewer ghost nodes, and `HtmlWriter` if bundle images are to be copied.
+
+- **Closed except direct asset links in the static viewer and image formats served under the generic `.img` suffix** (2026-12-18, lot 6, v0.3 §3.2, §6.1). Re-run: `okf validate <P>/assets --json` has no path or broken-link diagnostics. `okf graph <P>/assets` reports only the explicit linked-image edge to `data.csv.md`. `okf-render <P>/assets --out <P>/assets-site` copies the PNG byte for byte and the rendered DOM points both image occurrences to that copy. The oversized and missing images keep alt text with no `src`, and the HTTPS image keeps its remote URL. The SVG bytes are copied as `.img`, which does not establish portable rendering. Ordinary asset anchors retain their original hrefs, with no corresponding asset copies at those destinations. Tests: `BundleGraphTests.A_link_to_an_existing_asset_is_valid_not_broken_not_an_edge`, `ViewerImageTests.An_image_inside_the_bundle_is_copied_and_rewired`, `An_image_outside_the_root_has_no_src`, `The_asset_budget_is_bounded`, and `tools/viewer-security-check/cases/lot6-images.js`.
 
 <a id="row-3-2-7"></a>
 
@@ -560,6 +587,8 @@ currentBody = existingDoc.Body;
   - `okf fmt` still re-emits everything (re-run: CRLF becomes LF, `# c` is lost, `0.30` becomes `0.3`). Recorded reading (design §6.6): the rule addresses a producer that modifies a file for another reason; a command whose purpose is to reformat, run by the user on a file they name, is outside it. `fmt` reads its output back and writes nothing if a value or tag would change, and its help and the README list what it loses.
   - **Still open: `okfgen --update`.** It writes each concept into an empty staging directory, then moves the files over their destinations (lot 2 design §11), so every write is a creation for `BundleConceptWriter` and a hand-edited concept is written again whole; fixing it also changes `--check`, which compares byte for byte with a regeneration. Assigned to lot 8, with `okfgen`'s keeping of unknown keys.
 
+- **Closed** (2026-12-18, lot 8, v0.3 §4). `okfgen generate --repo <P>/producer-source --out <P>/producer-bundle-final --no-msbuild --update` retained the edited overview's unowned flow values, the inline editorial comment and the nested `generated.x-editor` spelling while replacing the producer-owned values. The same command with `--check` in place of `--update` reported `No drift`. Both exited 0. Covered by `CliTests.Update_keeps_unowned_frontmatter_and_check_is_clean_on_repeated_runs` in `OkfProducer.Tests`.
+
 <a id="row-4-1-1"></a>
 
 #### 4.1-1 — Implemented — Major
@@ -653,6 +682,8 @@ if (!onlyVersion)
 - Evidence: `okf validate idx` (root `index.md` with `okf_version`, `title`, `description`, `license`, `x-acme-owner`) -> `[error] idx\index.md: root index.md frontmatter must declare only okf_version (§12)`, "not conformant", exit 1. Concept documents with unknown keys at every level: no error (`unknown-keys.md`).
 - Note: superseded: S8-2 in `docs/spec-conformance/2026-07-31-okf-spec-gap-report.md` ("`okf_version`, the only permitted frontmatter") and the §8/§12 comments in `Validate.cs`/`IndexGenerator.cs`; v0.3 §4.1 and §8.1 permit extension keys there. Closing touches `DiagnosticCode.RootIndexExtraFrontmatter` (public API) and the `validate-reserved.out` snapshot may move (with 8.1-x/11.1-2).
 
+- **Closed** (2026-12-18, lot 7, v0.3 §4.1, §8.1). Re-run: `okf validate <P>/meta --json` accepts the root with four standard keys and nested `x-owner`, plus a concept with nested `x-note` (0 errors, `UnsupportedOkfVersion` only, exit 0). `okf parse <P>/meta/a.md` shows `x-note`. `DiagnosticCode.RootIndexExtraFrontmatter` is obsolete. Tests: `RootIndexMetadataTests.A_root_index_with_title_description_license_and_extension_keys_is_valid`, `ObsoleteMembersTests.Exactly_the_path_based_members_are_obsolete_each_naming_its_replacement`.
+
 <a id="row-4-1-7"></a>
 
 #### 4.1-7 — Diverges-Undocumented — Major
@@ -677,6 +708,12 @@ if (current?.Document?.Frontmatter.Get("okf_version") is { } okfVersion)
 - Evidence: `okf verify ver c --by human:ada` on an entry carrying `x-acme-ticket: T-1, note: reviewed policy` -> both keys deleted, exit 0 (diff of `c.orig.md`); entries of other actors keep theirs. `okf index idx` -> root frontmatter reduced to `okf_version`; `title`, `description`, `license`, `x-acme-owner` deleted silently. `AppendToConceptAtomic` and `fmt` keep nested and top-level keys (probed). `WriteConcept` replaces the document with the caller's frontmatter (read, not probed). `okfgen --update` rebuilds each concept it generates and carries over only `description`/`description_source` (`ConceptGenerator.cs:431-442`, `BundleWriter.cs:101-103`; read, not probed).
 - Note: The `verify` loss is undocumented and contradicts the "every other frontmatter key ... preserved" contract in spirit; the index loss is superseded (S8-2 and the `IndexGenerator` comment), and the `okfgen` loss is documented for taken-over files (`producers/README.md:344-352`, `BundleWriter.cs:1236-1258`) under no v0.2 MUST, so also superseded. Closing: merge into the replaced stamp mapping in `UpsertStamp` (behind `okf verify` and `okf_verify`), preserve the whole root mapping in `IndexGenerator` (also reached by `okf_regenerate_indexes` and `okfgen`), and add field carry-over in `producers/`.
 
+- **Closed for `okf verify`** (2026-12-17, lot 5, v0.3 §4.1, §5.2–§5.3). Re-run: `okf verify <P>/history block --by human:alice --at 2026-06-25T00:00:00Z` twice, then the same command with `flow` in place of `block`. The block list keeps every existing byte, including the same actor's earlier event, `x-acme-ticket`, `note` and the incomplete entry. The flow list's whole `verified` value is re-emitted in block form with all existing values, including those keys and the incomplete entry. Quotes and the inline comment on that value are lost. Tests: `BundleConceptWriterTrustTests.Verify_keeps_extension_keys_and_ignored_entries_byte_for_byte`, `RecordVerificationTests.A_cr_only_concept_has_its_flow_stamps_rewritten_with_its_own_line_breaks`. At lot 5 the index and `okfgen` parts were still open.
+
+- **Closed for index regeneration** (2026-12-18, lot 7, v0.3 §4.1, §8.1). Re-run: `okf index <P>/meta` and `okf index <P>/extensions` each write a new listing (exit 0). The complete preceding mapping block matches the input byte for byte, including nested `x-owner`, comments, CRLF and version quotes where present. Tests: `RootIndexMetadataTests.Regenerate_keeps_the_whole_root_frontmatter_byte_for_byte`, `RootIndexMetadataTests.Regenerate_keeps_a_root_without_okf_version`. The `okfgen --update` part was assigned to lot 8.
+
+- **Closed** (2026-12-18, lot 8, v0.3 §4.1). `okfgen generate --update` on the scratch bundle from [4-9](#row-4-9) kept the overview's `x-operator`, `sources[].x-extra`, and `generated.x-editor`, including nested list and mapping values. It kept the root block byte for byte, including `x-root` and the pinned `"0.2"`. Covered in `OkfProducer.Tests` by `CliTests.Update_keeps_unowned_frontmatter_and_check_is_clean_on_repeated_runs` and `CliTests.Update_reads_legacy_description_labels_and_writes_only_namespaced_keys`.
+
 <a id="row-4-1-8"></a>
 
 #### 4.1-8 — Missing — Major
@@ -692,6 +729,8 @@ public const string DescriptionSourceKey = "description_source";
 ```
 - Evidence: read, not probed (searched `Extension(`, `.Set("`, `Insert("` in `src/` and `producers/src`). The core library, agents and catalog invent no frontmatter key.
 - Note: `okfgen` writes three unprefixed keys: `description_source`, `revision`, `generated.engines`. Renaming needs a read fallback for `description_source` (otherwise `--update` stops preserving hand-written descriptions) and touches `BundleDrift` (`revision` projection), producer tests and any bundle already generated.
+
+- **Closed** (2026-12-18, lot 8, v0.3 §4.1). fresh `okfgen generate --repo <P>/producer-source --out <P>/producer-bundle-final --no-msbuild` (exit 0) emitted `x-okfgen-description-source` on code concepts and `x-okfgen-revision` and `generated.x-okfgen-engines` on the overview. Adding legacy `revision` and `generated.engines` to the overview and running with `--update` replaced those names with the prefixed keys. Covered in `OkfProducer.Tests` by `CliTests.Update_reads_legacy_description_labels_and_writes_only_namespaced_keys` and `CliTests.Update_keeps_unowned_frontmatter_and_check_is_clean_on_repeated_runs`.
 
 <a id="row-4-2-1"></a>
 
@@ -709,6 +748,8 @@ private static readonly System.Text.RegularExpressions.Regex FootnoteReference =
 ```
 - Evidence: `node m.js <repo marked.min.js>` (raw `marked.parse`, without the sanitizer): `[^s1]: Orders policy, section 2` -> literal `<p>Claim.[^s1]</p><p>[^s1]: Orders...</p>`; `[^s1]: [Policy](policy.md) section 2` -> literal with a link; `[^s1]: https://...` or `[^s1]: /policies/rev.md` -> read as a link reference definition: the reference becomes a link with text `^s1` and the definition disappears. GFM table with `\|` renders correctly (`t.js`). Core: `okf parse fn/a.md` does not treat `[^s1]: s1.md` as a link, finds the table-cell link; `okf validate fn` warns on `[^zz]`.
 - Note: The scanner follows the dialect, but the viewer renders no footnotes and sometimes turns one into a bogus link that the scanner's rewiring table does not know (the shape used by `bundles/acme_retail` and `bundles/ga4` shows as raw syntax). Closing means footnote support in `viewer.js` (no third-party NuGet issue, but sanitizer allowlist and `tools/viewer-security-check` must cover it).
+
+- **Closed** (2026-12-18, lot 6, v0.3 §4.2, §5.1). Re-run: `okf parse <P>/fn/a3.md` finds the table-cell link and skips the bare `/policy.md` footnote definition as a link. `okf validate <P>/fn --json` reports `CitationMissingSourceId` for `zz` on each page. `okf-render <P>/fn --out <P>/fn-site`, then loading the generated pages in jsdom, gives numbered footnotes and working return anchors for prose, linked prose, bare HTTPS and bare local-path definitions. The escaped table pipe is rendered as `a|b`. Tests: `LinksTests.Footnotes_and_code_never_form_reference_links` `ValidateTests.Footnote_citing_a_source_with_no_matching_id_is_a_warning`, and the JS checks `Footnote_references_and_definitions_render_with_backlinks_and_counter_ids`, `A_footnote_definition_that_looks_like_a_link_reference_definition_is_a_footnote`.
 
 <a id="row-4-2-2"></a>
 
@@ -841,7 +882,9 @@ var sources = Frontmatter.Sources;
 - Evidence: `okf validate st`: an entry with no `resource` warns "missing required `resource`" (good). The scope descriptor `all queries in BigQuery project X` warns "frontmatter path 'sources[0].resource' ... not found". A single-mapping `sources` warns "sources must be a list of entries" and is dropped (`Provenance.cs:32-35`).
 - Note: The scope-descriptor form is treated as a path (6.2-2, group D), and an entry without `resource` stays in `Sources` with `Resource == ""` instead of being ignored (11.2-3/11.2-4, group G).
 
-- **Update** (2026-12-11, lot 4, v0.3 §5.1, §11.2). Re-run: `okf validate <P>/singleton --as-of 2026-11-30 --json` accepts `sources: {id: s1, resource: missing.md}`, checks its path (`FrontmatterPathMissing`) and resolves the `[^s1]` attribution without `SourcesMalformed` or `CitationMissingSourceId`. `okf validate <P>/incomplete --as-of 2026-11-30 --json` warns `SourceMissingResource` and `CitationMissingSourceId` for a source with only `id: s1`; the API probe returns no source. Reader-produced `Source.Resource` is never empty. **Still open:** `okf validate <P>/scope --as-of 2026-11-30 --json` still warns `FrontmatterPathMissing` for `all queries in BigQuery project X`; scope-descriptor resolution belongs to lot 6. Tests: `SingleItemListTests.A_single_sources_mapping_is_one_source_with_its_path_checked`, `IncompleteEntryTests.A_source_without_resource_is_ignored_and_warned`.
+- **Update** (2026-12-11, lot 4, v0.3 §5.1, §11.2). Re-run: `okf validate <P>/singleton --as-of 2026-11-30 --json` accepts `sources: {id: s1, resource: missing.md}`, checks its path (`FrontmatterPathMissing`) and resolves the `[^s1]` attribution without `SourcesMalformed` or `CitationMissingSourceId`. `okf validate <P>/incomplete --as-of 2026-11-30 --json` warns `SourceMissingResource` and `CitationMissingSourceId` for a source with only `id: s1`; the API probe returns no source. Reader-produced `Source.Resource` is never empty. **Still open after lot 4:** `okf validate <P>/scope --as-of 2026-11-30 --json` still warns `FrontmatterPathMissing` for `all queries in BigQuery project X`; scope-descriptor resolution belongs to lot 6. Tests: `SingleItemListTests.A_single_sources_mapping_is_one_source_with_its_path_checked`, `IncompleteEntryTests.A_source_without_resource_is_ignored_and_warned`.
+
+- **Closed** (2026-12-18, lot 6, v0.3 §5.1, §6.2). Re-run: `okf validate <P>/p3-fields --json` reports `SourceScopeDescriptor` at info severity for `all queries in BigQuery project X`, with no path warning or edge. `okf validate <P>/st --json` still reports `SourceMissingResource` and `CitationMissingSourceId` for the incomplete source, and `FrontmatterPathMissing` for the single mapping's missing artifact. Tests: `PathFieldGraphTests.A_scope_descriptor_in_sources_is_not_resolved_and_informs`, `SingleItemListTests.A_single_sources_mapping_is_one_source_with_its_path_checked`, `IncompleteEntryTests.A_source_without_resource_is_ignored_and_warned`.
 
 <a id="row-5-1-2"></a>
 
@@ -888,6 +931,8 @@ A consumer may read `sources` recursively through in-bundle sources.
 - Evidence: read, not probed.
 - Note: MAY only; it would build on the §6.4 path-field edges (group D).
 
+- **Update** (2026-12-17, lot 5, v0.3 §5.1). Recursive reading of in-bundle `sources` is optional and remains open. The §6 path-field edges were added in lot 6, without recursive source traversal (lot 5 design §9).
+
 <a id="row-5-1-6"></a>
 
 #### 5.1-6 — Implemented — Major
@@ -917,6 +962,8 @@ if (g.By is null)
 - Evidence: `tier/t18` warns "generated is missing required `by`"; its `at` is still reported as `lastChangedAt`.
 - Note: It warns but does not ignore the entry (`Frontmatter.GeneratedAt` ignores `by`). Whether a by-less `generated` must also stop gating verification currency under 11.2-4 is ambiguous in the spec and needs a ruling together with 5.3-1.
 
+- **Closed** (2026-12-17, lot 5, v0.3 §5.2, §11.2). Re-run: `okf validate <P>/byless --as-of 2026-11-30 --json` emits `GeneratedMissingBy`; `okf audit <P>/byless --type concept --json` keeps `lastChangedAt` at 2026-06-20 and reports the older human event as outdated and the tier as unverified. Under the approved reading, retaining `at` avoids promoting old history. The scratch host probe auto-stamps a new block with `by: okf4net/0.8.1`; `okf validate <P>/host --as-of 2026-11-30 --json` warns only on the existing by-less block for `generated.by`. Tests: `IncompleteEntryTests.A_generated_without_by_keeps_its_date`, `BundleConceptWriterTests.WriteConcept_auto_stamp_records_the_library_version_as_the_actor`.
+
 <a id="row-5-2-2"></a>
 
 #### 5.2-2 — Partial — Major
@@ -933,6 +980,10 @@ private void MaybeStampGenerated(YamlMapping map)
 ```
 - Evidence: Probed: `okf fmt -w ver/f.md` and `okf verify` leave the `generated.at` value unchanged. Read, not probed: a rewrite that carries the old `generated` keeps the old `at` (test `OkfWriteToolsTests.WriteConcept_keeps_caller_supplied_generated`; `okf_write_concept` tells the model to resend the frontmatter "as is", `OkfBundleTools.cs:135`); `AppendToConceptAtomic` re-uses the stored frontmatter (`BundleConceptWriter.cs:923-925`), so appended content, including memory capture, does not move `at`; okfgen sets `overview`'s `at` to the HEAD commit instant (`ConceptGenerator.cs:157,324`, `GitRevision.cs:162-175`), so any new commit moves it even if the content is unchanged.
 - Note: Trivial-edit paths are fine, but meaningful rewrites can keep a stale `at`, which under 5.3 would leave an old human review "current" after an agent rewrite, the exact case §5.3 names. Closing touches `BundleConceptWriter` (write and append), the `okf_write_concept` contract and description, and okfgen's overview stamping.
+
+- **Closed for library writes** (2026-12-17, lot 5, v0.3 §5.2). Re-run: `okf fmt -w <P>/trivial/a.md`, `okf verify <P>/trivial a --by human:alice --at 2026-06-25T00:00:00Z`, `okf index <P>/trivial`, then `okf audit <P>/trivial --type concept --json` leave the concept's `generated.at` at 2026-06-20. The scratch host probe moves a resent `generated.at` to 08:00Z on `WriteConcept` and to 09:00Z on `AppendToConceptAtomic` on 2026-12-17, keeps `generated.by`, and leaves the time at 09:00Z on a `ContentChange.Trivial` append. Tests: `BundleConceptWriterTrustTests.A_meaningful_write_sets_generated_at_to_now_even_when_the_old_generated_is_resent`, `A_trivial_write_never_moves_generated_at`, `Fmt_and_index_regeneration_never_move_generated_at`, `RecordVerificationTests.Generated_is_never_written_or_refreshed`, `FileMemoryStoreProviderTests.Memory_capture_moves_generated_at`. The preview generator still derives the overview's `at` from HEAD (lot 5 design §9). The producer's staging writer passes `ContentChange.Trivial`. A disposable `okfgen generate --repo <P>/producer-source --out <P>/producer-bundle --no-msbuild` followed by the same command with `--check` reports `No drift` (both exit 0). A meaningful write advances `generated.at` by one extra second when a complete review falls within the write's UTC second. Identical writes preserve `generated.at`.
+
+- **Closed** (2026-12-18, lot 8, v0.3 §5.2). `okfgen generate` on the scratch source in [4.1-8](#row-4-1-8) recorded `2026-06-21T00:03:04Z` in the overview, the UTC form of the source commit's committer timestamp `2026-06-21T02:03:04+02:00`. `--update` also used that instant. An uncommitted method appeared as a new concept while the overview's timestamp stayed fixed. The timestamp identifies the committed source and cannot date working-tree edits. Covered by `DeterminismTests.Generated_at_is_the_HEAD_commit_instant_not_the_wall_clock`, `DeterminismTests.HeadCommitInstant_uses_the_committer_date_not_the_author_date_and_normalises_to_UTC` and `CliTests.Update_keeps_unowned_frontmatter_and_check_is_clean_on_repeated_runs` in `OkfProducer.Tests`. See [lot 8 reading R-i](2026-12-18-lot8-readings.md).
 
 <a id="row-5-2-3"></a>
 
@@ -961,6 +1012,8 @@ return verified.Any(s => s.By is { IsHuman: true }) ? TrustTier.HumanReviewed : 
 - Evidence: `okf audit tier`: `{by: human:alice}` with no `at` gives human-reviewed; `{at}` alone, `verified: {}`, `[{}]` and `{by: null, at: null}` give machine-confirmed. `--json` reports `lastVerifiedAt` from a by-less event (`t03`). `okf validate` warns on a missing `by` but says nothing about a missing `at` (`t02`).
 - Note: Superseded: `docs/superpowers/specs/2026-07-27-okf-v0.2-upgrade-design.md:142` records `at` as optional. Critical because it feeds the 5.3-2 gate and 11.2-4; closing touches the public `Trust.DeriveTier`/`ParseVerified`/`Stamp`, `AuditFinding.LastVerifiedAt` (`Audit.cs:378`), the viewer's `retained` filter (`SiteModel.cs:240`) and the validator (no missing-`at` code exists).
 
+- **Closed** (2026-12-17, lot 5, v0.3 §5.2, §11.2). Re-run: `okf validate <P>/incomplete --as-of 2026-11-30 --json` emits `VerifiedMissingBy` and/or `VerifiedMissingAt` for the one-key entries, empty mappings and null-key pair. `okf audit <P>/incomplete --type concept --json` gives all five concepts `unverified`, `lastVerifiedAt: null` and `reviewOutdated: false`. Test: `IncompleteEntryTests.An_event_without_by_or_at_does_not_count`.
+
 <a id="row-5-2-5"></a>
 
 #### 5.2-5 — Diverges-Superseded — Major
@@ -974,6 +1027,8 @@ if (set.Count > 0)
 ```
 - Evidence: The core is right: `okf audit --json` gives `lastVerifiedAt` 2026-09-01 for `tier/t15`, whose newest event is listed first. The viewer was read, not probed: for that input its chip would name `human:oldest`, 2026-01-01, "+1".
 - Note: Superseded: `docs/superpowers/specs/2026-10-06-okf-viewer-interactive-design.md:1198` chose "the last of the set in document order". Closing touches `SiteModel.BuildHead`, `ViewerPageHead`'s doc contract and the viewer page-model tests.
+
+- **Closed** (2026-12-17, lot 5, v0.3 §5.2). Re-run: `okf audit <P>/latest --type concept --json` reports `lastVerifiedAt: "2026-09-01T00:00:00Z"` with the latest event listed first, and `okf-render <P>/latest --out <P>/latest-site` gives that concept the chip `human-reviewed · newest · 2026-09-01 · +1`. Tests: `MachineOutputTests.lastVerifiedAt_is_the_latest_event`, `PageModelTests.The_page_chip_names_the_event_with_the_latest_at`.
 
 <a id="row-5-2-6"></a>
 
@@ -998,6 +1053,8 @@ public bool IsReviewOutdated => LastVerifiedAt is { } verified && LastChangedAt 
 - Evidence: `okf audit tier --json`: `t01` and `t12` report `reviewOutdated: true`; the equal-instant, cross-offset case `t08` reports false.
 - Note: There is no per-event notion of "current"; the only comparison is this concept-level flag, which also uses the legacy `timestamp` fallback and by-less events, and says false when `at` is unreadable (`t06`). A fix needs rulings for `generated` present without a readable `at` (okfgen writes exactly that on every `code/` concept, `ConceptGenerator.cs:1233-1235`) and for an event with an unreadable `at`.
 
+- **Closed** (2026-12-17, lot 5, v0.3 §5.3). Re-run: `okf audit <P>/tier --type concept --json` counts a cross-offset equal-instant event as current and an earlier event as outdated. With no generation, a readable event is current unless a readable legacy `timestamp` makes it older. An unreadable legacy timestamp is ignored. A non-mapping `generated` allows the legacy fallback, while a mapping with a missing or unreadable `at` makes every event non-current. `okf verify` and `--dry-run` warn about that mapping, a backdated `--at` before `generated.at`, and a future `--at`. Tests: `TrustCurrencyTests.An_event_at_or_after_generated_at_is_current`, `An_event_before_generated_at_is_not_current`, `Generated_without_a_readable_at_makes_no_event_current`, `A_legacy_timestamp_stands_in_for_generated_at`, `An_unreadable_legacy_timestamp_is_ignored`.
+
 <a id="row-5-3-2"></a>
 
 #### 5.3-2 — Diverges-Superseded — Critical
@@ -1009,6 +1066,8 @@ public TrustTier TrustTier => Trust.DeriveTier(Verified);
 ```
 - Evidence: `okf audit tier`: `t01` (human review dated 06-01, `generated.at` 06-20) is human-reviewed; `t10` (old human, new `process:`) is human-reviewed instead of machine-confirmed; `t06` (`at: "yesterday"`) is human-reviewed. `okf verify --at 2026-01-01`, older than `generated.at`, is recorded with no warning.
 - Note: Superseded: design `2026-07-27:143-150`, and README.md:589-593 ("a signal for a reviewer and leaves the trust tier alone"). Every surface inherits the one property: `ConceptAudit`, so CLI audit text/JSON, `okf_audit`, `--trust`, `SiteIndex` and from it the explorer, graph, palette and page chips; `okf_read_concept`'s header (`OkfBundleTools.cs:589`); catalog passages (`OkfBundleKnowledgeSource.cs:174`). Closing changes public `Frontmatter.TrustTier` semantics (probably also `Trust.DeriveTier`'s signature), the viewer verifier/"+N" set, README, the `--review-outdated` wording, tests, and possibly audit snapshots and sample bundles' tiers (not checked).
+
+- **Closed** (2026-12-17, lot 5, v0.3 §5.3). Re-run: `okf audit <P>/tier --type concept --json` gives an old human-only review `unverified` and an old human review plus a current process review `machine-confirmed`. A present but unreadable event `at` is never current, even with both `generated` and `timestamp` absent (ruling B). `okf verify <P>/backdated a --by human:alice --at 2026-06-01T00:00:00Z` records the event and warns on stderr that it predates `generated.at`; `okf audit <P>/backdated --review-outdated --json` then returns it as unverified with `reviewOutdated: true`. Tests: `AuditTests.The_audit_tier_counts_current_events_only`, `TrustCurrencyTests.An_event_with_an_unreadable_at_is_never_current`, `BundleConceptWriterTrustTests.Verify_with_an_at_before_generated_at_warns_and_still_writes`.
 
 <a id="row-5-3-3"></a>
 
@@ -1025,6 +1084,8 @@ MachineConfirmed,
 ```
 - Evidence: Probed as under 5.3-2 and 5.2-4. The human/non-human split is right (`team:` gives machine-confirmed, `t11`), but a bare `human:` with no id promotes too (`Actor.cs:31-34`, read, although `<id>` is required).
 - Note: Same superseded decision as 5.3-2. Separately, `FileMemoryStore.cs:214-221` never passes `TrustTier`, so memory passages always report Unverified (read, not probed).
+
+- **Closed** (2026-12-17, lot 5, v0.3 §5.3, §7). Re-run: `okf audit <P>/tier --type concept --json` gives `unverified` with no current event, `machine-confirmed` for `team:fin`, the current process event and the malformed `human:` actor, and `human-reviewed` for a current `human:alice`. Tests: `TrustCurrencyTests.Tier_is_unverified_machine_or_human_from_current_events_only`, `FileMemoryStoreProviderTests.Memory_passages_report_a_tier_computed_like_the_others`.
 
 <a id="row-5-3-4"></a>
 
@@ -1054,6 +1115,8 @@ if (items[i] is YamlMapping mapping
 - Evidence: `okf verify ver a --by human:alice --at 2026-06-25T00:00:00Z` printed "(replaces 2026-06-01T00:00:00Z)", and the 06-01 event is gone from the file.
 - Note: Superseded: `docs/superpowers/specs/2026-08-28-okf-verify-design.md` section 4.2 ("last stamp per actor, not a log"; also README.md:623). Closing touches `RecordVerifications`, `VerificationRecord.ReplacedAt`, the `replaces` text and `verify` snapshots, the `okf_verify` description, `RecordVerificationTests`, and the growth concern the old design raised.
 
+- **Closed** (2026-12-17, lot 5, v0.3 §5.3). Re-run: `okf verify <P>/history block --by human:alice --at 2026-06-25T00:00:00Z` twice appends two identical events without a `(replaces …)` suffix. The block list keeps the earlier event, extension keys, ignored entries and comments byte for byte. `okf verify <P>/history flow --by human:alice --at 2026-06-25T00:00:00Z` appends one event and re-emits the whole flow `verified` value in block form, retaining every value and losing the quote spellings and inline comment (ruling A). Tests: `BundleConceptWriterTrustTests.Verify_keeps_extension_keys_and_ignored_entries_byte_for_byte`, `RecordVerificationTests.Restamping_with_the_same_value_appends_an_identical_event`, `A_cr_only_concept_has_its_flow_stamps_rewritten_with_its_own_line_breaks`.
+
 <a id="row-5-3-x2"></a>
 
 #### 5.3-X2 — Partial — Minor
@@ -1065,6 +1128,8 @@ if (items[i] is YamlMapping mapping
 ```
 - Evidence: `--review-outdated` and `reviewOutdated` in `--json` probed (`t01`). Viewer read: no such label.
 - Note: Its "not a change of trust tier" wording becomes wrong once 5.3-2 is fixed.
+
+- **Closed** (2026-12-17, lot 5, v0.3 §5.3). Re-run: `okf audit <P>/tier --review-outdated --json` selects the seven concepts with complete verification history and no current event. The old review's readable instant is retained in `lastVerifiedAt`; it is null for unreadable events. The selection omits the concept without a review and the concepts with any current review. Tests: `AuditTests.Review_outdated_means_events_exist_and_none_is_current`, `MachineOutputTests.Audit_json_projects_a_review_outdated_query_completely`.
 
 <a id="row-5-4-1"></a>
 
@@ -1092,6 +1157,8 @@ _ => (ConceptStatus.Stable, false),
 - Evidence: `okf audit st --status stable` lists `archived`, `Deprecated` and `[deprecated]`; `--json` reports each as `"status":"stable"` with no raw value, and counts them as stable. `okf validate` shows the raw value but says "treated as stable". Empty string is also reported as unknown (`s07`, against 11.2-2); `[]` warns "not a scalar".
 - Note: Superseded: design `2026-07-27:166` and `:221` (unknown becomes Stable). Read: `okf_read_concept`'s header would say "status: stable" (`OkfBundleTools.cs:591-593`), search marks only deprecated, and the viewer chip correctly shows a raw scalar (`SiteModel.cs:234-238`); `ConceptStatus` is a public three-value enum and `StatusIsKnown` is read only by the validator, so closing touches that API, `AuditQuery.Status`, `StatusCounts`, audit text/JSON snapshots and `okf_audit`.
 
+- **Closed** (2026-12-17, lot 5, v0.3 §5.4, §11.2). Re-run: `okf audit <P>/status --status stable --json` selects only the two empty values. `okf audit <P>/status --status unknown --json` selects `archived`, `Deprecated` and the list, with three unknown in the summary and `statusRaw` retaining the two scalar spellings and giving null for the list. `okf validate <P>/status --as-of 2026-11-30 --json` reports `StatusUnknown` with the exclusion wording for the scalars and `StatusNotScalar` for the list. Tests: `MachineOutputTests.A_status_filter_stable_excludes_unknown`, `Status_unknown_filter_lists_unknown_with_the_raw_value`, `PageHeadTests.An_unknown_status_shows_its_raw_value_in_the_head`.
+
 <a id="row-5-4-3"></a>
 
 #### 5.4-3 — Missing — Minor
@@ -1101,6 +1168,8 @@ _ => (ConceptStatus.Stable, false),
 - Evidence: `okf validate st` says nothing about a missing (`s11`) or out-of-bundle (`s13`) target; `okf graph st` printed no edge for `s04`.
 - Note: It survives as an extension key. Closing means a typed accessor, a `KnownKeys` entry (changes `ExtensionKeys`), a builder setter and a path-field entry (6.2-1/6.4-2, group D).
 
+- **Closed** (2026-12-18, lot 6, v0.3 §5.4, §6.2). Re-run: `okf validate <P>/st --json` reports `SupersededByTargetInvalid` for missing, outside and asset targets and `SupersededByWithoutDeprecated` for the stable source. `okf graph <P>/st` shows `s04 -> s05 (superseded_by)` and the field edge from stable `s14` to `current`. Tests: `PathFieldGraphTests.Superseded_by_is_a_path_field_and_an_edge`, `Superseded_by_without_deprecated_is_ignored_and_warned`, `An_invalid_superseded_by_warns`, `The_builder_sets_a_readable_superseded_by_path`.
+
 <a id="row-5-4-4"></a>
 
 #### 5.4-4 — Missing — Major
@@ -1109,6 +1178,8 @@ Filters to current knowledge should follow `superseded_by` and return the replac
 - Cite: same search as 5.4-3. The status/current filters found are `AuditQuery.Status` (`Audit.cs:352`) and `StalePolicy` (staleness only).
 - Evidence: `okf audit st --status stable` simply omits deprecated concepts. Search, context injection and catalog resolvers were read: no status filter, nothing followed.
 - Note: Depends on 5.4-3 and needs cycle and missing-target rules.
+
+- **Closed** (2026-12-18, lot 6, v0.3 §5.4, approved lot 6 design Q4). Re-run: `okf audit <P>/st --status stable --json` returns four stable findings and excludes the seven deprecated concepts. The audit worklist filters by status as designed. The scratch API gives `Bundle.ReplacementOf(s04) = current` through `s05`. Missing, outside, asset and cyclic targets produce no replacement, and the cycle warns in `okf validate <P>/st --json`. The agent read and search text exposes the replacement as pinned by `PathFieldGraphTests.Search_and_read_concept_name_the_replacement_with_a_model_safe_text`. Other tests: `Replacement_chain_is_followed_to_the_first_non_deprecated_concept`, `A_superseded_by_cycle_terminates_with_no_replacement`, `A_chain_stops_at_a_deprecated_concept_without_a_readable_replacement`.
 
 <a id="row-5-5-1"></a>
 
@@ -1172,6 +1243,8 @@ StaleMode.Tolerate => lc.StaleAfter is not { } d || now < d.AddDays(GraceDays),
 - Evidence: Probed: `"next quarter"`, a leap second and `2020-13-01` give `no-stale-after`, `stale: false`, are absent from the default stale worklist and from `staleCount`; only `validate` flags them. A list or mapping value (`a24`, `a25`) gets no diagnostic at all and `staleAfter: null`. Read: Strict and Tolerate admit them; attestation reports `Unknown` yet admits, so the outcome can be displayable (`AttestationOrchestrator.cs:501-507,778-796`); `okf_read_concept` and search show no marker; `SiteIndex.cs:49` exports nulls (test `An_absent_or_malformed_stale_after_exports_nulls`), so explorer, graph and chips treat it like absent, and the raw value shows only in the folded frontmatter box.
 - Note: Superseded: `StalePolicyTests.cs:71-74` ("the validator owns that diagnostic"), the `ConceptAudit` doc comment (`Audit.cs:295-299`) and `AttestationOrchestrator.cs:780-790`. Closing needs a third freshness state through public `Lifecycle` (including non-scalars), `StalePolicy.Admits`, `AuditFinding`/`Freshness` (new token, audit snapshots), the validator, agents, catalog, attestation gating, and `okf-index.js` plus the viewer JS and its jsdom harness.
 
+- **Closed** (2026-12-17, lot 5, v0.3 §5.5, §11.2). Re-run: `okf validate <P>/freshness --as-of 2026-11-30 --json` emits five `StaleAfterInvalid` warnings, including for the list and mapping. `okf audit <P>/freshness --as-of 2026-11-30` lists all five as `malformed-stale-after`. `okf audit <P>/freshness --as-of 2026-11-30 --stale --json` selects those five with `stale: null` and `unreadableStaleAfter: 5`, plus two true stale findings, including the deadline equal to the evaluation instant and the readable leap second. Tests: `MachineOutputTests.An_unreadable_stale_after_is_listed_by_stale_and_shown_malformed`, `StalePolicyTests.Strict_and_Tolerate_refuse_an_unreadable_deadline_Use_admits_it`, `AttestationOrchestratorTests.Attestation_strict_refuses_an_unreadable_deadline`, `SiteIndexTests.The_index_exports_staleAfterMalformed_for_an_unreadable_deadline`.
+
 ### §6 Links and paths
 
 <a id="row-6-1"></a>
@@ -1194,6 +1267,8 @@ A value with a URI scheme is an absolute URL.
 ```
 - Evidence: `okf validate <P>\p3-fields`: `mailto:finance@example.com`, `urn:isbn:...`, `doi:10.1000/182` and `bigquery:project.dataset.table` in `sources[].resource` each give "frontmatter path ... escapes the bundle"; `https://` and `file:///etc/passwd` are silent. `okf parse <P>\p2-links\a.md` classifies `urn:`, `ftp:files/x.md` and `doi:` as `[Relative]`. `okf graph <P>\p6-misc`: `[schemeful](urn:a/../x.md)` in `sub/s.md` creates the false edge `sub/s -> sub/x`.
 - Note: Path fields recognise only `scheme://`; links add three hard-coded schemes. Other schemes are resolved as paths: on Linux/macOS, where `:` is a legal name character, such a value is looked up as a file (read, not probed). Closing touches `FrontmatterResourceClassifier` and `ConceptLink.Classify` (observable through `LinkKind` in `okf parse` output).
+
+- **Closed** (2026-12-18, lot 6, v0.3 §6 rule 1). Re-run: `okf parse <P>/p2-links/a.md` labels `urn:`, `ftp:` and `doi:` external. `okf validate <P>/p3-fields --json` has no path diagnostic for `mailto:`, `urn:`, `doi:`, `bigquery:`, `https:`, `file:`, `C:/x` or `//example.org/file`. `okf graph <P>/p6-misc` has no scheme-derived edge. Tests: `OkfPathResolverTests.Every_uri_scheme_is_external`, `LinksTests.Protocol_relative_url_is_external`, `External_links_do_not_resolve`.
 
 <a id="row-6-2"></a>
 
@@ -1233,6 +1308,8 @@ Any other value resolves from the directory of the containing file (links and pa
 - Evidence: `<P>\lib` on `<P>\p4-wrongfile` (declares `okf_version: "0.3"`): `computations/rev.md` with `computation: rev.py` and `attester.resource: check.py`, with same-named files beside it and at the root, resolves both to the ROOT files (`content=print("ROOT")`) and the load survey reports `computation=Pinned rev.py; attester=Pinned check.py`. `computation: only-sibling.py`, which exists only beside the concept, is `Missing`. `okf validate <P>\p1-pathbase` gives "not found" for the bare sibling paths `sibling.sql` and `lib/deeper.sql`.
 - Note: The wrong sanctioned code and attester can be pinned, shown by `okf_get_computation` and run, with no diagnostic when both candidates exist (the agent/orchestrator step is read, not probed: `Capture` reads the surveyed keys). Links already follow rule 3 (`Links.cs:141-146`), so only path fields are wrong. Closing touches `FrontmatterResourceClassifier`, `ResourceKeyResolver`, the obsolete `TryResolveResource`, public `FrontmatterResourceKind` docs, the shipped `ConceptRelativeHint` message (`Validate.cs:836`), the tests that pin S6.2-1 and the bundles in the inventory.
 
+- **Closed** (2026-12-18, lot 6, v0.3 §6 rule 3, §6.2). Re-run: `okf validate <P>/p1-0.3 --json` accepts `sibling.sql` and `lib/deeper.sql`. `okf validate <P>/p4-wrongfile --json` issues no computation or attester path warnings. The scratch API captures the sibling computation and attester bytes when root decoys also exist, and captures the sibling-only computation. Tests: `OkfPathResolverTests.A_bare_path_resolves_from_the_folder_of_its_file`, `AttestationOrchestratorTests.A_computation_next_to_its_concept_wins_over_the_same_name_at_the_root`.
+
 <a id="row-6-4"></a>
 
 #### 6-4 — Diverges-Superseded — Critical
@@ -1248,6 +1325,8 @@ Any other value resolves from the directory of the containing file (links and pa
 ```
 - Evidence: same probes as 6-2 and 6-3. `/x`, `./x` and `../x` resolve correctly in path fields (`sources[2]`, `[3]`, `[4]` of p1 are silent); the bare relative form does not. Both forms work in links (p2).
 - Note: The gate fails only for the bare relative form of path fields, which is the form v0.3 §13.1 lists as a breaking change. The fix is the one under 6-3.
+
+- **Closed** (2026-12-18, lot 6, v0.3 §6 rules 2–3). Re-run: `okf validate <P>/p1-0.3 --json` resolves `/references/root.md`, `./sibling.sql`, `../references/root.md` and bare sibling fields. `okf graph <P>/p2-links` projects concept edges for `/sub/b.md`, `./sub/b.md`, `sub/b.md` and `../a.md`. Tests: `OkfPathResolverTests.A_leading_slash_resolves_from_the_root`, `A_bare_path_resolves_from_the_folder_of_its_file`, `LinksTests.Resolve_absolute_link`, `Resolve_relative_link`.
 
 <a id="row-6-5"></a>
 
@@ -1288,6 +1367,8 @@ Targets are URI references: spaces and reserved characters MUST be percent-encod
 - Evidence: p3 (`<P>\p3-fields`, file `files/my file.sql`): `resource: /files/my%20file.sql` and `/files/pl%61in.sql` are "not found", while the unencoded `/files/my file.sql` resolves. `#L10` on a path field is "not found" and `?raw=1` "escapes the bundle". p2: links `sub%2Fb.md`, `sub/%62.md`, `my%20concept.md`, `<my concept.md>` and `sub/b.md?x=1` vanish from `okf graph` (not even listed as broken). `okf index <P>\p5-index` writes `* [Spaced](my notes.md) - d.`, `[my docs](my docs/index.md)`, `(c#.md)` and `(a(1)/index.md)` unencoded; the following `okf validate` says two of these entries "contain no link".
 - Note: Consumer side: nothing decodes (links and all path fields, including `computation` and `attester.resource`). Producer side: `IndexGenerator` and okfgen's no-repo-URL `FileResource` fallback (`ConceptGenerator.cs:1927-1928`, read, not probed) emit raw names; okfgen's forge URLs are escaped (`ConceptGenerator.cs:1970-1971`). Decoding belongs at the §6 value layer, not in `BundleKey`; a literal `%20` in an existing file name would change meaning.
 
+- **Closed** (2026-12-18, lot 6, v0.3 §6 Identifiers). Re-run: `okf graph <P>/p2-links` resolves `sub/%62.md`, `my%20concept.md` and `sub/b.md?x=1#h`, and rejects the encoded separator in `sub%2Fb.md`. `okf validate <P>/p3-fields --json` accepts encoded space and letter segments and strips query/fragment suffixes. The malformed UTF-8 and encoded-slash fields are rejected, with `FrontmatterPathUnsafe` and the generic “escapes the bundle” text. `okf index <P>/p5-index` emits `my%20notes.md`, `my%20docs/index.md`, `c%23.md`, `a%281%29/index.md` and `ventes%2520q1.md`. `okf validate <P>/p5-index --json` has no index diagnostics. `okfgen generate --repo <P>/producer-input --out <P>/producer-output-package --no-code` generates `resource: With%20Space/My%20Package.csproj` and the overview link `/packages/probe.package.md`. A raw-space destination in Markdown angle brackets also resolves as accepted input. Tests: `OkfPathResolverTests.Percent_decoding_is_per_segment_before_the_escape_check`, `A_malformed_or_forbidden_segment_never_reaches_the_provider`, `Fragment_and_query_are_not_part_of_the_path`, `Lot6NameTests.The_index_writes_percent_encoded_links_and_they_resolve`.
+
 <a id="row-6-7"></a>
 
 #### 6-7 — Implemented — Major
@@ -1325,6 +1406,8 @@ Producers SHOULD NOT make two paths differing only by case.
 - Evidence: read, not probed (NTFS cannot hold the twins by default).
 - Note: Existing twins give a `KeyNotPortable` warning (`Validate.cs:408-431`), but under the default `Native` policy on a case-sensitive store a write (`okf_write_concept`, `BundleConceptWriter`) can create one; only `Strict` or a provider-declared flag refuses it. okfgen ids are lower-cased slugs, so it should not create twins (read, not probed).
 
+- **Closed** (2026-12-18, lot 6, v0.3 §6 Identifiers). Re-run: `okf validate <P>/case --json` reports the existing `Orders` concept, and `okf verify <P>/case orders --by human:probe --at 2026-12-18T00:00:00Z` rejects the other spelling as an unknown concept (exit 1). The scratch writer calls `BundleConceptWriter.WriteConcept("orders", …)` against existing `Orders.md` and refuses the creation under both `Native` and `Strict`. Only `Orders.md` remains. Test: `Lot6NameTests.A_creation_next_to_a_case_twin_is_refused_whatever_the_policy` also exercises a colliding directory component on a case-sensitive in-memory provider.
+
 <a id="row-6-x1"></a>
 
 #### 6-X1 — Diverges-Undocumented — Major
@@ -1342,6 +1425,8 @@ A value resolving outside the root is external (links: the graph treats it as in
 ```
 - Evidence: `okf graph <P>\p6-misc`: `[out](../../../x.md)` in `sub/s.md` gives `sub/s -> x`. p2: `/../sub/b.md` and `../../sub/b.md` from a root concept give `a -> sub/b`.
 - Note: Excess `..` is silently clamped at the root, so an external target becomes an in-bundle edge and backlink (graph, `info` counts, viewer, `okf_graph`, index-description check). I found no test or document that states this choice (searched `LinksTests.cs`, README, CHANGELOG, docs/design, docs/spec-conformance). Path fields get this right (6-5).
+
+- **Closed** (2026-12-18, lot 6, v0.3 §6). Re-run: `okf graph <P>/p6-misc` is empty with an existing root `x.md`. `okf graph <P>/p2-links` adds no edge for `/../sub/b.md`, `../../sub/b.md` or `%2e%2e/sub/b.md`. `okf validate <P>/p3-fields --json` reports `FrontmatterPathUnsafe` for the encoded field climb. Tests: `LinksTests.Excess_dotdot_is_outside_not_clamped`, `BundleGraphTests.Rejected_body_paths_never_become_edges_or_trigger_provider_reads`, `OkfPathResolverTests.A_value_escaping_the_root_is_outside_and_never_read`. The static viewer leaves ordinary out-of-bundle anchors at their supplied hrefs, with no generated concept destination.
 
 <a id="row-6-1-1"></a>
 
@@ -1381,7 +1466,9 @@ A link refers to a concept only when its target minus `#fragment` resolves to a 
 - Evidence: `okf graph <P>\p2-links` and `p6-misc`: extensionless `[noext](sub/b)` and `[ext-less](x)` give concept edges although no such file exists; `README.md` (no frontmatter) gives `a -> README`; `img/logo.png`, `sub` (directory), `sub/index.md` and `log.md` are listed as broken (`-x`, plus `[info] ... does not resolve to a concept`). `sub/` (trailing slash) is correctly ignored.
 - Note: Resolution works on concept ids, not files: `x` and `x.md` are the same target, and any dotted non-`.md` name becomes a "missing concept", which the viewer draws as a ghost and `viewer.js:510-515` renders as a broken link with its `href` removed (viewer part read, not probed). Changes would touch `ConceptLink.Resolve`, `BuildGraph`, `ResolvedLink` consumers, `info` counts, `graph` output (goldens `graph.dot`/`info.out` use only `/….md` links) and okfgen, whose body links are all extensionless (see Inventory); the README.md case also depends on 3.2-2 (group A).
 
-- **Update** (2026-12-11, lot 3 review §8, v0.3 §6.1). Existing non-concepts and root/nested `index.md`/`log.md` links are valid but neither broken nor edges/ghosts. Agent details mark them "not a concept"; viewer body anchors are inactive with that title, without broken styling (`NonConceptLinkTests`, executable viewer harness). Missing/unparseable targets stay broken. This row remains open for assets, directories and extensionless resolution (lot 6).
+- **Update** (2026-12-11, lot 3 review §8, v0.3 §6.1). Existing non-concepts and root/nested `index.md`/`log.md` links are valid but neither broken nor edges/ghosts. Agent details mark them "not a concept"; viewer body anchors are inactive with that title, without broken styling (`NonConceptLinkTests`, executable viewer harness). Missing/unparseable targets stay broken. Lot 6 covers the remaining asset, directory and extensionless cases below.
+
+- **Closed** (2026-12-18, lot 6, v0.3 §6.1). Re-run: `okf graph <P>/p2-links` and `okf graph <P>/p6-misc` show no concept edges for extensionless `sub/b` and `x`, the asset, the directory with either spelling, or the existing README, index and log. `okf validate <P>/p2-links --json` reports exactly one `BrokenLink` info for `missing.md` (exit 0). After `okf-render <P>/p2-links --out <P>/links-site`, the DOM marks only that missing Markdown target broken. Tests: `LinksTests.A_link_without_md_is_not_a_concept_link`, `BundleGraphTests.A_link_to_a_directory_is_valid_not_an_edge`, `A_missing_md_target_is_broken_and_a_ghost`, `NonConceptLinkTests.Existing_non_concepts_are_neither_broken_nor_graph_edges`.
 
 <a id="row-6-1-3"></a>
 
@@ -1413,6 +1500,8 @@ Only `[text](target)` and reference-style links are links.
 - Evidence: `okf graph`/`parse` on p2: `![image](sub/b.md)` is an edge and `![pic](img/logo.png)` is counted as a broken link. `[[sub/b]]`, `<https://...>`, `<sub/b.md>`, raw `<a href>` and a link inside a code span are correctly not counted.
 - Note: Only images diverge; every embedded image asset adds a broken link to `info`, `validate` (Info) and the viewer ghosts. The doc comment states the behaviour but gives no reason. `ExtractLinks` and `ConceptLink` are public.
 
+- **Closed** (2026-12-18, lot 6, v0.3 §6.1). Re-run: `okf parse <P>/p2-links/a.md` lists the reference-style link and omits the image destinations, wikilink, autolink, raw `<a>` and code-span link. `okf graph <P>/assets` counts the enclosing link in `[![linked](img/chart.png)](data.csv.md)`. Tests: `LinksTests.An_image_is_not_a_link_but_a_linked_image_is`, `An_image_description_does_not_add_links`, `Reference_style_links_use_the_same_resolution`.
+
 <a id="row-6-1-5"></a>
 
 #### 6.1-5 — Implemented — Major
@@ -1443,6 +1532,8 @@ Path fields `resource`, `sources[].resource`, `computation`, `executor.resource`
 - Evidence: `okf validate <P>\p3-fields`: `superseded_by: /does-not-exist.md` yields no diagnostic. `grep superseded_by|SupersededBy` over `src/**/*.cs`: no match.
 - Note: Five of the six fields are enumerated and resolved; `superseded_by` is unknown to the code (5.4-3/5.4-4, group C). The base for bare values is wrong (6-3). Adding it touches public `FrontmatterResources()` and `validate` diagnostics.
 
+- **Closed** (2026-12-18, lot 6, v0.3 §6.2, §5.4). Re-run: `okf validate <P>/p3-fields --json` reports `SupersededByTargetInvalid` for `/does-not-exist.md`. The scratch API enumerates `resource`, `sources[0].resource`, `computation`, `executor.resource`, `attester.resource`, then `superseded_by` from one document. Tests: `PathFieldGraphTests.Field_edges_resolve_all_six_fields_in_their_declared_order`, `Superseded_by_is_a_path_field_and_an_edge`.
+
 <a id="row-6-2-2"></a>
 
 #### 6.2-2 — Missing — Minor
@@ -1461,6 +1552,8 @@ A `sources[].resource` scope descriptor is not a path. (Non-implementation is re
 - Evidence: p3: `resource: all queries in BigQuery project X` gives "frontmatter path ... not found". Searched `FrontmatterResource.cs`, `OkfDocument.cs`, `Validate.cs` for any descriptor detection: none.
 - Note: Warning only, so conformance is unaffected. v0.3 still gives no explicit syntactic test, so S6.2-2's reason stands; its new URI-reference rule (a path never contains a raw space) could support one. A descriptor shaped like `scope:x` currently reports "escapes the bundle" (6-1).
 
+- **Closed** (2026-12-18, lot 6, v0.3 §5.1, §6.2 and lot 6 design Q3). Re-run: `okf validate <P>/p3-fields --json` gives `SourceScopeDescriptor` info and zero path warnings for `all queries in BigQuery project X`; `okf graph <P>/p3-fields` is empty. A raw-space source path is treated the same way, and encoding its space as `%20` resolves the file. Test: `PathFieldGraphTests.A_scope_descriptor_in_sources_is_not_resolved_and_informs`.
+
 <a id="row-6-2-3"></a>
 
 #### 6.2-3 — Diverges-Superseded — Minor
@@ -1475,6 +1568,8 @@ Compat: only if a bare path field does not resolve from its file AND the bundle 
 ```
 - Evidence: p1 gives identical path resolution under `okf_version: "0.3"` and `"0.2"`; p4 (0.3) resolves bare values from the root. `OkfVersion` is not consulted by the resolver (grep of `OkfVersion` in `src/`).
 - Note: The root base is applied unconditionally and as the only base, not as a fallback. The fallback covers path fields only, not links, and links have no root fallback here, which matches. `Bundle.OkfVersion` already gives the gate; adopting "file directory first, then root if <=0.2 or none" keeps every bare path in the repository bundles and fixtures resolving (see Inventory: none exists at both places).
+
+- **Closed** (2026-12-18, lot 6, v0.3 §6.2, §12.1). Re-run: `okf validate <P>/p1-{none,0.1,0.2,0.3,bad,0.4} --json` and `okf graph` on the same bundles. The two absent sibling objects fall back to root fields only with no version, `0.1` or `0.2`. A directory at the local object key does not hide the root target. With `0.3`, `0.4` or `bad`, both fields warn `FrontmatterPathMissing`; the same body link is broken under every declaration. Tests: `OkfPathResolverTests.The_root_fallback_applies_to_path_fields_in_a_bundle_declaring_0_2_or_none`, `The_root_fallback_is_off_for_0_3_and_for_an_unreadable_version`, `The_root_fallback_never_applies_to_a_value_with_a_leading_slash_or_when_the_folder_candidate_escapes`, `PathFieldGraphTests.A_directory_named_like_the_target_does_not_hide_the_root_fallback`, `BundleGraphTests.Body_links_do_not_use_the_legacy_field_fallback`. The July decision S6.2-1 was marked superseded in task 1.
 
 <a id="row-6-3-1"></a>
 
@@ -1544,6 +1639,8 @@ Scan: `<P>\inv` loaded each bundle and listed `FrontmatterResources()` values wi
 **Docs, code comments and messages that state the root reading**: `src/OKF4net/FrontmatterResource.cs:15-27, 76-84`; `Providers/ResourceKeyResolver.cs:33-37`; `Bundle.cs:1143-1153, 1205-1207`; `Validate.cs:783-836` (line 836 is shipped diagnostic text that tells authors "a bare path resolves from the bundle root ... write ./x", the opposite of v0.3); `bundles/README.md:70-86`; `README.md:1165` (release-table row, history); CHANGELOG (about 2590-2600 and 2904-2945, history); report S6.2-1. Agent tool `[Description]` strings state no path base. I saw no tutorial or website page telling authors to write bare path fields (`docs/tutorials/library-users.md:125` says §6.1 recommends the `/` link form, now outdated).
 
 **Tests that pin the root reading** (code, to change with a fix): `FrontmatterResourceTests.cs` (comments at 29-31, 258-266, 345, 468), `Providers/ResourceKeyResolverTests.cs:22`, `ValidateTests.cs:790-840`, `Attestation/AttestationOrchestratorTests.cs:803, 983-1021`, `Attestation.Containers/ContainerAttestationRuntimeTests.cs:59`. Many other tests author bare `computation:`/`resource:` values inline (regex hits in about 25 test files, including Agents, Viewer, Providers and S3); I did not classify which would change result.
+
+- **Closed** (2026-12-18, lot 6, v0.3 §6.4 and corrected lot 6 design Q2). Re-run: `okf graph <P>/p4-wrongfile --dot` and `okf info <P>/p4-wrongfile --json` give seven links and zero broken links across body and field edges. The scratch API reports two separate body occurrences from `computations/rev` to `rev2`, plus `resource` and `superseded_by` edges to that target. `Backlinks(rev2)` lists `computations/rev` once. The graph also includes `sources[0].resource`, `executor.resource` and the reverse `resource` edge. Tests: `PathFieldGraphTests.Backlinks_include_field_edges_without_duplicates`, `A_path_field_to_a_missing_concept_is_not_a_broken_link`, `MachineOutputTests.Graph_projects_field_edges_and_marks_them_in_text`, `Parse_lists_body_links_only_when_frontmatter_has_a_path_field`.
 
 ### §7 Actor convention
 
@@ -1644,6 +1741,8 @@ if (doc.Frontmatter.IsEmpty)
 - Evidence: `sub/index.md` with `okf_version` is an Error (exit 1). With an empty `---\n---` block or a comment-only block it is conformant with no diagnostic. Root frontmatter limits are 8.1-1.
 - Note: Only the empty-block edge is unmet. Regeneration strips non-root frontmatter, which agrees with the rule.
 
+- **Closed** (2026-12-18, lot 7, v0.3 §8). Re-run: `okf validate <P>/nested --json` gives one `IndexHasFrontmatter` error for `sub/index.md` with a `{}` block (exit 1). The root block in `<P>/meta` is accepted. Tests: `RootIndexMetadataTests.A_subdirectory_index_with_an_empty_mapping_block_is_flagged`, `IndexTests.Regenerate_still_strips_stray_frontmatter_from_non_root_index`.
+
 <a id="row-8-3"></a>
 
 #### 8-3 — Partial — Major
@@ -1660,6 +1759,9 @@ foreach (var (title, link, description) in sorted)
 ```
 - Evidence: `okf index sp` writes `* [Rev [net] (x)](my concept.md) - line one` followed by a raw `# line two` line (a multi-line description becomes a heading), and `(my dir/index.md)` and `(c (1).md)` unencoded. `okf validate` then warns "contains no link" on the generator's own entries. A hand-written index of prose plus a table, with no heading, is conformant with no diagnostic; a link-less list item is only a Warning.
 - Note: Normal names give the right shape (subdirectories link `name/index.md`, a valid form of the `subdir/` example). Encoding and line folding are missing, and the body shape is not validated (see 11.1-2, group G); changing output for ordinary names would touch the `index-input` snapshots, encoding only special names need not.
+
+- **Closed under the Q1 severity reading** (2026-12-18, lot 7, v0.3 §8). Index generation folds titles and descriptions to one line. Titles escape backslashes, brackets, backticks, `<`, and `&` before a character reference. Destinations use percent encoding. Validation warns when an entry is outside a section, including a non-link entry before the first heading. Tests include `RootIndexMetadataTests.Generated_index_entries_treat_titles_and_descriptions_as_literal_text`, `ValidateTests.A_non_link_index_entry_before_the_first_section_warns_for_both_problems` and `GoldenParityTests.Index_generation_matches_golden`.
+- **Update** (2026-12-18, lot 8, v0.3 §8). `okf index <P>/noroot` escaped the link label but kept `[extra](https://example.test)` as Markdown on the same line in the folded description. See [lot 8 reading R-k](2026-12-18-lot8-readings.md).
 
 <a id="row-8-4"></a>
 
@@ -1705,6 +1807,8 @@ if (!onlyVersion)
 - Evidence: a root index with only `title:`, `description:` or `license:`, or the spec's four-key example (`meta`), gives `[error] root index.md frontmatter must declare only `okf_version` (§12)`, exit 1. Unquoted `okf_version: 0.10` is reported by `info` as `0.1`; `0.20` is read as `0.2` and taken as supported, with no warning; `[0.3]` reads as no version, silently.
 - Note: Superseded: the 2026-07-31 §11 fix (`tests/fixtures/README.md`, "§11 conformance fix for malformed reserved files") and report row S8-2. Closing it is a semantic change needing arbitration: `golden/validate-reserved.out` pins this error, as do `MachineOutputTests.cs:110`, `ValidateTests.cs:368` and public `DiagnosticCode.RootIndexExtraFrontmatter`; there is also no API for `title`/`description`/`license` (only `Bundle.OkfVersion`; the viewer names a bundle from its folder, `SiteModel.cs:404-408`).
 
+- **Closed** (2026-12-18, lot 7, v0.3 §8.1). Re-run: `okf info <P>/meta` and `okf info <P>/meta --json` show version `0.3`, title `Retail`, description `Scope` and license `COPYING.txt`. The API returns the same fields on `Bundle.Metadata`. `okf validate <P>/shape --json` gives `BundleMetadataNotText` for a version list and a description map, and `ScalarNotText` for numeric title and boolean license. Both `<P>/shape` and `<P>/meta` exit 0. `<P>/meta` still warns `UnsupportedOkfVersion`. Tests: `RootIndexMetadataTests.Info_shows_metadata_when_present`, `RootIndexMetadataTests.Bundle_Metadata_exposes_title_description_license_extensions`, `RootIndexMetadataTests.A_root_metadata_value_of_the_wrong_shape_warns`.
+
 <a id="row-8-1-2"></a>
 
 #### 8.1-2 — Diverges-Superseded — Critical
@@ -1719,6 +1823,8 @@ var onlyVersion = doc.Frontmatter.AsMapping().Keys.All(k => k == "okf_version");
 ```
 - Evidence: a root index with only `x-a-b: 1` gives the same Error, exit 1; `okf index` then deletes the key.
 - Note: Same superseded decision as 8.1-1, and it also breaks 11.2-9. The "not inherited by concepts" half holds (nothing propagates root keys; read).
+
+- **Closed** (2026-12-18, lot 7, v0.3 §8.1). Re-run: `okf validate <P>/extensions --json` accepts a root containing only `x-owner: {name: Acme}` (0 diagnostics, exit 0). `okf index <P>/extensions` preserves the block, `okf info <P>/meta --json` shows `x-owner` as YAML text in `extensions`, and `okf parse <P>/meta/a.md` shows only the concept's own extension `x-note`. Tests: `RootIndexMetadataTests.Bundle_Metadata_exposes_title_description_license_extensions`, `RootIndexMetadataTests.Regenerate_keeps_a_root_without_okf_version`.
 
 <a id="row-8-1-3"></a>
 
@@ -1737,6 +1843,8 @@ if (current?.Document?.Frontmatter.Get("okf_version") is { } okfVersion)
 - Evidence: `okf index meta2` drops `title`, `description`, `license`, `x-acme-owner` and its comment. A root index with no `okf_version` loses its whole block. Unquoted `0.10` is rewritten as `0.1`; quoted values stay quoted. Separately (no documented reason): a root index with a UTF-8 BOM loses everything, `okf_version` included, while `validate` had called it conformant with no diagnostic.
 - Note: Superseded: the code comment "ONLY the okf_version key is sanctioned (§8)" (`IndexGenerator.cs:472-477`), pinned by `IndexTests.Regenerate_strips_extra_keys_from_root_index_keeping_only_okf_version` and `...Regenerate_drops_all_root_index_frontmatter_when_okf_version_absent`. The same function serves `okf index`, `okf_regenerate_indexes` (`OkfBundleTools.cs:1361`) and okfgen (`producers/.../BundleWriter.cs:314`), both read; the `index-input` snapshots carry no frontmatter.
 
+- **Closed** (2026-12-18, lot 7, v0.3 §8.1). Regeneration retains the complete frontmatter, including roots without a version. A root without parsed frontmatter stays byte-identical when its first non-blank line begins with `---`, including after a BOM or when the line has trailing text. The CLI reports the fence problem. Tests: `RootIndexMetadataTests.Regenerate_keeps_the_whole_root_frontmatter_byte_for_byte`, `RootIndexMetadataTests.A_demoted_frontmatter_block_with_any_key_is_not_turned_into_body`.
+
 <a id="row-8-1-4"></a>
 
 #### 8.1-4 — Missing — Major
@@ -1746,6 +1854,8 @@ Producers SHOULD put a root `index.md` with `okf_version` in each bundle.
 - Evidence: `okf index noroot` writes a root index with no frontmatter. The root indexes of the four bundles in `bundles/` shown by `head` (`acme_retail`, `ga4`, `meridian_transit`, `attestation_containers_demo`) start with no frontmatter.
 - Note: `IndexGenerator`, and so okfgen and the agent tool, never adds a version, which also leaves their bundles invisible to `okf-mcp` discovery. Adding one to a bundle that has no root frontmatter would change the `index-input/index.md` snapshot and self-authored bundles; okfgen needs a 0.3 value.
 
+- **Closed** (2026-12-18, lot 8, v0.3 §8.1, §12.1). fresh `okfgen generate` in [4.1-8](#row-4-1-8) wrote `okf_version: "0.3"` to the new root. `okf index <P>/noroot` wrote a listing without frontmatter. Repeating `okf index` on roots declaring `"0.2"`, `"0.3"` and `"9.9"` kept each version and the surrounding metadata bytes. Only `"0.2"` kept the bare source path's root retry, and only `"9.9"` warned `UnsupportedOkfVersion`. The library writes a version into a missing or frontmatter-free root only when explicitly requested with `IndexOptions.OkfVersionWhenAbsent`. Covered by `IndexGeneratorProviderTests.Regenerate_never_invents_a_version`, `The_opt_in_writes_the_version_only_when_the_root_has_no_frontmatter`, `The_opt_in_keeps_an_existing_root_untouched`, and the producer's `CliTests.A_new_bundle_declares_0_3_in_the_root_index_only`. See [lot 8 reading R-j](2026-12-18-lot8-readings.md).
+
 <a id="row-8-1-5"></a>
 
 #### 8.1-5 — Missing — Minor
@@ -1754,6 +1864,8 @@ Producers SHOULD put a root `index.md` with `okf_version` in each bundle.
 - Cite: searched `license` (case-insensitive) in `src/**/*.cs`; apart from SPDX headers, no code reads a bundle `license`. `OkfDocument.FrontmatterResources()` covers concept fields only, and the validator calls it per concept only (`Validate.cs:713`).
 - Evidence: the only observable behaviour is that `license: CC-BY-4.0` is rejected (8.1-1).
 - Note: There is no accessor, resolution or check for the path form.
+
+- **Closed** (2026-12-18, lot 7, v0.3 §8.1, §6.2). Re-run: `okf validate <P>/meta --json` accepts the in-bundle `COPYING.txt`. `okf validate <P>/spdx --json` accepts `(MIT OR CC-BY-4.0) AND LicenseRef-Custom`. The same command on `<P>/badlicense` (`MIT AND`) and `<P>/outside` (`../COPYING.txt`) warns `InvalidBundleLicense`. All four exit 0. The SPDX check covers syntax. Test: `RootIndexMetadataTests.License_is_a_path_or_an_spdx_expression_or_warned`.
 
 ### §9 Log files
 
@@ -1790,6 +1902,8 @@ else
 - Evidence: oldest-first order, duplicate date groups, and entries with no date group are each conformant with no diagnostic. `writer.ps1`: `AppendLog(..., 2026-05-01)` on a log headed by 2026-05-22 puts 05-01 first.
 - Note: Order and grouping are never checked (the verdict effect belongs to 11.1-2, group G). A new day goes to the head whatever its date; this matters for the public `date` argument or a future-dated log.
 
+- **Closed under the Q1 severity reading** (2026-12-18, lot 7, v0.3 §9). Re-run: `okf validate <P>/log-warnings --json` produces `LogEntryOutsideDay`, `LogDayOutOfOrder` and `LogDateDuplicate` (0 errors, exit 0). The API probe inserts May 1 after the existing May 22 group and inserts a second May 22 entry at that group's end. Tests: `ValidateTests.Out_of_order_duplicate_and_ungrouped_entries_warn`, `BundleConceptWriterLogTests.A_new_day_is_inserted_at_its_date_position`, `BundleConceptWriterLogTests.A_same_day_entry_is_added_after_the_last_line_of_that_day`.
+
 <a id="row-9-3"></a>
 
 #### 9-3 — Diverges-Undocumented — Critical
@@ -1804,6 +1918,8 @@ currentDate = t.Substring(3).Trim();
 ```
 - Evidence: a valid log containing `## Setup` inside a fenced block, or as 4-space indented code, gives `[error] log date heading is not ISO-8601 ... "Setup"`, exit 1. Conversely `## 2026-02-30` passes, as do `# 2026/01/01`, `### 22 May 2026`, `##<TAB>2026/05/22` and a setext date `22/05/2026`.
 - Note: A bad `## ` date is correctly an Error (the 2026-07-31 report's "Partial, Warning" row is out of date), but the line scan rejects conformant bundles because it ignores fences and code. The calendar gap is stated in the `IsIsoDate` doc (`ChangeLog.cs:230-234`) without a reason; a fix touches `ChangeLog.Parse`, which the writer and `okf_changes_since` share.
+
+- **Closed** (2026-12-18, lot 7, v0.3 §9). Re-run: `okf validate <P>/log-hidden --json` accepts a closed ATX date heading and ignores apparent headings in fenced and indented code, an HTML comment and an HTML block (0 diagnostics, exit 0). `okf validate <P>/log-dates --json` gives three `LogDateInvalid` errors for `2026-02-30`, a tab after `##` followed by `2026/05/22`, and an impossible setext date (exit 1). Only top-level level-two headings open days. Year `0000` is valid and follows the Gregorian leap-year rule. Tests: `ChangeLogTests.IsIsoDate_is_calendar_aware`, `ChangeLogTests.A_heading_in_a_code_block_or_comment_is_not_a_day`, `ChangeLogTests.A_setext_date_heading_is_a_day`, `ValidateTests.Invalid_log_date_heading_is_an_error`.
 
 <a id="row-9-4"></a>
 
@@ -1821,6 +1937,8 @@ if (body != null && currentDate != null)
 - Evidence: `writer.ps1`: after `AppendLog`, the intro paragraph, the non-bullet prose entry under 2026-05-22 and a bullet's wrapped continuation line are all deleted from `log.md`. Validation accepts them, and no bold word is required.
 - Note: Only the first line of a `*`/`-` bullet is read, so `okf_changes_since` misses the rest (read) and an append destroys it. The `AppendLog` doc says "non-conforming prose ... [is] not preserved" (`BundleConceptWriter.cs:1486-1488`), which does not justify dropping wrapped or prose entries.
 
+- **Closed** (2026-12-18, lot 7, v0.3 §9). `AppendLog` inserts text within its date section, stopping at the next top-level heading of any level, and preserves the existing source and its line endings. A blank line separates the new bullet from a setext heading when needed. The writer parses the candidate and commits only if the new entry is last in its day and every prior day and entry survives. It returns an error for insertions hidden by an unclosed code fence, HTML comment or preformatted block. `ChangeLog.ToMarkdown` indents continuation lines so they round-trip as one entry. Tests: `BundleConceptWriterLogTests` and `ChangeLogTests.Rendered_parse_output_round_trips_the_entry_model`.
+
 <a id="row-9-5"></a>
 
 #### 9-5 — Diverges-Superseded — Critical
@@ -1832,6 +1950,8 @@ public static ChangeLog Parse(string text) => ParseFrom(text, FrontmatterBlockLe
 ```
 - Evidence: a root `log.md` with `type: Log` frontmatter, a nested one with list frontmatter, bad-YAML frontmatter and an unterminated fence are all conformant with no diagnostic. `writer.ps1` shows `AppendLog` writing the block back.
 - Note: Superseded: CHANGELOG #258 and the `ChangeLog.Parse`/`AppendLog` docs (v0.2 §9 said nothing on this); the bundle is non-conformant under v0.3 §9 with §11.1 condition 2. `bundles/acme_retail/log.md` and `bundles/meridian_transit/log.md` carry such a block and today validate conformant; also affects `ChangeLogTests.Parse_skips_a_leading_frontmatter_block` (skipping on read and keeping bytes on append can stay; the diagnostic is what is missing).
+
+- **Closed** (2026-12-18, lot 7, v0.3 §9, §11.1). Validation reports `LogHasFrontmatter` for every leading block delimited by exact `---` lines, including a mapping, an empty block, comments, a list, a scalar or invalid YAML. Readers skip mappings and retain Markdown recovery when the contents do not parse as a mapping. A lone opening thematic break leaves the date headings visible without a frontmatter diagnostic. Append preserves the original text. Tests include `ValidateTests.A_log_with_frontmatter_is_an_error_and_the_block_is_ignored`, `ValidateTests.A_log_with_a_non_mapping_envelope_is_an_error_even_when_its_body_is_readable` and `BundleConceptWriterLogTests.A_log_frontmatter_survives_a_retried_append`.
 
 ### §10 Attested computations
 
@@ -1882,6 +2002,8 @@ A sanctioned computation is a standalone concept of type `Attested Computation`;
 
 - **Update** (2026-12-11, lot 4, v0.3 §10.2, §11.2). Re-run of probe O via the scratch API: `params-noreq` executes and is displayable; `params-single` is refused for missing `year`; `params-noname`, `params-notype` and a non-mapping parameter are omitted from `Parameters`, set `HasIgnoredParameters=true`, and are refused by `Capture` before execution. Quoted `required: "true"` and `"false"` both mean required, so no run occurs without `year`. `okf validate <P>/O --json` warns `ComputationParameterMissingName`, `ComputationParameterMissingType` and `ComputationParameterRequiredNotBoolean` as appropriate. **Still open for lot 7:** the container binder's `timestamp` type check; the fake runtime probe does not test it. Tests: `SingleItemListTests.A_single_parameter_mapping_is_one_parameter`, `IncompleteEntryTests.A_parameter_without_name_or_type_is_ignored_and_warned`, `A_computation_with_an_ignored_parameter_is_not_run`, `A_required_that_is_not_a_boolean_means_required`, `An_absent_or_false_required_remains_optional`.
 
+- **Closed for the container remainder** (2026-12-18, lot 7, v0.3 §10.2). Re-run: `okf validate <P>/comps --json` gives no parameter warning for `params.md` declaring `date` and `timestamp`. The API probe passes `2024-02-29` and `2024-02-29T04:05:06.789+02:00` through `AllowlistParameterBinder` with the code unchanged. It refuses an impossible date, a date-time in a date slot, a date-only or zoneless timestamp, and a Boolean timestamp. The probe exercises the binder directly. Tests: `AllowlistParameterBinderTests.The_container_filter_rejects_a_mistyped_timestamp_or_date`, `AllowlistParameterBinderTests.The_container_filter_preserves_valid_temporal_and_runtime_specific_values`.
+
 <a id="row-10-2-3"></a>
 
 #### 10.2-3 — Diverges-Superseded — Major
@@ -1898,6 +2020,8 @@ A sanctioned computation is a standalone concept of type `Attested Computation`;
 ```
 - Evidence: probe O: `computations/bare-path.md` has `computation: refs/query.sql`, and both `refs/query.sql` and `computations/refs/query.sql` exist. The executor received `SELECT 'ROOT-FILE'` with `displayable=True`, whereas v0.3 §6 names `SELECT 'SIBLING-FILE'`. `computation: /refs/my%20query.sql` resolves as `Missing` although `refs/my query.sql` exists.
 - Note: The wrong file is executed and attested with no diagnostic. This is the §10 effect of 6-3, 6-6 and 6.2-3 (group D owns them, so synthesis should not double-count). Closing it touches `ResourceKeyResolver`, `FrontmatterResourceClassifier`, `ConceptRelativeHint`, the bare-path bundles listed in Observations and possibly the `validate-computation.out` snapshot (a semantic diff).
+
+- **Closed** (2026-12-18, lot 6, v0.3 §10.2, §6, §6.2). Re-run: `okf validate <P>/p4-wrongfile --json` has no computation path warning. The scratch API's fake executor receives `SELECT 'SIBLING-FILE'` with a root decoy present and `SELECT 'ENCODED-FILE'` from `/refs/my%20query.sql`, both with `Displayable=True`. Tests: `AttestationOrchestratorTests.A_computation_next_to_its_concept_wins_over_the_same_name_at_the_root`, `File_based_computation_resolved_and_read`, `OkfPathResolverTests.Percent_decoding_is_per_segment_before_the_escape_check`.
 
 <a id="row-10-2-4"></a>
 
@@ -1916,6 +2040,8 @@ A sanctioned computation is a standalone concept of type `Attested Computation`;
 
 - **Update** (2026-12-11, lot 4, v0.3 §10.2, §11.2). Re-run of probe O via the scratch API: both `executor: {receipt: job_id}` and `executor: {receipt: [job_id]}` give `displayable=False`, `receipt is missing declared field(s): job_id`, when the executor returns an empty receipt. `okf validate <P>/O --json` gives neither case `ExecutorReceiptInvalid`. The lot 4 design §5 explicitly applies the singleton rule to `executor.receipt`; the original uncertainty about an exhaustive list is settled for this implementation. Test: `SingleItemListTests.A_scalar_receipt_is_enforced` (also tests the field-present success case). This update covers the singleton requirement only; the remainder of the executor contract stays open for lot 7.
 
+- **Closed** (2026-12-18, lot 7, v0.3 §10.2, §11.2). Re-run: `okf validate <P>/comps --json` gives `ExecutorReceiptItemIgnored` for `[job_id, {}]` (exit 0). The API probe sees `Executor.HasIgnoredReceiptItems=True` and the run refuses `executor.receipt` before execution, with `Displayable=False`. Empty nested sequences and mappings also set `HasIgnoredReceiptItems` and produce `ExecutorReceiptItemIgnored`. The lot 4 singleton rule above still applies. Tests: `ValidateTests.The_validator_warns_for_a_malformed_computation_and_an_ignored_receipt_item`, `AttestationOrchestratorTests.A_receipt_list_with_a_non_scalar_item_is_refused_not_ignored`, `SingleItemListTests.A_scalar_receipt_is_enforced`.
+
 <a id="row-10-2-5"></a>
 
 #### 10.2-5 — Diverges-Superseded — Major
@@ -1932,6 +2058,8 @@ A sanctioned computation is a standalone concept of type `Attested Computation`;
 ```
 - Evidence: probe P: from `computations/bare.md`, `attester.resource: att/a.py` captured `# ROOT-ATTESTER` although `computations/att/a.py` exists. The verdict side is `IAttester` returning `AttestationVerdict(Passed, Detail)`; `ContainerAttester.cs:140-144` reads `ok` and `reason` (read, not probed).
 - Note: The only superseded part is the bare-path base (cross-ref 6-3, group D). S10.5-1 (D6) is not superseded: for an undeclared attester, refusing now agrees with v0.3 §10.2's "MUST NOT show a value as attested", although we also refuse to run. Refusing a URL attester remains a stricter host policy (a safe failure) that v0.3 does not address.
+
+- **Closed** (2026-12-18, lot 6, v0.3 §10.2, §6, §6.2). Re-run: `okf validate <P>/p4-wrongfile --json` has no attester path warning. The scratch API captures `# SIBLING-ATTESTER` for bare `att/a.py` when a root decoy also exists, and the fake attester receives those same bytes. Tests: `AttestationOrchestratorTests.A_computation_next_to_its_concept_wins_over_the_same_name_at_the_root`, `AttesterSourceText_carries_the_resolved_attester_script`, `Attester_resource_can_be_concept_relative`. Host policy S10.5-1 still governs undeclared and URL attesters.
 
 <a id="row-10-2-6"></a>
 
@@ -1963,6 +2091,8 @@ Inline computation: the first fenced code block in the section headed `Computati
 - Evidence: probe O. Reported missing although v0.3 finds a computation: `## Computation`, `### Computation`, `# Computation #`, prose before the fence, a fence under a `## Variant` subheading, and a fence inside a list item. With `## Computation` (fence FIRST-SPEC) before `# Computation` (fence SECOND), the executor ran SECOND. Correct: two fences give the first, a fence in a later same-level section is missing, and setext is ignored.
 - Note: One section can make us run a different computation from the one v0.3 designates, and validate falsely warns `has no computation` for h2, h3 and prose. All consumers share `ComputationExtractor`, and `ComputationExtractorTests.Prose_between_heading_and_fence_yields_no_inline` pins the old rule. The repository's sample computations (one fence directly under `# Computation`) would not change.
 
+- **Closed** (2026-12-18, lot 7, v0.3 §10.3). Re-run: `okf validate <P>/comps --json` gives no missing-computation warning for `inline.md`. The API probe's fake runtime receives `FIRST` from `## Computation ##`, after prose and a `### Variant` heading and before a later `# Computation` section. Tests: `ComputationExtractorTests.The_computation_is_the_first_fence_of_the_Computation_section_at_any_level`, `ComputationExtractorTests.Prose_before_the_fence_does_not_hide_it`, `ComputationExtractorTests.A_fence_in_a_list_item_or_quote_inside_the_section_counts`.
+
 <a id="row-10-3-2"></a>
 
 #### 10.3-2 — Partial — Minor
@@ -1980,6 +2110,8 @@ If `computation` is present, the computation is that file.
 - Evidence: probe O: `both` runs the file, and `missing-file` with an inline fence does not fall back. `computation: ""`, a null value and (per code) an empty list run the inline block, which is correct under 11.2-2. `computation: [/refs/query.sql]` and `computation: {path: ...}` silently ran the INLINE block with `displayable=True` and no validator warning.
 - Note: A present but wrongly shaped value should not select different code without a word; refusing it or warning would close this. The `ComputationAmbiguous` warning sees only what the H1-only extractor finds, so a `## Computation` fence beside `computation:` is not flagged (read, not probed).
 
+- **Closed** (2026-12-18, lot 7, v0.3 §10.3). Re-run: `okf validate <P>/comps --json` warns `ComputationMalformed` for `computation: [/query.py]` and `ComputationAmbiguous` for a path alongside a level-two inline section. The API probe executes `# FILE` for the valid path, refuses the missing file, and sees `HasMalformedComputation=True` and `Displayable=False` for the list. Neither refusal reaches execution. A number, boolean or explicitly timestamp-tagged `computation` is also malformed even if a correspondingly named file exists. Tests: `ComputationExtractorTests.File_based_takes_path_and_ignores_body`, `AttestationOrchestratorTests.Capture_refuses_a_malformed_computation_value`, `ValidateTests.The_validator_warns_for_a_malformed_computation_and_an_ignored_receipt_item`.
+
 <a id="row-10-3-3"></a>
 
 #### 10.3-3 — Partial — Major
@@ -1995,6 +2127,8 @@ No fence in the section, or a missing file, means the computation is missing; co
 ```
 - Evidence: probe O: `no-fence`, `empty-fence` and `missing-file` are not run (correct). But three cases that are missing, or different, in CommonMark ran with `displayable=True`: a 4-space-indented `    # Computation` (indented code, not a heading); a 4-space-indented fence (indented code, not a fence); and a `# Computation` plus fence inside `<!-- -->` before the real section, where the commented-out `SELECT 'COMMENTED-OUT'` ran instead of `SELECT 'REAL'`.
 - Note: The two stated cases are handled. The line-based locator also accepts text that a Markdown reader does not show as a computation, including hidden text that a reviewer would not see in rendered form; the host allowlist (#154) mitigates this only when configured.
+
+- **Closed** (2026-12-18, lot 7, v0.3 §10.3). Re-run: `okf validate <P>/comps --json` warns `ComputationMissingBody` for the fence beyond a same-level setext boundary and `FrontmatterPathMissing` for `absent.py`. The API probe refuses both with `Displayable=False` and no execution. A commented-out heading and fence before the real section are ignored, and the fake runtime receives `FIRST`. A complete `<script/>` can open a CommonMark HTML block and hide both headings and fences (§4.2). An outline exceeding 100 container levels warns `ComputationOutlineLimitReached` and refuses inline capture. Tests: `MarkdownOutlineTests.Self_closing_raw_text_tags_can_start_an_html_block`, `AttestationOrchestratorTests.An_outline_container_limit_refuses_the_computation_before_binding`, `ComputationExtractorTests.A_setext_heading_ends_the_section`, `ComputationExtractorTests.A_heading_in_a_comment_or_code_is_not_a_heading`, `ComputationExtractorTests.An_indented_fence_in_a_code_block_is_not_a_fence`, `AttestationOrchestratorTests.Unresolvable_computation_file_fails_before_binding`.
 
 <a id="row-10-3-4"></a>
 
@@ -2020,6 +2154,8 @@ The agent MAY only supply values for declared parameters; it MUST NOT write or e
 - Evidence: probe A, default `GetTools()`: `okf_read_concept`, then `okf_write_concept` replacing the SQL with `SELECT 'AGENT-AUTHORED'` (accepted), then `okf_get_computation`, then `okf_run_computation`. The result was `displayable: yes`, `verdict: passed` (the fake attester compares `executed_sql` with the sanctioned text), the executor received the agent's SQL, and the old `verified` human stamp stayed in the file. Probe O: an undeclared value `extra` reaches the host binder unfiltered.
 - Note: The run surface accepts values only, but neither the writer nor the observation gate protects an Attested Computation body (or its `runtime` and `attester` fields) from the same agent. The opt-in mitigations are `OkfToolMode.ReadOnly`, `RequireApprovalForWrites` and `AllowedCodeDigests`; the default has none. Only `AllowlistParameterBinder` filters undeclared values (read, not probed).
 
+- **Closed for the default model tools** (2026-12-18, lot 7, v0.3 §10.3, design Q3). Re-run: `okf validate <P>/comps --json` loads the concepts. The API probe's `GetTools()` read and write calls on `inline` give “computation writes are disabled for attested computations and their executable resources”. The guard uses a refreshed image and covers declared `computation`, `attester.resource` and `executor.resource` keys, including missing targets and equivalent percent-encoded or dot-segment paths. The bound index and log writers also refuse protected targets. A declaration added externally after the check and before commit remains a host-trust window. The observed write succeeds after the host enables `OkfBundleTools.AllowComputationWrites`. Regression tests in `ObservationTests` cover missing keys, manual refresh and reserved-file writes. The fake runtime binder receives exactly `at,day` when the caller also supplies `extra`. Tests: `ObservationTests.okf_write_concept_refuses_an_attested_computation_by_default`, `ObservationTests.okf_write_concept_refuses_the_concept_that_names_a_computation_file`, `ObservationTests.The_host_can_allow_computation_writes`, `AttestationOrchestratorTests.The_binder_receives_declared_values_only`.
+
 <a id="row-10-3-6"></a>
 
 #### 10.3-6 — Partial — Major
@@ -2031,6 +2167,8 @@ The consumer binds; the attester independently re-binds and compares with the ex
 ```
 - Evidence: read, not probed (no containers). The orchestrator passes the contract, computation, bound artifact, values and receipt to the host's `IAttester` and compares nothing itself. The SQL wrapper's `executed_sql` is the unexpanded string it was sent, and a Script receipt is whatever the sanctioned script prints.
 - Note: The interface supports independent re-binding, but the reference container host supplies no engine-produced expanded artifact, so an `executed_sql` comparison cannot fail (`bundles/meridian_transit/attesters/ridership_shape.py` and `bundles/README.md` say so). `fare_cap.py` recomputes from the inputs; closing this needs a runtime that returns an engine-attested `executed_sql` or `compiled_sql`.
+
+- **Closed as a documented divergence** (2026-12-18, lot 7, v0.3 §10.3, design Q4). Re-run: `okf validate <P>/comps --json` checks the disposable bundle. The API probe exercises the reference binder and observes unchanged code with separate values. The fake runtime's echo comparison passes for `FIRST` and `# FILE`. In the reference SQL host's wrapper, `executed_sql` still echoes the text supplied by the host. There is no engine-attested expanded artifact and the sample `executed_sql` comparison cannot fail under that host. The wrapper was read for this probe. Tests for the narrower guarantees: `AllowlistParameterBinderTests.Bound_text_is_the_sanctioned_text_whatever_the_values`, `SqlClientComputationExecutorTests.Sends_the_bound_SQL_unchanged_with_values_in_the_same_envelope`, `AttestationOrchestratorTests.A_computation_file_replaced_after_the_load_is_refused_and_never_executed`. [Container demo receipt caveat](../../bundles/README.md) · [Lot 7 readings](2026-12-18-lot7-readings.md)
 
 <a id="row-10-6-1"></a>
 
@@ -2090,7 +2228,11 @@ catch (System.Text.DecoderFallbackException)
 - Note: The YAML-subset refusals (README "A documented YAML subset") and the ASCII concept-id rule (`docs/superpowers/specs/2026-07-31-okf4net-producer-ergonomics-api-design.md:73`, "decision for now") were choices made against v0.2; v0.3 §4, §6 (`my%20concept.md`) and §3.2 settle them the other way. Closing this touches `YamlParser` (or an explicit scoped divergence), public `ConceptId` validation, dot-path filtering (3.2-7), the loader's UTF-8 abort and the misleading "Missing required frontmatter keys:" prefix; the missing-`type` Error is the pointer to 3.2-3 (see 11.2-6). In the other direction, an empty `---`/`---` block (YAML null, not a mapping) is accepted as empty frontmatter (`OkfDocument.cs:177-182`, probe `a1/emptyfm.md`), which would go unreported once `MissingType` is no longer an Error.
 - **Update** (2026-12-03, lot 2, #324): the YAML part is done; the row stays open for lot 6 (file names, dot paths, the UTF-8 abort, the misleading prefix). The `a3` constructs (anchors and aliases, `!!str`, a flow sequence and a double-quoted scalar over two lines, a `? ` complex key) now parse: re-run as `okf validate b4` -> exit 0, conformant. A null root (`~`, `null`, an explicit empty document) is now refused; the empty block of `a1/emptyfm.md` is still an empty frontmatter, for lot 3 (the part of [4-4](#row-4-4) still open). Tests: see 4-4.
 
-- **Update** (2026-12-11, lot 3). Dot paths and non-UTF-8 non-concepts are now excluded, and empty/comment-only blocks are errors: the `dots`, `utf`, `empty` and `comments` commands above were re-run. `okf validate <P>/a1 --json` (one metric, untyped AGENTS, plain README, empty-block file) now gives 1 concept, 2 `MissingType` warnings and one `UnparseableDocument` (exit 1). `okf validate <P>/empty-index` reports `UnparseableIndex` for an empty root block (exit 1). Supplemental `okf index <P>/empty-index` preserves its bytes (exit 0), but prints `no index files written (empty bundle?)`, without the expected named parse failure; that reporting behavior is not claimed fixed here. Tests: the `NonConceptFileTests`, `DotNameTests` and `DocumentTests` cited above, plus `DocumentTests.A_root_index_with_an_empty_block_is_a_validation_error_and_is_left_unchanged`. **Still open for identifier characters (3.2-1, lot 6):** `okf validate <P>/names` with a typed `my concept.md` still reports the invalid-id error with the misleading `Missing required frontmatter keys:` prefix (exit 1).
+- **Update** (2026-12-11, lot 3). Dot paths and non-UTF-8 non-concepts are now excluded, and empty/comment-only blocks are errors: the `dots`, `utf`, `empty` and `comments` commands above were re-run. `okf validate <P>/a1 --json` (one metric, untyped AGENTS, plain README, empty-block file) now gives 1 concept, 2 `MissingType` warnings and one `UnparseableDocument` (exit 1). `okf validate <P>/empty-index` reports `UnparseableIndex` for an empty root block (exit 1). Supplemental `okf index <P>/empty-index` preserves its bytes (exit 0), but prints `no index files written (empty bundle?)`, without the expected named parse failure; that reporting behavior is not claimed fixed here. Tests: the `NonConceptFileTests`, `DotNameTests` and `DocumentTests` cited above, plus `DocumentTests.A_root_index_with_an_empty_block_is_a_validation_error_and_is_left_unchanged`. **Identifier characters before the lot 6 closure ([3.2-1](#row-3-2-1)):** `okf validate <P>/names` with a typed `my concept.md` still reports the invalid-id error with the misleading `Missing required frontmatter keys:` prefix (exit 1).
+
+- **Update** (2026-12-18, lot 6, v0.3 §11.1, §3.2). Re-run: `okf validate <P>/names --json` gives nine concepts, zero errors and exit 0, closing the identifier characters and associated misleading prefix. `okf validate <P>/b4 --json` accepts four additional names with an anchor/alias, `!!str`, multiline scalars and a complex key. `okf validate <P>/dots --json` counts only the visible concept. `okf validate <P>/utf --json` gives `NotUtf8` with exit 0, while the lot 6 `okf validate <P>/utf-typed --json` probe exited 1 with a bundle-level I/O error and emitted no JSON report. Re-runs on `a1`, `comments` and `empty-index` give the expected parse diagnostics and exit 1. `okf index <P>/empty-index` still reports “no index files written (empty bundle?)”. Tests: `Lot6NameTests.A_concept_named_with_a_space_or_an_accent_is_a_concept`, `DotNameTests.Dot_files_and_directories_are_not_loaded`, `BundleTests.Invalid_utf8_without_an_opening_fence_is_a_non_concept`, `DocumentTests.A_concept_file_with_an_empty_block_is_a_validation_error`, `A_root_index_with_an_empty_block_is_a_validation_error_and_is_left_unchanged`.
+
+- **Closed** (2026-12-18, lot 8, v0.3 §4, §11.1). `okf validate <P>/utf-fenced --json` emitted a per-file `NotUtf8` error with a null field for an invalid byte in frontmatter, and for overlong, surrogate and truncated UTF-8 sequences in the body. The report still counted the valid sibling concept and exited 1. `<P>/utf-large` gave the same result for a file with 10 MiB of invalid bytes after the frontmatter. `<P>/utf-unfenced` and `<P>/utf-bom` each counted the sibling concept, reported `NotUtf8` at warning severity and exited 0. Covered by `NonConceptFileTests.Invalid_utf8_after_the_fence_is_a_parse_error_and_loading_continues`.
 
 <a id="row-11-1-2"></a>
 
@@ -2119,6 +2261,8 @@ foreach (var line in LfLines.Split(text[start..]))
   - Silent for §8: `c5` (subdirectory index with an empty `---` block) and `c6` (index with no section or heading, and an empty index) exit 0.
   - Correct: `c4` (subdirectory index with keys) and `c8` (non-mapping block) are Errors. `c7` (index opening with an unclosed `---` thematic break) is also an Error.
 - Note: The "only `okf_version`" Error is a recorded decision (`docs/superpowers/specs/2026-07-31-okf-v02-reserved-file-conformance-fix-design.md:91`, pinned by `ValidateTests.cs:360` and `MachineOutputTests.cs:110`) that v0.3 §8.1 reverses; skipping a log's frontmatter (#258, `ChangeLog.cs:54-65`) conflicts with v0.3 §9 "`log.md` has no frontmatter". Closing touches `RootIndexExtraFrontmatter`, `validate-reserved.out` (its second line and counts, a semantic diff), and the `log.md` of `bundles/acme_retail` and `bundles/meridian_transit`, which would become non-conformant. Whether bad ordering or a missing section heading must be an Error is a reading of "agrees with"; the false errors and the frontmatter case are not.
+
+- **Closed under the Q1 severity reading** (2026-12-18, lot 7, v0.3 §8, §9, §11.1). Re-run: `okf validate <P>/meta --json` and `<P>/log-hidden` give 0 errors. `ChangeLogTests.A_self_closing_script_tag_hides_a_day_until_the_blank_line` covers a day heading inside a CommonMark HTML block opened by `<script/>`. `<P>/nested`, `<P>/log-fm`, `<P>/log-dates` and `<P>/log-unreadable` give `IndexHasFrontmatter`, `LogHasFrontmatter`, `LogDateInvalid` and `UnparseableLog` respectively (exit 1). `<P>/formats` and `<P>/log-warnings` exit 0 with format warnings. `okf validate` on the reserved fixture copy still exits 1 with 3 errors. Tests: `GoldenParityTests.Validate_reserved_fixture_matches_golden`, `RootIndexMetadataTests.A_subdirectory_index_with_an_empty_mapping_block_is_flagged`, `ValidateTests.A_log_with_frontmatter_is_an_error_and_the_block_is_ignored`, `ValidateTests.Unreadable_log_bytes_are_an_error`, `ValidateTests.Out_of_order_duplicate_and_ungrouped_entries_warn`. [Lot 7 readings](2026-12-18-lot7-readings.md)
 
 <a id="row-11-2-1"></a>
 
@@ -2286,6 +2430,8 @@ A consumer MUST NOT reject a bundle for unknown extension keys.
 - Evidence: `f4` (unknown keys at the top level, nested maps, inside `sources`, `generated` and `verified` of a concept) gives 0 errors, exit 0. `c2` (root `index.md` with `x-acme-owner`) gives an Error, exit 1.
 - Note: Concepts comply; the root index does not, although v0.3 §8.1 permits extension keys there. Same old decision and same fix as 11.1-2 (S8-2 and the 2026-07-31 reserved-file design); unknown keys whose VALUES use YAML outside the subset are also rejected (11.1-1).
 
+- **Closed** (2026-12-18, lot 7, v0.3 §4.1, §8.1, §11.2). Re-run: `okf validate <P>/extensions --json` returns 0 errors and warnings (exit 0) with an unknown nested extension on the index and on a concept. `okf info <P>/meta --json` projects the root extension, and `okf index <P>/extensions` keeps it. Tests: `RootIndexMetadataTests.A_root_index_with_title_description_license_and_extension_keys_is_valid`, `RootIndexMetadataTests.Bundle_Metadata_exposes_title_description_license_extensions`.
+
 <a id="row-11-2-10"></a>
 
 #### 11.2-10 — Implemented — Critical
@@ -2359,7 +2505,7 @@ public string? LastChangedAt => GeneratedAt ?? Timestamp;
 ```
 - Evidence: probe `ro` declares `"0.3"` and `audit --json` still takes `lastChangedAt` from `timestamp`.
 - Note: The v0.1 fallbacks are not gated on the declared version, so they also apply to 0.3 bundles. The path fallback is 6.2-3 (group D).
-- Synthesis note: `Implemented` covers the v0.1 fallbacks only. The bare-path fallback is 6.2-3, which is not met.
+- Synthesis note: `Implemented` covers the v0.1 fallbacks only. The bare-path fallback was closed separately in lot 6 (6.2-3). See lot 8 readings R-b and R-e for the other fallbacks.
 
 <a id="row-12-1-2"></a>
 

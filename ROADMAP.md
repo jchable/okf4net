@@ -1,6 +1,6 @@
 # OKF4net Roadmap
 
-OKF4net implements the [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)
+OKF4net implements the [Open Knowledge Format (OKF) v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
 on the .NET base class library with zero third-party runtime dependencies.
 This file keeps the context behind shipped work and settled decisions. Planned
 work — features, bugs, design lots and open questions — is tracked as GitHub
@@ -158,7 +158,7 @@ are the concrete entry points.
 ## Later
 
 - Ecosystem integrations driven by user demand.
-- Tracking upstream OKF spec evolution beyond v0.2.
+- Tracking upstream OKF spec evolution beyond v0.3.
 - **Bundle providers beyond the filesystem — follow-ups.** The seam, its
   asynchronous contract and the filesystem, embedded-resource and S3 providers
   shipped in 0.8.0 (see "Shipped, with notes"); the S3 follow-ups
@@ -170,7 +170,7 @@ are the concrete entry points.
 
 ## `producers/OkfProducer`
 
-- **`producers/OkfProducer` shipped** (repo scanner → OKF v0.2 bundle generator, `generate`/
+- **`producers/OkfProducer` shipped** (repo scanner → OKF v0.3 bundle generator, `generate`/
   `validate` commands, npm/NuGet/README detection, and a C# code-graph stage: one concept per
   namespace, type and member, with resolved `## Calls` links — see
   [its design spec](docs/superpowers/specs/2026-07-31-okf-producer-design.md), the
@@ -235,7 +235,7 @@ are the concrete entry points.
 ## Out of scope
 
 - Third-party runtime dependencies in the library or CLI (BCL-only is a hard rule).
-- Divergence from the OKF v0.2 spec without a documented, cited reason.
+- Divergence from the OKF v0.3 spec without a documented, cited reason.
 
 ## How to influence the roadmap
 

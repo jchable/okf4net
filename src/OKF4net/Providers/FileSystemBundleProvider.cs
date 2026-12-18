@@ -13,7 +13,7 @@ namespace OKF4net.Providers;
 /// is listed, and every entry counts before reparse points are skipped (never followed) and
 /// names sorted. Dot directories and files are included, also through a host's own decorator,
 /// so scope erasure sees every object. Bundle loading and versioning use an internal walk that
-/// does not enter or count dot directories (OKF v0.3 §3.2); a host decorator using only the public
+/// does not enter dot directories (OKF v0.3 §3.2; their names count, their contents do not); a host decorator using only the public
 /// listing counts them against MaxEntries. With a confinement boundary the
 /// chain boundary→root is re-checked before every storage access. Versions are SHA-256
 /// of content; the bundle token is a digest of the listing (name, length, mtime),
@@ -86,6 +86,20 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
 
     /// <summary>Test hook: how many directory listings this provider has asked the OS for so far (walks and exact-case lookups alike).</summary>
     internal int DirectoryListings => Volatile.Read(ref _directoryListings);
+
+    private int _peakMaterializedNames;
+
+    /// <summary>Test hook: the most names one memoised lookup ever held in memory at once.</summary>
+    internal int PeakMaterializedNames => Volatile.Read(ref _peakMaterializedNames);
+
+    private void NoteMaterialized(int count)
+    {
+        int seen;
+        while (count > (seen = Volatile.Read(ref _peakMaterializedNames))
+            && Interlocked.CompareExchange(ref _peakMaterializedNames, count, seen) != seen)
+        {
+        }
+    }
 
     /// <summary>Test hook: how many entries the walks of this provider have examined by their path so far (a link check, a type, and for a file its length and last-write time); a file a walk of the same scope already examined is not examined again.</summary>
     internal int EntryExaminations => Volatile.Read(ref _entryExaminations);
@@ -204,9 +218,70 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     IAsyncEnumerable<BundleListing> IPrunedBundleListing.EnumeratePrunedAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
         SyncAsyncEnumerable.Create(() => EnumerateCore(prefix, limits, includeDotNames: false), ct);
 
-    /// <summary>Whether a name of <paramref name="dir"/> counts toward the entry bound: every name for storage, all but dot directories for a pruned bundle walk.</summary>
-    private static bool Counted(string dir, string name, bool includeDotNames) =>
-        includeDotNames || !BundleNames.HasDotSegment(name) || !Directory.Exists(Path.Combine(dir, name));
+    /// <summary>Lists sibling names at each level of a creation path without opening unrelated subtrees.</summary>
+    internal IEnumerable<BundleListing> EnumerateCreationNeighbors(BundleKey key, BundleLimits limits, CancellationToken ct)
+    {
+        CheckBoundary();
+        GuardStrictKey(key);
+        var directory = _fullRoot;
+        var prefix = string.Empty;
+        var count = 0;
+        for (var level = 0; level < key.Segments.Count; level++)
+        {
+            var segment = key.Segments[level];
+            string? exact = null;
+            IEnumerable<string> entries;
+            try
+            {
+                Interlocked.Increment(ref _directoryListings);
+                entries = Directory.EnumerateFileSystemEntries(directory);
+            }
+            catch (DirectoryNotFoundException) when (level == 0)
+            {
+                // The first write is allowed to create the bundle root.
+                yield break;
+            }
+
+            foreach (var entry in entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                var name = Path.GetFileName(entry);
+                if (++count > limits.MaxEntries)
+                {
+                    throw new BundleLimitExceededException(BundleBound.Entries, limits.MaxEntries);
+                }
+
+                if (string.Equals(name, segment, StringComparison.Ordinal))
+                {
+                    exact = entry;
+                }
+                else
+                {
+                    yield return new BundleListing(prefix + name, null, null);
+                }
+            }
+
+            if (exact is null)
+            {
+                yield break;
+            }
+
+            var isDirectory = InspectResolved(key, exact);
+            if (level == key.Segments.Count - 1 || isDirectory is null)
+            {
+                yield break;
+            }
+
+            if (!isDirectory.Value)
+            {
+                yield return new BundleListing(prefix + segment, null, null);
+                yield break;
+            }
+
+            directory = exact;
+            prefix += segment + "/";
+        }
+    }
 
     /// <summary>The synchronous body of <see cref="EnumerateAsync"/>: the listing is materialized, then handed out one name at a time.</summary>
     internal IEnumerable<BundleListing> EnumerateCore(BundleKey? prefix, BundleLimits limits, bool includeDotNames = true)
@@ -281,9 +356,10 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     }
 
     /// <summary>The synchronous body of <see cref="ReadAsync"/>: this provider completes every operation before it returns.</summary>
-    internal BundleObject ReadCore(BundleKey key, BundleObjectVersion? expected)
+    internal BundleObject ReadCore(BundleKey key, BundleObjectVersion? expected, long maxBytes = long.MaxValue)
     {
         ArgumentNullException.ThrowIfNull(key);
+        var max = Math.Min(maxBytes, _limits.MaxObjectBytes);
         for (var attempt = 1; ; attempt++)
         {
             CheckBoundary();
@@ -303,12 +379,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
                 // Shares writing and deletion: a read must never make a concurrent replacement
                 // (File.Replace) or delete fail on Windows with a sharing violation.
                 using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                if (fs.Length > _limits.MaxObjectBytes)
-                {
-                    throw new BundleObjectTooLargeException(key, fs.Length, _limits.MaxObjectBytes);
-                }
-
-                bytes = ReadBounded(fs, _limits.MaxObjectBytes, key);
+                bytes = ReadBounded(fs, max, key);
             }
             catch (Exception failure) when (failure is FileNotFoundException or DirectoryNotFoundException || IsSharingViolation(failure))
             {
@@ -779,7 +850,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
         // link or cannot be inspected is refused as such, rather than surfacing as the raw
         // access-denied error of listing a directory that denies it (the early guard the writer
         // ran before #140).
-        GuardStrict(key, Path.Join(_fullRoot, string.Join(Path.DirectorySeparatorChar, key.Segments)));
+        GuardStrictKey(key);
 
         // A root that does not exist yet is created, as the writer's Directory.CreateDirectory of
         // the target's parent did before the provider seam (a first write into a new bundle). The
@@ -851,7 +922,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
         // answers "absent" for it, as before), since the OS would read that path as another one.
         if (!key.Segments.Any(CannotBeStoredLiterally))
         {
-            GuardStrict(key, Path.Join(_fullRoot, string.Join(Path.DirectorySeparatorChar, key.Segments)));
+            GuardStrictKey(key);
         }
 
         // A root that does not exist holds nothing, as for Exists: listing it would throw.
@@ -1459,6 +1530,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
         }
     }
 
+    private void GuardStrictKey(BundleKey key) =>
+        GuardStrict(key, Path.Join(_fullRoot, string.Join(Path.DirectorySeparatorChar, key.Segments)));
+
     /// <summary>
     /// The walk's guard for a directory below its start: under the root, and itself neither a
     /// reparse point nor uninspectable (one inspection). Its ancestors between the start and it
@@ -1600,7 +1674,10 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// returning some entries, is not kept: this lookup answers from the entries read before the
     /// failure — none, or those <see cref="FindEntry"/>, which reads the same entries in the same
     /// order and stops at its first match, would have reached — and the next lookup lists again.
-    /// Once the memo has stopped (its bound was reached), a directory it does not hold is
+    /// A listing is copied only while the memo could still keep it: past that, the memo is stopped
+    /// and the lookup streams, so one lookup never holds more names than the budget (lookups of flows
+    /// forked inside the scope each hold their own). Once the memo has
+    /// stopped (its bound was reached), a directory it does not hold is
     /// looked up by <see cref="FindEntry"/>, which streams the listing instead of copying and
     /// sorting names the memo would drop.
     /// </summary>
@@ -1620,16 +1697,29 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
 
         Interlocked.Increment(ref _directoryListings);
         var listed = new List<string>();
+        var room = memo.Room;
         try
         {
             foreach (var full in Directory.EnumerateFileSystemEntries(directory))
             {
+                // The memo drops a listing past its budget, so never copy more names than it
+                // could keep: stop it and stream this lookup instead (PR #343 review).
+                if (listed.Count >= room)
+                {
+                    memo.Stop();
+                    return FindEntry(directory, segment);
+                }
+
                 listed.Add(Path.GetFileName(full));
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return listed.Contains(segment, StringComparer.Ordinal) ? Path.Join(directory, segment) : null;
+        }
+        finally
+        {
+            NoteMaterialized(listed.Count);
         }
 
         var names = listed.ToArray();
@@ -1665,6 +1755,27 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
                 {
                     return _stopped;
                 }
+            }
+        }
+
+        /// <summary>How many names one more listing can be kept with: the budget less what is held and the directory's own unit; 0 once stopped.</summary>
+        public long Room
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _stopped ? 0 : Math.Max(0, budget - _held - 1);
+                }
+            }
+        }
+
+        /// <summary>Stops the memo for good, as a listing that passes the budget does.</summary>
+        public void Stop()
+        {
+            lock (_gate)
+            {
+                _stopped = true;
             }
         }
 
@@ -1873,8 +1984,8 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// hands each entry to <paramref name="visit"/>. Before listing any directory it re-checks
     /// the boundary and the directory itself STRICTly (a directory replaced by a junction
     /// since the parent was listed is refused, not entered). Every entry a listing returns is
-    /// counted before the reparse-point skip and before sorting, except dot directories in a
-    /// pruned bundle walk. Inside a scope
+    /// counted before the reparse-point skip and before sorting, the NAME of a dot directory in a
+    /// pruned bundle walk included (its contents are never entered). Inside a scope
     /// (<see cref="IProviderScope.BeginScope"/>) the sorted names of each listed directory are
     /// kept, and a directory the scope already listed is not listed again: its kept names are
     /// counted the same way and visited after the same guards, so the second walk of a load
@@ -1926,8 +2037,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
         if (memo is not null && memo.TryGet(dir, out var known, out facts))
         {
             // The memo keeps all storage names, so raw erasure and bundle walks can share
-            // a scope. Only counted names count, exactly as for a fresh walk (§3.2).
-            var included = known.Count(name => Counted(dir, name, includeDotNames));
+            // a scope. Every name counts, exactly as for a fresh walk: a dot directory's NAME is
+            // listed and examined, so only its contents are exempt (§3.2 rule 4; PR #340 review).
+            var included = known.Length;
             if (included > limits.MaxEntries - counter.Entries)
             {
                 throw new BundleLimitExceededException(BundleBound.Entries, limits.MaxEntries);
@@ -1943,7 +2055,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
             foreach (var full in Directory.EnumerateFileSystemEntries(dir))
             {
                 var name = Path.GetFileName(full);
-                if (Counted(dir, name, includeDotNames) && ++counter.Entries > limits.MaxEntries)
+                if (++counter.Entries > limits.MaxEntries)
                 {
                     throw new BundleLimitExceededException(BundleBound.Entries, limits.MaxEntries);
                 }

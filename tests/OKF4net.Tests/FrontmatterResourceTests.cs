@@ -48,10 +48,7 @@ public class FrontmatterResourceTests
         Assert.Contains(res, r => r.Field == "attester.resource" && r.Kind == FrontmatterResourceKind.Url);
         Assert.Contains(res, r => r.Field == "sources[0].resource" && r.Kind == FrontmatterResourceKind.ConceptRelative);
 
-        // A bare path classifies as BundleRelative: §6.2's relative form is the
-        // explicitly dot-prefixed one, and Appendix A resolves the bare form
-        // from the bundle root.
-        Assert.Contains(res, r => r.Field == "sources[1].resource" && r.Kind == FrontmatterResourceKind.BundleRelative);
+        Assert.Contains(res, r => r.Field == "sources[1].resource" && r.Kind == FrontmatterResourceKind.ConceptRelative);
     }
 
     [Fact]
@@ -158,34 +155,18 @@ public class FrontmatterResourceTests
         Assert.Null(abs);
     }
 
-    /// <summary>
-    /// P2a regression: on Windows, "E:query.sql" is a DRIVE-RELATIVE path
-    /// (not drive-absolute) -- <see cref="System.IO.Path.GetFullPath(string)"/>
-    /// resolves it against drive E:'s own current directory, not the concept's
-    /// directory. Before the fix, a raw value classified as concept-relative
-    /// (the enum member then named <c>Relative</c>) was combined directly via
-    /// <c>Path.Combine(conceptDir, rawPath)</c>/<c>Path.GetFullPath</c>, which
-    /// discards <c>conceptDir</c> entirely for a rooted second argument -- so
-    /// this could resolve to a path unrelated to (and potentially inside) the
-    /// bundle root depending on drive E:'s current directory, and be wrongly
-    /// accepted instead of rejected. Windows-only: <see cref="System.IO.Path.IsPathRooted(string)"/>
-    /// only recognizes this drive-relative shape there.
-    /// </summary>
-    [SkippableFact]
-    public void Drive_relative_raw_path_is_unsafe_on_windows()
+    [Fact]
+    public void A_drive_relative_spelling_is_external_on_every_os()
     {
-        Skip.IfNot(OperatingSystem.IsWindows(), "Windows-only: \"E:query.sql\" is an ordinary relative filename elsewhere.");
-
         using var tmp = new TempDir();
         tmp.Write("c/comp.md", "---\ntype: Attested Computation\n---\n");
         var bundle = Bundle.Load(tmp.Path);
         var concept = bundle.Concepts.Single(c => c.Id.ToString() == "c/comp");
 
-        var driveLetter = System.IO.Path.GetPathRoot(tmp.Path)![0];
-        var rawPath = $"{driveLetter}:query.sql";
+        const string rawPath = "C:query.sql";
 
         Assert.True(bundle.TryResolveResource(concept, rawPath, out var abs, out var status));
-        Assert.Equal(ResourceResolutionStatus.Unsafe, status);
+        Assert.Equal(ResourceResolutionStatus.Url, status);
         Assert.Null(abs);
     }
 
@@ -275,25 +256,12 @@ public class FrontmatterResourceTests
         Assert.DoesNotContain(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
     }
 
-    /// <summary>
-    /// §6.2 lists three shapes for a path-valued field but never names the base
-    /// a bare relative path resolves against. The spec's own worked example
-    /// settles it: Appendix A lays out <c>computations/revenue.md</c> alongside
-    /// a bundle-root <c>references/</c> directory, and that concept declares
-    /// <c>executor.resource: references/skills/run-on-bq.md</c> and
-    /// <c>attester.resource: references/attesters/sql-equality.py</c> (§10.2,
-    /// echoed by §6.3's <c>references/attesters/revenue.py</c>). Resolving a
-    /// bare path against the concept's own directory would point those at
-    /// <c>computations/references/...</c>, which Appendix A's layout does not
-    /// contain -- so a bare path resolves from the BUNDLE ROOT. The sibling
-    /// decoy file pins that: it is what a concept-relative reading would find.
-    /// </summary>
     [Fact]
-    public void Bare_path_resolves_from_the_bundle_root_per_Appendix_A()
+    public void A_bare_path_prefers_the_concepts_directory_in_the_obsolete_api()
     {
         using var tmp = new TempDir();
-        tmp.Write("references/attesters/sql-equality.py", "# the real attester\n");
-        tmp.Write("computations/references/attesters/sql-equality.py", "# decoy beside the concept\n");
+        tmp.Write("references/attesters/sql-equality.py", "# root decoy\n");
+        tmp.Write("computations/references/attesters/sql-equality.py", "# beside the concept\n");
         tmp.Write("computations/revenue.md",
             "---\ntype: Attested Computation\nruntime: bigquery\n" +
             "attester: { resource: references/attesters/sql-equality.py }\n---\n# Computation\n");
@@ -302,7 +270,7 @@ public class FrontmatterResourceTests
 
         Assert.True(bundle.TryResolveResource(concept, "references/attesters/sql-equality.py", out var abs, out var status));
         Assert.Equal(ResourceResolutionStatus.Resolved, status);
-        Assert.Equal("# the real attester\n", bundle.ReadResourceText(abs!));
+        Assert.Equal("# beside the concept\n", bundle.ReadResourceText(abs!));
     }
 
     /// <summary>
@@ -338,18 +306,8 @@ public class FrontmatterResourceTests
         Assert.Null(abs);
     }
 
-    /// <summary>
-    /// A UNC-looking raw value must not reach the network: the leading-separator
-    /// strip turns <c>\\server\share\x</c> into the ordinary bundle-relative
-    /// <c>server\share\x</c>, so it resolves (and fails to exist) inside the
-    /// bundle rather than naming a remote host.
-    ///
-    /// This is a pure regression guard, not a test of the new rule: a leading
-    /// <c>\</c> already took the bundle-relative branch before the §6.2 change,
-    /// so this test is green against the old code too.
-    /// </summary>
     [Fact]
-    public void Unc_shaped_raw_path_stays_inside_the_bundle()
+    public void A_backslash_unc_spelling_is_refused()
     {
         using var tmp = new TempDir();
         tmp.Write("c/comp.md", "---\ntype: Attested Computation\n---\n");
@@ -357,18 +315,12 @@ public class FrontmatterResourceTests
         var concept = bundle.Concepts.Single(c => c.Id.ToString() == "c/comp");
 
         Assert.True(bundle.TryResolveResource(concept, @"\\server\share\x.sql", out var abs, out var status));
-        Assert.Equal(ResourceResolutionStatus.Missing, status);
-        Assert.StartsWith(System.IO.Path.GetFullPath(tmp.Path), abs!, System.StringComparison.Ordinal);
+        Assert.Equal(ResourceResolutionStatus.Unsafe, status);
+        Assert.Null(abs);
     }
 
-    /// <summary>
-    /// Only a whole first segment of <c>.</c> or <c>..</c> makes a path
-    /// document-relative. A leading dot that is merely part of a directory name
-    /// (<c>.hidden/</c>) is an ordinary bare path and so resolves from the
-    /// bundle root, like any other. It is nevertheless absent from the bundle (v0.3 §3.2).
-    /// </summary>
     [Fact]
-    public void Leading_dot_in_a_directory_name_is_not_the_document_relative_form()
+    public void A_dot_directory_is_absent_even_when_a_file_exists()
     {
         using var tmp = new TempDir();
         tmp.Write(".hidden/x.sql", "SELECT 'at the root'\n");
@@ -379,7 +331,7 @@ public class FrontmatterResourceTests
 
         Assert.True(bundle.TryResolveResource(concept, ".hidden/x.sql", out var abs, out var status));
         Assert.Equal(ResourceResolutionStatus.Missing, status);
-        Assert.Equal(Path.Combine(tmp.Path, ".hidden", "x.sql"), abs);
+        Assert.Equal(Path.Combine(tmp.Path, "c", ".hidden", "x.sql"), abs);
         Assert.Throws<FileNotFoundException>(() => bundle.ReadResourceText(abs!));
     }
 
@@ -483,16 +435,8 @@ public class FrontmatterResourceTests
         }
     }
 
-    /// <summary>
-    /// The drive-relative guard must not misfire on POSIX, where a colon is an
-    /// ordinary filename character: <c>c:query.sql</c> is a legitimate bare
-    /// relative path there, not a drive-relative form, and
-    /// <see cref="System.IO.Path.IsPathRooted(string)"/> agrees. It must resolve
-    /// from the bundle root like any other bare path, not be rejected as
-    /// <see cref="ResourceResolutionStatus.Unsafe"/>.
-    /// </summary>
     [SkippableFact]
-    public void Colon_in_a_filename_is_an_ordinary_bare_path_on_posix()
+    public void An_encoded_colon_in_a_filename_resolves_on_posix()
     {
         Skip.If(OperatingSystem.IsWindows(), "POSIX-only: on Windows this same string IS drive-relative.");
 
@@ -502,7 +446,7 @@ public class FrontmatterResourceTests
         var bundle = Bundle.Load(tmp.Path);
         var concept = bundle.Concepts.Single(c => c.Id.ToString() == "c/comp");
 
-        Assert.True(bundle.TryResolveResource(concept, "c:query.sql", out var abs, out var status));
+        Assert.True(bundle.TryResolveResource(concept, "/c%3Aquery.sql", out var abs, out var status));
         Assert.Equal(ResourceResolutionStatus.Resolved, status);
         Assert.Equal("SELECT 1\n", bundle.ReadResourceText(abs!));
     }

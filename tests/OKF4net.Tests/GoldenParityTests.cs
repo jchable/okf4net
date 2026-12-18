@@ -6,7 +6,7 @@ namespace OKF4net.Tests;
 /// <summary>
 /// Snapshot tests: every output the CLI produces is compared against the
 /// corresponding file under <c>tests/fixtures/golden/</c> -- read as text, and
-/// for the <c>validate</c> outputs and <c>audit-v02.json</c> compared after the
+/// for the <c>validate</c> outputs and audit JSON compared after the
 /// OUTPUT's native path separators are normalised to '/'. The snapshots are
 /// this project's own output, regenerable under the two regimes stated in
 /// <c>tests/fixtures/README.md</c>: a presentation-only diff through the scoped
@@ -26,6 +26,7 @@ public class GoldenParityTests(GoldenUpdate.Scope scope)
     // TestPaths.RepoRoot, walking up from the test assembly to the .sln).
     private static readonly string BundlePath = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "appendix_a");
     private static readonly string GoldenRoot = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "golden");
+    private const string V03Bundle = "tests/fixtures/okf_v03";
 
     /// <summary>
     /// The date every <c>validate</c> snapshot is evaluated at. Pinned so the
@@ -46,7 +47,7 @@ public class GoldenParityTests(GoldenUpdate.Scope scope)
     /// <summary>
     /// Runs <paramref name="action"/> with the process's current directory
     /// temporarily set to the repo root, restoring it afterward. Needed only
-    /// by <c>validate</c>/<c>info</c>: their output embeds the bundle path
+    /// by <c>validate</c>, <c>info</c> and <c>audit</c>: their output embeds the bundle path
     /// exactly as given on the command line (<c>Bundle.Root</c>,
     /// <c>Diagnostic.Path</c>), and the goldens were captured by invoking the
     /// CLI from the repo root with the relative argument
@@ -56,7 +57,7 @@ public class GoldenParityTests(GoldenUpdate.Scope scope)
     /// (all others resolve fixtures to absolute paths), and xunit runs the
     /// methods of a single class sequentially by default, so this is safe.
     /// </summary>
-    private static T WithRepoRootAsCwd<T>(Func<T> action)
+    internal static T WithRepoRootAsCwd<T>(Func<T> action)
     {
         var original = Environment.CurrentDirectory;
         Environment.CurrentDirectory = TestPaths.RepoRoot();
@@ -142,7 +143,7 @@ public class GoldenParityTests(GoldenUpdate.Scope scope)
             () => [("validate-v02.out", r.Out.Replace('\\', '/'))]);
     }
 
-    [Fact]
+    [Fact(DisplayName = "validate_computation_golden_is_unchanged")]
     public void Validate_computation_fixture_matches_golden()
     {
         var r = WithRepoRootAsCwd(() => Run("validate", "tests/fixtures/okf_v02_computation", "--as-of", PinnedAsOf));
@@ -154,7 +155,7 @@ public class GoldenParityTests(GoldenUpdate.Scope scope)
     public void Validate_reserved_fixture_matches_golden()
     {
         var r = WithRepoRootAsCwd(() => Run("validate", "tests/fixtures/okf_v02_reserved", "--as-of", PinnedAsOf));
-        // §11 condition 3 fails: the bundle is non-conformant, and this CLI's
+        // The reserved files fail §11.1: the bundle is non-conformant, and this CLI's
         // contract maps that verdict to exit code 1 -- the spec defines the
         // verdict, the integer is ours.
         AssertGolden(nameof(Validate_reserved_fixture_matches_golden), r.Code, 1,
@@ -191,6 +192,43 @@ public class GoldenParityTests(GoldenUpdate.Scope scope)
         // in the JSON text; a single-char Replace would turn that pair into
         // "//", so the search pattern is the escaped sequence.
         AssertGolden(nameof(Audit_json_matches_golden), r.Code, 0, () => [("audit-v02.json", r.Out.Replace("\\\\", "/"))]);
+    }
+
+    [Fact]
+    public void Validate_v03_fixture_matches_golden()
+    {
+        var r = WithRepoRootAsCwd(() => Run("validate", V03Bundle, "--as-of", PinnedAsOf));
+        AssertGolden(nameof(Validate_v03_fixture_matches_golden), r.Code, 0,
+            () => [("validate-v03.out", r.Out.Replace('\\', '/'))]);
+    }
+
+    [Fact]
+    public void Info_v03_fixture_matches_golden()
+    {
+        var r = WithRepoRootAsCwd(() => Run("info", V03Bundle));
+        AssertGolden(nameof(Info_v03_fixture_matches_golden), r.Code, 0, () => [("info-v03.out", r.Out)]);
+    }
+
+    [Fact]
+    public void Audit_report_v03_fixture_matches_golden()
+    {
+        var r = WithRepoRootAsCwd(() => Run("audit", V03Bundle, "--as-of", PinnedAsOf));
+        AssertGolden(nameof(Audit_report_v03_fixture_matches_golden), r.Code, 0, () => [("audit-v03.out", r.Out)]);
+    }
+
+    [Fact]
+    public void Audit_json_v03_fixture_matches_golden()
+    {
+        var r = WithRepoRootAsCwd(() => Run("audit", V03Bundle, "--as-of", PinnedAsOf, "--json"));
+        AssertGolden(nameof(Audit_json_v03_fixture_matches_golden), r.Code, 0,
+            () => [("audit-v03.json", r.Out.Replace("\\\\", "/"))]);
+    }
+
+    [Fact]
+    public void Graph_dot_v03_fixture_matches_golden()
+    {
+        var r = WithRepoRootAsCwd(() => Run("graph", V03Bundle, "--dot"));
+        AssertGolden(nameof(Graph_dot_v03_fixture_matches_golden), r.Code, 0, () => [("graph-v03.dot", r.Out)]);
     }
 
     [Fact]
@@ -232,6 +270,38 @@ public class GoldenParityTests(GoldenUpdate.Scope scope)
                 ("index-input/index.md", File.ReadAllText(Path.Combine(tmp.Path, "index.md"))),
                 ("index-input/datasets/index.md", File.ReadAllText(Path.Combine(tmp.Path, "datasets", "index.md"))),
                 ("index-input/tables/index.md", File.ReadAllText(Path.Combine(tmp.Path, "tables", "index.md"))),
+            ];
+        });
+    }
+
+    [Fact]
+    public void Index_generation_v03_fixture_matches_golden()
+    {
+        using var tmp = new TempDir();
+        var source = Path.Combine(TestPaths.RepoRoot(), V03Bundle);
+        CopyDirectory(source, tmp.Path);
+
+        var written = IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        AssertGolden(nameof(Index_generation_v03_fixture_matches_golden), 0, 0, () =>
+        {
+            var rootIndex = Path.Combine(tmp.Path, "index.md");
+            var metricsIndex = Path.Combine(tmp.Path, "metrics", "index.md");
+            Assert.Equal(new[] { rootIndex, metricsIndex }.Order(StringComparer.Ordinal), written.Order(StringComparer.Ordinal));
+            Assert.Equal(9, Directory.GetFiles(tmp.Path, "*", SearchOption.AllDirectories).Length);
+
+            var originalRootIndex = Path.Combine(source, "index.md");
+            foreach (var original in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories)
+                .Where(path => path != originalRootIndex))
+            {
+                var copied = Path.Combine(tmp.Path, Path.GetRelativePath(source, original));
+                Assert.Equal(File.ReadAllBytes(original), File.ReadAllBytes(copied));
+            }
+
+            return
+            [
+                ("index-v03/index.md", File.ReadAllText(rootIndex)),
+                ("index-v03/metrics/index.md", File.ReadAllText(metricsIndex)),
             ];
         });
     }

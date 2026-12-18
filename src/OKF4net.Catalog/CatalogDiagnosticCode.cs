@@ -28,7 +28,7 @@ public enum CatalogDiagnosticCode
     /// <summary>Two or more source entries share the same <c>id</c>.</summary>
     DuplicateSourceId,
 
-    /// <summary>A source's <c>id</c> is not a valid single concept-id segment (see <see cref="OKF4net.ConceptId.ValidateSegment"/>).</summary>
+    /// <summary>A source's <c>id</c> fails the ASCII identifier rule <c>[A-Za-z0-9_][A-Za-z0-9_.-]*</c>.</summary>
     InvalidSourceId,
 
     /// <summary>A source's <c>path</c> is missing, not a string, or empty.</summary>

@@ -16,6 +16,20 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfContextProviderScopedTests
 {
+    [Fact]
+    public async Task Scoped_passages_show_current_trust_unknown_status_and_malformed_deadline()
+    {
+        using var root = new TempDir();
+        var (resolver, store, _) = SetUp(root);
+        root.Write("kb/a.md", "---\ntype: Note\nstatus: archived\nstale_after: next quarter\ngenerated: {at: 2026-02-01}\nverified: [{by: human:ada, at: 2026-01-01}]\n---\nneedle\n");
+        var provider = new OkfContextProvider(resolver, store, ScopedOptions(new KnowledgeAccessScope(userId: "alice")));
+        var context = await provider.ProvideForTest(Invoking(null, "needle"), CancellationToken.None);
+        var text = Assert.Single(context.Messages!).Text;
+        Assert.Contains("status: unknown (archived)", text);
+        Assert.Contains("trust: unverified", text);
+        Assert.Contains("malformed-stale-after", text);
+    }
+
     // Microsoft.Agents.AI.AgentSession is abstract with only protected ctors, so
     // `new AgentSession()` does not compile. A sealed no-member subclass IS
     // constructible (AgentSession has no abstract members) and provides the
@@ -133,7 +147,7 @@ public class OkfContextProviderScopedTests
     }
 
     /// <summary>
-    /// The scoped (V2) capture path wrote the same legacy §13.1 <c>timestamp</c>
+    /// The scoped (V2) capture path wrote the same legacy Appendix B.1 <c>timestamp</c>
     /// the V1 path did, so every memory concept a scoped host captured tripped
     /// <see cref="DiagnosticCode.LegacyTimestamp"/>. Both paths now share
     /// <c>MemoryFrontmatter</c>; this pins the V2 half of that so the two cannot
@@ -153,12 +167,14 @@ public class OkfContextProviderScopedTests
         provider.UtcNow = () => new DateTime(2026, 7, 27, 9, 0, 0, DateTimeKind.Utc);
 
         await provider.ProvideForTest(Invoking(session, "hello"), CancellationToken.None);
+        var beforeWrite = DateTimeOffset.UtcNow.AddSeconds(-1);
         await provider.StoreForTest(Invoked(session, "remember nonce-zx99", "acknowledged nonce-zx99"));
         Assert.Null(provider.LastMemoryError);
 
         var memRoot = Path.Combine(root.Path, "mem");
         var doc = OkfDocument.Parse(File.ReadAllText(MemPath(memRoot, MemoryTier.User, scope, "2026-07-27.md")));
-        Assert.Equal("2026-07-27T09:00:00Z", doc.Frontmatter.Generated?.At);
+        Assert.True(OKF4net.Internal.OkfTimestamp.TryParse(doc.Frontmatter.GeneratedAt!, out var at));
+        Assert.InRange(at, beforeWrite, DateTimeOffset.UtcNow);
         Assert.False(string.IsNullOrWhiteSpace(doc.Frontmatter.Generated?.By?.Raw));
 
         var report = BundleValidator.Validate(Bundle.Load(memRoot));

@@ -43,6 +43,27 @@ public class CheckTests(ITestOutputHelper output)
         + " variable to actually check it.";
 
     [Fact]
+    public void Okfgen_check_stays_deterministic()
+    {
+        using var workspace = ProducerFixture.CopyRepoOutsideGit();
+        using var bundle = ProducerFixture.CopyGoldenBundle();
+        var overview = OkfDocument.Parse(File.ReadAllText(Path.Combine(bundle.Path, "overview.md")));
+        Assert.All(overview.Links(), link => Assert.EndsWith(".md", link.Target, StringComparison.Ordinal));
+
+        var before = Snapshot(bundle.Path);
+        var first = RunCheck(workspace, bundle.Path);
+        var second = RunCheck(workspace, bundle.Path);
+        Assert.True(first.IsClean, Explain(first));
+        Assert.True(second.IsClean, Explain(second));
+        Assert.Equal(0, first.ExitCode);
+        Assert.Equal(0, second.ExitCode);
+        Assert.Equal(first.ConceptsRegenerated, second.ConceptsRegenerated);
+        var after = Snapshot(bundle.Path);
+        Assert.Equal(before.Keys.Order(), after.Keys.Order());
+        Assert.All(before, pair => Assert.Equal(pair.Value, after[pair.Key]));
+    }
+
+    [Fact]
     public void Check_passes_on_an_unchanged_bundle()
     {
         using var workspace = ProducerFixture.CopyRepoOutsideGit();
@@ -191,12 +212,14 @@ public class CheckTests(ITestOutputHelper output)
         var written = OkfDocument.Parse(File.ReadAllText(Path.Combine(bundle.Path, "code/csharp/n/scanner/scan.md")));
 
         Assert.Equal("Hand written.", written.Frontmatter.Description);
-        Assert.Equal(DescriptionResolver.ManualLabel, written.Frontmatter.Get(DescriptionResolver.DescriptionSourceKey)?.AsDisplayString());
+        Assert.Equal(DescriptionResolver.ManualLabel, written.Frontmatter.Get(DescriptionResolver.NamespacedDescriptionSourceKey)?.AsDisplayString());
         Assert.Contains("Hand written.", written.Body, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Outside_a_git_repository_the_projection_removes_two_fields_and_not_a_third()
+    [Theory]
+    [InlineData("revision")]
+    [InlineData("x-okfgen-revision")]
+    public void Outside_a_git_repository_the_projection_removes_two_fields_and_not_a_third(string revisionKey)
     {
         // §6.2's exclusion list is CLOSED. The two fields it names are forgiven; every other field of
         // the very same file is not. Without the second half of this test, "excluded outside git"
@@ -206,7 +229,7 @@ public class CheckTests(ITestOutputHelper output)
 
         Edit(bundle.Path, "overview", fm =>
         {
-            fm.AsMapping().Insert("revision", new OKF4net.Yaml.YamlString("0000000000000000000000000000000000000000"));
+            fm.AsMapping().Insert(revisionKey, new OKF4net.Yaml.YamlString("0000000000000000000000000000000000000000"));
             fm.AsMapping().Get("generated")?.AsMapping()?.Insert("at", new OKF4net.Yaml.YamlString("1999-12-31T23:59:59Z"));
         });
 
@@ -214,6 +237,27 @@ public class CheckTests(ITestOutputHelper output)
 
         Edit(bundle.Path, "overview", fm => fm.AsMapping().Insert("title", new OKF4net.Yaml.YamlString("Something else")));
 
+        Assert.Contains(RunCheck(workspace, bundle.Path).Differences, d => d.StartsWith("overview.md:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Outside_git_check_reads_legacy_engine_metadata_and_compares_its_value()
+    {
+        using var workspace = ProducerFixture.CopyRepoOutsideGit();
+        using var bundle = ProducerFixture.CopyGoldenBundle();
+        Edit(bundle.Path, "overview", fm =>
+        {
+            var generated = Assert.IsType<OKF4net.Yaml.YamlMapping>(fm.Get("generated"));
+            var engines = generated.Remove("x-okfgen-engines");
+            Assert.NotNull(engines);
+            generated.Insert("engines", engines);
+        });
+
+        var equivalent = RunCheck(workspace, bundle.Path);
+        Assert.True(equivalent.IsClean, Explain(equivalent));
+
+        Edit(bundle.Path, "overview", fm => fm.Get("generated")!.AsMapping()!.Insert(
+            "engines", new OKF4net.Yaml.YamlSequence([new OKF4net.Yaml.YamlString("other/1")])));
         Assert.Contains(RunCheck(workspace, bundle.Path).Differences, d => d.StartsWith("overview.md:", StringComparison.Ordinal));
     }
 
@@ -236,9 +280,36 @@ public class CheckTests(ITestOutputHelper output)
         Assert.False(clean.FieldsExcluded);
 
         Edit(bundlePath, "overview", fm =>
-            fm.AsMapping().Insert("revision", new OKF4net.Yaml.YamlString("0000000000000000000000000000000000000000")));
+            fm.AsMapping().Insert("x-okfgen-revision", new OKF4net.Yaml.YamlString("0000000000000000000000000000000000000000")));
 
         Assert.Contains(RunCheck(workspace, bundlePath).Differences, d => d.StartsWith("overview.md:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void An_update_without_HEAD_removes_stale_generation_times_and_keeps_extensions()
+    {
+        using var workspace = ProducerFixture.CopyRepoOutsideGit();
+        var bundlePath = Path.Combine(workspace.Path, "bundle");
+        var ids = new[] { "overview", "code/csharp/n/scanner/scan" };
+        ProducerFixture.Run(RepoIn(workspace), bundlePath);
+        foreach (var id in ids)
+        {
+            Edit(bundlePath, id, fm =>
+            {
+                var stamp = fm.Get("generated")!.AsMapping()!;
+                stamp.Insert("at", new OKF4net.Yaml.YamlString("2026-06-30T12:00:00Z"));
+                stamp.Insert("x-editor", new OKF4net.Yaml.YamlString("keep"));
+            });
+        }
+
+        ProducerFixture.Run(RepoIn(workspace), bundlePath);
+
+        foreach (var id in ids)
+        {
+            var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(bundlePath, id + ".md"))).Frontmatter;
+            Assert.Null(fm.GeneratedAt);
+            Assert.Equal("keep", fm.Get("generated")!.AsMapping()!.Get("x-editor")!.AsString());
+        }
     }
 
     [Fact]
@@ -736,7 +807,7 @@ public class CheckTests(ITestOutputHelper output)
         var document = OkfDocument.Parse(File.ReadAllText(path));
 
         document.Frontmatter.Set("description", new OKF4net.Yaml.YamlString(description));
-        document.Frontmatter.Set(DescriptionResolver.DescriptionSourceKey, new OKF4net.Yaml.YamlString(source));
+        document.Frontmatter.Set(DescriptionResolver.NamespacedDescriptionSourceKey, new OKF4net.Yaml.YamlString(source));
 
         // The generated body is `# <title>\n\n<description>\n\n## <first section>`; this replaces the
         // middle of those three. It asserts rather than silently no-ops, so a change to the body's

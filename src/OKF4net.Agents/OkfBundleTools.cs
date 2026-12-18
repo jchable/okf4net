@@ -36,11 +36,11 @@ public sealed class OkfBundleTools
 
     private const string AuditUsageMessage =
         "Usage: okf_audit takes optional filters — stale (bool), trust (comma-separated: "
-        + "unverified, machine-confirmed, human-reviewed), status (draft, stable or deprecated) "
+        + "unverified, machine-confirmed, human-reviewed), status (draft, stable, deprecated or unknown) "
         + "and type (exact frontmatter type). Example: okf_audit(stale: true, trust: \"unverified\").";
 
     private const string VerifyUsageMessage =
-        "Usage: okf_verify records a review — comma-separated concept ids, plus a well-formed "
+        "Usage: okf_verify records a review — one existing concept id or a list separated by commas and newlines, plus a well-formed "
         + "§7 actor — <scheme>:<id> (human:, team:, process:, or any other scheme) or "
         + "<producer>/<version>. Only human: gives human-reviewed trust. Example: "
         + "okf_verify(\"metrics/dau, metrics/revenue\", \"human:ada\").";
@@ -58,7 +58,7 @@ public sealed class OkfBundleTools
 
     /// <summary>
     /// The core write primitive this tool set delegates every write to:
-    /// producer-validated create/update (<see cref="BundleConceptWriter.WriteConcept(string, string, string)"/>) and
+    /// producer-validated create/update (<see cref="BundleConceptWriter.WriteConcept(string, string, string, ContentChange)"/>) and
     /// atomic read-modify-write append (<see cref="BundleConceptWriter.AppendToConceptAtomic"/>),
     /// plus the bundle's write lock, which this class takes through
     /// <see cref="BundleConceptWriter.EnterWriteLockAsync"/> at each site rather
@@ -128,11 +128,11 @@ public sealed class OkfBundleTools
     /// <summary>The session's observation registry; a test seam.</summary>
     internal ObservationRegistry Observations => _observations;
 
-    private const string ReadConceptDescription = "Read one concept from the OKF bundle: its frontmatter (a yaml block that okf_write_concept accepts as is), body, outgoing links and backlinks. For an existing non-concept, show why and its stored text; only a complete read permits rewriting it. Non-UTF-8 files cannot be rewritten through this tool.";
+    private const string ReadConceptDescription = "Read one concept from the OKF bundle: its frontmatter (a yaml block accepted by okf_write_concept), body, outgoing links and backlinks. For an existing non-concept, show why and its stored text; only a complete read permits rewriting it. Non-UTF-8 files cannot be rewritten through this tool.";
     private const string ConceptIdDescription = "The concept id, e.g. 'tables/orders'.";
-    private const string WriteConceptDescription = "Create or update a concept document. First read the target with okf_read_concept, including an existing non-concept; a file whose text cannot be shown cannot be rewritten through this tool. The frontmatter must contain non-empty type, title and description (producer-grade validation is enforced before writing).";
+    private const string WriteConceptDescription = "Create or update a concept document. First read the target with okf_read_concept, including an existing non-concept; a file whose text cannot be shown cannot be rewritten through this tool. Resend every frontmatter key shown by okf_read_concept, including extension keys (x-...), because omitted keys are removed. The frontmatter must contain non-empty type, title and description (producer-grade validation is enforced before writing). When the document changes, the writer refreshes generated.at, keeps an existing generated.by and can make earlier reviews no longer current. An identical write preserves the generation stamp.";
     private const string WriteConceptIdDescription = "The concept id (path without .md), e.g. 'tables/refunds'.";
-    private const string FrontmatterYamlDescription = "Frontmatter as YAML 1.2, without the '---' delimiters; nested maps and lists keep their structure (e.g. the frontmatter block okf_read_concept shows, as is).";
+    private const string FrontmatterYamlDescription = "Frontmatter as YAML 1.2, without the '---' delimiters; nested maps and lists keep their structure (e.g. the frontmatter block okf_read_concept shows). A changed document refreshes generated.at even if the old stamp is resent.";
     private const string BodyDescription = "The markdown body.";
     private const string GetComputationDescription = "Read an Attested Computation's §10 contract (runtime, parameters, executor, attester) and its sanctioned computation source (inline code, or the text of a referenced file). An existing non-concept is reported with its reason; use okf_read_concept to read its stored text.";
     private const string ComputationIdDescription = "The concept id, e.g. 'computations/monthly-revenue'.";
@@ -240,6 +240,12 @@ public sealed class OkfBundleTools
     /// error, not thrown.
     /// </summary>
     public TimeSpan ComputationTimeout { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Allows the bound write, index regeneration and log tools to write attested
+    /// computations and their declared resources. Defaults to <see langword="false"/> (OKF v0.3 §10.2–§10.3).
+    /// </summary>
+    public bool AllowComputationWrites { get; set; }
 
     /// <summary>
     /// The current UTC time, consulted by <see cref="AppendLog"/> to compute
@@ -428,8 +434,8 @@ public sealed class OkfBundleTools
             AIFunctionFactory.Create(AuditAsync, "okf_audit"),
             AIFunctionFactory.Create(WriteConceptTool, "okf_write_concept"),
             AIFunctionFactory.Create(VerifyAsync, "okf_verify"),
-            AIFunctionFactory.Create(AppendLogAsync, "okf_append_log"),
-            AIFunctionFactory.Create(RegenerateIndexesAsync, "okf_regenerate_indexes"),
+            AIFunctionFactory.Create(AppendLogTool, "okf_append_log"),
+            AIFunctionFactory.Create(RegenerateIndexesTool, "okf_regenerate_indexes"),
             AIFunctionFactory.Create(ValidateBundleAsync, "okf_validate_bundle"),
             AIFunctionFactory.Create(ChangesSinceAsync, "okf_changes_since"),
             AIFunctionFactory.Create(GetComputationTool, "okf_get_computation"),
@@ -634,12 +640,15 @@ public sealed class OkfBundleTools
             text.Line($"# {DisplayTitle(concept, concept.Id.ToString())}").Line();
 
             var fm = concept.Document.Frontmatter;
-            var lc = fm.Lifecycle;
-            var trust = fm.TrustTier;
-            var stale = lc.IsStale(Now);
-            if (lc.Status != ConceptStatus.Stable || trust != TrustTier.Unverified || stale)
+            var header = new ModelTextBuilder().LifecycleHeader(fm.Lifecycle, fm.TrustTier, Now);
+            if (!header.IsEmpty)
             {
-                text.Line($"> status: {AuditVocabulary.Name(lc.Status)} | trust: {AuditVocabulary.Name(trust)} | stale: {(stale ? "yes" : "no")}").Line();
+                text.Include(header).Line();
+            }
+
+            if (bundle.ReplacementOf(id).Replacement is { } replacement)
+            {
+                text.Line($"superseded by {replacement}").Line();
             }
 
             // A frontmatter not shown (past the display limit, or a tag only %TAG can write) leaves
@@ -936,7 +945,8 @@ public sealed class OkfBundleTools
             }
 
             var effectiveTag = string.IsNullOrWhiteSpace(tag) ? null : tag;
-            var scored = await ScoreConceptsForAsync(query, tag, ct).ConfigureAwait(false);
+            var bundle = await GetBundleAsync(ct).ConfigureAwait(false);
+            var scored = ConceptSearch.Search(bundle.Concepts, query, tag);
 
             if (scored.Count == 0)
             {
@@ -948,7 +958,7 @@ public sealed class OkfBundleTools
                     : ModelTextBuilder.Message($"No results for query '{query}' with tag '{effectiveTag}'.");
             }
 
-            return FormatSearchResults(query, effectiveTag, scored, Now);
+            return FormatSearchResults(bundle, query, effectiveTag, scored, Now);
         }).ConfigureAwait(false);
     }
 
@@ -979,7 +989,7 @@ public sealed class OkfBundleTools
     /// instead.
     /// </summary>
     /// <param name="stale">
-    /// Keep only concepts past their <c>stale_after</c> instant. Left unset it
+    /// Keep concepts past their <c>stale_after</c> instant or with an unreadable deadline. Left unset it
     /// follows the CLI's rule: the stale worklist when nothing else is
     /// filtered, no staleness constraint as soon as another filter is given.
     /// Without that, "which concepts were never verified by a human?" would
@@ -994,19 +1004,19 @@ public sealed class OkfBundleTools
         RunSync(() => AuditAsync(stale, trust, status, type));
 
     /// <summary>The asynchronous <see cref="Audit"/> (#152).</summary>
-    /// <param name="stale">Only concepts past their stale_after instant.</param>
+    /// <param name="stale">Only concepts past their stale_after instant or with an unreadable deadline (OKF v0.3 §5.5).</param>
     /// <param name="trust">Comma-separated trust tiers to include.</param>
     /// <param name="status">Only concepts with this lifecycle status.</param>
     /// <param name="type">Only concepts with this frontmatter type (exact match).</param>
-    /// <param name="reviewOutdated">Only concepts whose content changed after their latest review (#156).</param>
+    /// <param name="reviewOutdated">Only concepts with verification events but none current (OKF v0.3 §5.3).</param>
     /// <param name="ct">Stops the wait for the image.</param>
     [Description("Audit the bundle's trust, freshness and lifecycle signals: counts by trust tier and status over the whole bundle, plus the concepts the filters select. Called bare it returns the stale worklist; combined with trust/status/type it stops constraining staleness unless you pass stale explicitly.")]
     public async Task<string> AuditAsync(
-        [Description("Only concepts past their stale_after instant. Leave unset for the default: the stale worklist when no other filter is given, no staleness constraint when one is.")] bool? stale = null,
+        [Description("Only concepts past their stale_after instant or with an unreadable deadline. Leave unset for the default: the stale worklist when no other filter is given, no staleness constraint when one is.")] bool? stale = null,
         [Description("Comma-separated trust tiers to include: unverified, machine-confirmed, human-reviewed.")] string? trust = null,
-        [Description("Only concepts with this lifecycle status: draft, stable or deprecated.")] string? status = null,
+        [Description("Only concepts with this lifecycle status: draft, stable, deprecated or unknown.")] string? status = null,
         [Description("Only concepts with this frontmatter type (exact match).")] string? type = null,
-        [Description("Only concepts whose content changed (generated.at) after their latest review (the latest verified[].at). A signal for a reviewer, not a change of trust tier.")] bool? reviewOutdated = null,
+        [Description("Only concepts with verification events but none current. Trust tiers use current events only, so these concepts are unverified (OKF v0.3 §5.3).")] bool? reviewOutdated = null,
         CancellationToken ct = default)
     {
         HashSet<TrustTier>? tiers = null;
@@ -1074,14 +1084,14 @@ public sealed class OkfBundleTools
     /// untouched. Never throws for expected errors (a null/blank/malformed
     /// concept id, a reserved id, invalid frontmatter YAML, or a failed
     /// validation) — those are reported as a plain-text message instead. A
-    /// thin delegate onto <see cref="BundleConceptWriter.WriteConcept(string, string, string)"/>.
+    /// thin delegate onto <see cref="BundleConceptWriter.WriteConcept(string, string, string, ContentChange)"/>.
     /// </summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>tables/refunds</c>.</param>
     /// <param name="frontmatterYaml">Frontmatter as YAML 1.2 (as inside a document's frontmatter block, without the <c>---</c> delimiters; nested maps and lists keep their structure, as in the block <c>okf_read_concept</c> shows).</param>
     /// <param name="body">The markdown body.</param>
     [Obsolete("Use WriteConceptAsync: the synchronous tool methods work over a provider that completes synchronously only, and are removed in the release after 0.8.0 (#152).")]
     public string WriteConcept(string conceptId, string frontmatterYaml, string body) =>
-        ModelTextBuilder.Message(DropBundleOnError(_writer.WriteConcept(conceptId, frontmatterYaml, body)));
+        ModelTextBuilder.Message(DropBundleOnError(_writer.WriteConcept(conceptId, frontmatterYaml, body, change: ContentChange.Meaningful)));
 
     /// <summary>
     /// The asynchronous <see cref="WriteConcept"/> (#152): the same write, the provider asked
@@ -1098,7 +1108,7 @@ public sealed class OkfBundleTools
         [Description(BodyDescription)] string body,
         CancellationToken ct = default) =>
         // The writer's text, folded whole: an exception's own message can reach it (#122).
-        ModelTextBuilder.Message(await DropBundleOnErrorAsync(await _writer.WriteConceptAsync(conceptId, frontmatterYaml, body, ct).ConfigureAwait(false), ct).ConfigureAwait(false));
+        ModelTextBuilder.Message(await DropBundleOnErrorAsync(await _writer.WriteConceptAsync(conceptId, frontmatterYaml, body, ct, change: ContentChange.Meaningful).ConfigureAwait(false), ct).ConfigureAwait(false));
 
     /// <summary>
     /// <c>okf_write_concept</c>: <see cref="WriteConcept"/> conditioned on what this session
@@ -1143,9 +1153,13 @@ public sealed class OkfBundleTools
             return ModelTextBuilder.Message($"Error: '{id}' has not been read by this session; read it first with okf_read_concept (a context block injected for you, or okf_get_computation, does not count), then write it.");
         }
 
+        Func<Frontmatter, CancellationToken, ValueTask<string?>>? refuseWrite = AllowComputationWrites
+            ? null
+            : (wanted, token) => RefuseComputationWriteAsync(id, key, condition, wanted, token);
+
         // The writer's text, folded whole: a refusal or failure can carry an exception's own
         // message, and that can name a path carrying a line terminator (#122, defect 4).
-        var result = ModelTextBuilder.Message(await DropBundleOnErrorAsync(await _writer.WriteConceptAsync(conceptId, frontmatterYaml, body, condition, ct).ConfigureAwait(false), ct).ConfigureAwait(false));
+        var result = ModelTextBuilder.Message(await DropBundleOnErrorAsync(await _writer.WriteConceptAsync(conceptId, frontmatterYaml, body, condition, refuseWrite, ct, change: ContentChange.Meaningful).ConfigureAwait(false), ct).ConfigureAwait(false));
         if (!result.StartsWith("Error:", StringComparison.Ordinal))
         {
             _observations.Forget(key);
@@ -1154,13 +1168,37 @@ public sealed class OkfBundleTools
         return result;
     }
 
+    private const string ComputationWriteRefusal = "computation writes are disabled for attested computations and their executable resources.";
+
+    // Called with the writer's lease already held (OKF v0.3 §10.3).
+    private async ValueTask<string?> RefuseComputationWriteAsync(ConceptId id, BundleKey key, BundleWriteCondition condition, Frontmatter wanted, CancellationToken ct)
+    {
+        var bundle = await _handle.RefreshAsync(ct).ConfigureAwait(false);
+        if (wanted.IsAttestedComputation
+            || bundle.Get(id)?.Document.Frontmatter.IsAttestedComputation == true
+            || bundle.IsDeclaredComputationResource(key))
+        {
+            return ModelTextBuilder.Message($"Error: {ComputationWriteRefusal}");
+        }
+
+        // Check the type of the same version the atomic write can replace, even if a refresh
+        // occurred between the model's read and this write.
+        if (condition.Kind == BundleWriteConditionKind.IfMatch
+            && (!bundle.ObjectVersions.TryGetValue(key, out var current) || current != condition.Expected))
+        {
+            return BundleConceptWriter.WriteObservationConflict(id);
+        }
+
+        return null;
+    }
+
     /// <summary>
-    /// Records a review of one or more concepts: adds — or replaces — the
+    /// Records a review of one or more concepts: appends the
     /// caller's <c>{ by, at }</c> entry in each concept's <c>verified</c> list.
     /// A stamp is a dated declaration, not a proof: this tool cannot check that
     /// the caller is who <paramref name="by"/> names, exactly like the CLI verb.
     /// </summary>
-    /// <param name="conceptIds">Comma-separated concept ids; each must already exist.</param>
+    /// <param name="conceptIds">One existing concept id, or a list of existing ids separated by commas and newlines. The whole trimmed input takes precedence.</param>
     /// <param name="by">The §7 actor recording the review.</param>
     /// <param name="at">
     /// UTC timestamp in the exact form <c>yyyy-MM-ddTHH:mm:ssZ</c> (the writer's
@@ -1171,13 +1209,13 @@ public sealed class OkfBundleTools
     public string Verify(string conceptIds, string by, string? at = null) => RunSync(() => VerifyAsync(conceptIds, by, at));
 
     /// <summary>The asynchronous <see cref="Verify"/> (#152).</summary>
-    /// <param name="conceptIds">Comma-separated concept ids (paths without .md).</param>
+    /// <param name="conceptIds">One existing concept id, or a list of existing ids separated by commas and newlines. The whole trimmed input takes precedence.</param>
     /// <param name="by">The §7 actor recording the review.</param>
     /// <param name="at">UTC timestamp in the exact form yyyy-MM-ddTHH:mm:ssZ; omit for now.</param>
     /// <param name="ct">Cancels the batch before its first commit; after it, the batch stops between two objects and says what landed.</param>
-    [Description("Record a review of one or more concepts: adds or replaces the caller's { by, at } entry in each concept's `verified` list. The stamp is a dated declaration, not a proof — the same rules as the okf verify CLI verb.")]
+    [Description("Record a review of one or more concepts: appends the caller's { by, at } entry in each concept's `verified` list. The stamp is a dated declaration, not a proof — the same rules as the okf verify CLI verb.")]
     public async Task<string> VerifyAsync(
-        [Description("Comma-separated concept ids (paths without .md). Explicit ids only — there is no whole-bundle form.")] string conceptIds,
+        [Description("Concept ids are paths without .md. If the whole trimmed input is an existing concept id, verify only that concept. Otherwise split on commas and newlines and trim each id. Pass an id containing a comma by itself. Explicit ids only.")] string conceptIds,
         [Description("The §7 actor recording the review: <scheme>:<id> (e.g. human:ada, team:finance-fpa, process:nightly; other schemes accepted) or <producer>/<version> (e.g. assistant/1.0). A colon before any slash selects the scheme form; the id is opaque. Only the exact human: scheme gives human-reviewed trust. Must not contain control, bidirectional or invisible format characters.")] string by,
         [Description("UTC timestamp in the exact form yyyy-MM-ddTHH:mm:ssZ, e.g. 2026-08-28T09:14:00Z — no fractional seconds, no offset, no bare date. Omit for now.")] string? at = null,
         CancellationToken ct = default)
@@ -1190,9 +1228,8 @@ public sealed class OkfBundleTools
             throw new BundleReadOnlyException(_handle.Provider.Id);
         }
 
-        var ids = (conceptIds ?? string.Empty)
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToList();
+        var input = (conceptIds ?? string.Empty).Trim();
+        var ids = input.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         // Refused ahead of the usage message so a control-bearing actor gets a
         // message that names the actual problem — an agent handed the generic
@@ -1205,14 +1242,14 @@ public sealed class OkfBundleTools
             return VerifyControlCharacterMessage;
         }
 
-        if (ids.Count == 0 || by is null || !Actor.Parse(by).IsWellFormed)
+        if (input.Length == 0 || by is null || !VerificationActor.IsValid(by))
         {
             return VerifyUsageMessage;
         }
 
         return await DropBundleOnErrorAsync(await RunToolAsync(async () =>
         {
-            // The single governed §11 floor (BundleConceptWriter.CheckVerificationTargets,
+            // The shared concept eligibility check (§3.2) (BundleConceptWriter.CheckVerificationTargets,
             // also called first thing inside RecordVerifications itself, same
             // as the CLI's CmdVerify) — this call is not what stops a
             // half-stamped batch (the real write below refuses the whole
@@ -1222,13 +1259,26 @@ public sealed class OkfBundleTools
             // message shape, and it reads the k named files directly rather
             // than going through the tool's cached bundle (unaffected by
             // whether that cache is stale).
-            var targetProblem = await _writer.CheckVerificationTargetsAsync(ids, ct).ConfigureAwait(false);
+            VerificationTargetProblem? targetProblem = null;
+            if ((ids.Length == 0 || ids[0] != input)
+                && await _writer.CheckVerificationTargetsAsync([input], ct).ConfigureAwait(false) is null)
+            {
+                ids = [input];
+            }
+            else if (ids.Length == 0)
+            {
+                return VerifyUsageMessage;
+            }
+            else
+            {
+                targetProblem = await _writer.CheckVerificationTargetsAsync(ids, ct).ConfigureAwait(false);
+            }
             if (targetProblem is { } problem)
             {
                 return problem.Kind switch
                 {
                     VerificationTargetProblemKind.NotConformant =>
-                        ModelTextBuilder.Message($"Error: concept {DebugQuote.Quote(problem.ConceptId)} has no `type` and is not §11-conformant."),
+                        ModelTextBuilder.Message($"Error: concept {DebugQuote.Quote(problem.ConceptId)} has no `type` and does not qualify as a concept (§3.2)."),
                     VerificationTargetProblemKind.DuplicateName =>
                         ModelTextBuilder.Message($"Error: concept {DebugQuote.Quote(problem.ConceptId)} is named more than once."),
                     // The file exists and names its own parse error: falling
@@ -1290,9 +1340,8 @@ public sealed class OkfBundleTools
             // AuditText's record line (Rendered): it makes every value it
             // interpolates line-safe itself (#123), quoting one that carries a
             // control, a separator or a bidi control and leaving every other
-            // value byte-identical. That is what covers `record.ReplacedAt`,
-            // the `at` already STORED in the concept, which no check on this
-            // tool's arguments ever sees. The guards upstream still stand and
+            // value byte-identical. Historical timestamps are no longer echoed.
+            // The guards upstream still stand and
             // are not redundant: `by` was REFUSED above by
             // LineSafeText.ContainsControlCharacter (refusing beats rendering
             // a hostile actor quoted), and `record.ConceptId` exists only for
@@ -1307,6 +1356,10 @@ public sealed class OkfBundleTools
             foreach (var record in outcome.Records)
             {
                 text.Rendered(AuditText.AuditLine.Record(record, by));
+                foreach (var warning in AuditText.VerificationWarnings(record))
+                {
+                    text.Line($"warning: {DebugQuote.Quote(record.ConceptId)}: {warning}");
+                }
             }
 
             // A rejected batch has no records and yields the message alone; a
@@ -1336,7 +1389,7 @@ public sealed class OkfBundleTools
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>memory/2026-07-24</c>.</param>
     /// <param name="frontmatterYamlIfCreating">
     /// Frontmatter used only when the concept does not yet exist. When it
-    /// already exists, its own frontmatter stays as the file writes it and
+    /// already exists, its own frontmatter is used and generated.at advances;
     /// this parameter is ignored.
     /// </param>
     /// <param name="buildBody">
@@ -1357,7 +1410,7 @@ public sealed class OkfBundleTools
         string conceptId,
         string frontmatterYamlIfCreating,
         Func<string?, string> buildBody) =>
-        DropBundleOnError(_writer.AppendToConceptAtomic(conceptId, frontmatterYamlIfCreating, buildBody));
+        DropBundleOnError(_writer.AppendToConceptAtomic(conceptId, frontmatterYamlIfCreating, buildBody, change: ContentChange.Meaningful));
 
     /// <summary><see cref="AppendToConceptAtomic"/> without the blocking (#152), for the context provider's memory capture.</summary>
     internal async Task<string> AppendToConceptAtomicAsync(
@@ -1365,7 +1418,7 @@ public sealed class OkfBundleTools
         string frontmatterYamlIfCreating,
         Func<string?, string> buildBody,
         CancellationToken ct) =>
-        await DropBundleOnErrorAsync(await _writer.AppendToConceptAtomicAsync(conceptId, frontmatterYamlIfCreating, buildBody, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+        await DropBundleOnErrorAsync(await _writer.AppendToConceptAtomicAsync(conceptId, frontmatterYamlIfCreating, buildBody, ct, change: ContentChange.Meaningful).ConfigureAwait(false), ct).ConfigureAwait(false);
 
     /// <summary>
     /// Test-only hook, forwarded to <see cref="BundleConceptWriter.BeforeLateReparseCheckForTest"/>
@@ -1416,16 +1469,39 @@ public sealed class OkfBundleTools
     [Obsolete("Use AppendLogAsync: the synchronous tool methods work over a provider that completes synchronously only, and are removed in the release after 0.8.0 (#152).")]
     public string AppendLog(string kind, string text) => ModelTextBuilder.Message(DropBundleOnError(_writer.AppendLog(kind, text)));
 
+    private const string AppendLogDescription = "Append an entry to the bundle root log.md under today's date (ISO), preserving the existing text.";
+
     /// <summary>The asynchronous <see cref="AppendLog"/> (#152).</summary>
     /// <param name="kind">Entry kind, e.g. 'Update' or 'Creation'.</param>
     /// <param name="text">The entry text.</param>
     /// <param name="ct">Cancels the append before its commit.</param>
-    [Description("Append an entry to the bundle root log.md under today's date (ISO). Note: log.md is re-rendered through the strict §9 model, so non-conforming prose or comments in a hand-authored log.md are not preserved; a leading frontmatter block is kept as it was.")]
+    [Description(AppendLogDescription)]
     public async Task<string> AppendLogAsync(
         [Description("Entry kind, e.g. 'Update' or 'Creation'.")] string kind,
         [Description("The entry text.")] string text,
         CancellationToken ct = default) =>
         ModelTextBuilder.Message(await DropBundleOnErrorAsync(await _writer.AppendLogAsync(kind, text, null, ct).ConfigureAwait(false), ct).ConfigureAwait(false));
+
+    [Description(AppendLogDescription)]
+    internal async Task<string> AppendLogTool(
+        [Description("Entry kind, e.g. 'Update' or 'Creation'.")] string kind,
+        [Description("The entry text.")] string text,
+        CancellationToken ct = default)
+    {
+        if (AllowComputationWrites)
+        {
+            return await AppendLogAsync(kind, text, ct).ConfigureAwait(false);
+        }
+
+        var result = await _writer.AppendLogGuardedAsync(kind, text, async (key, token) =>
+        {
+            var bundle = await _handle.RefreshAsync(token).ConfigureAwait(false);
+            return bundle.IsDeclaredComputationResource(key)
+                ? ModelTextBuilder.Message($"Error: {ComputationWriteRefusal}")
+                : null;
+        }, ct).ConfigureAwait(false);
+        return ModelTextBuilder.Message(await DropBundleOnErrorAsync(result, ct).ConfigureAwait(false));
+    }
 
     /// <summary>
     /// Regenerates every <c>index.md</c> in the bundle (progressive
@@ -1439,10 +1515,21 @@ public sealed class OkfBundleTools
     [Obsolete("Use RegenerateIndexesAsync: the synchronous tool methods work over a provider that completes synchronously only, and are removed in the release after 0.8.0 (#152).")]
     public string RegenerateIndexes() => RunSync(() => RegenerateIndexesAsync());
 
+    private const string RegenerateIndexesDescription = "Regenerate every index.md in the bundle (progressive-disclosure listings). Run after adding or changing concepts.";
+
     /// <summary>The asynchronous <see cref="RegenerateIndexes"/> (#152).</summary>
     /// <param name="ct">Cancels the run: before the first index it is an <see cref="OperationCanceledException"/>; after, the run stops between two indexes.</param>
-    [Description("Regenerate every index.md in the bundle (progressive-disclosure listings). Run after adding or changing concepts.")]
-    public async Task<string> RegenerateIndexesAsync(CancellationToken ct = default)
+    [Description(RegenerateIndexesDescription)]
+    public Task<string> RegenerateIndexesAsync(CancellationToken ct = default) =>
+        RegenerateIndexesCoreAsync(guardComputationWrites: false, ct);
+
+    [Description(RegenerateIndexesDescription)]
+    internal Task<string> RegenerateIndexesTool(CancellationToken ct = default) =>
+        RegenerateIndexesCoreAsync(guardComputationWrites: !AllowComputationWrites, ct);
+
+    private sealed class ComputationWriteRefusedException() : OkfException(ComputationWriteRefusal);
+
+    private async Task<string> RegenerateIndexesCoreAsync(bool guardComputationWrites, CancellationToken ct)
     {
         // The capability guard of every write entry point (spec §3), outside RunTool like
         // the writer's own: a read-only provider is a host mistake, not a content error.
@@ -1460,12 +1547,26 @@ public sealed class OkfBundleTools
             {
                 try
                 {
+                    Action<BundleKey>? guardWrite = null;
+                    if (guardComputationWrites)
+                    {
+                        var bundle = await _handle.RefreshAsync(ct).ConfigureAwait(false);
+                        guardWrite = key =>
+                        {
+                            if (bundle.IsDeclaredComputationResource(key))
+                            {
+                                throw new ComputationWriteRefusedException();
+                            }
+                        };
+                    }
+
                     // The string overload's contract (what it skips silently, what it
                     // throws), through the handle's provider and options rather than a
                     // second provider built from the root: the output of this tool does
                     // not change, and a confinement boundary the host gave the provider
                     // still applies.
-                    written = (await IndexGenerator.RegenerateAsync(_handle.Provider, IndexGenerator.DefaultSynthesize, _handle.Options, legacy: true, synchronous: false, ct, reason => rootLeft = reason).ConfigureAwait(false)).Written;
+                    written = (await IndexGenerator.RegenerateAsync(_handle.Provider, IndexGenerator.DefaultSynthesize, _handle.Options, legacy: true, synchronous: false, ct,
+                        onRootLeft: reason => rootLeft = reason, guardWrite: guardWrite).ConfigureAwait(false)).Written;
                 }
                 finally
                 {
@@ -1509,7 +1610,7 @@ public sealed class OkfBundleTools
     }
 
     /// <summary>
-    /// Validates the bundle against OKF v0.2 conformance (§11) and renders the
+    /// Validates the bundle against OKF conformance (§11) and renders the
     /// report the same way the CLI's <c>validate</c> command does: one line
     /// per <see cref="Diagnostic"/> (via its own <see cref="Diagnostic.ToString"/>),
     /// then a summary line with the concept/error/warning/info counts and a
@@ -1521,7 +1622,7 @@ public sealed class OkfBundleTools
 
     /// <summary>The asynchronous <see cref="ValidateBundle"/> (#152): the validator asks the provider asynchronously.</summary>
     /// <param name="ct">Stops the wait for the image and the validation.</param>
-    [Description("Validate the bundle against OKF v0.2 conformance (§11). Returns the diagnostics report.")]
+    [Description($"Validate the bundle against OKF v{OkfSpec.Version} conformance (§11). Returns the diagnostics report.")]
     public async Task<string> ValidateBundleAsync(CancellationToken ct = default)
     {
         return await RunToolAsync(async () =>
@@ -1636,7 +1737,7 @@ public sealed class OkfBundleTools
 
     /// <summary>
     /// Reads one §10 Attested Computation's contract and sanctioned
-    /// computation source (§10.3: an inline <c># Computation</c> fence, or the
+    /// computation source (§10.3: an inline <c>Computation</c> section, or the
     /// text of a file resolved through <see cref="Bundle.TryResolveResourceKey"/>
     /// and read with <see cref="Bundle.ReadResourceText(BundleKey)"/>),
     /// rendered as agent-friendly markdown. Always available — it is
@@ -2180,16 +2281,10 @@ public sealed class OkfBundleTools
     /// Appends one <c>### {date}</c> section and its bulleted entries (bold
     /// <c>Kind</c> when present) to <paramref name="text"/>.
     ///
-    /// <para><b>The entries are folded even though a <c>\n</c> cannot reach
-    /// them.</b> <see cref="ChangeLog.Parse"/> is LF-line-based, so a literal
-    /// newline never survives into <c>Kind</c> or <c>Text</c> — which is
-    /// exactly why this sink went unnoticed. The SOFT terminators do survive:
-    /// U+2028, U+2029, U+0085 and U+000C are ordinary characters to an
-    /// LF-based parser and line breaks to the markdown and JavaScript
-    /// splitters downstream, and a <c>log.md</c> bullet carrying one printed a
-    /// second, forged <c>- **Update**: …</c> bullet (measured). "A literal
-    /// newline cannot get in" is not the test; "nothing downstream can start a
-    /// new line" is.</para>
+    /// <para><see cref="ChangeLog.Parse"/> retains line breaks inside a multiline
+    /// entry. U+2028, U+2029, U+0085 and U+000C also survive as ordinary characters
+    /// in CommonMark and can split a line in downstream renderers.
+    /// <see cref="ModelText.Fold"/> keeps the rendered entry on one line.</para>
     ///
     /// <para>And a <c>log.md</c> written by an older build, by another
     /// producer or by hand may carry ESC, backspace or a bidi control, which
@@ -2230,9 +2325,10 @@ public sealed class OkfBundleTools
     /// families, and the printed scores therefore do not descend monotonically.
     /// Each hit is annotated with a trailing <c>[deprecated]</c> marker when its lifecycle status is
     /// <see cref="ConceptStatus.Deprecated"/> and/or a <c>[stale]</c> marker when it is stale as of
-    /// <paramref name="now"/>.
+    /// <paramref name="now"/>. Unknown statuses retain their raw scalar and unreadable deadlines
+    /// carry the shared malformed marker (OKF v0.3 §5.4–§5.5).
     /// </summary>
-    private static string FormatSearchResults(string query, string? tag, IReadOnlyList<ScoredConcept> scored, DateTimeOffset now)
+    private static string FormatSearchResults(Bundle bundle, string query, string? tag, IReadOnlyList<ScoredConcept> scored, DateTimeOffset now)
     {
         const int MaxResults = 20;
 
@@ -2267,9 +2363,22 @@ public sealed class OkfBundleTools
             if (lc.Status == ConceptStatus.Deprecated)
             {
                 text.Write($" [deprecated]");
+                if (bundle.ReplacementOf(concept.Id).Replacement is { } replacement)
+                {
+                    text.Write($" (superseded by {replacement})");
+                }
+            }
+            else if (lc.Status == ConceptStatus.Unknown)
+            {
+                text.Write($" [status ").Status(lc).Write($"]");
             }
 
-            if (lc.IsStale(now))
+            var freshness = lc.FreshnessAt(now);
+            if (freshness == Freshness.Unreadable)
+            {
+                text.Write($" [{AuditVocabulary.Freshness(lc, false)}]");
+            }
+            else if (freshness == Freshness.Stale)
             {
                 text.Write($" [stale]");
             }
@@ -2492,7 +2601,7 @@ public sealed class OkfBundleTools
     {
         var outgoing = bundle.LinksFrom(id);
         var backlinks = bundle.Backlinks(id);
-        var brokenOutgoing = outgoing.Where(l => !l.Exists && !l.TargetIsNonConceptFile).ToList();
+        var brokenOutgoing = outgoing.Where(l => l.IsBroken).ToList();
 
         var text = new ModelTextBuilder();
         text.Line($"# Graph: {id}").Line();
@@ -2506,7 +2615,14 @@ public sealed class OkfBundleTools
     }
 
     private static IEnumerable<string> FormatOutgoingLinks(IEnumerable<ResolvedLink> links) =>
-        links.Select(link => link.Target + (link.TargetIsNonConceptFile ? " (not a concept)" : link.Exists ? string.Empty : " (broken)"));
+        links.Select(link => (link.Target?.ToString() ?? link.Key?.ToString() ?? link.Raw) + (link.TargetKind switch
+        {
+            LinkTargetKind.Concept => string.Empty,
+            LinkTargetKind.NonConceptFile => " (not a concept)",
+            LinkTargetKind.Asset => " (asset)",
+            LinkTargetKind.Directory => " (directory)",
+            _ => link.IsBroken ? " (broken)" : " (missing)",
+        }));
 
     private static IEnumerable<string> FormatBacklinks(IEnumerable<ConceptId> backlinks) =>
         backlinks.Select(source => source.ToString());

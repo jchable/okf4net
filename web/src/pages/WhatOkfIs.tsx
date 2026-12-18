@@ -28,7 +28,7 @@ export default function WhatOkfIs() {
         }
         lede={
           <>
-            The <a href="https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md">Open Knowledge Format v0.2</a>{' '}
+            The <a href="https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md">Open Knowledge Format v0.3</a>{' '}
             is Google's open, human- and agent-friendly format for representing knowledge as{' '}
             <strong>a directory of markdown files with YAML frontmatter</strong>. It is intentionally minimal — and
             OKF4net implements all of it, including the §10 attested-computations concept — see the{' '}
@@ -50,7 +50,7 @@ export default function WhatOkfIs() {
             <Cell>
               <Term>concept</Term>
               <p>
-                One markdown document: a YAML frontmatter block delimited by <code>---</code>, followed by a
+                One markdown document: a YAML frontmatter block with a non-empty <code>type</code>, followed by a
                 markdown body.
               </p>
             </Cell>
@@ -94,18 +94,11 @@ export default function WhatOkfIs() {
           </p>
         </Chapter>
 
-        <Chapter id="conformance" title="Conformance is one rule" refText="§11 — permissive by design">
-          <blockquote>A concept is conformant if it has a non-empty <code>type</code>. That's it.</blockquote>
+        <Chapter id="conformance" title="Conformance" refText="§11.1 and §11.2">
           <p>
-            Everything else is deliberately permissive: consumers must tolerate unknown types, unknown frontmatter
-            keys, broken links, and missing optional fields. This is what lets independently produced bundles
-            interoperate.
-          </p>
-          <p>
-            OKF4net honors both sides of that bargain. <code>OkfDocument.ValidateConformance()</code> enforces only
-            the §11 rule; <code>OkfDocument.Validate()</code> matches the stricter producer-side check from the
-            reference agent (<code>type</code>, <code>title</code>, <code>description</code>, <code>timestamp</code>
-            ). And <code>Bundle.Load</code> never aborts on a bad file — it collects parse failures and keeps going.
+            <code>BundleValidator</code> checks YAML mappings and reserved-file structure. Consumers accept
+            unknown types and keys, broken links and missing optional fields. Markdown without a non-empty <code>type</code>
+            stays outside the concept graph.
           </p>
         </Chapter>
 
@@ -164,7 +157,7 @@ export default function WhatOkfIs() {
                   <a key="c10c" href="https://www.nuget.org/packages/OKF4net.Attestation">OKF4net.Attestation</a>
                 </>,
               ],
-              ['§11 Conformance', <code key="c11">OKF4net.BundleValidator</code>],
+              ['§11.1 Bundle conformance', <code key="c11">OKF4net.BundleValidator</code>],
               [
                 '§12 Versioning',
                 <>
@@ -172,9 +165,9 @@ export default function WhatOkfIs() {
                 </>,
               ],
               [
-                '§13.1 Citations (legacy fallback)',
+                'Appendix B.1 Citations (legacy fallback)',
                 <>
-                  <code>LinkScanner</code>, <code>OkfDocument.Citations()</code>
+                  <code>LinkScanner</code>, <code>OkfDocument.Sources()</code>
                 </>,
               ],
             ]}
