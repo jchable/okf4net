@@ -135,8 +135,10 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   reasons (`NoFrontmatter`, `NoType`, `NotUtf8`). Links to existing non-concepts and
   reserved Markdown files are valid, neither broken nor graph edges (v0.3 §6.1).
   `ResolvedLink.TargetIsNonConceptFile` distinguishes them; `Exists` still means a concept exists.
-  Invalid UTF-8 without an exact opening `---` followed by CR or LF
-  produces a `NotUtf8` warning with no field; with that opening, it still aborts the load.
+  Invalid UTF-8 produces a per-file `NotUtf8` diagnostic with no field.
+  With an exact opening `---` followed by CR or LF, it is a validation error
+  and the file enters `ParseProblems`. Otherwise it is a warning. Loading
+  continues in both cases.
   `info` and audit reports (including JSON and `okf_audit`) show `nonConceptFileCount`
   (`non-concepts` in text) only when nonzero; filtered CLI audit lists are unchanged.
 - **Two levels of validation.** `OkfDocument.ValidateConformance()` checks
@@ -671,9 +673,10 @@ Memory-scope erasure still removes
 dot objects and temporaries. Regeneration keeps the whole root frontmatter
 byte for byte, including extensions, comments, tags and value spelling. The
 listing takes the file's line breaks. Subdirectory indexes and a root with
-no frontmatter contain the listing alone. Generated entries fold titles and
-descriptions onto one line and escape brackets, backslashes, backticks,
-angle brackets and ampersands.
+no frontmatter contain the listing alone by default. Generated entries fold
+titles and descriptions onto one line. Titles escape backslashes, brackets,
+backticks, `<`, and `&` before a character reference. Descriptions keep their
+Markdown syntax, including links.
 An unreadable, unparseable or uneditable root index is left in place and the
 report gives the reason. This includes a root without parsed frontmatter whose
 first non-blank line begins with `---`.

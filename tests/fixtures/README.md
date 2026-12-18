@@ -184,6 +184,10 @@ arbitration, the orchestrator ruled in lot 8 closure design D5 and §3 that
 were derived by hand before executing the fixture, using midnight UTC on
 2026-09-25 for validation and audit. All five CLI invocations should exit 0.
 
+The eight new input files, relative to `okf_v03/`, are `index.md`, `log.md`,
+`metrics/Café Sales.md`, `metrics/legacy.md`, `metrics/old.md`, `notes.md`,
+`pending.md` and `sample.txt`. The snapshots below are under `golden/`.
+
 - **`validate-v03.out`** has four concepts and five warnings, with zero errors
   and zero infos. `notes.md` has no frontmatter (§3.2). The bare source path
   `sample.txt` in `metrics/legacy.md` is missing from its containing directory
@@ -215,7 +219,7 @@ were derived by hand before executing the fixture, using midnight UTC on
   replacement fields form `metrics/legacy → metrics/old → metrics/Café Sales`
   (§5.4). Links to the non-concept Markdown file and the asset make no DOT
   edges. The encoded destination resolves to the stored spelling.
-- **`index-v03/`** contains two indexes (§8–§8.1). The root keeps the metadata
+- **`index-v03/index.md` and `index-v03/metrics/index.md`** (§8–§8.1). The root keeps the metadata
   block verbatim, including its comment, and lists Pending Review under Note
   and the metrics index under Subdirectories. The metrics index has no
   frontmatter. It lists Café Sales under Attested Computation with
@@ -233,6 +237,27 @@ The verdict lines in `golden/validate.out`, `golden/validate-v02.out`,
 from `OKF v0.2` to `OKF v0.3`. All four lines were derived and edited by
 hand. Diagnostics, counts, exit codes, and input bundles are unchanged.
 
+## okfgen v0.3 snapshots (2026-12-18, lot 8)
+
+The lot 8 closure design (D4 and §3) records the producer snapshot ruling
+under the maintainer's directive. Commit `22a917d6` changes 34 snapshots in
+`producers/tests/OkfProducer.Tests/fixtures/golden/` for the namespaced
+extension keys and the root version. The paths below are relative to that
+directory.
+
+- `index.md` and `overview.md`.
+- Under `code/csharp/`, `n.md`.
+- Under `code/csharp/n/`, `registry.md`, `registry/count.md`,
+  `registry/register.md`, `scanner.md`, `shapes.md` and `sub.md`.
+- Under `code/csharp/n/scanner/`, `gone.md`, `normalize.md`, `root.md`, `scan.md`.
+- Under `code/csharp/n/shapes/`, `boxed.md`, `boxed/boxed.md`,
+  `boxed/builder.md`, `boxed/builder/build.md`, `boxed/changed.md`,
+  `boxed/render.md`, `corner.md`, `holder-1.md`, `holder-1/value.md`,
+  `holder-2.md`, `holder-2/find.md`, `holder.md`, `holder/count.md`,
+  `i-shape.md`, `i-shape/render.md`, `point.md`, `point/x.md`,
+  `point/y.md` and `size.md`.
+- Under `code/csharp/n/sub/`, `formatter.md`, `formatter/format.md`.
+
 ## v0.3 lot 7: root index metadata (2026-12-18)
 
 **Semantic change, listed for review.** Under the maintainer's directive to run
@@ -240,8 +265,13 @@ the lots without intermediate arbitration, the orchestrator ruled that
 `golden/validate-reserved.out` should reflect OKF v0.3 §8.1. The root index may
 declare bundle metadata and extension keys. The root-index error line was
 removed by hand and the footer now reports 3 errors instead of 4. The verdict
-and exit code 1 are unchanged. This is the only snapshot changed in lot 7.
-No input bundle changed.
+and exit code 1 are unchanged. This is the only lot 7 snapshot change under
+`tests/fixtures/golden/`. No fixture input bundle changed in lot 7.
+
+The producer snapshots also changed in commit `6c3eb6ec`. Under
+`producers/tests/OkfProducer.Tests/fixtures/golden/code/csharp/n/shapes/`,
+`index.md`, `holder-1/index.md` and `holder-2/index.md` were updated for the
+revised backtick escaping in generated link titles.
 
 ## v0.3 lot 5: verification history (2026-12-16)
 

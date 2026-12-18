@@ -152,9 +152,9 @@ and this project adheres to
   by exact `---` lines in `log.md` is a `LogHasFrontmatter` error even when it
   contains a list, a scalar, only comments, or invalid YAML. Readers skip
   YAML mappings and recover Markdown entries from other blocks. The writer
-  preserves all source text. The mappings in `bundles/acme_retail/log.md` and
-  `bundles/meridian_transit/log.md` were removed by hand. The upstream
-  v0.3 copy replaces `acme_retail` in lot 8.
+  preserves all source text. The current Acme Retail log comes from the
+  upstream v0.3 bundle. The mapping in `bundles/meridian_transit/log.md`
+  was removed by hand.
   **Migration:** remove the frontmatter fences and mapping from each log, keeping its Markdown history.
 - **Log insertion (OKF v0.3 §9, lot 7).** `BundleConceptWriter.AppendLog`
   inserts text in a matching day or adds a day at its date position, keeping
@@ -213,8 +213,9 @@ and this project adheres to
   protected index. `okf_append_log` refuses to write a protected root log.
   **Migration:** set `OkfBundleTools.AllowComputationWrites = true` for a host that explicitly permits these tool writes.
 - **Generated index entries (OKF v0.3 §8, lot 7).** `IndexGenerator`
-  folds titles and descriptions to one line and escapes brackets, backslashes,
-  backticks, angle brackets and ampersands in both. The validator warns on
+  folds titles and descriptions to one line. Titles escape backslashes,
+  brackets, backticks, `<`, and `&` before a character reference.
+  Descriptions retain Markdown syntax, including links. The validator warns on
   entries before the first top-level heading or with no section heading,
   including entries without links.
   **Migration:** regenerate indexes and put hand-written entries under a heading.
@@ -286,9 +287,11 @@ and this project adheres to
 - **Viewer anchors (OKF v0.3 §6, §6.1, lot 6).** Body anchors navigate only to
   generated targets, pure fragments or allowed external URLs. Rewiring handles
   percent-encoded colons before checking the authored URL scheme.
-- **Producer friend assembly (lot 6).** The core grants `InternalsVisibleTo`
+- **Friend assemblies (lots 6–7).** The core grants `InternalsVisibleTo`
   to `OkfProducer.Core` for `CatalogIdentifier.IsValidSegment`, the shared ASCII
   manifest ID rule at the prune boundary.
+  The core also grants `InternalsVisibleTo` to `OKF4net.Attestation.Containers`
+  so the container binder can use the shared RFC 3339 reader.
   **Migration:** rebuild `OkfProducer.Core` with the matching core assembly.
 
 - **`Frontmatter.TrustTier` counts only current events (OKF v0.3 §5.3, lot 5).**
@@ -380,7 +383,6 @@ and this project adheres to
   of `Lifecycle.StaleAfterIsLegacyDate`; full dates are now conformant, and
   `StaleAfterMalformed` identifies unreadable deadlines. `LegacyDateOnlyTimestamp`
   and `NonIso8601Timestamp` remain enum members but are no longer emitted.
-  `OkfSpec.Version` stays `0.2`.
   - **Instant precision:** the lot 4 reader truncates fractions beyond seven
     digits and reads `23:59:60` as the next midnight. Avoid relying on ordering
     between stamps that read as the same instant.
@@ -465,7 +467,7 @@ and this project adheres to
   excludes empty mappings under §3.2. Zero, `false`, and non-empty mappings qualify.
 - **`DiagnosticCode.MissingType` is a warning, not an error (v0.3 §3.2, §11.1).**
   A non-concept receives no concept-level checks; opening-fence and key-portability warnings
-  remain. A bundle of only non-concepts validates with exit 0. **Migration:** check warnings
+  remain. Non-concept membership alone leaves the bundle conformant. **Migration:** check warnings
   if your pipeline requires every `.md` file to be a concept, and fix BOM-prefixed, indented
   or trailing-blank opening fences on intended concepts. `ValidateConformance()` and
   `okf parse` still check for a non-empty `type`; use `BundleValidator` for bundle conformance.
@@ -574,64 +576,18 @@ and this project adheres to
   the block is YAML content, no longer the "indented frontmatter fence" error (`title: T` then
   ` ---` reads `T ---`). **Migration:** delete the blanks after `---`. `log.md` finds its
   leading block by the same rule, so a `log.md` block fenced by `--- ` is no longer a block:
-  `okf validate` reads it as log text, and `AppendLog` refuses it (see below).
-- **Index regeneration leaves a root `index.md` without frontmatter whose first non-blank line
-  only looks like a fence** (`---` followed by blanks, a non-breaking space or a `# comment`,
-  an indented `---`, a byte-order mark before it, or, after blank lines (a line holding only a
-  byte-order mark among them), such a line or a `---` whose lines, up to the next fence-like
-  line or the end, hold an `okf_version` key), since rewriting it would drop its block,
-  `okf_version` included: the provider overloads of `IndexGenerator` report it as a failure naming that line
-  and the cause, while the string overloads skip it silently, as they skip an unreadable root;
-  `okf index` and `okf_regenerate_indexes` skip it too and, when they wrote no other index, give
-  that reason instead of `(empty bundle?)` (`no index files written:` and the reason, exit code
-  0 as before; `No index.md files were regenerated:` and the reason). A root without
-  frontmatter and without such a line is regenerated as before, a thematic break after blank
-  lines included.
-  **Migration:** make the file start with exactly `---`, then regenerate.
-- **`AppendLog` and `okf_append_log` refuse a `log.md` whose leading fenced block a rewrite
-  would delete.** The block is the region between a first line that is `---` or only looks
-  like it (blanks after it, indented, after a byte-order mark) and the next `---` line, when
-  it does not read as frontmatter: invalid YAML 1.2 such as `description: Note: text`, a
-  duplicate key, a value that is no mapping, or a non-empty mapping behind a first line that
-  only looks like a fence. Such a block is read as the log (a thematic break around it: its
-  lines are rewritten as the log and its fences dropped) only when every line of it, split at
-  LF, CRLF or a lone CR, is blank (spaces or tabs only), starts with `#` at column 0, or
-  starts with `* ` or `- ` at column 0 and has text, after a line that starts with `## ` and
-  has text (a day: `## 2026-01-01`, `## Unreleased`, a malformed date), and when neither the
-  fences nor the block hold a lone CR. Otherwise the append is refused (nothing is written,
-  the result is an `Error:` text): an indented line, a key (`title: T`, `-flag: on`), a
-  bullet before any day, whatever `## ` headings the block also holds, since such a heading
-  may be YAML. As anywhere in `log.md`, the rewrite keeps the first `# ` title before any day,
-  the days and their entries, and drops blank lines and other `#` lines (a second title,
-  `### x`, `#c`). **Migration:** fix the block so that it reads as a YAML mapping, or remove
-  it, then append again. A block that does read as frontmatter is kept byte for byte, but
-  the append is refused too when the block holds a CR not followed by LF (**Migration:** use
-  LF or CRLF line breaks in it), or a line the log would read as a day (`## ` and text) while
-  the text after the block has an entry before its first day (**Migration:** put those
-  entries under a day heading, or remove the day line from the block): kept as bytes, the
-  block would strand log lines. This refuses any `log.md` frontmatter whose fences end with
-  a lone CR. The opening line is the first non-blank one, found as `okf fmt` and index
-  regeneration find it: a `---` after blank lines (a line holding only a byte-order mark among
-  them), or followed by a no-break space or a `# comment`, opens such a block too. An opening
-  `---` never closed is held to the same test for the lines between it and the first day,
-  which a rewrite used to delete (`---`, `title: x`, then the days): the append is refused
-  with ``log.md opens with a `---` line that is never closed``, nothing written
-  (**Migration:** close the block with a `---` line, or remove those lines). A byte-order mark
-  opening `log.md` no longer hides its first line from `ChangeLog.Parse`, so a `# ` title or a
-  day there is kept by the append instead of deleted; the mark itself is not written back.
+  `okf validate` reads it as log text.
 - **A lone CR ends a line** in the frontmatter and its fences, as YAML 1.2 §5.4 says, so a file
   whose line breaks are all lone CRs has a frontmatter, where it had none. Its `Body` has LF
   line breaks like every other body (a lone CR inside an LF or CRLF body is kept, as before),
   and `okf verify` stamps it. Which reading applies follows the opening fence: in a document
   whose opening fence ends with a lone CR, a body a write hands in has each CR or CRLF taken
-  for a line break and written as the file's line break, as the reader takes it; after an LF
-  or CRLF opening fence a lone CR stays a character of the body. The days of a `log.md` whose
-  line breaks are lone CRs are not read yet: its content is still split on LF (the `log.md`
-  rules move in a later change).
+  for a line break and written as the file's line break, as the reader takes it. After an LF
+  or CRLF opening fence a lone CR stays a character of the body.
 - **What the emitter writes changes (#324)**, so the output of every write path changes where
   it writes such a value: `okf fmt`, a creation, a value a write adds, changes or emits again
-  (`WriteConcept` and `okf_write_concept`, memory capture, `okf verify`'s stamp, the root
-  `index.md` when its frontmatter is emitted again), and `okfgen`.
+  (`WriteConcept` and `okf_write_concept`, memory capture, and `okf verify`'s stamp),
+  and `okfgen`.
   - A text that a YAML 1.2 reader would not read back as the same text, or that a YAML 1.1
     reader would take for a boolean or a number, is double-quoted, keys included: `y`, `n`,
     `yes`, `no`, `on`, `off` in their case variants, `0b101`, `1_000`, `1:30` (`title: "N"`,
@@ -660,8 +616,8 @@ and this project adheres to
 - **Every write over an existing file edits it instead of re-serializing it (OKF v0.3 §4: a
   producer SHOULD NOT re-serialize values it did not change; #324).** `WriteConcept` and
   `okf_write_concept`, `AppendToConceptAtomic` (so memory capture and `FileMemoryStore`),
-  `okf verify` and `okf_verify`, and the regeneration of a root `index.md` that declares
-  `okf_version` go through one engine, `Internal/FrontmatterEdit`. It compares the file with
+  `okf verify` and `okf_verify`, and the regeneration of a root `index.md` with frontmatter
+  go through one engine, `Internal/FrontmatterEdit`. It compares the file with
   the document wanted and rewrites only the nodes that differ, each at the smallest grain: a
   scalar written on one line, in place (in a flow collection too; its key, spacing and
   end-of-line comment stay); else the value of the nearest block entry or item; an entry
@@ -745,19 +701,6 @@ and this project adheres to
     `RecordVerifications` gets `document has no frontmatter fence to edit`, which does not
     name it. A cancellation the provider raises itself on a read (the caller's token not
     cancelled) is refused like an unreadable concept, naming it, where it used to propagate.
-  - **The root `index.md`** keeps its `okf_version` entry as written (number spelling,
-    quotes, comment) and its root tag; every other key is removed, a comment on its lines
-    with it, while a comment line before or after it stays. A root that declares
-    `okf_version` is no longer normalised: a CRLF root stays CRLF (the other indexes are
-    written LF), and when the listing has not changed the lines after the closing fence are
-    left as they are. Where the other keys cannot be removed alone (a flow root, a key written
-    with `? `, a removed entry holding an anchor that an alias uses) the whole frontmatter is
-    emitted again with the same value. A root whose frontmatter cannot be edited that way (a
-    whole re-emission under a tag the emitter cannot write, on the root or on `okf_version`) is left as it is and
-    reported as not written, naming `index.md` and the exception type; `okf index` and
-    `okf_regenerate_indexes` skip it and say why when they wrote nothing, as for a root
-    whose first line only looks like a fence. A root without `okf_version` is the listing
-    alone, as before.
 - **`okf fmt` reads its own output back and refuses to change a value (#324).** It still
   rewrites the whole document by request, the one write that does so whatever the file
   holds (`WriteConcept` does only over a file that gives no base, or after three
@@ -883,7 +826,7 @@ and this project adheres to
   stored frontmatter. What is written to disk is unchanged (#324).
 - `okf_write_concept`'s model-facing description of its `frontmatter` parameter says YAML 1.2
   instead of a YAML subset (#324); a host that caches tool schemas sees the new text.
-- Index regeneration (`okf index`, every `IndexGenerator` method, `okf_regenerate_indexes`) no longer enters files and directories whose names start with a dot. On a git working tree it wrote `index.md` files inside `.git/`, and one beside a branch whose name ends in `.md` made `git fsck` fail; it also wrote `.github/index.md` and listed `.github` in the root index. Such names below the bundle root are now neither listed, read nor indexed, and a bundle whose own root is a dot directory is indexed as before. Loading and `okf validate` are unchanged and still read the `.md` files there. An `index.md` an earlier version wrote under such a name is left in place: delete it by hand (under `.git/refs`, until you do, `git fsck` keeps failing). A subdirectory's index also stops listing its dot entries at the next regeneration. `okfgen` relied on the old listing: it wrote the empty `index.md` of a directory kept only for a writer's `.okf-write-*.tmp` files after regenerating the indexes, so the parent's index no longer listed that directory and the next `okf index` changed its output. This regression, caught by `okfgen`'s own test suite before any release, is fixed in `okfgen`, which now writes that index before the regeneration.
+- Index regeneration (`okf index`, every `IndexGenerator` method, `okf_regenerate_indexes`) no longer enters files and directories whose names start with a dot. On a git working tree it wrote `index.md` files inside `.git/`, and one beside a branch whose name ends in `.md` made `git fsck` fail; it also wrote `.github/index.md` and listed `.github` in the root index. Such names below the bundle root are now neither listed, read nor indexed, and a bundle whose own root is a dot directory is indexed as before. An `index.md` an earlier version wrote under such a name is left in place: delete it by hand (under `.git/refs`, until you do, `git fsck` keeps failing). A subdirectory's index also stops listing its dot entries at the next regeneration. `okfgen` relied on the old listing: it wrote the empty `index.md` of a directory kept only for a writer's `.okf-write-*.tmp` files after regenerating the indexes, so the parent's index no longer listed that directory and the next `okf index` changed its output. This regression, caught by `okfgen`'s own test suite before any release, is fixed in `okfgen`, which now writes that index before the regeneration.
 
 ### Known limits
 
