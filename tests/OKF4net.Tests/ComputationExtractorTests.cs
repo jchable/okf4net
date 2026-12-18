@@ -72,10 +72,118 @@ public class ComputationExtractorTests
     }
 
     [Fact]
-    public void Prose_between_heading_and_fence_yields_no_inline()
+    public void Prose_before_the_fence_does_not_hide_it()
     {
         var doc = Doc("type: Attested Computation\n", "# Computation\n\nSome prose here.\n\n```sql\nSELECT 1\n```\n");
-        Assert.Null(doc.Computation().InlineCode);
+        Assert.Equal("SELECT 1", doc.Computation().InlineCode);
+    }
+
+    [Theory]
+    [InlineData("#")]
+    [InlineData("##")]
+    [InlineData("###")]
+    [InlineData("####")]
+    [InlineData("#####")]
+    [InlineData("######")]
+    public void The_computation_is_the_first_fence_of_the_Computation_section_at_any_level(string hashes)
+    {
+        var doc = Doc("type: Attested Computation\n",
+            $"{hashes} Computation ###\n\n```sql\nFIRST\n```\n\n~~~sql\nSECOND\n~~~\n\n# Computation\n\n```sql\nLATER\n```\n");
+        Assert.Equal("FIRST", doc.Computation().InlineCode);
+    }
+
+    [Theory]
+    [InlineData("<!--\n# Computation\n```sql\nDECOY\n```\n-->")]
+    [InlineData("<script>\n# Computation\n```sql\nDECOY\n```\n</script>")]
+    [InlineData("<div>\n# Computation\n```sql\nDECOY\n```\n</div>")]
+    [InlineData("    # Computation\n    ```sql\n    DECOY\n    ```")]
+    [InlineData("~~~~\n# Computation\n```sql\nDECOY\n```\n~~~~")]
+    public void A_heading_in_a_comment_or_code_is_not_a_heading(string hidden)
+    {
+        var body = hidden + "\n\n# Computation\n\n```sql\nREAL\n```";
+        Assert.Equal("REAL", ComputationExtractor.ExtractInline(body));
+    }
+
+    [Fact]
+    public void An_indented_fence_in_a_code_block_is_not_a_fence()
+    {
+        var body = "# Computation\n\n    ```sql\n    DECOY\n    ```\n\n```sql\nREAL\n```";
+        Assert.Equal("REAL", ComputationExtractor.ExtractInline(body));
+    }
+
+    [Fact]
+    public void A_setext_heading_ends_the_section()
+    {
+        var body = "## Computation\n\nOther section\n-------------\n\n```sql\nDECOY\n```\n\n# Computation\n~~~\nLATER\n~~~";
+        Assert.Null(ComputationExtractor.ExtractInline(body));
+    }
+
+    [Theory]
+    [InlineData("- sample\n\n  ```sql\n  REAL\n  ```")]
+    [InlineData("> # Quoted title\n> ~~~sql\n> REAL\n> ~~~")]
+    [InlineData("> - ```sql\n>   REAL\n>   ```")]
+    public void A_fence_in_a_list_item_or_quote_inside_the_section_counts(string nested)
+    {
+        Assert.Equal("REAL", ComputationExtractor.ExtractInline("# Computation\n\n" + nested));
+    }
+
+    [Fact]
+    public void A_deeper_heading_does_not_end_the_section()
+    {
+        var body = "## Computation\n\n### Variant\n\n```sql\nREAL\n```";
+        Assert.Equal("REAL", ComputationExtractor.ExtractInline(body));
+    }
+
+    [Theory]
+    [InlineData("# Computation\n\n    ```sql\n    DECOY\n    ```")]
+    [InlineData("# Computation\n\n# Other\n\n```sql\nDECOY\n```")]
+    [InlineData("# Computation\n\n<!--\n```sql\nDECOY\n```\n-->")]
+    [InlineData("# Computation\n\n<script>\n```sql\nDECOY\n```\n</script>")]
+    [InlineData("# Computation\n\n```sql`invalid\nDECOY")]
+    public void No_fence_in_the_section_means_missing(string body)
+    {
+        Assert.Null(ComputationExtractor.ExtractInline(body));
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void A_document_with_a_bom_and_markdown_line_endings_finds_the_fence(string ending)
+    {
+        var text = "\uFEFF---\ntype: Attested Computation\n---\n## Computation ##\n\n```sql\none\ntwo\n```\n".Replace("\n", ending);
+        Assert.Equal("one\ntwo", OkfDocument.Parse(text).Computation().InlineCode);
+    }
+
+    [Theory]
+    [InlineData("**Computation**")]
+    [InlineData("[Computation](example.md)")]
+    [InlineData("[Computation][label]")]
+    [InlineData("`Computation`")]
+    [InlineData("<em>Computation</em>")]
+    [InlineData("Co<!--hidden-->mputati&#111;n")]
+    public void The_heading_is_matched_by_its_visible_text(string title)
+    {
+        var body = $"# {title}\n\n```sql\nREAL\n```\n\n[label]: example.md";
+        Assert.Equal("REAL", ComputationExtractor.ExtractInline(body));
+    }
+
+    [Theory]
+    [InlineData("> # Computation\n> ```sql\n> DECOY\n> ```")]
+    [InlineData("- # Computation\n  ```sql\n  DECOY\n  ```")]
+    [InlineData("Computation\n===========\n```sql\nDECOY\n```")]
+    [InlineData("# computation\n```sql\nDECOY\n```")]
+    [InlineData("# \\*Computation*\n```sql\nDECOY\n```")]
+    public void Only_an_exact_top_level_atx_heading_opens_the_section(string body)
+    {
+        Assert.Null(ComputationExtractor.ExtractInline(body));
+    }
+
+    [Fact]
+    public void An_empty_first_fence_does_not_fall_through_to_another_fence()
+    {
+        var body = "## Computation\n```sql\n```\n\n```sql\nDECOY\n```";
+        Assert.Equal(string.Empty, ComputationExtractor.ExtractInline(body));
     }
 
     [Fact]

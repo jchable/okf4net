@@ -216,23 +216,18 @@ public static class LinkScanner
     /// </summary>
     internal static IReadOnlyList<(int Level, string Text, string Visible)> ExtractAtxHeadings(string body)
     {
-        var headings = new List<(int, string, string)>();
-        var found = new List<(int Index, int Offset, string Visible)>();
-        var lines = CodeFreeLinePairs(body, headings: found);
-        foreach (var (index, offset, visibleLine) in found)
-        {
-            // The heading's bounds come from the line as written — a closing `#` sequence is
-            // found before inline parsing — and apply to both strings, which align.
-            var raw = lines[index].Raw[offset..];
-            if (AtxHeadingContent(raw) is { } heading)
-            {
-                var text = raw.Substring(heading.Start, heading.Length);
-                var visible = visibleLine.Substring(heading.Start, heading.Length);
-                headings.Add((heading.Level, text, string.Join(' ', visible.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries))));
-            }
-        }
-
+        var headings = new List<(int Level, string Text, string Visible)>();
+        CodeFreeLinePairs(body, headings: headings);
         return headings;
+    }
+
+    /// <summary>Projects the headings and fences from the same CommonMark block pass as the link scanner.</summary>
+    internal static MarkdownOutline ExtractOutline(string body)
+    {
+        var headings = new List<OutlineHeading>();
+        var fences = new List<OutlineFence>();
+        CodeFreeLinePairs(body, outlineHeadings: headings, outlineFences: fences);
+        return new MarkdownOutline(headings, fences);
     }
 
     /// <summary>
@@ -242,46 +237,10 @@ public static class LinkScanner
     /// <c>(.*?)</c> before an optional closing sequence retried that sequence at every
     /// character, so one long line of spaces took tens of seconds.
     /// </summary>
-    private static bool TryParseAtxHeading(string line, out int level, out string text)
-    {
-        var i = 0;
-        while (i < line.Length && i < 4 && line[i] == ' ')
-        {
-            i++;
-        }
-
-        if (i < 4 && AtxHeadingContentAt(line, i) is { } heading)
-        {
-            level = heading.Level;
-            text = line.Substring(heading.Start, heading.Length);
-            return true;
-        }
-
-        level = 0;
-        text = string.Empty;
-        return false;
-    }
-
-    /// <summary>
-    /// <see cref="TryParseAtxHeading"/> for a heading line the block pass already found, past
-    /// its container markers, where the indentation left may hold the rest of a tab: its
-    /// level and where its text starts and how long it is.
-    /// </summary>
     private static (int Level, int Start, int Length)? AtxHeadingContent(string line)
     {
-        var i = 0;
-        while (i < line.Length && line[i] is ' ' or '\t')
-        {
-            i++;
-        }
-
-        return AtxHeadingContentAt(line, i);
-    }
-
-    private static (int Level, int Start, int Length)? AtxHeadingContentAt(string line, int i)
-    {
-        var hashes = RunLength(line, i, '#');
-        var rest = i + hashes;
+        var hashes = RunLength(line, 0, '#');
+        var rest = hashes;
         if (hashes is < 1 or > 6 || (rest < line.Length && line[rest] is not (' ' or '\t')))
         {
             return null;
@@ -456,7 +415,7 @@ public static class LinkScanner
         return content.Length != 0
             && content[0] != '>'
             && ListItemContentColumn(0, content) is null
-            && !TryParseAtxHeading(content, out _, out _)
+            && AtxHeadingContent(content) is null
             && !ThematicBreak.IsMatch(content)
             && OpensFence(content) is null;
     }
@@ -531,14 +490,17 @@ public static class LinkScanner
     /// When <paramref name="definitions"/> is given, every link reference definition the
     /// pass blanks is recorded in it — normalized label to destination, the first
     /// definition of a label winning. Every link and image found is added to
-    /// <paramref name="links"/>, in document order, and the offset of each ATX heading's
-    /// line past its container markers to <paramref name="headings"/>.
+    /// <paramref name="links"/>, in document order. The conventional-heading validator uses
+    /// <paramref name="headings"/> for its ATX-only projection. The outline records both
+    /// heading forms and fenced code blocks as they are found by this pass.
     /// </summary>
     private static List<(string Raw, string Blanked)> CodeFreeLinePairs(
         string body,
         Dictionary<string, string>? definitions = null,
         List<LocatedLink>? links = null,
-        List<(int Index, int Offset, string Visible)>? headings = null)
+        List<(int Level, string Text, string Visible)>? headings = null,
+        List<OutlineHeading>? outlineHeadings = null,
+        List<OutlineFence>? outlineFences = null)
     {
         var result = new List<(string, string)>();
         var containers = new List<BlockContainer>();
@@ -547,8 +509,20 @@ public static class LinkScanner
 
         // Open leaf blocks, each with the number of containers open when it began: it
         // ends as soon as one of them closes.
-        (char Char, int Length, int Depth)? fence = null;
+        (char Char, int Length)? fence = null;
         (int Kind, int Depth)? html = null;
+        (int Line, int Depth, int Indent, string Info, System.Text.StringBuilder Content)? outlineFence = null;
+
+        void EndFence()
+        {
+            if (outlineFence is { } block)
+            {
+                outlineFences!.Add(new OutlineFence(block.Info, block.Content.ToString(), block.Depth, block.Line));
+                outlineFence = null;
+            }
+
+            fence = null;
+        }
 
         // The open paragraph's lines, as result indices and the offset its text starts at
         // past the container markers.
@@ -559,9 +533,9 @@ public static class LinkScanner
         // link reference definitions it opens with, read once the whole body is: a reference
         // link may use a definition that comes after it, and whether it forms decides what
         // after its `]` is a span or a tag.
-        var inline = new List<((int Index, int Offset)[] Lines, int DefinitionsEnd, bool Heading)>();
+        var inline = new List<((int Index, int Offset)[] Lines, int DefinitionsEnd, HeadingBlock? Heading)>();
 
-        void EndParagraph()
+        void EndParagraph(HeadingBlock? heading = null)
         {
             if (paragraph.Count == 0)
             {
@@ -571,7 +545,12 @@ public static class LinkScanner
             // Link reference definitions at the start of a paragraph are not rendered
             // (§4.7), so they are blanked whole; inline parsing sees only what follows.
             var joined = string.Join('\n', paragraph.Select(p => result[p.Index].Item1[p.Offset..]));
-            inline.Add(([.. paragraph], LinkReferenceDefinitionsEnd(joined, definitions), false));
+            var definitionsEnd = LinkReferenceDefinitionsEnd(joined, definitions);
+            if (outlineHeadings is null || heading is not null)
+            {
+                inline.Add(([.. paragraph], definitionsEnd, heading));
+            }
+
             paragraph.Clear();
         }
 
@@ -597,8 +576,16 @@ public static class LinkScanner
             return LinkReferenceDefinitionsEnd(joined, null) >= joined.Length;
         }
 
-        foreach (var line in LfLines.Split(body))
+        // CommonMark uses the same three line terminators as the frontmatter envelope.
+        // Only a leading BOM can be a file signature. A later U+FEFF is literal text.
+        if (body.StartsWith('\uFEFF'))
         {
+            body = body[1..];
+        }
+
+        foreach (var span in TextLines.SplitSpans(body))
+        {
+            var line = body[span.Start..span.ContentEnd].Replace('\0', '\uFFFD');
             var lastText = line.Length - 1;
             while (lastText >= 0 && line[lastText] is ' ' or '\t')
             {
@@ -632,6 +619,8 @@ public static class LinkScanner
                     {
                         break;
                     }
+
+                    cursor = cursor with { Offset = line.Length };
                 }
                 else
                 {
@@ -652,9 +641,15 @@ public static class LinkScanner
             {
                 var (indent, start, _) = cursor.Indentation(line, 4);
                 var run = RunLength(line, start, open.Char);
-                if (start <= lastText && indent <= 3 && run >= open.Length && line.AsSpan(start + run).IsWhiteSpace())
+                if (start <= lastText && indent <= 3 && run >= open.Length && start + run > lastText)
                 {
-                    fence = null;
+                    EndFence();
+                }
+                else if (outlineFence is { } fenced)
+                {
+                    var content = cursor.Consume(line, Math.Min(indent, fenced.Indent));
+                    content.AppendRemainder(line, fenced.Content);
+                    fenced.Content.Append('\n');
                 }
 
                 result.Add((string.Empty, string.Empty));
@@ -733,7 +728,7 @@ public static class LinkScanner
                 }
 
                 containers.RemoveRange(matched, containers.Count - matched);
-                fence = null;
+                EndFence();
                 html = null;
                 if (paragraphDepth > matched)
                 {
@@ -768,7 +763,13 @@ public static class LinkScanner
             else if (OpensFence(leaf) is { } fenceOpen)
             {
                 EndParagraph();
-                fence = (fenceOpen.Char, fenceOpen.Length, containers.Count);
+                fence = fenceOpen;
+                if (outlineFences is not null)
+                {
+                    var info = MarkdownHeadingText.Unescape(leaf[fenceOpen.Length..].Trim());
+                    outlineFence = (result.Count + 1, containers.Count, leafIndent, info, new());
+                }
+
                 result.Add((string.Empty, string.Empty));
                 continue;
             }
@@ -782,20 +783,21 @@ public static class LinkScanner
             else if (paragraphOpen && IsSetextUnderline(leaf) && !ParagraphHoldsOnlyDefinitions())
             {
                 // The paragraph above becomes a heading, and ends here.
-                EndParagraph();
+                EndParagraph(new HeadingBlock(leaf[0] == '=' ? 1 : 2, false, paragraphDepth, 0, 0));
                 result.Add((line, line));
                 continue;
             }
-            else if (TryParseAtxHeading(leaf, out _, out _) || ThematicBreak.IsMatch(leaf))
+            else if (AtxHeadingContent(leaf) is { } atx)
             {
                 EndParagraph();
-                if (ThematicBreak.IsMatch(leaf))
-                {
-                    result.Add((line, line));
-                    continue;
-                }
-
-                inline.Add(([(result.Count, inner.Offset)], 0, true));
+                inline.Add(([(result.Count, inner.Offset)], 0,
+                    new HeadingBlock(atx.Level, true, containers.Count, leafStart - inner.Offset + atx.Start, atx.Length)));
+                result.Add((line, line));
+                continue;
+            }
+            else if (ThematicBreak.IsMatch(leaf))
+            {
+                EndParagraph();
                 result.Add((line, line));
                 continue;
             }
@@ -810,10 +812,20 @@ public static class LinkScanner
         }
 
         EndParagraph();
+        EndFence();
 
         foreach (var (lines, definitionsEnd, heading) in inline)
         {
             var joined = string.Join('\n', lines.Select(p => result[p.Index].Item1[p.Offset..]));
+            if (outlineHeadings is not null && heading is { } block)
+            {
+                var text = block.IsAtx ? joined.Substring(block.Start, block.Length) : joined[definitionsEnd..].Trim();
+                var projection = new MarkdownHeadingText(text);
+                new InlineLinks(text, definitions, projection).Scan();
+                outlineHeadings.Add(new OutlineHeading(block.Level, block.IsAtx, block.Depth, projection.GetText(), lines[0].Index + 1));
+                continue;
+            }
+
             var hidden = joined.ToCharArray(0, definitionsEnd);
             Blank(hidden, 0, definitionsEnd);
             var scan = new InlineLinks(joined[definitionsEnd..], definitions);
@@ -849,7 +861,7 @@ public static class LinkScanner
                 result[index] = (raw, string.Concat(raw.AsSpan(0, offset), blanked[k]));
             }
 
-            if (heading && headings is not null)
+            if (heading is { IsAtx: true } atx && headings is not null)
             {
                 // A heading as it reads: blanked, but with what its code spans show put back.
                 var visible = scan.Blanked.ToCharArray();
@@ -858,12 +870,16 @@ public static class LinkScanner
                     joined.CopyTo(from, visible, from, to - from);
                 }
 
-                headings.Add((lines[0].Index, lines[0].Offset, new string(visible)));
+                var headingText = joined.Substring(atx.Start, atx.Length);
+                var display = new string(visible, atx.Start, atx.Length);
+                headings.Add((atx.Level, headingText, string.Join(' ', display.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries))));
             }
         }
 
         return result;
     }
+
+    private readonly record struct HeadingBlock(int Level, bool IsAtx, int Depth, int Start, int Length);
 
     /// <summary>
     /// The offset just past the link reference definitions a paragraph's text starts with
@@ -1136,6 +1152,19 @@ public static class LinkScanner
             return new LineCursor(i, column, Math.Max(column, target));
         }
 
+        /// <summary>Append the literal suffix, completing a partially consumed tab with spaces.</summary>
+        public void AppendRemainder(string line, System.Text.StringBuilder builder)
+        {
+            var offset = Offset;
+            if (Column > OffsetColumn && offset < line.Length && line[offset] == '\t')
+            {
+                builder.Append(' ', ColumnAfter('\t', OffsetColumn) - Column);
+                offset++;
+            }
+
+            builder.Append(line.AsSpan(offset));
+        }
+
         /// <summary>The cursor past a block quote marker at <paramref name="marker"/> and the one optional space after it — one column of a tab.</summary>
         public static LineCursor AfterQuoteMarker(string line, int marker, int markerColumn)
         {
@@ -1247,7 +1276,7 @@ public static class LinkScanner
 
     /// <summary>A setext heading underline: one or more <c>=</c>, or one or more <c>-</c>, and nothing after but whitespace.</summary>
     private static bool IsSetextUnderline(string leaf) =>
-        leaf.Length > 0 && leaf[0] is '=' or '-' && leaf.AsSpan(RunLength(leaf, 0, leaf[0])).IsWhiteSpace();
+        leaf.Length > 0 && leaf[0] is '=' or '-' && leaf.AsSpan(RunLength(leaf, 0, leaf[0])).Trim(" \t").IsEmpty;
 
     /// <summary>
     /// Whether <paramref name="leaf"/> (indented at most three columns) starts a block, so
@@ -1257,7 +1286,7 @@ public static class LinkScanner
     /// </summary>
     private static bool StartsLeafBlock(string leaf) =>
         OpensFence(leaf) is not null
-        || TryParseAtxHeading(leaf, out _, out _)
+        || AtxHeadingContent(leaf) is not null
         || ThematicBreak.IsMatch(leaf)
         || HtmlBlockStart(leaf, paragraphOpen: true) > 0;
 
@@ -1759,7 +1788,8 @@ public static class LinkScanner
     /// search for an end is a lookup in a table built once on first use, so the scan is
     /// linear in the content however it nests.
     /// </summary>
-    private sealed class InlineLinks(string raw, IReadOnlyDictionary<string, string> definitions)
+    private sealed class InlineLinks(
+        string raw, IReadOnlyDictionary<string, string> definitions, MarkdownHeadingText? heading = null)
     {
         /// <summary>Link text is kept for display only, so a pathological nest of images cannot make its copies quadratic.</summary>
         private const int MaxTextLength = 2000;
@@ -1787,7 +1817,7 @@ public static class LinkScanner
             var hasBracket = text.IndexOf(']') >= 0;
             var hasCode = raw.IndexOf('`') >= 0;
             var hasHtml = raw.IndexOf('<') >= 0;
-            if (!hasBracket && !hasCode && !hasHtml)
+            if (heading is null && !hasBracket && !hasCode && !hasHtml)
             {
                 return found;
             }
@@ -1808,6 +1838,7 @@ public static class LinkScanner
                 // opens a run one backtick shorter.
                 if (c == '\\' && i + 1 < text.Length && IsAsciiPunctuation(text[i + 1]) && !(hasCode && text[i + 1] == '`'))
                 {
+                    heading?.Hide(i, i + 1);
                     i += 2;
                     continue;
                 }
@@ -1822,6 +1853,11 @@ public static class LinkScanner
 
                     if (closer[run] < 0)
                     {
+                        if (escaped[run])
+                        {
+                            heading?.Hide(runs[run].Start - 1, runs[run].Start);
+                        }
+
                         i = runs[run].Start + runs[run].Length; // no closer: literal
                         run++;
                         continue;
@@ -1830,16 +1866,56 @@ public static class LinkScanner
                     var close = runs[closer[run]];
                     Blank(chars!, runs[run].Start + (escaped[run] ? 1 : 0), close.Start + close.Length);
                     CodeSpanContents.Add((runs[run].Start + runs[run].Length, close.Start));
+                    if (heading is not null)
+                    {
+                        var start = runs[run].Start;
+                        var literal = raw[(start + runs[run].Length)..close.Start].Replace('\n', ' ');
+                        if (literal.StartsWith(' ') && literal.EndsWith(' ') && literal.AsSpan().ContainsAnyExcept(' '))
+                        {
+                            literal = literal[1..^1];
+                        }
+
+                        heading.Replace(escaped[run] ? start - 1 : start, close.Start + close.Length,
+                            escaped[run] ? "`" + literal : literal);
+                    }
+
                     i = close.Start + close.Length;
                     run = closer[run] + 1;
+                    continue;
+                }
+
+                if (c == '<' && heading is not null && heading.ReadAutolink(i) is var autolinkEnd && autolinkEnd > i)
+                {
+                    i = autolinkEnd;
                     continue;
                 }
 
                 if (hasHtml && c == '<' && html!.TokenEnd(i) is var end and > 0)
                 {
                     Blank(chars!, i, end);
+                    heading?.Hide(i, end);
                     i = end;
                     continue;
+                }
+
+                if (heading is not null)
+                {
+                    if (c is '*' or '_')
+                    {
+                        i = heading.AddDelimiter(i);
+                        continue;
+                    }
+
+                    if (c == '&')
+                    {
+                        i = heading.ReadEntity(i);
+                        continue;
+                    }
+
+                    if (c == '\\' && i + 1 < text.Length && text[i + 1] == '\n')
+                    {
+                        heading.Hide(i, i + 1);
+                    }
                 }
 
                 var image = c == '!' && i + 1 < text.Length && text[i + 1] == '[';
@@ -1885,6 +1961,12 @@ public static class LinkScanner
                     // What the link consumed after its text — destination, title, label — is
                     // not text either, so a `[^k]` in a destination is no footnote.
                     Blank(chars ??= raw.ToCharArray(), i + 1, match.End);
+                    if (heading is not null)
+                    {
+                        heading.EndEmphasis(opener.Index);
+                        heading.Hide(opener.Image ? opener.Index - 1 : opener.Index, opener.Index + 1);
+                        heading.Hide(i, match.End);
+                    }
 
                     i = match.End;
                     continue;

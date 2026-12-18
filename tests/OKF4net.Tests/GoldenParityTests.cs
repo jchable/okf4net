@@ -142,7 +142,7 @@ public class GoldenParityTests(GoldenUpdate.Scope scope)
             () => [("validate-v02.out", r.Out.Replace('\\', '/'))]);
     }
 
-    [Fact]
+    [Fact(DisplayName = "validate_computation_golden_is_unchanged")]
     public void Validate_computation_fixture_matches_golden()
     {
         var r = WithRepoRootAsCwd(() => Run("validate", "tests/fixtures/okf_v02_computation", "--as-of", PinnedAsOf));
