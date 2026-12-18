@@ -483,6 +483,30 @@ public class IndexGeneratorProviderTests
         Assert.Equal(root, RawText(storage, "index.md"));
     }
 
+    [Theory]
+    [InlineData("\n", "\n \t\uFEFF---", "---")]
+    [InlineData("\r\n", "\uFEFF\r\n\u00A0\uFEFF\t---\u00A0", "--- \t")]
+    [InlineData("\r", " \t\r\u00A0\r\uFEFF \uFEFF---\t", null)]
+    [InlineData("\n", "\n\n \uFEFF---  ", "---")]
+    [InlineData("\r", "\uFEFF\r---", "---\t")]
+    public void A_displaced_root_version_is_left_untouched_and_reported_even_with_version_insertion_enabled(
+        string eol, string opening, string? closing)
+    {
+        var root = opening + eol + "okf_version: '0.2' # keep" + eol + (closing is null ? "" : closing + eol) + eol + "# Knowledge" + eol;
+        Assert.False(OkfDocument.Parse(root).HasFrontmatterBlock);
+
+        foreach (var version in new string?[] { null, "0.3" })
+        {
+            var storage = Storage(("index.md", root), ("a/x.md", Doc("Note", "X", "x.")));
+            var report = IndexGenerator.RegenerateIndexes(storage, null, new IndexOptions { OkfVersionWhenAbsent = version });
+            var failure = Assert.Single(report.Failed);
+            Assert.Equal(K("index.md"), failure.Key);
+            Assert.StartsWith("the existing index.md was left as it is: line ", failure.Reason, StringComparison.Ordinal);
+            Assert.Equal([K("a/index.md")], report.Written);
+            Assert.Equal(root, RawText(storage, "index.md"));
+        }
+    }
+
     /// <summary>
     /// A root without frontmatter can be regenerated when its first non-blank line has no fence prefix.
     /// </summary>

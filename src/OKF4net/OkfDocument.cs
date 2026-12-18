@@ -213,7 +213,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// </summary>
     internal string? DemotedRootIndexFrontmatterProblem()
     {
-        return !HasFrontmatterBlock ? FindFenceLikeLine(Body, allowTrailingText: true)?.Problem : null;
+        return !HasFrontmatterBlock ? FindFenceLikeLine(Body, forRootIndex: true)?.Problem : null;
     }
 
     private static int FindNextFenceLikeLine(string text, int start)
@@ -221,7 +221,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         while (start < text.Length)
         {
             var line = TextLines.Next(text, start);
-            if (IsFenceLike(text.AsSpan(line.Start, line.ContentEnd - line.Start), out _, out _, out _))
+            if (IsFenceLike(text.AsSpan(line.Start, line.ContentEnd - line.Start), out _, out _, out _, out _))
             {
                 return start;
             }
@@ -247,8 +247,9 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// tabs after `---`</c>; <see langword="null"/> for a line exactly <c>---</c>.</para>
     /// </summary>
     /// <param name="text">The whole text.</param>
-    /// <param name="allowTrailingText">For root-index regeneration, accept any text after <c>---</c>.</param>
-    internal static FenceLikeLine? FindFenceLikeLine(string text, bool allowTrailingText = false)
+    /// <param name="forRootIndex">For root-index regeneration (OKF v0.3 §4 and §8.1),
+    /// detect a fence prefix with any leading mix of white space and U+FEFF, and any trailing text.</param>
+    internal static FenceLikeLine? FindFenceLikeLine(string text, bool forRootIndex = false)
     {
         var number = 1;
         for (var start = 0; start < text.Length; number++)
@@ -261,15 +262,14 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
                 continue;
             }
 
-            if (!IsFenceLike(content, out var bom, out var indented, out var comment, allowTrailingText))
+            if (!IsFenceLike(content, out var bom, out var indented, out var comment, out var trailing, forRootIndex))
             {
                 return null;
             }
 
-            var rest = bom ? content[1..] : content;
-            var trailing = rest.TrimStart()[FrontmatterDelim.Length..];
             string? cause = (bom, indented) switch
             {
+                (true, true) when content[0] != ByteOrderMark => "is not at column 0 and has a byte-order mark before `---`",
                 (true, true) => "starts with a byte-order mark and is not at column 0",
                 (true, false) => "starts with a byte-order mark",
                 (false, true) => "is not at column 0",
@@ -304,21 +304,40 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// and leading and trailing white space are removed, it is <c>---</c>, or <c>---</c> then white
     /// space and a YAML comment.
     /// </summary>
-    private static bool IsFenceLike(ReadOnlySpan<char> content, out bool bom, out bool indented, out bool comment, bool allowTrailingText = false)
+    private static bool IsFenceLike(ReadOnlySpan<char> content, out bool bom, out bool indented, out bool comment,
+        out ReadOnlySpan<char> trailing, bool forRootIndex = false)
     {
         bom = content.Length > 0 && content[0] == ByteOrderMark;
-        var rest = bom ? content[1..] : content;
-        indented = rest.Length > 0 && char.IsWhiteSpace(rest[0]);
-        var core = rest.Trim();
+        indented = false;
+        var start = bom ? 1 : 0;
+        for (; start < content.Length; start++)
+        {
+            if (char.IsWhiteSpace(content[start]))
+            {
+                indented = true;
+            }
+            else if (forRootIndex && content[start] == ByteOrderMark)
+            {
+                bom = true;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        var core = content[start..];
         comment = false;
+        trailing = default;
         if (!core.StartsWith(FrontmatterDelim, StringComparison.Ordinal))
         {
             return false;
         }
 
-        var after = core[FrontmatterDelim.Length..];
+        trailing = core[FrontmatterDelim.Length..];
+        var after = trailing.TrimEnd();
         comment = after.Length > 0 && char.IsWhiteSpace(after[0]) && after.TrimStart().StartsWith('#');
-        return after.IsEmpty || comment || allowTrailingText;
+        return after.IsEmpty || comment || forRootIndex;
     }
 
     /// <summary>

@@ -754,6 +754,13 @@ and this project adheres to
 
 ### Fixed
 
+- `okf verify` and `okf_verify` report which verification stamps were recorded,
+  which write the provider cancelled, and how many were skipped (OKF v0.3 §5.2, #332).
+- `okf verify --dry-run` prepares verification stamps and reports the same
+  preparation refusal and exit code as `okf verify` (OKF v0.3 §4 and §5.2, #333).
+- `okf index` and `okf_regenerate_indexes` leave the root `index.md` untouched
+  and report it when whitespace and byte-order marks obscure a displaced
+  frontmatter fence (OKF v0.3 §4 and §8.1, #334).
 - okfgen records the source commit's UTC committer time as `generated.at` on overview
   and code concepts, including containers, so a verification can be current (OKF v0.3 §5.2–§5.3).
   Without a readable source commit time, generation omits the timestamp.
