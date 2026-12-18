@@ -2,6 +2,7 @@
 using System.Globalization;
 using System.Text;
 using OKF4net.Internal;
+using OKF4net.Providers;
 
 namespace OKF4net.Viewer;
 
@@ -70,9 +71,11 @@ public static class HtmlWriter
 
         WriteFile(outDir, root, verifiedDirs, graphPage, RenderGraph(site, graphPage), written);
 
+        var images = new ImageCopies(site.SourceBundle,
+            (path, bytes) => WriteBytes(outDir, root, verifiedDirs, path, bytes, written));
         foreach (var page in site.Pages)
         {
-            WriteFile(outDir, root, verifiedDirs, page.RelativeHtmlPath, RenderPage(site, graphPage, page, lookups), written);
+            WriteFile(outDir, root, verifiedDirs, page.RelativeHtmlPath, RenderPage(site, graphPage, page, lookups, images), written);
         }
 
         return written;
@@ -386,11 +389,12 @@ public static class HtmlWriter
         return string.Concat(Enumerable.Repeat("../", depth));
     }
 
-    private static string RenderPage(ViewerSite site, string graphPage, ViewerPage page, PageLookups lookups)
+    private static string RenderPage(ViewerSite site, string graphPage, ViewerPage page, PageLookups lookups, ImageCopies images)
     {
         var prefix = RootPrefix(page.RelativeHtmlPath);
         var main = RenderPageHead(site, page, prefix, lookups) + "<div id=\"okf-body\"></div>\n";
-        return RenderShell(site, graphPage, ViewKind.Page, page.Title, prefix, page.Id.ToString(), main, RenderBacklinks(page.Backlinks), Payload(page));
+        return RenderShell(site, graphPage, ViewKind.Page, page.Title, prefix, page.Id.ToString(), main, RenderBacklinks(page.Backlinks),
+            Payload(page, images, prefix));
     }
 
     /// <summary>Lookups every concept page shares, built once per <see cref="Write"/>.</summary>
@@ -809,7 +813,7 @@ public static class HtmlWriter
         return sb.Append("</ul>\n</section>\n").ToString();
     }
 
-    private static string Payload(ViewerPage page)
+    private static string Payload(ViewerPage page, ImageCopies images, string prefix)
     {
         var links = new StringBuilder("{");
         for (var i = 0; i < page.Links.Count; i++)
@@ -834,7 +838,7 @@ public static class HtmlWriter
         links.Append('}');
         // The display body: the leading H1 that repeats the title is already
         // in the page head (spec §11.3, C4); viewer.js renders what it gets.
-        return BuildPayload(page.DisplayBody ?? page.Body, links.ToString());
+        return BuildPayload(page.DisplayBody ?? page.Body, links.ToString(), images.Payload(page, prefix));
     }
 
     /// <summary>
@@ -845,8 +849,134 @@ public static class HtmlWriter
     /// </summary>
     /// <param name="body">The raw markdown, quoted here (callers pass it unescaped).</param>
     /// <param name="linksJson">The already-built links object, including its braces.</param>
-    private static string BuildPayload(string body, string linksJson)
-        => $"{{\"body\":{HtmlSafeJson.Quote(body)},\"links\":{linksJson}}}";
+    /// <param name="imagesJson">The image-rewiring JSON object, when there are image destinations.</param>
+    private static string BuildPayload(string body, string linksJson, string? imagesJson = null)
+    {
+        var images = imagesJson is null ? string.Empty : ",\"images\":" + imagesJson;
+        return $"{{\"body\":{HtmlSafeJson.Quote(body)},\"links\":{linksJson}{images}}}";
+    }
+
+    /// <summary>Copies each referenced image once per write, within the OKF v0.3 §3.2 bundle boundary.</summary>
+    private sealed class ImageCopies(Bundle? bundle, Action<string, byte[]> write)
+    {
+        private readonly Dictionary<BundleKey, (string? Path, bool OverBudget)> _copied = [];
+        private int _remaining = SiteModel.MaxCopiedAssetBytes;
+
+        internal string? Payload(ViewerPage page, string prefix)
+        {
+            if (page.ImageTargets.Count == 0)
+            {
+                return null;
+            }
+
+            var json = new StringBuilder("{");
+            foreach (var (raw, target) in page.ImageTargets)
+            {
+                var src = (string?)null;
+                var overBudget = false;
+                if (target is { Kind: PathResolutionKind.Key, Key: { } key } && bundle is not null)
+                {
+                    var copy = Copy(key, bundle);
+                    src = copy.Path is { } path ? prefix + path : null;
+                    overBudget = copy.OverBudget;
+                }
+                else if (target.Kind == PathResolutionKind.External
+                         && (raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                             || raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
+                {
+                    src = raw;
+                }
+
+                if (json[^1] != '{')
+                {
+                    json.Append(',');
+                }
+
+                json.Append(HtmlSafeJson.Quote(raw)).Append(":{");
+                if (src is not null)
+                {
+                    json.Append("\"src\":").Append(HtmlSafeJson.Quote(src));
+                }
+                else if (overBudget)
+                {
+                    json.Append("\"note\":\"Image exceeds the copied asset budget.\"");
+                }
+
+                json.Append('}');
+            }
+
+            return json.Append('}').ToString();
+        }
+
+        private (string? Path, bool OverBudget) Copy(BundleKey key, Bundle source)
+        {
+            if (_copied.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+
+            byte[] bytes;
+            try
+            {
+                var max = (int)Math.Min(Math.Min(_remaining, SiteModel.MaxCopiedAssetFileBytes), source.Options.Limits.MaxObjectBytes);
+                bytes = source.Provider is FileSystemBundleProvider fs
+                    ? ReadFileSystemImage(fs, key, max)
+                    : Task.Run(() => ReadImageAsync(source.Provider, key, max)).GetAwaiter().GetResult();
+            }
+            catch (BundleObjectTooLargeException)
+            {
+                return _copied[key] = (null, true);
+            }
+            catch (Exception e) when (e is BundleProviderException or IOException or UnauthorizedAccessException)
+            {
+                return _copied[key] = (null, false);
+            }
+
+            // '~' reserves a root directory outside the names produced by SiteModel.PageSegments.
+            // Keep raster suffixes for file:// MIME lookup and use an inert suffix for other bytes.
+            var leaf = key.Segments[^1];
+            var dot = leaf.LastIndexOf('.');
+            var extension = dot >= 0 ? leaf[dot..].ToLowerInvariant() : string.Empty;
+            var suffix = extension is ".apng" or ".avif" or ".bmp" or ".gif" or ".ico" or ".jpeg" or ".jpg" or ".png" or ".webp"
+                ? extension : ".img";
+            var path = "~okf-images/" + (_copied.Count + 1).ToString(CultureInfo.InvariantCulture) + suffix;
+            write(path, bytes);
+            _remaining -= bytes.Length;
+            return _copied[key] = (path, false);
+        }
+
+        private static byte[] ReadFileSystemImage(FileSystemBundleProvider provider, BundleKey key, int max)
+        {
+            using var obj = provider.ReadCore(key, expected: null, max);
+            return ((MemoryStream)obj.Content).ToArray();
+        }
+
+        private static async Task<byte[]> ReadImageAsync(IBundleProvider provider, BundleKey key, int max)
+        {
+            var obj = await provider.ReadAsync(key, expected: null, CancellationToken.None).ConfigureAwait(false);
+            await using var scope = obj.ConfigureAwait(false);
+            if (obj.Length is { } length && length > max)
+            {
+                throw new BundleObjectTooLargeException(key, length, max);
+            }
+
+            using var output = new MemoryStream();
+            var chunk = new byte[81920];
+            int read;
+            while ((read = await obj.Content.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, max - (int)output.Length + 1)))
+                       .ConfigureAwait(false)) > 0)
+            {
+                if (output.Length + read > max)
+                {
+                    throw new BundleObjectTooLargeException(key, output.Length + read, max);
+                }
+
+                output.Write(chunk, 0, read);
+            }
+
+            return output.ToArray();
+        }
+    }
 
     /// <summary>The scripts at the end of the graph page's body, in this order (spec §12.5, §12.6).</summary>
     private static readonly string[] GraphScripts =

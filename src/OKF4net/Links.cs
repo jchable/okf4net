@@ -113,6 +113,14 @@ public static class LinkScanner
         return links.ConvertAll(l => l.Link);
     }
 
+    /// <summary>Extracts image destinations for the viewer (OKF v0.3 §3.2).</summary>
+    internal static IReadOnlyList<string> ExtractImageTargets(string body)
+    {
+        var images = new List<string>();
+        CodeFreeLinePairs(body, images: images);
+        return images;
+    }
+
     /// <summary>
     /// Extracts numbered citation entries from the <c># Citations</c>
     /// section (§13.1, legacy).
@@ -538,7 +546,8 @@ public static class LinkScanner
         string body,
         Dictionary<string, string>? definitions = null,
         List<LocatedLink>? links = null,
-        List<(int Index, int Offset, string Visible)>? headings = null)
+        List<(int Index, int Offset, string Visible)>? headings = null,
+        List<string>? images = null)
     {
         var result = new List<(string, string)>();
         var containers = new List<BlockContainer>();
@@ -549,6 +558,32 @@ public static class LinkScanner
         // ends as soon as one of them closes.
         (char Char, int Length, int Depth)? fence = null;
         (int Kind, int Depth)? html = null;
+        var imageHtml = images is null ? null : new StringBuilder();
+
+        void EndImageHtml()
+        {
+            if (imageHtml is not { Length: > 0 })
+            {
+                return;
+            }
+
+            var raw = imageHtml.ToString();
+            imageHtml.Clear();
+            var scanner = new InlineHtml(raw);
+            for (var start = raw.IndexOf('<'); start >= 0; start = raw.IndexOf('<', start + 1))
+            {
+                var end = scanner.TokenEnd(start, captureImage: true, out var src);
+                if (end > start)
+                {
+                    if (src is { } source)
+                    {
+                        images!.Add(raw[source]);
+                    }
+
+                    start = end - 1;
+                }
+            }
+        }
 
         // The open paragraph's lines, as result indices and the offset its text starts at
         // past the container markers.
@@ -665,6 +700,7 @@ public static class LinkScanner
             {
                 if (block.Kind >= 6 && cursor.Offset > lastText)
                 {
+                    EndImageHtml();
                     html = null;
                     result.Add((line, line));
                     continue;
@@ -673,6 +709,11 @@ public static class LinkScanner
                 if (block.Kind <= 5 && EndsHtmlBlock(block.Kind, line.AsSpan(cursor.Offset)))
                 {
                     html = null;
+                }
+
+                if (block.Kind >= 6)
+                {
+                    imageHtml?.Append(line.AsSpan(cursor.Offset)).Append('\n');
                 }
 
                 result.Add((string.Empty, string.Empty));
@@ -694,6 +735,24 @@ public static class LinkScanner
                 {
                     opened.Add(new BlockContainer(true, 0, false));
                     inner = LineCursor.AfterQuoteMarker(line, start, startColumn);
+                    continue;
+                }
+
+                // The viewer's §4.2 footnotes use a four-column continuation.
+                // Reuse the block container so images in notes get the same code,
+                // reference definition and HTML handling as the surrounding body.
+                if (images is not null && line.AsSpan(start).StartsWith("[^", StringComparison.Ordinal)
+                    && FootnoteDefinition.Match(line[start..]) is { Success: true } note)
+                {
+                    var content = start + note.Length;
+                    while (content < line.Length && line[content] is ' ' or '\t')
+                    {
+                        content++;
+                    }
+
+                    var column = startColumn + content - start;
+                    opened.Add(new BlockContainer(false, 4, false));
+                    inner = new LineCursor(content, column, column);
                     continue;
                 }
 
@@ -734,6 +793,7 @@ public static class LinkScanner
 
                 containers.RemoveRange(matched, containers.Count - matched);
                 fence = null;
+                EndImageHtml();
                 html = null;
                 if (paragraphDepth > matched)
                 {
@@ -776,6 +836,11 @@ public static class LinkScanner
             {
                 EndParagraph();
                 html = kind <= 5 && EndsHtmlBlock(kind, leaf) ? null : (kind, containers.Count);
+                if (kind >= 6)
+                {
+                    imageHtml?.Append(leaf).Append('\n');
+                }
+
                 result.Add((string.Empty, string.Empty));
                 continue;
             }
@@ -810,6 +875,7 @@ public static class LinkScanner
         }
 
         EndParagraph();
+        EndImageHtml();
 
         foreach (var (lines, definitionsEnd, heading) in inline)
         {
@@ -817,7 +883,7 @@ public static class LinkScanner
             var hidden = joined.ToCharArray(0, definitionsEnd);
             Blank(hidden, 0, definitionsEnd);
             var scan = new InlineLinks(joined[definitionsEnd..], definitions);
-            var found = scan.Scan();
+            var found = scan.Scan(images);
             if (links is not null && found.Count > 0)
             {
                 var lineStarts = new int[lines.Length];
@@ -1490,8 +1556,11 @@ public static class LinkScanner
         /// or an open tag with well-formed attributes. Whitespace inside a tag may include
         /// line endings.
         /// </summary>
-        public int TokenEnd(int i)
+        public int TokenEnd(int i) => TokenEnd(i, captureImage: false, out _);
+
+        public int TokenEnd(int i, bool captureImage, out Range? imageSource)
         {
+            imageSource = null;
             var s = text.AsSpan(i);
             if (s.StartsWith("<!-->"))
             {
@@ -1523,7 +1592,7 @@ public static class LinkScanner
                 return After(Next(">", i + 2), 1);
             }
 
-            return s.Length > 1 && s[1] == '/' ? ClosingTagEnd(i + 2) : OpenTagEnd(i + 1);
+            return s.Length > 1 && s[1] == '/' ? ClosingTagEnd(i + 2) : OpenTagEnd(i + 1, captureImage, out imageSource);
         }
 
         private static int After(int match, int length) => match < 0 ? -1 : match + length;
@@ -1566,14 +1635,17 @@ public static class LinkScanner
             return j < text.Length && text[j] == '>' ? j + 1 : -1;
         }
 
-        private int OpenTagEnd(int j)
+        private int OpenTagEnd(int j, bool captureImage, out Range? imageSource)
         {
+            imageSource = null;
+            var nameStart = j;
             j = TagNameEnd(j);
             if (j < 0)
             {
                 return -1;
             }
 
+            captureImage = captureImage && text.AsSpan(nameStart, j - nameStart).Equals("img", StringComparison.OrdinalIgnoreCase);
             while (true)
             {
                 var afterSpace = SkipWhitespace(j);
@@ -1600,6 +1672,8 @@ public static class LinkScanner
                     j++;
                 }
 
+                var captureSource = captureImage && text.AsSpan(afterSpace, j - afterSpace).Equals("src", StringComparison.OrdinalIgnoreCase);
+                captureImage &= !captureSource; // The HTML parser uses the first src.
                 var equals = SkipWhitespace(j);
                 if (equals >= text.Length || text[equals] != '=')
                 {
@@ -1620,6 +1694,11 @@ public static class LinkScanner
                         return -1;
                     }
 
+                    if (captureSource)
+                    {
+                        imageSource = (value + 1)..quote;
+                    }
+
                     j = quote + 1;
                 }
                 else
@@ -1633,6 +1712,11 @@ public static class LinkScanner
                     if (j == value)
                     {
                         return -1;
+                    }
+
+                    if (captureSource)
+                    {
+                        imageSource = value..j;
                     }
                 }
             }
@@ -1779,9 +1863,10 @@ public static class LinkScanner
         public List<(int From, int To)> CodeSpanContents { get; } = [];
 
         /// <summary>Every link and image found, as its start offset (the <c>[</c>, or the <c>!</c> of an image), the offset past it, and the link, in document order.</summary>
-        public List<(int Start, int End, ConceptLink Link)> Scan()
+        public List<(int Start, int End, ConceptLink Link)> Scan(List<string>? images)
         {
             var found = new List<(int Start, int End, ConceptLink Link)>();
+            var foundImages = images is null ? null : new List<(int Start, string Target)>();
             var text = raw;
             Blanked = raw;
             var hasBracket = text.IndexOf(']') >= 0;
@@ -1835,8 +1920,13 @@ public static class LinkScanner
                     continue;
                 }
 
-                if (hasHtml && c == '<' && html!.TokenEnd(i) is var end and > 0)
+                if (hasHtml && c == '<' && html!.TokenEnd(i, images is not null, out var imageSource) is var end and > 0)
                 {
+                    if (imageSource is { } src)
+                    {
+                        images!.Add(raw[src]);
+                    }
+
                     Blank(chars!, i, end);
                     i = end;
                     continue;
@@ -1874,6 +1964,16 @@ public static class LinkScanner
                         {
                             found.RemoveAt(found.Count - 1);
                         }
+
+                        if (foundImages is not null)
+                        {
+                            while (foundImages.Count > 0 && foundImages[^1].Start > opener.Index)
+                            {
+                                foundImages.RemoveAt(foundImages.Count - 1);
+                            }
+
+                            foundImages.Add((opener.Index, match.Target));
+                        }
                     }
                     else
                     {
@@ -1899,6 +1999,11 @@ public static class LinkScanner
             }
 
             found.Sort((a, b) => a.Start.CompareTo(b.Start));
+            if (foundImages is not null)
+            {
+                images!.AddRange(foundImages.Select(image => image.Target));
+            }
+
             return found;
         }
 

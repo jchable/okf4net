@@ -351,9 +351,10 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     }
 
     /// <summary>The synchronous body of <see cref="ReadAsync"/>: this provider completes every operation before it returns.</summary>
-    internal BundleObject ReadCore(BundleKey key, BundleObjectVersion? expected)
+    internal BundleObject ReadCore(BundleKey key, BundleObjectVersion? expected, long maxBytes = long.MaxValue)
     {
         ArgumentNullException.ThrowIfNull(key);
+        var max = Math.Min(maxBytes, _limits.MaxObjectBytes);
         for (var attempt = 1; ; attempt++)
         {
             CheckBoundary();
@@ -373,12 +374,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
                 // Shares writing and deletion: a read must never make a concurrent replacement
                 // (File.Replace) or delete fail on Windows with a sharing violation.
                 using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                if (fs.Length > _limits.MaxObjectBytes)
-                {
-                    throw new BundleObjectTooLargeException(key, fs.Length, _limits.MaxObjectBytes);
-                }
-
-                bytes = ReadBounded(fs, _limits.MaxObjectBytes, key);
+                bytes = ReadBounded(fs, max, key);
             }
             catch (Exception failure) when (failure is FileNotFoundException or DirectoryNotFoundException || IsSharingViolation(failure))
             {
