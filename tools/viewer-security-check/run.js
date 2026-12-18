@@ -317,10 +317,10 @@ check("fenced code containing < and & renders as inert text", () => {
   assert(code.querySelectorAll("div").length === 0, "code block content was parsed as live markup");
 });
 
-check("a relative link is left intact", () => {
+check("an unrewired relative link is inactive", () => {
   const body = renderBody("[term](../glossary/term.md)");
   const a = body.querySelector("a");
-  assert(a && a.getAttribute("href") === "../glossary/term.md", "relative link href was altered or stripped");
+  assert(a && !a.hasAttribute("href"), "unrewired relative link retained its href");
 });
 
 check("a link with a fragment is rewired to the target page keeping the fragment (I1)", () => {

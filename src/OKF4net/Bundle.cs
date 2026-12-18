@@ -1360,10 +1360,17 @@ public sealed class Bundle
         }
 
         var declared = Frontmatter.Present(doc.Frontmatter.Get("okf_version"));
-        // §8.1 requires a quoted string. Display coercion would turn 0.20 into "0.2".
-        var allowsFallback = declared is null || declared is YamlString { Value: var version }
-            && version.AsSpan().IndexOfAnyExcept("0123456789.") < 0
-            && System.Version.TryParse(version, out var parsed) && parsed is { Major: 0, Minor: <= 2, Build: -1 };
+        // Lenient §12.1 fallback for unquoted YAML numbers, where 0.20 and 0.2 are equal.
+        // Quoted values retain version-component semantics.
+        var allowsFallback = declared switch
+        {
+            null => true,
+            YamlInt { Value: <= 0 } => true,
+            YamlFloat { Value: var number } => double.IsFinite(number) && number <= 0.2,
+            YamlString { Value: var version } => version.AsSpan().IndexOfAnyExcept("0123456789.") < 0
+                && System.Version.TryParse(version, out var parsed) && parsed is { Major: 0, Minor: <= 2, Build: -1 },
+            _ => false,
+        };
 
         var estimate = 0L;
         if (!doc.Frontmatter.IsEmpty && FrontmatterEnvelope.Find(text, out var envelope, out _) == FrontmatterEnvelopeKind.Found)
@@ -1531,7 +1538,7 @@ public sealed class Bundle
         // §12.1 retries the same URI reference from the root only after a missing file candidate.
         if (status == ResourceResolutionStatus.Missing && primary.Kind == PathResolutionKind.Key
             && _allowsLegacyPathFallback && fileKey.Segments.Count > 1
-            && !rawPath.AsSpan().TrimStart().StartsWith("/", StringComparison.Ordinal))
+            && OkfPathResolver.Classify(rawPath) == FrontmatterResourceKind.ConceptRelative)
         {
             var fallback = OkfPathResolver.Resolve(fileKey, rawPath, PathContext.LegacyFieldRoot);
             if (fallback.Kind == PathResolutionKind.Key && !Equals(fallback.Key, primary.Key))
@@ -1894,26 +1901,23 @@ public sealed class Bundle
     private static (LinkTargetKind Kind, BundleKey? Key) ClassifyLinkTarget(
         PathResolution path, ConceptId? target, Dictionary<ConceptId, int> index, string[] names, BundleKey[] listing)
     {
-        if (path.Key is not { } key)
+        if (path.Kind == PathResolutionKind.Directory || path.Key is not { } key)
         {
-            return (LinkTargetKind.Directory, null); // The root has no BundleKey.
+            return (LinkTargetKind.Directory, path.Key);
         }
 
-        if (path.Kind == PathResolutionKind.Key)
+        var file = Array.BinarySearch(names, key.ToString(), StringComparer.Ordinal);
+        // Share the listing's key with every link to that file.
+        var listedKey = file >= 0 ? listing[file] : key;
+
+        if (target is not null && index.ContainsKey(target))
         {
-            var file = Array.BinarySearch(names, key.ToString(), StringComparer.Ordinal);
-            // Share the listing's key with every link to that file.
-            var listedKey = file >= 0 ? listing[file] : key;
+            return (LinkTargetKind.Concept, listedKey);
+        }
 
-            if (target is not null && index.ContainsKey(target))
-            {
-                return (LinkTargetKind.Concept, listedKey);
-            }
-
-            if (file >= 0)
-            {
-                return (key.IsMarkdown ? LinkTargetKind.NonConceptFile : LinkTargetKind.Asset, listedKey);
-            }
+        if (file >= 0)
+        {
+            return (key.IsMarkdown ? LinkTargetKind.NonConceptFile : LinkTargetKind.Asset, listedKey);
         }
 
         var prefix = key + "/";

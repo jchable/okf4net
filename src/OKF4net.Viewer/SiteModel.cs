@@ -15,6 +15,8 @@ namespace OKF4net.Viewer;
 /// </summary>
 public static class SiteModel
 {
+    internal const string ImageDirectory = "~okf-images";
+
     /// <summary>Maximum distinct image bytes copied to one generated site (32 MiB).</summary>
     internal const int MaxCopiedAssetBytes = 32 * 1024 * 1024;
 
@@ -150,11 +152,8 @@ public static class SiteModel
     private static Dictionary<string, PathResolution> ResolveImages(Bundle bundle, BundleKey fileKey, string body)
     {
         var images = new Dictionary<string, PathResolution>(StringComparer.Ordinal);
-        foreach (var target in LinkScanner.ExtractImageTargets(body).Distinct(StringComparer.Ordinal))
+        foreach (var raw in LinkScanner.ExtractImageTargets(body).Distinct(StringComparer.Ordinal))
         {
-            // Marked emits the destination in an HTML attribute. Resolve the same
-            // character references the browser reads there, before applying §6.
-            var raw = System.Net.WebUtility.HtmlDecode(target);
             var path = OkfPathResolver.Resolve(fileKey, raw, PathContext.Link);
             if (path.Kind == PathResolutionKind.Key && (path.Key is not { IsMarkdown: false } candidate
                 || BundleNames.HasDotSegment(candidate.ToString()) || !bundle.IsKeyAllowed(candidate, out _)))
@@ -189,7 +188,13 @@ public static class SiteModel
             var segment = id.Segments[i];
             var extension = i == id.Segments.Count - 1 ? ".html" : string.Empty;
             var name = segment + extension;
-            if (name[0] != '~' && BundleKey.TryParse(name, out var key, out _)
+            // Every page leaf ends in .html. Keep those names available for pages
+            // at every depth, including the generated index and graph at the root.
+            if (name[0] != '~'
+                && (extension.Length != 0 || !name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+                && !(id.Segments[0].Equals("assets", StringComparison.OrdinalIgnoreCase)
+                     && ViewerAssets.OutputFiles.Contains(string.Join('/', id.Segments.Take(i + 1)) + extension))
+                && BundleKey.TryParse(name, out var key, out _)
                 && key.Utf8ByteCount <= 255 && PageNameValidator.CheckKey(key) is null)
             {
                 yield return name;

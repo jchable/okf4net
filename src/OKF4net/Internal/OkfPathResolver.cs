@@ -25,6 +25,8 @@ internal readonly record struct PathResolution(PathResolutionKind Kind, BundleKe
 /// <summary>Lexical URI-reference resolution on bundle keys (OKF v0.3 §6).</summary>
 internal static class OkfPathResolver
 {
+    internal const string EdgeWhitespace = " \t\r\n";
+
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     /// <summary>Encodes a slash-separated raw path as an OKF v0.3 §6 URI path.</summary>
@@ -33,7 +35,7 @@ internal static class OkfPathResolver
 
     internal static PathResolution Resolve(BundleKey fileKey, string value, PathContext context)
     {
-        var path = value.AsSpan().Trim();
+        var path = value.AsSpan().Trim(EdgeWhitespace);
         if (path.IsEmpty)
         {
             return new(PathResolutionKind.Unresolvable);
@@ -58,6 +60,7 @@ internal static class OkfPathResolver
             segments.AddRange(fileKey.Segments.Take(fileKey.Segments.Count - 1));
         }
 
+        var lastSegmentIsDot = false;
         foreach (var range in path.Split('/'))
         {
             var raw = path[range];
@@ -72,6 +75,7 @@ internal static class OkfPathResolver
                 return new(PathResolutionKind.Unresolvable);
             }
 
+            lastSegmentIsDot = segment is "." or "..";
             switch (segment)
             {
                 case ".":
@@ -95,14 +99,16 @@ internal static class OkfPathResolver
             return new(PathResolutionKind.Directory);
         }
 
+        // A terminal dot segment has the same directory semantics as a trailing slash (§6).
+        var directory = lastSegmentIsDot || path.IsEmpty || path[^1] == '/';
         return BundleKey.TryParse(string.Join('/', segments), out var key, out _)
-            ? new(path.IsEmpty || path[^1] == '/' ? PathResolutionKind.Directory : PathResolutionKind.Key, key)
+            ? new(directory ? PathResolutionKind.Directory : PathResolutionKind.Key, key)
             : new(PathResolutionKind.Unresolvable);
     }
 
     internal static FrontmatterResourceKind Classify(ReadOnlySpan<char> value)
     {
-        value = value.Trim();
+        value = value.Trim(EdgeWhitespace);
         if (value.StartsWith("//", StringComparison.Ordinal) || HasUriScheme(value))
         {
             return FrontmatterResourceKind.Url;

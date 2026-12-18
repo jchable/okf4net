@@ -12,6 +12,79 @@ public class Lot6NameTests
     private const string Note = "---\ntype: Note\n---\n";
 
     [Theory]
+    [InlineData("")]
+    [InlineData(".-")]
+    public void An_oversized_slug_is_truncated_to_a_valid_segment(string punctuation)
+    {
+        var stem = new string('a', BundleKey.MaxUtf8Bytes - punctuation.Length);
+        var slug = ConceptId.Slugify(stem + punctuation + "suffix");
+        Assert.Equal(stem, slug);
+        ConceptId.ValidateSegment(slug);
+    }
+
+    [Theory]
+    [InlineData("index.html/x")]
+    [InlineData("x.html/y")]
+    [InlineData("assets/viewer.js/x")]
+    [InlineData("~okf-images/x")]
+    [InlineData("graph.html/g")]
+    public void Generated_directories_avoid_generated_files_and_reserved_image_paths(string id)
+    {
+        var store = new InMemoryBundleProvider().Add(id + ".md", Note);
+        if (id == "x.html/y")
+        {
+            store.Add("x.md", Note + $"[target](/{id}.md)");
+        }
+
+        var bundle = Bundle.Load(store);
+        var site = SiteModel.Build(bundle);
+        var page = Assert.Single(site.Pages, p => p.Id.ToString() == id);
+        if (id == "x.html/y")
+        {
+            var href = Assert.Single(Assert.Single(site.Pages, p => p.Id.Name == "x").Links).Href;
+            Assert.Equal(page.RelativeHtmlPath, Uri.UnescapeDataString(href));
+        }
+        Assert.Equal(page.RelativeHtmlPath, Assert.Single(site.Index!.Concepts, c => c.Id.Equals(page.Id)).Path);
+        Assert.Contains(page.RelativeHtmlPath.Split('/'), segment => segment.StartsWith('~'));
+        Assert.DoesNotContain("~okf-images/", page.RelativeHtmlPath);
+        using var output = new TempDir();
+        var written = HtmlWriter.Write(site, output.Path);
+        Assert.All(written, path => Assert.True(File.Exists(Path.Combine(output.Path, path))));
+    }
+
+    [Theory]
+    [InlineData("index.html/x.html")]
+    [InlineData("x.html/y.html")]
+    [InlineData("assets/viewer.js/x.html")]
+    [InlineData("~okf-images")]
+    [InlineData("~okf-images/x.html")]
+    [InlineData("graph.html/g.html")]
+    public void Conflicting_explicit_output_paths_fail_before_writing(string path)
+    {
+        using var output = new TempDir();
+        var site = SiteModel.Build(Bundle.Load(new InMemoryBundleProvider().Add("x.md", Note).Add("y.md", Note)));
+        var pages = site.Pages.Select(p => p.Id.Name == "y" ? p with { RelativeHtmlPath = path } : p).ToList();
+        Assert.Throws<ArgumentException>(() => HtmlWriter.Write(site with { Pages = pages }, output.Path));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(output.Path));
+    }
+
+    [Fact]
+    public void The_viewer_projects_encoded_colon_links_and_authorizes_generated_index_links()
+    {
+        using var output = new TempDir();
+        var site = SiteModel.Build(Bundle.Load(new InMemoryBundleProvider()
+            .Add("source.md", Note + "[target](a%3Ab.md) [asset](/asset.png) [outside](../../canary.md)")
+            .Add("a:b.md", Note).Add("asset.png", "image")));
+        var target = Assert.Single(site.Pages, p => p.Id.Name == "a:b");
+        var link = Assert.Single(Assert.Single(site.Pages, p => p.Id.Name == "source").Links);
+        Assert.Equal("a%3Ab.md", link.RawTarget);
+        Assert.Equal(target.RelativeHtmlPath, link.Href);
+        HtmlWriter.Write(site, output.Path);
+        var html = File.ReadAllText(Path.Combine(output.Path, "index.html"));
+        Assert.Contains($"\"{target.RelativeHtmlPath}\":{{\"href\":\"{target.RelativeHtmlPath}\",\"exists\":true}}", html);
+    }
+
+    [Theory]
     [InlineData("my concept")]
     [InlineData("café")]
     [InlineData("département/my concept")]

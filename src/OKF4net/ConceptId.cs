@@ -207,7 +207,8 @@ public sealed class ConceptId : IEquatable<ConceptId>, IComparable<ConceptId>, I
     /// which misses Final_Sigma and İ); (2) keep ASCII letters, digits, <c>_</c>, <c>.</c>
     /// and <c>-</c>, and map other characters to <c>'-'</c>; (3) collapse every run of 2+ <c>'-'</c>
     /// (whether original or substituted) into one; (4) strip characters from the front while the
-    /// first character is <c>'-'</c> or <c>'.'</c>; keep trailing <c>'-'</c> and <c>'.'</c>.
+    /// first character is <c>'-'</c> or <c>'.'</c>; (5) if the slug exceeds the segment limit,
+    /// truncate it to that limit and remove trailing <c>'-'</c> and <c>'.'</c> from the cut.
     /// Operates on <see cref="char"/> (UTF-16 code units, not code
     /// points): a surrogate pair (e.g. an emoji) simply becomes two adjacent substitutions, merged by
     /// step 3 like any other run.
@@ -255,7 +256,9 @@ public sealed class ConceptId : IEquatable<ConceptId>, IComparable<ConceptId>, I
             throw new ConceptIdException($"Cannot derive a non-empty concept id segment from {DebugQuote.Quote(input)}.");
         }
 
-        return result;
+        return result.Length <= BundleKey.MaxUtf8Bytes
+            ? result
+            : result.AsSpan(0, BundleKey.MaxUtf8Bytes).TrimEnd(".-").ToString();
     }
 
     /// <inheritdoc/>

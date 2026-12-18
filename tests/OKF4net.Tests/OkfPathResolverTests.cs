@@ -83,6 +83,10 @@ public class OkfPathResolverTests
     [InlineData(null)]
     [InlineData("\"0.2\"")]
     [InlineData("\"0.1\"")]
+    [InlineData("0.2")]
+    [InlineData("0.1")]
+    [InlineData("0.20")] // YAML numbers 0.20 and 0.2 are equal.
+    [InlineData("0")]
     public void The_root_fallback_applies_to_path_fields_in_a_bundle_declaring_0_2_or_none(string? version)
     {
         var (bundle, store) = Load(version);
@@ -95,7 +99,9 @@ public class OkfPathResolverTests
     [Theory]
     [InlineData("\"0.3\"")]
     [InlineData("\"0.20\"")]
-    [InlineData("0.20")]
+    [InlineData("0.3")]
+    [InlineData("\"0.2.1\"")]
+    [InlineData("\"0.10\"")]
     [InlineData("future")]
     [InlineData("[0.2]")]
     [InlineData("[0.2")]
@@ -152,6 +158,39 @@ public class OkfPathResolverTests
         var windowsBundle = Bundle.Load(windows);
         windows.ClearCalls();
         AssertRefusedWithoutProviderAccess(windowsBundle, windows, "/%43ON.sql");
+    }
+
+    [Theory]
+    [InlineData("\u00a0query.sql", "computations/\u00a0query.sql")]
+    [InlineData("/query.sql\u00a0", "query.sql\u00a0")]
+    [InlineData("\r\n /query.sql\u3000\t ", "query.sql\u3000")]
+    public void Only_ascii_edge_whitespace_is_trimmed(string value, string expected)
+    {
+        AssertCandidate(value, expected);
+        var bundle = Bundle.Load(new InMemoryBundleProvider()
+            .Add(FileKey.ToString(), "---\ntype: Note\n---\n")
+            .Add(expected, "query"));
+        bundle.TryResolveResourceKey(Assert.Single(bundle.Concepts), value, out var key, out var status);
+        Assert.Equal(ResourceResolutionStatus.Resolved, status);
+        Assert.Equal("query", bundle.ReadResourceText(Assert.IsType<BundleKey>(key)));
+    }
+
+    [Theory]
+    [InlineData("/x.md/.")]
+    [InlineData("/x.md/placeholder/..")]
+    [InlineData("/x.md/.?q#f")]
+    [InlineData("/x.md/placeholder/%2E%2e#f?q")]
+    public void Terminal_dot_segments_never_resolve_to_a_file_in_a_path_field(string path)
+    {
+        var bundle = Bundle.Load(new InMemoryBundleProvider()
+            .Add(FileKey.ToString(), $"---\ntype: Note\nresource: \"{path}\"\n---\n")
+            .Add("x.md", "---\ntype: Note\n---\n"));
+        var source = bundle.Get(ConceptId.Parse("computations/revenue"))!;
+
+        bundle.TryResolveResourceKey(source, path, out var key, out var status);
+        Assert.Null(key);
+        Assert.Equal(ResourceResolutionStatus.Missing, status);
+        Assert.Empty(bundle.LinksFrom(source.Id));
     }
 
     private static void AssertCandidate(string value, string expected)
