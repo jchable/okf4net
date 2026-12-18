@@ -352,14 +352,14 @@ public class BundleConceptWriterLogTests
     /// for an empty mapping (blank lines, YAML comments such as a <c># Log</c> title) loses
     /// nothing but its fences; an opening fence never closed is no block, and when only lines the
     /// log keeps or drops anywhere come before its first day (ruling R33) the log loses nothing
-    /// but that fence. Each is rewritten as it was before.
+    /// but that fence. The rewrite retains a bullet's lazy paragraph continuation.
     /// </summary>
     [Theory]
     [InlineData("--- \n## 2026-07-21\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
     [InlineData("---\n# Log\n---\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
     [InlineData("--- \n# Log\n---\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
     [InlineData("---\n# Log\n\n## 2026-07-21\n* First.\n", "# Log\n\n## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
-    [InlineData("--- \n\n## 2026-07-21\n* First.\nprose after a day\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\n")]
+    [InlineData("--- \n\n## 2026-07-21\n* First.\nprose after a day\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-07-21\n* First.\nprose after a day\n")]
     [InlineData("---\n## Unreleased\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## Unreleased\n* First.\n")]
     [InlineData("--- \n## 2026-01-01 (v1)\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-01-01 (v1)\n* First.\n")]
     [InlineData("---\n## 2026-1-1\n* First.\n---\n", "## 2026-07-22\n* **Update**: Second.\n\n## 2026-1-1\n* First.\n")]

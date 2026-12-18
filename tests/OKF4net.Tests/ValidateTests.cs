@@ -425,15 +425,58 @@ public class ValidateTests
         Assert.Equal("log date heading is not ISO-8601 `YYYY-MM-DD`: \"2026-13-45\"", diag.Message);
     }
 
-    /// <summary>#258: a real frontmatter block in a log is not log content: a block-scalar line in it that looks like a day heading is not checked as one.</summary>
-    [Fact]
-    public void A_log_frontmatter_line_is_not_checked_as_a_date_heading()
+    [Theory]
+    [InlineData("log.md", "type: Log\nnotes: |\n  ## not-a-date")]
+    [InlineData("nested/log.md", "{}")]
+    [InlineData("nested/log.md", "# YAML comment looks like a log title\n## not-a-date\ntype: Log")]
+    public void A_log_with_frontmatter_is_an_error_and_the_block_is_ignored(string path, string yaml)
     {
         using var tmp = new TempDir();
-        tmp.Write("log.md", "---\ntype: Log\nnotes: |\n  ## not-a-date\n---\n\n## 2026-07-21\n* b\n");
+        var text = $"---\n{yaml}\n---\n\n## 2026-07-21\n* b\n";
+        tmp.Write(path, text);
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
 
-        Assert.DoesNotContain(report.Diagnostics, d => d.Code == DiagnosticCode.LogDateInvalid);
+        Assert.False(report.IsConformant);
+        Assert.Equal(DiagnosticCode.LogHasFrontmatter, Assert.Single(report.Diagnostics).Code);
+        var log = ChangeLog.Parse(text);
+        Assert.Null(log.Title);
+        Assert.Equal("2026-07-21", Assert.Single(log.Days).Date);
+    }
+
+    [Fact]
+    public void Out_of_order_duplicate_and_ungrouped_entries_warn()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("log.md", "# Log\n\n* Orphan.\n\n"
+            + "## 2026-07-20\n* Old.\n\n## 2026-07-21\n* New.\n\n## 2026-07-20\n* Duplicate.\n");
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.True(report.IsConformant);
+        Assert.Equal(
+            [DiagnosticCode.LogDayOutOfOrder, DiagnosticCode.LogDateDuplicate, DiagnosticCode.LogEntryOutsideDay],
+            report.Of(Severity.Warning).Select(d => d.Code).Order());
+    }
+
+    [Theory]
+    [InlineData("meridian_transit")]
+    [InlineData("acme_retail")]
+    public void The_migrated_bundle_logs_have_no_log_errors(string name)
+    {
+        var path = Path.Combine(TestPaths.RepoRoot(), "bundles", name);
+        var report = BundleValidator.Validate(Bundle.Load(path), new FixedClock(new DateOnly(2026, 12, 18)));
+
+        Assert.DoesNotContain(report.Of(Severity.Error), d => Path.GetFileName(d.Path) == "log.md");
+        Assert.StartsWith("# Bundle history", File.ReadAllText(Path.Combine(path, "log.md")), StringComparison.Ordinal);
+        if (name == "acme_retail")
+        {
+            Assert.Equal(4, report.Diagnostics.Count);
+            Assert.All(report.Diagnostics, diagnostic =>
+            {
+                Assert.Equal(Severity.Warning, diagnostic.Severity);
+                Assert.Equal(DiagnosticCode.MissingRecommendedField, diagnostic.Code);
+                Assert.Equal("resource", diagnostic.Field);
+            });
+        }
     }
 
     /// <summary>

@@ -320,6 +320,18 @@ public enum DiagnosticCode
 
     /// <summary>The bundle license resolves neither to a file in the bundle nor to SPDX expression syntax (v0.3 §8.1).</summary>
     InvalidBundleLicense,
+
+    /// <summary>A reserved <c>log.md</c> has a frontmatter mapping (OKF v0.3 §9, §11.1).</summary>
+    LogHasFrontmatter,
+
+    /// <summary>A valid <c>log.md</c> date is newer than the preceding valid date (§9).</summary>
+    LogDayOutOfOrder,
+
+    /// <summary>A valid <c>log.md</c> date has more than one heading (§9).</summary>
+    LogDateDuplicate,
+
+    /// <summary>A <c>log.md</c> entry appears before the first day heading (§9).</summary>
+    LogEntryOutsideDay,
 }
 
 /// <summary>
@@ -1254,6 +1266,8 @@ public static class BundleValidator
         return (tags, hasMergeKey);
     }
 
+    // Reserved log diagnostics (OKF v0.3 §9 and §11.1).
+
     /// <summary>Checks one <c>log.md</c> (§9).</summary>
     private static async ValueTask ValidateLogAsync(Bundle bundle, BundleKey key, List<Diagnostic> diagnostics, CancellationToken ct)
     {
@@ -1271,26 +1285,58 @@ public static class BundleValidator
         }
 
         var log = ChangeLog.Parse(text);
-        foreach (var bad in log.InvalidDates())
+        if (log.HasFrontmatter)
         {
             diagnostics.Add(new Diagnostic(
-                Severity.Error,
-                path,
-                null,
-                $"log date heading is not ISO-8601 `YYYY-MM-DD`: {DebugQuote.Quote(bad)}",
-                DiagnosticCode.LogDateInvalid));
+                Severity.Error, path, null, "log.md must not have frontmatter", DiagnosticCode.LogHasFrontmatter));
+        }
+
+        if (log.HasEntriesOutsideDays)
+        {
+            diagnostics.Add(new Diagnostic(
+                Severity.Warning, path, null, "log entries appear before the first date heading", DiagnosticCode.LogEntryOutsideDay));
+        }
+
+        var dates = new HashSet<string>(StringComparer.Ordinal);
+        string? previous = null;
+        foreach (var day in log.Days)
+        {
+            if (!ChangeLog.IsIsoDate(day.Date))
+            {
+                diagnostics.Add(new Diagnostic(
+                    Severity.Error, path, null,
+                    $"log date heading is not ISO-8601 `YYYY-MM-DD`: {DebugQuote.Quote(day.Date)}",
+                    DiagnosticCode.LogDateInvalid));
+                continue;
+            }
+
+            if (!dates.Add(day.Date))
+            {
+                diagnostics.Add(new Diagnostic(
+                    Severity.Warning, path, null, $"duplicate log date heading: {day.Date}",
+                    DiagnosticCode.LogDateDuplicate));
+            }
+
+            if (previous is not null && string.CompareOrdinal(day.Date, previous) > 0)
+            {
+                diagnostics.Add(new Diagnostic(
+                    Severity.Warning, path, null, $"log date {day.Date} follows older date {previous}",
+                    DiagnosticCode.LogDayOutOfOrder));
+            }
+
+            previous = day.Date;
         }
     }
 
     /// <summary>
-    /// Light ISO-8601 datetime check: a valid <c>YYYY-MM-DD</c> date,
+    /// Light ISO-8601 datetime check: a <c>YYYY-MM-DD</c> date shape,
     /// optionally followed by <c>T&lt;time&gt;</c> with an optional zone.
     /// This is intentionally permissive -- the spec treats the legacy §13.1
     /// <c>timestamp</c> formatting as soft guidance.
     /// </summary>
     /// <remarks>
-    /// It validates the <em>date part only</em>, so it accepts a broken time
-    /// (<c>2026-01-01T25:00:00Z</c>). That is why the validator no longer uses
+    /// It checks only the date shape and month/day ranges, so it accepts an impossible
+    /// calendar date or a broken time. That is why the validator no longer uses
     /// it for §5 timestamp keys: those go through the shared internal
     /// <c>OkfTimestamp</c> classifier, which reads the whole value. Retained as
     /// public API for consumers that want the loose shape check.
@@ -1300,7 +1346,7 @@ public static class BundleValidator
     {
         var sepIndex = s.IndexOfAny(['T', ' ']);
         var datePart = sepIndex >= 0 ? s[..sepIndex] : s;
-        return ChangeLog.IsIsoDate(datePart);
+        return ChangeLog.HasLegacyDateShape(datePart);
     }
 
     /// <summary>

@@ -230,6 +230,15 @@ public static class LinkScanner
         return new MarkdownOutline(headings, fences);
     }
 
+    /// <summary>Projects headings and prose entries from the CommonMark pass, skipping standalone code and HTML.</summary>
+    internal static MarkdownOutline ExtractProseOutline(string body)
+    {
+        var headings = new List<OutlineHeading>();
+        var entries = new List<OutlineEntry>();
+        CodeFreeLinePairs(body, outlineHeadings: headings, outlineEntries: entries);
+        return new MarkdownOutline(headings, [], entries);
+    }
+
     /// <summary>
     /// Parses an ATX heading: up to three spaces, one to six <c>#</c>, then the end of the
     /// line or a space or tab and the text, less any closing run of <c>#</c> that follows
@@ -500,7 +509,8 @@ public static class LinkScanner
         List<LocatedLink>? links = null,
         List<(int Level, string Text, string Visible)>? headings = null,
         List<OutlineHeading>? outlineHeadings = null,
-        List<OutlineFence>? outlineFences = null)
+        List<OutlineFence>? outlineFences = null,
+        List<OutlineEntry>? outlineEntries = null)
     {
         var result = new List<(string, string)>();
         var containers = new List<BlockContainer>();
@@ -528,6 +538,22 @@ public static class LinkScanner
         // past the container markers.
         var paragraph = new List<(int Index, int Offset)>();
         var paragraphDepth = 0;
+        (int Line, int Start)? rootItem = null;
+
+        // CommonMark ignores a leading BOM. Keep projected source offsets relative to the
+        // original body so callers can take slices with the original line endings.
+        var sourceOffset = body.StartsWith('\uFEFF') ? 1 : 0;
+        body = body[sourceOffset..];
+        var spans = TextLines.SplitSpans(body);
+
+        void EndRootItem(int end)
+        {
+            if (rootItem is { } item)
+            {
+                outlineEntries!.Add(new OutlineEntry(item.Line, item.Start, sourceOffset + end));
+                rootItem = null;
+            }
+        }
 
         // Every run of inline content — a paragraph or a heading — with the length of the
         // link reference definitions it opens with, read once the whole body is: a reference
@@ -549,6 +575,26 @@ public static class LinkScanner
             if (outlineHeadings is null || heading is not null)
             {
                 inline.Add(([.. paragraph], definitionsEnd, heading));
+            }
+            else if (outlineEntries is not null && paragraphDepth == 0 && definitionsEnd < joined.Length)
+            {
+                // Definition lines at the start of this paragraph have already been
+                // identified. Translate the joined LF offset to the original source.
+                var remaining = definitionsEnd;
+                foreach (var (index, offset) in paragraph)
+                {
+                    var span = spans[index];
+                    var length = span.ContentEnd - span.Start - offset;
+                    if (remaining <= length)
+                    {
+                        outlineEntries.Add(new OutlineEntry(index + 1,
+                            sourceOffset + span.Start + offset + remaining,
+                            sourceOffset + spans[paragraph[^1].Index].ContentEnd));
+                        break;
+                    }
+
+                    remaining -= length + 1;
+                }
             }
 
             paragraph.Clear();
@@ -576,14 +622,7 @@ public static class LinkScanner
             return LinkReferenceDefinitionsEnd(joined, null) >= joined.Length;
         }
 
-        // CommonMark uses the same three line terminators as the frontmatter envelope.
-        // Only a leading BOM can be a file signature. A later U+FEFF is literal text.
-        if (body.StartsWith('\uFEFF'))
-        {
-            body = body[1..];
-        }
-
-        foreach (var span in TextLines.SplitSpans(body))
+        foreach (var span in spans)
         {
             var line = body[span.Start..span.ContentEnd].Replace('\0', '\uFFFD');
             var lastText = line.Length - 1;
@@ -677,6 +716,7 @@ public static class LinkScanner
             // 3. Open new containers.
             opened.Clear();
             var inner = cursor;
+            int? rootItemContent = null;
             while (matched + opened.Count < MaxNesting)
             {
                 var (indent, start, startColumn) = inner.Indentation(line, 4);
@@ -708,6 +748,11 @@ public static class LinkScanner
                     break;
                 }
 
+                if (outlineEntries is not null && matched == 0 && opened.Count == 0)
+                {
+                    rootItemContent = item.Content.Offset;
+                }
+
                 opened.Add(new BlockContainer(false, item.ContentColumn - inner.Column, item.Empty));
                 inner = item.Content;
             }
@@ -728,6 +773,11 @@ public static class LinkScanner
                 }
 
                 containers.RemoveRange(matched, containers.Count - matched);
+                if (matched == 0)
+                {
+                    EndRootItem(span.Start);
+                }
+
                 EndFence();
                 html = null;
                 if (paragraphDepth > matched)
@@ -740,6 +790,10 @@ public static class LinkScanner
             {
                 EndParagraph();
                 containers.AddRange(opened);
+                if (rootItemContent is { } content)
+                {
+                    rootItem = (result.Count + 1, sourceOffset + span.Start + content);
+                }
             }
 
             var paragraphOpen = paragraph.Count > 0;
@@ -813,6 +867,7 @@ public static class LinkScanner
 
         EndParagraph();
         EndFence();
+        EndRootItem(body.Length);
 
         foreach (var (lines, definitionsEnd, heading) in inline)
         {
@@ -822,7 +877,10 @@ public static class LinkScanner
                 var text = block.IsAtx ? joined.Substring(block.Start, block.Length) : joined[definitionsEnd..].Trim();
                 var projection = new MarkdownHeadingText(text);
                 new InlineLinks(text, definitions, projection).Scan();
-                outlineHeadings.Add(new OutlineHeading(block.Level, block.IsAtx, block.Depth, projection.GetText(), lines[0].Index + 1));
+                outlineHeadings.Add(new OutlineHeading(block.Level, block.IsAtx, block.Depth, projection.GetText(), lines[0].Index + 1)
+                {
+                    SourceText = outlineEntries is null ? string.Empty : text,
+                });
                 continue;
             }
 

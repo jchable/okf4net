@@ -1,8 +1,3 @@
----
-type: Log
-title: Meridian Transit bundle history
----
-
 # Bundle history
 
 ## 2026-09-14
