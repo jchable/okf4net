@@ -1,9 +1,9 @@
 # Sample bundles
 
-Sample [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)
-v0.2 bundles used in this repo for manual testing and samples — distinct
-from [`tests/fixtures/`](../tests/fixtures/README.md), which holds
-snapshots of our own CLI output. Consumed together by
+Four sample Open Knowledge Format bundles support manual testing and the sample
+applications. The test corpus is documented separately in
+[`tests/fixtures/`](../tests/fixtures/README.md), which describes input bundles and
+CLI snapshots. The two upstream bundles are used together by
 [`samples/catalog-explorer/`](../samples/catalog-explorer/README.md);
 `acme_retail` alone is also consumed by
 [`samples/acme-retail-agent/`](../samples/acme-retail-agent/README.md),
