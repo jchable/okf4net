@@ -1442,6 +1442,35 @@ public class CliTests
         Assert.Equal(before, File.ReadAllText(Path.Combine(bundle, "metrics", "dau.md")));
     }
 
+    [Theory]
+    [InlineData("type: Metric\nverified: !x 2025-01-01\n", "the value the stamp would replace carries a YAML tag")]
+    [InlineData("%TAG !e! foo\n--- # start\ntype: Metric\nverified: !e!bar [{ by: human:bob, at: 2025-01-01T00:00:00Z }]\n", "YAML emit error: tag foobar cannot be written")]
+    public void Verify_dry_run_reports_the_same_stamp_preparation_refusal_as_verify(string frontmatter, string reason)
+    {
+        using var tmp = new TempDir();
+        var bundle = NewBundleWithTwoConcepts(tmp);
+        var firstPath = Path.Combine(bundle, "metrics", "dau.md");
+        var refusingPath = Path.Combine(bundle, "metrics", "refuse.md");
+        var first = File.ReadAllBytes(firstPath);
+        File.WriteAllText(refusingPath, "---\n" + frontmatter + "---\n\nbody\n");
+        var refusing = File.ReadAllBytes(refusingPath);
+        string[] args = ["verify", bundle, "metrics/dau", "metrics/refuse", "--by", "human:ada", "--at", "2026-08-28T09:14:00Z"];
+
+        var preview = Run([.. args, "--dry-run"]);
+        Assert.Equal(first, File.ReadAllBytes(firstPath));
+        Assert.Equal(refusing, File.ReadAllBytes(refusingPath));
+        var actual = Run(args);
+
+        Assert.Equal(1, actual.Code);
+        Assert.Contains(reason, actual.Err, StringComparison.Ordinal);
+        Assert.Equal(actual.Code, preview.Code);
+        Assert.Equal(actual.Err.Insert("error: ".Length, "would refuse: "), preview.Err);
+        Assert.Empty(preview.Out);
+        Assert.Empty(actual.Out);
+        Assert.Equal(first, File.ReadAllBytes(firstPath));
+        Assert.Equal(refusing, File.ReadAllBytes(refusingPath));
+    }
+
     /// <summary>
     /// Without <c>--at</c> a dry run has no timestamp to report and prints the
     /// literal <c>(now)</c> — the shape the website publishes as captured

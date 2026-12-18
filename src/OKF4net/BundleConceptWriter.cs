@@ -1135,7 +1135,15 @@ public sealed class BundleConceptWriter
     public ValueTask<VerificationOutcome> RecordVerificationsAsync(IReadOnlyList<string> conceptIds, string by, string? at = null, CancellationToken ct = default) =>
         RecordVerificationsCoreAsync(conceptIds, by, at, WriteRun.Async(ct));
 
-    private async ValueTask<VerificationOutcome> RecordVerificationsCoreAsync(IReadOnlyList<string> conceptIds, string by, string? at, WriteRun run)
+    /// <summary>Prepares the same verification batch as a real run without writing it.</summary>
+    internal string? PreviewVerifications(IReadOnlyList<string> conceptIds, string by, string? at, List<VerificationRecord> preview)
+    {
+        var outcome = SyncBridge.Run(RecordVerificationsCoreAsync(conceptIds, by, at, WriteRun.Sync, preview));
+        return outcome.Recorded ? null : outcome.Message;
+    }
+
+    private async ValueTask<VerificationOutcome> RecordVerificationsCoreAsync(IReadOnlyList<string> conceptIds, string by, string? at, WriteRun run,
+        List<VerificationRecord>? preview = null)
     {
         GuardWritable(run);
         if (conceptIds is null || conceptIds.Count == 0)
@@ -1304,6 +1312,20 @@ public sealed class BundleConceptWriter
                     prepared.Add(stamp);
                 }
 
+                if (preview is not null)
+                {
+                    preview.AddRange(prepared.Select(stamp => stamp.Record));
+                    return string.Empty;
+                }
+
+                void MarkCancelledRemainder(int first)
+                {
+                    for (var j = first; j < prepared.Count; j++)
+                    {
+                        failures.Add(new BundleWriteFailure(prepared[j].Target.Key, "not attempted (cancelled)"));
+                    }
+                }
+
                 // Writing N objects cannot be atomic: the provider commits each
                 // one atomically, but a failure here — I/O, permissions, a
                 // refusal of the provider's late path guard, a conflict with a
@@ -1330,11 +1352,7 @@ public sealed class BundleConceptWriter
                             run.Ct.ThrowIfCancellationRequested();
                         }
 
-                        for (var j = i; j < prepared.Count; j++)
-                        {
-                            failures.Add(new BundleWriteFailure(prepared[j].Target.Key, "not attempted (cancelled)"));
-                        }
-
+                        MarkCancelledRemainder(i);
                         return $"Error: cancelled after {records.Count} of {prepared.Count} verification(s); the rest were not attempted — already written: {string.Join(", ", records.Select(r => r.ConceptId))}";
                     }
 
@@ -1368,6 +1386,22 @@ public sealed class BundleConceptWriter
 
                             return await WriteValidatedContentLockedAsync(stamp.Target, stamp.Content, BundleWriteCondition.IfMatch(stamp.Version), () => committed = true, stepRun, existedBefore: true).ConfigureAwait(false);
                         }, stepRun).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException ex) when (!stepRun.Ct.IsCancellationRequested)
+                    {
+                        // R30: the provider cancelled this write on its own. Preserve the committed prefix.
+                        var cancellationReason = $"the provider cancelled the write ({ex.GetType().Name})";
+                        failures.Add(new BundleWriteFailure(stamp.Target.Key, cancellationReason));
+                        MarkCancelledRemainder(i + 1);
+                        writeResult = $"Error: {name}: {cancellationReason}";
+                        if (i + 1 < prepared.Count)
+                        {
+                            writeResult += $"; {prepared.Count - i - 1} verification(s) not attempted (cancelled)";
+                        }
+
+                        return records.Count == 0
+                            ? writeResult
+                            : $"{writeResult} — already written: {string.Join(", ", records.Select(r => r.ConceptId))}";
                     }
                     catch (Exception ex) when (IsExpectedFailure(ex))
                     {
@@ -2053,35 +2087,25 @@ public sealed class BundleConceptWriter
     /// reported. Both answers are correct refusals of the same batch; only which one is named
     /// first can move.
     /// </returns>
-    internal VerificationTargetProblem? CheckVerificationTargets(IReadOnlyList<string> conceptIds,
-        List<VerificationRecord>? preview = null, string? at = null)
+    internal VerificationTargetProblem? CheckVerificationTargets(IReadOnlyList<string> conceptIds)
     {
         // CLI/agent callers also use this preflight on its own. Serialize its
         // reads against writers; RecordVerifications runs the Locked body under
         // its own lease through the subsequent prepare/write as well.
         SyncBridge.RequireSynchronousProvider(_provider);
-        if (preview is null)
-        {
-            return SyncBridge.Run(CheckVerificationTargetsAsync(conceptIds, WriteRun.Sync));
-        }
-
-        var now = UtcNow();
-        var time = new VerificationTime(at ?? OkfTimestamp.FormatUtc(now), at is not null, now);
-        return SyncBridge.Run(CheckVerificationTargetsAsync(conceptIds, WriteRun.Sync,
-            (id, document) => preview.Add(time.Assess(id, document.Frontmatter.Generated))));
+        return SyncBridge.Run(CheckVerificationTargetsAsync(conceptIds, WriteRun.Sync));
     }
 
     /// <summary>The asynchronous <see cref="CheckVerificationTargets"/> (#152), for <c>OkfBundleTools</c>.</summary>
     internal ValueTask<VerificationTargetProblem?> CheckVerificationTargetsAsync(IReadOnlyList<string> conceptIds, CancellationToken ct) =>
         CheckVerificationTargetsAsync(conceptIds, WriteRun.Async(ct));
 
-    private async ValueTask<VerificationTargetProblem?> CheckVerificationTargetsAsync(IReadOnlyList<string> conceptIds, WriteRun run,
-        Action<string, OkfDocument>? inspect = null)
+    private async ValueTask<VerificationTargetProblem?> CheckVerificationTargetsAsync(IReadOnlyList<string> conceptIds, WriteRun run)
     {
         var lease = await AcquireLeaseAsync(run).ConfigureAwait(false);
         try
         {
-            return await CheckVerificationTargetsLockedAsync(conceptIds, run, inspect).ConfigureAwait(false);
+            return await CheckVerificationTargetsLockedAsync(conceptIds, run).ConfigureAwait(false);
         }
         finally
         {
@@ -2089,8 +2113,7 @@ public sealed class BundleConceptWriter
         }
     }
 
-    private async ValueTask<VerificationTargetProblem?> CheckVerificationTargetsLockedAsync(IReadOnlyList<string> conceptIds, WriteRun run,
-        Action<string, OkfDocument>? inspect = null)
+    private async ValueTask<VerificationTargetProblem?> CheckVerificationTargetsLockedAsync(IReadOnlyList<string> conceptIds, WriteRun run)
     {
         var targets = new List<ConceptTarget>(conceptIds.Count);
         for (var i = 0; i < conceptIds.Count; i++)
@@ -2156,7 +2179,6 @@ public sealed class BundleConceptWriter
                 // itself), not a second hand-rolled `Get("type")` check beside it.
                 var document = OkfDocument.Parse((await Bundle.ReadTextAtAsync(_provider, target.Key, _limits, new byte[Bundle.ReadChunkBytes], null, run.Ct).ConfigureAwait(false)).Text);
                 document.ValidateConformance();
-                inspect?.Invoke(conceptIds[i], document);
             }
             catch (BundleAccessRefusedException ex)
             {

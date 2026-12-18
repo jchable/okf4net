@@ -754,8 +754,7 @@ public static class OkfCli
         // does -- and a caller should not be able to tell which one fired from
         // a stray period (see
         // Verify_reports_a_writer_failure_without_doubling_the_error_prefix).
-        List<VerificationRecord>? preview = parsed.Has("--dry-run") ? [] : null;
-        var problem = writer.CheckVerificationTargets(ids, preview, at);
+        var problem = writer.CheckVerificationTargets(ids);
         if (problem is { } p)
         {
             throw new CliOperationException(p.Kind switch
@@ -794,11 +793,14 @@ public static class OkfCli
             });
         }
 
-        if (preview is not null)
+        if (parsed.Has("--dry-run"))
         {
-            // A dry run writes nothing, so there is no timestamp to report. It
-            // could format one (OkfTimestamp is reachable here), but printing a
-            // date the real run would not reproduce is worse than saying "now".
+            var preview = new List<VerificationRecord>(ids.Count);
+            if (writer.PreviewVerifications(ids, by, at, preview) is { } refusal)
+            {
+                throw new CliOperationException(AuditText.FormatVerificationRefusal(refusal, dryRun: true));
+            }
+
             foreach (var record in preview)
             {
                 WarnForVerification(record, stderr, dryRun: true);
@@ -828,7 +830,7 @@ public static class OkfCli
 
         if (!outcome.Recorded)
         {
-            throw new CliOperationException(outcome.Message.Replace(WriterErrorPrefix, string.Empty, StringComparison.Ordinal));
+            throw new CliOperationException(AuditText.FormatVerificationRefusal(outcome.Message));
         }
 
         return 0;

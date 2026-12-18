@@ -176,6 +176,13 @@ internal static class AuditText
     public static string FormatDryRunRecord(string conceptId, string by, string? at) =>
         $"would record {Field(conceptId)}  {Field(by)}  {(at is null ? "(now)" : Stamp(at))}";
 
+    /// <summary>Renders the writer's verification refusal for the CLI's <c>error:</c> line.</summary>
+    internal static string FormatVerificationRefusal(string message, bool dryRun = false)
+    {
+        var detail = message.Replace("Error: ", string.Empty, StringComparison.Ordinal);
+        return dryRun ? $"would refuse: {detail}" : detail;
+    }
+
     /// <summary>
     /// A timestamp field: raw ONLY when it is spelled exactly as
     /// <c>okf verify</c> writes a stamp (<c>yyyy-MM-ddTHH:mm:ssZ</c>, checked
