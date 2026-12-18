@@ -1050,7 +1050,8 @@ public static class OkfCli
             foreach (var link in links)
             {
                 var mark = link.Exists ? "->" : "-x";
-                stdout.Write($"  {mark} {link.Target}\n");
+                var field = link.Field is { } name ? $" ({name})" : string.Empty;
+                stdout.Write($"  {mark} {link.Target}{field}\n");
             }
         }
     }

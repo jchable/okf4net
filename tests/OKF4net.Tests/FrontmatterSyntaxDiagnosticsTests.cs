@@ -58,8 +58,21 @@ public class FrontmatterSyntaxDiagnosticsTests
         Assert.Equal((int)DiagnosticCode.ComputationParameterMissingType + 1, (int)DiagnosticCode.ComputationParameterRequiredNotBoolean);
         Assert.Equal((int)DiagnosticCode.ComputationParameterRequiredNotBoolean + 1, (int)DiagnosticCode.SourceInvalidAuthor);
         Assert.Equal((int)DiagnosticCode.SourceInvalidAuthor + 1, (int)DiagnosticCode.ActorSchemeCaseVariant);
-        Assert.True(DiagnosticCode.ComputationMalformed > DiagnosticCode.ActorSchemeCaseVariant);
+        Assert.Equal((int)DiagnosticCode.ActorSchemeCaseVariant + 1, (int)DiagnosticCode.SupersededByNotAPath);
+        Assert.Equal((int)DiagnosticCode.SupersededByNotAPath + 1, (int)DiagnosticCode.SupersededByWithoutDeprecated);
+        Assert.Equal((int)DiagnosticCode.SupersededByWithoutDeprecated + 1, (int)DiagnosticCode.SupersededByTargetInvalid);
+        Assert.Equal((int)DiagnosticCode.SupersededByTargetInvalid + 1, (int)DiagnosticCode.SupersededByCycle);
+        Assert.Equal((int)DiagnosticCode.SupersededByCycle + 1, (int)DiagnosticCode.SourceScopeDescriptor);
+        Assert.Equal((int)DiagnosticCode.SourceScopeDescriptor + 1, (int)DiagnosticCode.ComputationMalformed);
         Assert.Equal((int)DiagnosticCode.ComputationMalformed + 1, (int)DiagnosticCode.ExecutorReceiptItemIgnored);
+        Assert.Equal((int)DiagnosticCode.ExecutorReceiptItemIgnored + 1, (int)DiagnosticCode.BundleMetadataNotText);
+        Assert.Equal((int)DiagnosticCode.BundleMetadataNotText + 1, (int)DiagnosticCode.InvalidBundleLicense);
+        Assert.Equal((int)DiagnosticCode.InvalidBundleLicense + 1, (int)DiagnosticCode.LogHasFrontmatter);
+        Assert.Equal((int)DiagnosticCode.LogHasFrontmatter + 1, (int)DiagnosticCode.LogDayOutOfOrder);
+        Assert.Equal((int)DiagnosticCode.LogDayOutOfOrder + 1, (int)DiagnosticCode.LogDateDuplicate);
+        Assert.Equal((int)DiagnosticCode.LogDateDuplicate + 1, (int)DiagnosticCode.LogEntryOutsideDay);
+        Assert.Equal((int)DiagnosticCode.LogEntryOutsideDay + 1, (int)DiagnosticCode.IndexMissingSectionHeading);
+        Assert.Equal(DiagnosticCode.IndexMissingSectionHeading, Enum.GetValues<DiagnosticCode>().Max());
     }
 
     [Fact]

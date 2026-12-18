@@ -35,8 +35,9 @@ const viewerSource = fs.readFileSync(path.join(ASSETS, "viewer.js"), "utf8");
  * @param {(window: object) => void} [instrument] Called with the jsdom window
  *   after marked.min.js is loaded and before viewer.js runs, so a case can
  *   wrap DOM APIs (see the unwrap-cost cases at the end of this file).
+ * @param {object} [images] The generation-time image-rewiring table.
  */
-function renderBody(markdown, links, instrument) {
+function renderBody(markdown, links, instrument, images) {
   const dom = new JSDOM(
     `<!doctype html><html><body>
       <div id="okf-body"></div>
@@ -49,6 +50,7 @@ function renderBody(markdown, links, instrument) {
   window.document.getElementById("okf-payload").textContent = JSON.stringify({
     body: markdown,
     links: links || {},
+    images,
   });
 
   // Evaluated in write order, exactly as the generated page's
@@ -361,11 +363,11 @@ check("a link whose fragment has non-ASCII chars is still rewired via a decodeUR
   );
 });
 
-check("a plain image with alt text renders", () => {
+check("an unresolved image keeps its alt text and has no src", () => {
   const body = renderBody("![A nice diagram](diagram.png)");
   const img = body.querySelector("img");
   assert(img, "expected an <img> to survive");
-  assert(img.getAttribute("src") === "diagram.png", "image src was altered or stripped");
+  assert(!img.hasAttribute("src"), "an unresolved image should not fetch its authored path");
   assert(img.getAttribute("alt") === "A nice diagram", "image alt text was altered or stripped");
 });
 

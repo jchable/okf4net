@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using OKF4net.Internal;
+
 namespace OKF4net.Viewer;
 
 /// <summary>One frontmatter key/value pair, rendered for display.</summary>
@@ -87,6 +89,9 @@ public sealed record ViewerPage(
     IReadOnlyList<ViewerLink> Links,
     IReadOnlyList<ViewerLink> Backlinks)
 {
+    private static readonly IReadOnlyDictionary<string, PathResolution> EmptyImageTargets =
+        new Dictionary<string, PathResolution>(StringComparer.Ordinal);
+
     /// <summary>
     /// The markdown the page's payload carries: <see cref="Body"/> without a
     /// leading level-1 heading that repeats the title (spec §11.3, C4). Null
@@ -96,6 +101,8 @@ public sealed record ViewerPage(
 
     /// <summary>The chips' data (C5); null for a page built by hand, which then shows no chips.</summary>
     public ViewerPageHead? Head { get; init; }
+
+    internal IReadOnlyDictionary<string, PathResolution> ImageTargets { get; init; } = EmptyImageTargets;
 }
 
 /// <summary>The whole generated site, as a pure model.</summary>
@@ -129,4 +136,6 @@ public sealed record ViewerSite(
     /// one <c>[A-Za-z0-9._-]+.html</c> segment that collides with nothing.
     /// </summary>
     public string? GraphPagePath { get; init; }
+
+    internal Bundle? SourceBundle { get; init; }
 }

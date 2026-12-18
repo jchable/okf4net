@@ -63,7 +63,7 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
         "timestamp",              // legacy §13.1, still recognized (not an extension)
         "generated", "verified",  // §5.2
         "sources", "usage_window",// §5.1
-        "status", "stale_after",  // §5.4/§5.5
+        "status", "stale_after", "superseded_by", // §5.4/§5.5
         "runtime", "parameters", "computation", "executor", "attester", // §10
     ];
 
@@ -117,6 +117,9 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
 
     /// <summary>The optional <c>resource</c> URI for the underlying asset.</summary>
     public string? Resource => Present(_map.Get("resource"))?.AsDisplayString();
+
+    /// <summary>The optional text of the <c>superseded_by</c> path (OKF v0.3 §5.4).</summary>
+    public string? SupersededBy => Present(_map.Get("superseded_by"))?.AsString();
 
     /// <summary>The optional ISO-8601 <c>timestamp</c> of last meaningful change.</summary>
     public string? Timestamp => Present(_map.Get("timestamp"))?.AsDisplayString();

@@ -49,7 +49,7 @@
     P: 1, H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1,
     UL: 1, OL: 1, LI: 1, A: 1, IMG: 1, CODE: 1, PRE: 1, BLOCKQUOTE: 1,
     TABLE: 1, THEAD: 1, TBODY: 1, TFOOT: 1, TR: 1, TH: 1, TD: 1,
-    STRONG: 1, EM: 1, DEL: 1, HR: 1, BR: 1,
+    STRONG: 1, EM: 1, DEL: 1, HR: 1, BR: 1, SUP: 1,
     // INPUT is gated further by TAG_VALUE_CONSTRAINTS below: being on this
     // list is necessary but not sufficient for an <input> to survive.
     INPUT: 1,
@@ -195,7 +195,29 @@
     return Object.prototype.hasOwnProperty.call(SAFE_SCHEMES, scheme[1].toLowerCase() + ":");
   }
 
-  function sanitizeAttributes(el) {
+  function imageSourceKey(raw) {
+    // Match marked's URL spelling without decoding any existing escape.
+    try { return encodeURI(raw).replace(/%25/g, "%"); } catch (e) { return raw; }
+  }
+
+  function sanitizeImageSource(el, images) {
+    var raw = el.getAttribute("src");
+    var entry = images.get(imageSourceKey(raw));
+    var src = entry && entry.src;
+    var web = /^https?:\/\//i.test(src || "");
+    var copied = entry && /^(?:\.\.\/)*~okf-images\/\d+\.[a-z]+$/.test(src || "");
+    if (web && /^https?:\/\//i.test(raw) && isSafeUrl(raw)) {
+      return;
+    }
+    if (copied && isSafeUrl(src)) {
+      el.setAttribute("src", src);
+    } else {
+      el.removeAttribute("src");
+      if (entry && entry.note) { el.setAttribute("title", entry.note); }
+    }
+  }
+
+  function sanitizeAttributes(el, images) {
     var allowed = Object.prototype.hasOwnProperty.call(ALLOWED_ATTRS, el.tagName)
       ? ALLOWED_ATTRS[el.tagName]
       : {};
@@ -215,7 +237,9 @@
         el.removeAttribute(names[j]);
         continue;
       }
-      if (
+      if (el.tagName === "IMG" && name === "src") {
+        sanitizeImageSource(el, images);
+      } else if (
         Object.prototype.hasOwnProperty.call(URL_ATTRS, name) &&
         !isSafeUrl(el.getAttribute(names[j]))
       ) {
@@ -241,7 +265,7 @@
     return Object.prototype.hasOwnProperty.call(constraint.values, actual);
   }
 
-  function sanitize(root) {
+  function sanitize(root, images) {
     // Phase 1 decides and cleans; phase 2 only restructures.
     //
     // Phase 1 walks a static snapshot of every descendant element
@@ -286,7 +310,7 @@
         unwrapCount++;
         continue;
       }
-      sanitizeAttributes(node);
+      sanitizeAttributes(node, images);
       if (node.tagName === "INPUT") {
         // The only INPUT shape that reaches here is a checkbox (see
         // TAG_VALUE_CONSTRAINTS above). GFM task-list checkboxes
@@ -432,6 +456,119 @@
     return root;
   }
 
+  // OKF v0.3 §4.2. Tokenize notes before marked can treat their definitions
+  // as link references. Marked still parses note contents and ordinary Markdown.
+  function renderMarkdown(body) {
+    var markdown = new marked.Marked();
+    var definitions = new Map();
+    var notes = [];
+    var references = [];
+    var nonce;
+    var definition = /^ {0,3}\[\^([^\][\s]+)\]:[ \t]*([^\n]*)(?:\n|$)/;
+    var continuation = /(?:[ \t]*\n)*(?: {4}|\t)[^\n]*(?:\n|$)/y;
+    var marker = "data-okf-footnote";
+
+    markdown.use({ extensions: [{
+      name: "okfFootnoteDefinition",
+      level: "block",
+      start: function (src) {
+        return src.search(/(?:^|\n) {0,3}\[\^[^\][\s]+\]:/);
+      },
+      tokenizer: function (src) {
+        var match = definition.exec(src);
+        if (!match) { return; }
+        var end = match[0].length;
+        var lines = [match[2]];
+        continuation.lastIndex = end;
+        var more;
+        while ((more = continuation.exec(src)) !== null) {
+          lines.push(more[0].replace(/^ {4}|^\t/gm, "").replace(/\n$/, ""));
+          end = continuation.lastIndex;
+        }
+        if (!definitions.has(match[1])) {
+          var note = { tokens: [] };
+          definitions.set(match[1], note);
+          var top = this.lexer.state.top;
+          this.lexer.state.top = true;
+          this.lexer.blockTokens(lines.join("\n"), note.tokens);
+          this.lexer.state.top = top;
+        }
+        return { type: "okfFootnoteDefinition", raw: src.slice(0, end) };
+      },
+      renderer: function () { return ""; },
+    }, {
+      name: "okfFootnoteReference",
+      level: "inline",
+      start: function (src) { return src.indexOf("[^"); },
+      tokenizer: function (src) {
+        var match = /^\[\^([^\][\s]+)\]/.exec(src);
+        if (match) { return { type: "okfFootnoteReference", raw: match[0], label: match[1] }; }
+      },
+      renderer: function (token) {
+        var note = definitions.get(token.label);
+        if (!note) {
+          return token.raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        }
+        if (!note.number) {
+          note.number = notes.push(note);
+          note.references = [];
+        }
+        // Only this render's placeholders may receive generated attributes.
+        // The nonce stays in the inert parse and the sanitizer strips it.
+        nonce = nonce || Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+        var number = references.push(note);
+        return '<sup ' + marker + '="' + nonce + '-ref-' + number + '"></sup>';
+      },
+    }] });
+
+    var html = markdown.parse(body);
+    if (notes.length) {
+      var list = ["<hr><ol>"];
+      // Parsing a note can add another referenced note. Each enters this list once.
+      for (var i = 0; i < notes.length; i++) {
+        list.push('<li ' + marker + '="' + nonce + '-note-' + (i + 1) + '">',
+          markdown.parser(notes[i].tokens), "</li>");
+      }
+      list.push("</ol>");
+      html += list.join("");
+    }
+
+    return {
+      html: html,
+      bind: function (root) {
+        if (!nonce) { return function () {}; }
+        var nodes = new Map(Array.from(root.querySelectorAll("[" + marker + "]"), function (node) {
+          return [node.getAttribute(marker), node];
+        }));
+        return function () {
+          references.forEach(function (note, index) {
+            var sup = nodes.get(nonce + "-ref-" + (index + 1));
+            if (!sup || !root.contains(sup)) { return; }
+            var id = "okf-footnote-ref-" + (index + 1);
+            var link = root.ownerDocument.createElement("a");
+            link.setAttribute("id", id);
+            link.setAttribute("href", "#okf-footnote-" + note.number);
+            link.textContent = note.number;
+            sup.appendChild(link);
+            note.references.push(id);
+          });
+          notes.forEach(function (note) {
+            var li = nodes.get(nonce + "-note-" + note.number);
+            if (!li || !root.contains(li)) { return; }
+            li.setAttribute("id", "okf-footnote-" + note.number);
+            note.references.forEach(function (id, index) {
+              var back = root.ownerDocument.createElement("a");
+              back.setAttribute("href", "#" + id);
+              back.setAttribute("aria-label", "Back to footnote " + note.number + " reference " + (index + 1));
+              back.textContent = "↩";
+              li.append(" ", back);
+            });
+          });
+        };
+      },
+    };
+  }
+
   var payloadEl = document.getElementById("okf-payload");
   if (!payloadEl) { return; }
   var payload = JSON.parse(payloadEl.textContent);
@@ -441,8 +578,14 @@
   // similar resources, so sanitizing here, before anything touches the
   // live page, cannot be raced by a resource load or a handler firing
   // first.
-  var parsed = new DOMParser().parseFromString(marked.parse(payload.body || ""), "text/html");
-  var clean = sanitize(parsed.body);
+  var rendered = renderMarkdown(payload.body || "");
+  var parsed = new DOMParser().parseFromString(rendered.html, "text/html");
+  var bindNotes = rendered.bind(parsed.body);
+  var images = new Map(Object.entries(payload.images || {}).map(function (pair) {
+    return [imageSourceKey(pair[0]), pair[1]];
+  }));
+  var clean = sanitize(parsed.body, images);
+  bindNotes();
 
   // Load-bearing: the sanitized tree is moved into the live page with
   // appendChild (live DOM nodes) and is NEVER serialized back to an HTML

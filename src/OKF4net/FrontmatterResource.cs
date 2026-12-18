@@ -20,6 +20,9 @@ public enum FrontmatterResourceKind
     /// A missing candidate can fall back to the root for earlier bundles (§12.1).
     /// </summary>
     ConceptRelative,
+
+    /// <summary>A provenance scope descriptor, which has no followable path (OKF v0.3 §5.1, §6.2).</summary>
+    ScopeDescriptor,
 }
 
 /// <summary>The outcome of resolving a §6.2 path-valued frontmatter field to a key via <see cref="Bundle.TryResolveResourceKey"/> (or, before the seam, to a filesystem path).</summary>
@@ -46,7 +49,7 @@ public enum ResourceResolutionStatus
 /// </summary>
 /// <param name="Field">
 /// The field's dotted/indexed label, e.g. <c>resource</c>, <c>sources[0].resource</c>,
-/// <c>computation</c>, <c>executor.resource</c>, or <c>attester.resource</c>.
+/// <c>computation</c>, <c>executor.resource</c>, <c>attester.resource</c>, or <c>superseded_by</c>.
 /// </param>
 /// <param name="RawPath">The field's raw string value, exactly as written in the frontmatter.</param>
 /// <param name="Kind">How <paramref name="RawPath"/> is shaped (§6.2).</param>
@@ -56,4 +59,12 @@ public readonly record struct FrontmatterResource(string Field, string RawPath, 
 internal static class FrontmatterResourceClassifier
 {
     internal static FrontmatterResourceKind KindOf(string rawPath) => OkfPathResolver.Classify(rawPath);
+
+    internal static FrontmatterResourceKind SourceKindOf(string rawPath)
+    {
+        var trimmed = rawPath.AsSpan().Trim();
+        return trimmed.Contains(' ') && !OkfPathResolver.HasUriScheme(trimmed)
+            ? FrontmatterResourceKind.ScopeDescriptor
+            : OkfPathResolver.Classify(trimmed);
+    }
 }

@@ -634,6 +634,38 @@ public class MachineOutputTests
         Assert.Equal(first.Out, second.Out);
     }
 
+    [Fact]
+    public void Graph_projects_field_edges_and_marks_them_in_text()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", "---\ntype: Note\nresource: /b.md\nsources: [{ resource: /void.md }]\n---\n\n[c](/c.md) [gone](/missing.md)\n");
+        tmp.Write("b.md", "---\ntype: Note\n---\n");
+        tmp.Write("c.md", "---\ntype: Note\n---\n");
+
+        var dot = Run("graph", tmp.Path, "--dot");
+        Assert.Equal(0, dot.Code);
+        Assert.Empty(dot.Err);
+        Assert.Equal(
+            "digraph okf {\n  rankdir=LR; node [shape=box, fontsize=10];\n" +
+            "  \"a\" -> \"c\";\n  \"a\" -> \"missing\" [style=dashed, color=red];\n  \"a\" -> \"b\";\n}\n",
+            dot.Out);
+
+        var graph = Run("graph", tmp.Path);
+        Assert.Equal(0, graph.Code);
+        Assert.Empty(graph.Err);
+        Assert.Equal("a\n  -> c\n  -x missing\n  -> b (resource)\n", graph.Out);
+    }
+
+    [Fact]
+    public void Parse_lists_body_links_only_when_frontmatter_has_a_path_field()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", "---\ntype: Note\nresource: /b.md\n---\n[c](/c.md)\n");
+        var result = Run("parse", Path.Combine(tmp.Path, "a.md"));
+        Assert.Equal(0, result.Code);
+        Assert.EndsWith("\nlinks (1):\n  [Absolute] c -> /c.md\n", result.Out, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// The one text line the design keeps under direct test (§5.1): it carries
     /// two counts, and a rewording that drops the second silently loses the

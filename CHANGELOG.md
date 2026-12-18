@@ -68,6 +68,65 @@ and this project adheres to
 
 ### Changed (breaking)
 
+- **Concept names (OKF v0.3 §2, §3.2, lot 6).** `ConceptId` now accepts the
+  bundle's permitted names, including spaces, accents and punctuation. IDs keep
+  their spelling and `ConceptId.Slugify` still produces ASCII slugs. Catalog,
+  scope and memory identifiers keep their ASCII rules through `CatalogIdentifier`.
+  **Migration:** use `ConceptId` for bundle paths and retain ASCII validation for host identifiers.
+- **Markdown destinations (OKF v0.3 §6, §6.1, lot 6).** `ConceptLink.Classify`
+  treats every URI scheme and `//` as external. `ConceptLink.Resolve` strips
+  query and fragment suffixes, decodes path segments, requires an explicit `.md`
+  for concept targets and rejects climbs above the bundle root.
+  **Migration:** write explicit `.md` destinations with percent-encoded segments and use a leading `/` for the bundle root.
+- **Image syntax (OKF v0.3 §3.2, §6.1, lot 6).** `LinkScanner.ExtractLinks`
+  omits image destinations and still returns the outer link of a linked image.
+  **Migration:** collect images with a Markdown image parser when you need an asset inventory.
+- **Path-field resolution (OKF v0.3 §6, §6.2, §12.1, lot 6).** Bare paths
+  passed to `ResourceKeyResolver.Resolve` start in the containing file's folder.
+  Invalid or empty paths can return `ResourceKeyOutcome.Unresolvable`.
+  `Bundle.ResolveResourceKeyAsync` can retry a missing local object from the
+  root for path fields in bundles declaring 0.2 or earlier or no version.
+  **Migration:** prefix intended root paths with `/` and handle `Unresolvable` in resolver switches.
+- **Graph projections (OKF v0.3 §6.4, lot 6).** `Bundle.LinksFrom` and
+  `Bundle.Backlinks` include concept edges from path fields. Body occurrences
+  stay distinct, field edges are unique per field and target, and backlinks
+  list each source once. `ResolvedLink` adds `Field`, `Key` and `TargetKind`,
+  and `Target` is nullable.
+  **Migration:** filter on `Field is null` for body links and check `TargetKind` and `Target` before using a concept ID.
+- **Replacements (OKF v0.3 §5.4, §6.2, lot 6).**
+  `OkfDocument.FrontmatterResources()` includes `superseded_by` as its last
+  field when present. `Frontmatter.ExtensionKeys` omits it, and
+  `Frontmatter.SupersededBy` and `Bundle.ReplacementOf` expose the path and
+  the result of following the chain.
+  **Migration:** read the typed property for the stored path and use `ReplacementOf` when presenting current knowledge.
+- **Enum members (OKF v0.3 §5.1, §5.4, §6.2, lot 6).** Appended
+  `FrontmatterResourceKind.ScopeDescriptor` and `DiagnosticCode` members
+  `SupersededByNotAPath`, `SupersededByWithoutDeprecated`,
+  `SupersededByTargetInvalid`, `SupersededByCycle` and `SourceScopeDescriptor`.
+  **Migration:** extend enum switches and encode spaces as `%20` in source paths so they resolve as paths.
+- **Generated URI references (OKF v0.3 §6, lot 6).** `IndexGenerator`
+  percent-encodes each link segment. `okfgen` also escapes generated references
+  and writes explicit `.md` destinations for generated concept links.
+  **Migration:** decode destinations per segment when mapping them to stored names and regenerate downstream captures of generated indexes or links.
+- **Case-only creation (OKF v0.3 §6, lot 6).** Writers reject new case-only
+  siblings under every key policy, including collisions in directory segments.
+  **Migration:** use the exact spelling for an existing path or choose a distinct name for a new one.
+- **Viewer footnotes (OKF v0.3 §4.2, lot 6).** `okf-render` displays numbered
+  footnotes with generated anchors and return links.
+  **Migration:** reference the same `[^label]` in the body and its definition and use the matching `sources[].id` for attribution.
+- **Viewer image copying (OKF v0.3 §3.2, lot 6).** `okf-render` copies referenced
+  in-bundle images under `~okf-images/`. The internal
+  `SiteModel.MaxCopiedAssetFileBytes` and `SiteModel.MaxCopiedAssetBytes` bounds
+  are 8 MiB per file and 32 MiB per site. Unavailable images keep their alt text.
+  **Migration:** use encoded bundle paths for local images and resize or remove images to stay within the copy budgets.
+- **Viewer filenames (OKF v0.3 §2, §3.2, §6, lot 6).** `okf-render` uses bounded
+  `~`-prefixed aliases for output components that need them and percent-encodes
+  each component in generated hrefs.
+  **Migration:** link to the generated index or use `SiteModel.RelativeHref` for concept-to-concept links.
+- **Producer friend assembly (lot 6).** The core grants `InternalsVisibleTo`
+  to `OkfProducer.Core` for the shared dot-name rule at the prune boundary.
+  **Migration:** rebuild `OkfProducer.Core` with the matching core assembly.
+
 - **`Frontmatter.TrustTier` counts only current events (OKF v0.3 §5.3, lot 5).**
   A readable event is current at or after `generated.at`, with a readable legacy
   `timestamp` as fallback when the generation mapping is absent. A generation

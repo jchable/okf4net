@@ -15,6 +15,12 @@ namespace OKF4net.Viewer;
 /// </summary>
 public static class SiteModel
 {
+    /// <summary>Maximum distinct image bytes copied to one generated site (32 MiB).</summary>
+    internal const int MaxCopiedAssetBytes = 32 * 1024 * 1024;
+
+    /// <summary>Maximum bytes copied for an individual image (8 MiB).</summary>
+    internal const int MaxCopiedAssetFileBytes = 8 * 1024 * 1024;
+
     /// <summary>
     /// The href of <paramref name="to"/>'s generated page, relative to
     /// <paramref name="from"/>'s. Always <c>/</c>-separated and suffixed
@@ -100,6 +106,7 @@ public static class SiteModel
             Index = index,
             BundleName = BundleNameOf(bundle.Location),
             GraphPagePath = FreeGraphPagePath(pages),
+            SourceBundle = bundle,
         };
     }
 
@@ -124,6 +131,7 @@ public static class SiteModel
                 Exists: true))
             .ToList();
 
+        var displayBody = StripDuplicateTitle(concept.Document.Body, title);
         return new ViewerPage(
             concept.Id,
             title,
@@ -133,9 +141,31 @@ public static class SiteModel
             links,
             backlinks)
         {
-            DisplayBody = StripDuplicateTitle(concept.Document.Body, title),
+            DisplayBody = displayBody,
             Head = BuildHead(frontmatter, indexed),
+            ImageTargets = ResolveImages(bundle, concept.Key ?? concept.Id.ToKey(), displayBody),
         };
+    }
+
+    private static Dictionary<string, PathResolution> ResolveImages(Bundle bundle, BundleKey fileKey, string body)
+    {
+        var images = new Dictionary<string, PathResolution>(StringComparer.Ordinal);
+        foreach (var target in LinkScanner.ExtractImageTargets(body).Distinct(StringComparer.Ordinal))
+        {
+            // Marked emits the destination in an HTML attribute. Resolve the same
+            // character references the browser reads there, before applying §6.
+            var raw = System.Net.WebUtility.HtmlDecode(target);
+            var path = OkfPathResolver.Resolve(fileKey, raw, PathContext.Link);
+            if (path.Kind == PathResolutionKind.Key && (path.Key is not { IsMarkdown: false } candidate
+                || BundleNames.HasDotSegment(candidate.ToString()) || !bundle.IsKeyAllowed(candidate, out _)))
+            {
+                path = new(PathResolutionKind.Unresolvable);
+            }
+
+            images.TryAdd(raw, path);
+        }
+
+        return images;
     }
 
     /// <summary>The display title: the frontmatter <c>title</c>, else the concept id.</summary>

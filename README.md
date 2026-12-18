@@ -53,9 +53,13 @@ validate a bundle through the provider API ·
 - A **concept** is a non-reserved `.md` file with a readable YAML **frontmatter**
   mapping containing a non-empty `type`, followed by a markdown **body**.
 - A **concept id** is the file's path within the bundle with `.md` removed
-  (`tables/users.md` → `tables/users`).
-- Concepts **cross-link** via ordinary markdown links — absolute
-  (`/tables/users.md`, bundle-relative) or relative (`./other.md`).
+  (`tables/users.md` → `tables/users`). IDs preserve spaces, accents and case
+  in names permitted by the bundle provider. Catalog, scope and memory
+  identifiers still use ASCII.
+- Concepts **cross-link** via ordinary Markdown links. `/tables/users.md`
+  starts at the bundle root, while `other.md` and `./other.md` start beside
+  the file containing the link. Include `.md` for a concept and percent-encode
+  spaces and reserved characters, as in `my%20concept.md`.
 - `index.md` files provide directory listings for *progressive disclosure*;
   `log.md` files record date-grouped change history. Both are **reserved**
   filenames.
@@ -350,17 +354,44 @@ if (report.IsConformant)
     Console.WriteLine($"conformant with OKF v{OkfSpec.Version}");
 }
 
-// Traverse the cross-link graph.
+// Traverse outgoing concept edges.
 var id = ConceptId.Parse("tables/orders");
 foreach (var link in bundle.LinksFrom(id))
 {
-    Console.WriteLine($"{id} -> {link.Target} (exists: {link.Exists})");
+    if (link.TargetKind == LinkTargetKind.Concept && link.Target is { } target)
+    {
+        Console.WriteLine($"{id} -> {target} ({link.Field ?? "body"})");
+    }
 }
 foreach (var backlink in bundle.Backlinks(id))
 {
     Console.WriteLine($"cited by {backlink}");
 }
 ```
+
+Markdown links and frontmatter path fields use the same local path rules
+(v0.3 §6). A URI scheme such as `https:` or `urn:`, or a leading `//`, denotes
+an external reference. For a local target, the resolver removes the query
+and fragment, decodes each segment once and checks that traversal stays inside
+the bundle. Path matching is case-sensitive. Writers refuse case-only siblings.
+
+`OkfDocument.FrontmatterResources()` enumerates `resource`,
+`sources[].resource`, `computation`, `executor.resource`, `attester.resource`
+and `superseded_by` when present. A source value with an unencoded space and
+no URI scheme or `//` is handled as a scope descriptor. For a path field with
+no leading `/`, `Bundle.ResolveResourceKeyAsync` retries a missing local
+object from the root when the bundle declares `okf_version` 0.2 or earlier
+or omits it. Body links and fields in bundles with newer or unreadable
+versions have no root retry.
+
+`LinksFrom` includes each internal body-link occurrence and each path-field
+edge to a concept, once per field and target. `ResolvedLink.Field` is null
+for body links, `Key` holds the candidate when available, and `TargetKind`
+describes the destination. `Target` is nullable. Links to assets, directories
+and other Markdown files can be valid. `BrokenLinks` reports missing Markdown
+body targets, and `Backlinks` lists each source concept once. For a deprecated
+concept, `Bundle.ReplacementOf` follows `Frontmatter.SupersededBy` and returns
+the replacement or a reason a chain could not be followed.
 
 Parsing and round-tripping a single document:
 
@@ -1005,6 +1036,10 @@ navigation; both are described in
 [viewer docs](https://jchable.github.io/okf4net/docs/viewer/). The right-hand
 column can be resized with a splitter (drag it, or use the arrow keys). The Inter,
 Inter Tight and Space Mono fonts are embedded.
+The viewer renders numbered footnotes with return links and copies referenced
+in-bundle images within 8 MiB per file and 32 MiB per site. Unavailable images
+keep their alt text. Generated page hrefs encode path segments, and output
+names that need a portable spelling get a bounded `~`-prefixed alias.
 A frontmatter key or value the YAML emitter refuses to write (one holding a tag
 only a `%TAG` directive can write) is shown as
 `(not shown: this value cannot be written as YAML)` rather than stopping the
@@ -1449,17 +1484,20 @@ This table is also published as the
 
 | Spec section                          | Implemented by                                                 |
 |----------------------------------------|-----------------------------------------------------------------|
-| §2 Terminology / concept id           | `OKF4net.ConceptId`                                            |
+| §2 Terminology / concept id           | `OKF4net.ConceptId` preserves the bundle file path with `.md` removed |
 | §3 Bundle structure                   | `OKF4net.Bundle`, `Bundle.ReservedFilenames`                   |
+| §3.2 Concepts, assets and other files | `Bundle.Concepts`, `Bundle.NonConceptFiles`, `ResolvedLink.TargetKind`, bounded image copying in `okf-render` |
 | §4 Concept documents                  | `OKF4net.OkfDocument`, `OKF4net.Frontmatter`                   |
-| §4.2 Body headings                    | `OkfDocument.Computation()` (fenced `# Computation` heading)   |
+| §4.2 Body                            | `OkfDocument.Computation()` (fenced `# Computation` heading), tables and footnotes in `okf-render` |
 | §5 Provenance, trust, and lifecycle   | `Frontmatter.Sources`/`Generated`/`Verified`/`TrustTier`/`Status`/`StaleAfter`, `Actor`/`Trust`/`Provenance`/`Lifecycle` |
 | §5.2 Generation and verification stamps | `Frontmatter.Generated`/`Verified`, `BundleConceptWriter.RecordVerifications` for history and `ContentChange` for generation timestamps |
 | §5.3 Trust tiers | `Trust.CurrentEvents` and `Trust.DeriveTier`, exposed as `Frontmatter.CurrentVerified` and `Frontmatter.TrustTier` |
-| §5.4–§5.5 Lifecycle and freshness | `Lifecycle`, `ConceptStatus`, `Freshness`, `StalePolicy`. `superseded_by` remains lot 6. |
+| §5.4 Lifecycle and replacements | `Lifecycle`, `ConceptStatus`, `Frontmatter.SupersededBy`, `Bundle.ReplacementOf` |
+| §5.5 Freshness | `Lifecycle.FreshnessAt`, `Freshness`, `StalePolicy` |
 | §5.3–§5.5 Corpus audit | `ConceptAudit`, `AuditQuery`, `AuditReport` behind `okf audit` and `okf_audit` |
-| §6 Cross-linking and paths            | `OKF4net.LinkScanner`, `Bundle.LinksFrom` / `Bundle.Backlinks` |
-| §6.2 Path-valued fields               | `OkfDocument.FrontmatterResources()`, `Bundle.TryResolveResourceKey` / `Bundle.ReadResourceText(BundleKey)` |
+| §6 Links and paths                   | `LinkScanner`, `ConceptLink.Classify` / `Resolve`, `ResourceKeyResolver.Resolve`, shared `OkfPathResolver` internally |
+| §6.2 Path-valued fields               | `OkfDocument.FrontmatterResources()`, `Bundle.ResolveResourceKeyAsync` / `Bundle.TryResolveResourceKey` with the §12.1 fallback, `Bundle.ReadResourceText(BundleKey)` |
+| §6.4 Bundle graph                    | `Bundle.LinksFrom` / `Bundle.Backlinks` for body links and concept edges from path fields |
 | §7 Actor convention                   | `OKF4net.Actor.Parse` — `human:`/`process:`/`<producer>/<version>` |
 | §8 Index files                        | `OKF4net.IndexGenerator`                                       |
 | §9 Log files                          | `OKF4net.ChangeLog`                                            |
