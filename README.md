@@ -1140,7 +1140,7 @@ verify → append → regenerate → validate → changes-since → get-computat
 | `okf_graph`              | Inspect the cross-link graph. With a concept id: its outgoing links, backlinks and broken links. Without: bundle-wide stats.                                                                                  |
 | `okf_search`             | Full-text search across concept titles, descriptions, tags and bodies. Returns the best-matching concept id first, then spreads the remaining results across top-level id families, so the list is not in descending score order. |
 | `okf_audit`              | Audit the bundle's trust, freshness and lifecycle signals (§5.3–§5.5): counts by trust tier and status, plus the concepts needing attention. Read-only.                                                       |
-| `okf_write_concept`      | Create or update a concept, refreshing `generated.at`. Requires non-empty type, title and description. Attested computations and their referenced computation or attester files are protected by default. |
+| `okf_write_concept`      | Create or update a concept, refreshing `generated.at`. Requires non-empty type, title and description. Attested computations and their declared resources are protected by default. |
 | `okf_verify`             | Appends the caller's `{by, at}` review event to each concept's `verified` list (§5.2). Never infer a review from a PR approval. |
 | `okf_append_log`         | Insert an entry in the root log under today's ISO date and preserve the existing text. |
 | `okf_regenerate_indexes` | Regenerate every index.md in the bundle (progressive-disclosure listings). Run after adding or changing concepts.                                                                                             |
@@ -1180,10 +1180,14 @@ historical ungated meaning so existing hosts are not changed under them.
 
 `okf_write_concept` rewrites an existing concept only after `okf_read_concept`
 showed this session that concept whole, at the version the image holds; it
-creates one only after a read showed it absent. The tool refuses writes when
-the current or proposed type is `Attested Computation`, or the bundle image
-lists the target as a computation or attester file. A host can opt into tool
-writes with `OkfBundleTools.AllowComputationWrites`. The observation gate
+creates one only after a read showed it absent. The tool refreshes the bundle
+image before checking whether the current or proposed type is
+`Attested Computation` or the target is declared as a `computation`,
+`attester.resource` or `executor.resource`, including a missing declaration
+target. The resource guard also applies to the indexes that
+`okf_regenerate_indexes` would write and the root log that `okf_append_log`
+would write. A host can opt into these tool writes with
+`OkfBundleTools.AllowComputationWrites`. The observation gate
 still applies. A read records nothing when
 it could not show the frontmatter (`(frontmatter not shown: …)`: past the
 display limit, or holding a tag only a `%TAG` directive can write), and says
@@ -1359,7 +1363,8 @@ block in the section opened by a top-level ATX heading of any level with
 visible text `Computation`. The next top-level heading of equal or higher
 level, including a setext heading, ends the section. A fence nested inside a
 list or quote can count. Code and HTML blocks and comments cannot supply a
-heading. The host plugs in
+heading. A Markdown outline exceeding 100 container levels makes inline
+computation unavailable and produces a validation warning. The host plugs in
 `IParameterBinder`, `IComputationExecutor` and `IAttester` per runtime name
 through an `IAttestationRuntimeRegistry`; `AttestationOrchestrator.RunAsync`
 drives one run end to end — resolve → bind → execute → receipt-shape check →
@@ -1374,10 +1379,11 @@ non-mapping entries, set `ComputationContract.HasIgnoredParameters`;
 `Capture` refuses to run until those entries are repaired. A non-boolean
 `required` value (even `"false"`) warns and means required; an absent or empty
 flag defaults to false. A scalar `executor.receipt: job_id` requires that
-field in the returned receipt just as `[job_id]` does. A present non-scalar
-`computation` sets `AttestedComputationContract.HasMalformedComputation`
-and prevents inline fallback. Non-scalar receipt items set
-`Executor.HasIgnoredReceiptItems`. Capture refuses both cases. The
+field in the returned receipt just as `[job_id]` does. A present
+`computation` must be a YAML string. Other types set
+`AttestedComputationContract.HasMalformedComputation` and prevent inline
+fallback. Non-scalar receipt items, including empty nested lists and mappings,
+set `Executor.HasIgnoredReceiptItems`. Capture refuses both cases. The
 orchestrator gives `IParameterBinder` only values named by the contract, using
 exact names. The container binder checks `date` and `timestamp` values
 against their declared types. Its SQL receipt echoes the submitted SQL.

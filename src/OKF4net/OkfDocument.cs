@@ -645,8 +645,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// when <c>computation</c> is absent. The section starts at a top-level ATX
     /// heading of any level and ends at the next top-level heading of the same
     /// or higher level. A malformed <c>computation</c> yields neither a path nor
-    /// inline code, and without a computation the returned value has no inline
-    /// code or path.
+    /// inline code. An inline computation is unavailable if the Markdown container
+    /// nesting limit was exceeded.
     /// </summary>
     public SanctionedComputation Computation()
     {

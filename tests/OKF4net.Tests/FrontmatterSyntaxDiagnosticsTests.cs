@@ -72,7 +72,8 @@ public class FrontmatterSyntaxDiagnosticsTests
         Assert.Equal((int)DiagnosticCode.LogDayOutOfOrder + 1, (int)DiagnosticCode.LogDateDuplicate);
         Assert.Equal((int)DiagnosticCode.LogDateDuplicate + 1, (int)DiagnosticCode.LogEntryOutsideDay);
         Assert.Equal((int)DiagnosticCode.LogEntryOutsideDay + 1, (int)DiagnosticCode.IndexMissingSectionHeading);
-        Assert.Equal(DiagnosticCode.IndexMissingSectionHeading, Enum.GetValues<DiagnosticCode>().Max());
+        Assert.Equal((int)DiagnosticCode.IndexMissingSectionHeading + 1, (int)DiagnosticCode.ComputationOutlineLimitReached);
+        Assert.Equal(DiagnosticCode.ComputationOutlineLimitReached, Enum.GetValues<DiagnosticCode>().Max());
     }
 
     [Fact]

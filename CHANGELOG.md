@@ -87,12 +87,14 @@ and this project adheres to
   `ComputationMalformed`, `ExecutorReceiptItemIgnored`,
   `BundleMetadataNotText`, `InvalidBundleLicense`, `LogHasFrontmatter`,
   `LogDayOutOfOrder`, `LogDateDuplicate`, `LogEntryOutsideDay` and
-  `IndexMissingSectionHeading`.
+  `IndexMissingSectionHeading` and `ComputationOutlineLimitReached`.
   **Migration:** extend enum switches and JSON diagnostic allowlists with these names.
 - **Log parsing (OKF v0.3 §9, lot 7).** `ChangeLog.Parse` gets days from
   top-level level-two Markdown headings, including setext headings, and reads
   prose paragraphs and list items. `LogEntry.Text` can span multiple lines.
   `ChangeLog.IsIsoDate` checks the Gregorian calendar as well as the shape.
+  Complete self-closing raw-text tags such as `<script/>` can open a CommonMark
+  HTML block. A day heading inside that block is ignored (§4.2).
   **Migration:** handle multiline entry text and use real calendar dates in all day headings.
 - **Log frontmatter (OKF v0.3 §9, §11.1, lot 7).** A leading YAML mapping
   in `log.md` is a `LogHasFrontmatter` error. It is skipped on read and
@@ -112,14 +114,19 @@ and this project adheres to
   top-level ATX heading with visible text `Computation` at any level.
   Prose and deeper headings can precede the fence. A top-level heading
   at the same or a higher level ends the section, including setext.
-  Hidden headings and fences are ignored.
+  Hidden headings and fences are ignored, including those in HTML blocks
+  opened by self-closing raw-text tags (§4.2).
+  An outline exceeding 100 levels of container nesting refuses inline
+  attestation and warns with `ComputationOutlineLimitReached`.
   **Migration:** review which block is first under the visible heading and keep a single sanctioned fence there.
 - **Malformed computation contracts (OKF v0.3 §10.2–§10.3, lot 7).**
   `AttestedComputationContract.HasMalformedComputation` reports a present
-  non-scalar `computation`, which blocks fallback to inline code.
-  `Executor.HasIgnoredReceiptItems` reports malformed receipt entries.
+  `computation` value that is not a YAML string, including numbers, booleans
+  and explicitly timestamp-tagged values. This blocks fallback to inline code.
+  `Executor.HasIgnoredReceiptItems` reports malformed receipt entries,
+  including empty sequences and mappings nested in a receipt list.
   `AttestationOrchestrator.Capture` refuses both contracts.
-  **Migration:** supply a scalar computation path or omit it, and give receipt requirements as field names.
+  **Migration:** supply a YAML string computation path or omit it, and give receipt requirements as field names.
 - **Host binder input (OKF v0.3 §10.3, lot 7).** The orchestrator passes
   only values for declared parameters to `IParameterBinder`, matched
   by exact name.
@@ -130,10 +137,17 @@ and this project adheres to
   respectively. A date accepts `DateOnly`, `DateTime` or `DateTimeOffset`.
   A timestamp accepts `DateTime` or `DateTimeOffset`.
   **Migration:** send a full date for `date` and an offset-bearing date-time for `timestamp` when passing strings.
-- **Agent computation writes (OKF v0.3 §10.3, lot 7).** The model-facing
+- **Agent computation writes (OKF v0.3 §10.2–§10.3, lot 7).** The model-facing
   `okf_write_concept` tool refuses writes to existing or proposed
-  Attested Computation concepts and to computation or attester files listed
-  by the loaded bundle.
+  Attested Computation concepts. It protects declared `computation`,
+  `attester.resource` and `executor.resource` keys, including missing files.
+  Path spelling is normalized by the bundle resolver, including percent escapes
+  and dot segments.
+  The tool refreshes its bundle image immediately before checking the guard.
+  A declaration another writer adds between that check and commit remains a
+  host-trust window.
+  `okf_regenerate_indexes` refuses the whole pass if it plans to write a
+  protected index. `okf_append_log` refuses to write a protected root log.
   **Migration:** set `OkfBundleTools.AllowComputationWrites = true` for a host that explicitly permits these tool writes.
 - **Generated index entries (OKF v0.3 §8, lot 7).** `IndexGenerator`
   folds titles and descriptions to one line and escapes brackets and

@@ -242,8 +242,8 @@ public sealed class OkfBundleTools
     public TimeSpan ComputationTimeout { get; init; } = TimeSpan.FromMinutes(2);
 
     /// <summary>
-    /// Allows <c>okf_write_concept</c> to write attested computations and their executable
-    /// resources. Defaults to <see langword="false"/> (OKF v0.3 §10.3).
+    /// Allows the bound write, index regeneration and log tools to write attested
+    /// computations and their declared resources. Defaults to <see langword="false"/> (OKF v0.3 §10.2–§10.3).
     /// </summary>
     public bool AllowComputationWrites { get; set; }
 
@@ -434,8 +434,8 @@ public sealed class OkfBundleTools
             AIFunctionFactory.Create(AuditAsync, "okf_audit"),
             AIFunctionFactory.Create(WriteConceptTool, "okf_write_concept"),
             AIFunctionFactory.Create(VerifyAsync, "okf_verify"),
-            AIFunctionFactory.Create(AppendLogAsync, "okf_append_log"),
-            AIFunctionFactory.Create(RegenerateIndexesAsync, "okf_regenerate_indexes"),
+            AIFunctionFactory.Create(AppendLogTool, "okf_append_log"),
+            AIFunctionFactory.Create(RegenerateIndexesTool, "okf_regenerate_indexes"),
             AIFunctionFactory.Create(ValidateBundleAsync, "okf_validate_bundle"),
             AIFunctionFactory.Create(ChangesSinceAsync, "okf_changes_since"),
             AIFunctionFactory.Create(GetComputationTool, "okf_get_computation"),
@@ -1168,15 +1168,17 @@ public sealed class OkfBundleTools
         return result;
     }
 
+    private const string ComputationWriteRefusal = "computation writes are disabled for attested computations and their executable resources.";
+
     // Called with the writer's lease already held (OKF v0.3 §10.3).
     private async ValueTask<string?> RefuseComputationWriteAsync(ConceptId id, BundleKey key, BundleWriteCondition condition, Frontmatter wanted, CancellationToken ct)
     {
-        var bundle = await _handle.GetCurrentAsync(ct).ConfigureAwait(false);
+        var bundle = await _handle.RefreshAsync(ct).ConfigureAwait(false);
         if (wanted.IsAttestedComputation
             || bundle.Get(id)?.Document.Frontmatter.IsAttestedComputation == true
-            || bundle.ExecutableResources.Values.Any(survey => key.Equals(survey.Computation.Key) || key.Equals(survey.Attester.Key)))
+            || bundle.IsDeclaredComputationResource(key))
         {
-            return ModelTextBuilder.Message("Error: computation writes are disabled for attested computations and their executable resources.");
+            return ModelTextBuilder.Message($"Error: {ComputationWriteRefusal}");
         }
 
         // Check the type of the same version the atomic write can replace, even if a refresh
@@ -1455,16 +1457,39 @@ public sealed class OkfBundleTools
     [Obsolete("Use AppendLogAsync: the synchronous tool methods work over a provider that completes synchronously only, and are removed in the release after 0.8.0 (#152).")]
     public string AppendLog(string kind, string text) => ModelTextBuilder.Message(DropBundleOnError(_writer.AppendLog(kind, text)));
 
+    private const string AppendLogDescription = "Append an entry to the bundle root log.md under today's date (ISO), preserving the existing text.";
+
     /// <summary>The asynchronous <see cref="AppendLog"/> (#152).</summary>
     /// <param name="kind">Entry kind, e.g. 'Update' or 'Creation'.</param>
     /// <param name="text">The entry text.</param>
     /// <param name="ct">Cancels the append before its commit.</param>
-    [Description("Append an entry to the bundle root log.md under today's date (ISO). Note: log.md is re-rendered through the strict §9 model, so non-conforming prose or comments in a hand-authored log.md are not preserved; a leading frontmatter block is kept as it was.")]
+    [Description(AppendLogDescription)]
     public async Task<string> AppendLogAsync(
         [Description("Entry kind, e.g. 'Update' or 'Creation'.")] string kind,
         [Description("The entry text.")] string text,
         CancellationToken ct = default) =>
         ModelTextBuilder.Message(await DropBundleOnErrorAsync(await _writer.AppendLogAsync(kind, text, null, ct).ConfigureAwait(false), ct).ConfigureAwait(false));
+
+    [Description(AppendLogDescription)]
+    internal async Task<string> AppendLogTool(
+        [Description("Entry kind, e.g. 'Update' or 'Creation'.")] string kind,
+        [Description("The entry text.")] string text,
+        CancellationToken ct = default)
+    {
+        if (AllowComputationWrites)
+        {
+            return await AppendLogAsync(kind, text, ct).ConfigureAwait(false);
+        }
+
+        var result = await _writer.AppendLogGuardedAsync(kind, text, async (key, token) =>
+        {
+            var bundle = await _handle.RefreshAsync(token).ConfigureAwait(false);
+            return bundle.IsDeclaredComputationResource(key)
+                ? ModelTextBuilder.Message($"Error: {ComputationWriteRefusal}")
+                : null;
+        }, ct).ConfigureAwait(false);
+        return ModelTextBuilder.Message(await DropBundleOnErrorAsync(result, ct).ConfigureAwait(false));
+    }
 
     /// <summary>
     /// Regenerates every <c>index.md</c> in the bundle (progressive
@@ -1478,10 +1503,21 @@ public sealed class OkfBundleTools
     [Obsolete("Use RegenerateIndexesAsync: the synchronous tool methods work over a provider that completes synchronously only, and are removed in the release after 0.8.0 (#152).")]
     public string RegenerateIndexes() => RunSync(() => RegenerateIndexesAsync());
 
+    private const string RegenerateIndexesDescription = "Regenerate every index.md in the bundle (progressive-disclosure listings). Run after adding or changing concepts.";
+
     /// <summary>The asynchronous <see cref="RegenerateIndexes"/> (#152).</summary>
     /// <param name="ct">Cancels the run: before the first index it is an <see cref="OperationCanceledException"/>; after, the run stops between two indexes.</param>
-    [Description("Regenerate every index.md in the bundle (progressive-disclosure listings). Run after adding or changing concepts.")]
-    public async Task<string> RegenerateIndexesAsync(CancellationToken ct = default)
+    [Description(RegenerateIndexesDescription)]
+    public Task<string> RegenerateIndexesAsync(CancellationToken ct = default) =>
+        RegenerateIndexesCoreAsync(guardComputationWrites: false, ct);
+
+    [Description(RegenerateIndexesDescription)]
+    internal Task<string> RegenerateIndexesTool(CancellationToken ct = default) =>
+        RegenerateIndexesCoreAsync(guardComputationWrites: !AllowComputationWrites, ct);
+
+    private sealed class ComputationWriteRefusedException() : OkfException(ComputationWriteRefusal);
+
+    private async Task<string> RegenerateIndexesCoreAsync(bool guardComputationWrites, CancellationToken ct)
     {
         // The capability guard of every write entry point (spec §3), outside RunTool like
         // the writer's own: a read-only provider is a host mistake, not a content error.
@@ -1499,12 +1535,26 @@ public sealed class OkfBundleTools
             {
                 try
                 {
+                    Action<BundleKey>? guardWrite = null;
+                    if (guardComputationWrites)
+                    {
+                        var bundle = await _handle.RefreshAsync(ct).ConfigureAwait(false);
+                        guardWrite = key =>
+                        {
+                            if (bundle.IsDeclaredComputationResource(key))
+                            {
+                                throw new ComputationWriteRefusedException();
+                            }
+                        };
+                    }
+
                     // The string overload's contract (what it skips silently, what it
                     // throws), through the handle's provider and options rather than a
                     // second provider built from the root: the output of this tool does
                     // not change, and a confinement boundary the host gave the provider
                     // still applies.
-                    written = (await IndexGenerator.RegenerateAsync(_handle.Provider, IndexGenerator.DefaultSynthesize, _handle.Options, legacy: true, synchronous: false, ct, reason => rootLeft = reason).ConfigureAwait(false)).Written;
+                    written = (await IndexGenerator.RegenerateAsync(_handle.Provider, IndexGenerator.DefaultSynthesize, _handle.Options, legacy: true, synchronous: false, ct,
+                        onRootLeft: reason => rootLeft = reason, guardWrite: guardWrite).ConfigureAwait(false)).Written;
                 }
                 finally
                 {

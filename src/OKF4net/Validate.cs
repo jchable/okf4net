@@ -324,7 +324,7 @@ public enum DiagnosticCode
     /// <summary>A source resource is read as a scope descriptor (OKF v0.3 §5.1, §6.2).</summary>
     SourceScopeDescriptor,
 
-    /// <summary>A present non-scalar <c>computation</c> cannot name the computation file (v0.3 §10.3).</summary>
+    /// <summary>A present <c>computation</c> value must be a YAML string naming the computation file (v0.3 §10.3).</summary>
     ComputationMalformed,
 
     /// <summary>A present non-scalar entry in the <c>executor.receipt</c> list was ignored (v0.3 §10.2, §11.2).</summary>
@@ -350,6 +350,9 @@ public enum DiagnosticCode
 
     /// <summary>An <c>index.md</c> body lists entries without a section heading (OKF v0.3 §8).</summary>
     IndexMissingSectionHeading,
+
+    /// <summary>The Markdown container limit prevented inspection of the inline computation (OKF v0.3 §10.3).</summary>
+    ComputationOutlineLimitReached,
 }
 
 /// <summary>
@@ -844,8 +847,13 @@ public static class BundleValidator
                 else
                 {
                     // v0.3 §10.3: inspect the body independently to warn about both forms being present.
-                    var inlineCode = ComputationExtractor.ExtractInline(concept.Document.Body);
-                    if (contract.ComputationPath is null && inlineCode is null)
+                    var inlineCode = ComputationExtractor.ExtractInline(concept.Document.Body, out var containerLimitReached);
+                    if (containerLimitReached && contract.ComputationPath is null)
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id,
+                            "Markdown container nesting limit exceeded; cannot identify the inline computation", DiagnosticCode.ComputationOutlineLimitReached));
+                    }
+                    else if (contract.ComputationPath is null && inlineCode is null)
                     {
                         diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation has no computation (inline '# Computation' or 'computation:' path)", DiagnosticCode.ComputationMissingBody));
                     }

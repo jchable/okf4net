@@ -4,13 +4,16 @@ namespace OKF4net.Internal;
 /// <summary>Headings and fenced code blocks in Markdown source order within each list.</summary>
 internal sealed class MarkdownOutline(
     IReadOnlyList<OutlineHeading> headings, IReadOnlyList<OutlineFence> fences,
-    IReadOnlyList<OutlineEntry>? entries = null)
+    IReadOnlyList<OutlineEntry>? entries = null, bool containerLimitReached = false)
 {
     /// <summary>Headings in document order.</summary>
     public IReadOnlyList<OutlineHeading> Headings { get; } = headings;
 
     /// <summary>Fenced code blocks in document order.</summary>
     public IReadOnlyList<OutlineFence> Fences { get; } = fences;
+
+    /// <summary>Whether the block pass encountered a container beyond its supported depth.</summary>
+    internal bool ContainerLimitReached { get; } = containerLimitReached;
 
     /// <summary>Source ranges of top-level paragraphs and list items, when requested.</summary>
     internal IReadOnlyList<OutlineEntry> Entries { get; } = entries ?? [];

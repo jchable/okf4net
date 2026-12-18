@@ -5,6 +5,19 @@ namespace OKF4net.Tests;
 
 public class MarkdownOutlineTests
 {
+    [Theory]
+    [InlineData("<script/>")]
+    [InlineData("<style/>")]
+    [InlineData("<pre/>")]
+    [InlineData("<textarea/>")]
+    public void Self_closing_raw_text_tags_can_start_an_html_block(string tag)
+    {
+        var outline = LinkScanner.ExtractOutline(tag + "\n# Computation\n~~~\nHIDDEN\n~~~\n");
+
+        Assert.Empty(outline.Headings);
+        Assert.Empty(outline.Fences);
+    }
+
     [Fact]
     public void Reports_heading_kind_depth_visible_text_and_body_line()
     {

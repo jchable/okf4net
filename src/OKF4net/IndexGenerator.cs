@@ -346,7 +346,8 @@ public static class IndexGenerator
     /// read, parsed or edited, or whose first non-blank line only looks like a fence, was skipped
     /// (the report does not carry it).
     /// </summary>
-    internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct, Action<string>? onRootLeft = null)
+    internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct, Action<string>? onRootLeft = null,
+        Action<BundleKey>? guardWrite = null)
     {
         var limits = options.Limits;
         var validator = new BundleKeyValidator(provider.NativeConstraints, options.KeyPolicy, options.ExtraKeyValidators);
@@ -413,6 +414,15 @@ public static class IndexGenerator
             return cmp != 0 ? cmp : PathOrdering.CompareComponentWise(a, b);
         });
 
+        if (guardWrite is not null)
+        {
+            // Check the whole regeneration before it can commit its first index.
+            foreach (var directory in order)
+            {
+                guardWrite(IndexKey(directory));
+            }
+        }
+
         var written = new List<BundleKey>();
         var failed = new List<BundleWriteFailure>();
         var dirDescriptions = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -430,7 +440,7 @@ public static class IndexGenerator
 
                 for (var rest = position; rest < order.Count; rest++)
                 {
-                    var restKey = BundleKey.Parse(order[rest].Length == 0 ? IndexFile : order[rest] + "/" + IndexFile);
+                    var restKey = IndexKey(order[rest]);
                     failed.Add(new BundleWriteFailure(restKey, "not attempted (cancelled)"));
                 }
 
@@ -470,7 +480,7 @@ public static class IndexGenerator
 
             BeforeLateReparseCheckForTest?.Invoke(directory.Length == 0 ? provider.Location : BundleDisplayPath.Compose(provider.Location, BundleKey.Parse(directory)));
 
-            var indexKey = BundleKey.Parse(directory.Length == 0 ? IndexFile : directory + "/" + IndexFile);
+            var indexKey = IndexKey(directory);
             var failure = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, BuildIndexText(entries), legacy, synchronous, onRootLeft, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
             if (failure is not null)
             {
@@ -505,6 +515,9 @@ public static class IndexGenerator
 
         return new BundleWriteReport(written, [], failed);
     }
+
+    private static BundleKey IndexKey(string directory) =>
+        BundleKey.Parse(directory.Length == 0 ? IndexFile : directory + "/" + IndexFile);
 
     /// <summary>
     /// Reads and writes one <c>index.md</c>, retrying a conflict (spec §4, decision B5):

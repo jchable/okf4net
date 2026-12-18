@@ -8,6 +8,17 @@ namespace OKF4net.Tests;
 /// </summary>
 public class ChangeLogTests
 {
+    [Fact]
+    public void A_self_closing_script_tag_hides_a_day_until_the_blank_line()
+    {
+        var log = ChangeLog.Parse("<script/>\n## not-a-date\n\n## 2024-02-29\n* A\n");
+
+        var day = Assert.Single(log.Days);
+        Assert.Equal("2024-02-29", day.Date);
+        Assert.Equal("A", Assert.Single(day.Entries).Text);
+        Assert.Empty(log.InvalidDates());
+    }
+
     /// <summary>Ruling R33: a byte-order mark opening the text hides neither the title nor a day on line 1.</summary>
     [Fact]
     public void Parse_reads_the_first_line_after_a_byte_order_mark()

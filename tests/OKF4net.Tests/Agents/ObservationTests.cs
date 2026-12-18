@@ -5,6 +5,7 @@ using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using OKF4net.Agents;
 using OKF4net.Agents.Internal;
+using OKF4net.Attestation;
 using OKF4net.Providers;
 using OKF4net.Tests.Providers;
 using OKF4net.Yaml;
@@ -62,6 +63,7 @@ public class ObservationTests
     [Theory]
     [InlineData("computation: ../code/target.md\n")]
     [InlineData("attester: {resource: /code/%74arget.md}\n")]
+    [InlineData("executor: {resource: /code/./%74arget.md}\n")]
     public async Task okf_write_concept_refuses_the_concept_that_names_a_computation_file(string reference)
     {
         var (storage, tools) = ToolsOver(
@@ -73,6 +75,93 @@ public class ObservationTests
 
         Assert.Contains("computation writes are disabled", result, StringComparison.Ordinal);
         Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("computation: ./%74arget.md\n", true)]
+    [InlineData("attester: {resource: ./%74arget.md}\n", true)]
+    [InlineData("executor: {resource: ./%74arget.md}\n", false)]
+    public async Task okf_write_concept_cannot_create_a_declared_resource(string reference, bool neededByCapture)
+    {
+        var (storage, tools) = ToolsOver(
+            ("index.md", "---\nokf_version: '0.3'\n---\n"),
+            ("c/att.py", "attester"),
+            ("c/revenue.md", "---\n" + ComputationFm + "runtime: python\n"
+                + (reference.StartsWith("attester:", StringComparison.Ordinal) ? "" : "attester: {resource: ./att.py}\n")
+                + reference + "---\n# Computation\n\n~~~\nSANCTIONED\n~~~\n"));
+        await tools.ReadConceptTool("c/target");
+
+        var result = await InvokeWrite(tools, "c/target", Fm);
+
+        Assert.Contains("computation writes are disabled", result, StringComparison.Ordinal);
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+
+        var bundle = await tools.Handle.RefreshAsync();
+        var declaringConcept = bundle.Get(ConceptId.Parse("c/revenue"))!;
+        if (neededByCapture)
+        {
+            Assert.Null(AttestationOrchestrator.Capture(bundle, declaringConcept).Capture);
+        }
+        else
+        {
+            var instructions = declaringConcept.Document.Frontmatter.ComputationContract.Executor!.Value.Resource!;
+            var (_, status) = await bundle.ResolveResourceKeyAsync(declaringConcept, instructions);
+            Assert.Equal(ResourceResolutionStatus.Missing, status);
+        }
+    }
+
+    [Theory]
+    [InlineData("target")]
+    [InlineData("c/target")]
+    public async Task okf_write_concept_cannot_supply_a_missing_legacy_path_candidate(string target)
+    {
+        var (storage, tools) = ToolsOver(
+            ("c/revenue.md", "---\n" + ComputationFm + "computation: ./%74arget.md\n---\n"));
+        await tools.ReadConceptTool(target);
+
+        var result = await InvokeWrite(tools, target, Fm);
+
+        Assert.Contains("computation writes are disabled", result, StringComparison.Ordinal);
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task okf_write_concept_sees_a_declaration_added_after_the_manual_image_was_loaded()
+    {
+        using var tmp = new TempDir();
+        var path = tmp.Write("target.md", Doc);
+        var tools = new OkfBundleTools(tmp.Path);
+        await tools.ReadConceptTool("target");
+        tmp.Write("revenue.md", "---\n" + ComputationFm + "computation: ./target.md\n---\n");
+
+        var result = await InvokeWrite(tools, "target", Fm);
+
+        Assert.Contains("computation writes are disabled", result, StringComparison.Ordinal);
+        Assert.Equal(Doc, File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData("okf_regenerate_indexes", "index.md", "computation: /index.md\n", "# Original index\n")]
+    [InlineData("okf_regenerate_indexes", "c/index.md", "executor: {resource: ./%69ndex.md}\n", null)]
+    [InlineData("okf_append_log", "log.md", "attester: {resource: /log.md}\n", "# Original log\n")]
+    public async Task Bound_reserved_file_tools_refuse_to_write_declared_resources(string tool, string path, string reference, string? original)
+    {
+        var (storage, tools) = ToolsOver(("c/revenue.md", "---\n" + ComputationFm + reference + "---\n"));
+        if (original is not null)
+        {
+            storage.Add(path, original);
+        }
+
+        var args = tool == "okf_append_log" ? new AIFunctionArguments { ["kind"] = "Update", ["text"] = "A change." } : new AIFunctionArguments();
+
+        var result = await InvokeTool(tools, tool, args);
+
+        Assert.Contains("computation writes are disabled", result, StringComparison.Ordinal);
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+
+        tools.AllowComputationWrites = true;
+        await InvokeTool(tools, tool, args);
+        Assert.Contains(storage.Calls, c => c.StartsWith($"write {path} ", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -98,15 +187,18 @@ public class ObservationTests
         Assert.Equal(0, tools.Observations.Count);
     }
 
-    private static async Task<string> InvokeWrite(OkfBundleTools tools, string id, string frontmatter)
-    {
-        var function = tools.GetTools().OfType<AIFunction>().Single(f => f.Name == "okf_write_concept");
-        var result = await function.InvokeAsync(new AIFunctionArguments
+    private static Task<string> InvokeWrite(OkfBundleTools tools, string id, string frontmatter) =>
+        InvokeTool(tools, "okf_write_concept", new AIFunctionArguments
         {
             ["conceptId"] = id,
             ["frontmatterYaml"] = frontmatter,
             ["body"] = "Replacement.",
         });
+
+    private static async Task<string> InvokeTool(OkfBundleTools tools, string name, AIFunctionArguments args)
+    {
+        var function = tools.GetTools().OfType<AIFunction>().Single(f => f.Name == name);
+        var result = await function.InvokeAsync(args);
         return Assert.IsType<JsonElement>(result).GetString()!;
     }
 
