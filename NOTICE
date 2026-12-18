@@ -31,6 +31,8 @@ reach what this project distributes in these ways:
   - The Native AOT binaries (`okf` and `okf-render`) have the .NET runtime
     and base class libraries compiled and linked into them (MIT, .NET
     Foundation and Contributors, https://github.com/dotnet/runtime).
+    Both release archives carry the runtime's MIT license and third-party
+    notices under licenses/ (from packaging/licenses/ in this repository).
 
 The other packages this project publishes to nuget.org, the `okf` .NET tool
 package (`OKF4net.Cli`) among them, contain no third-party code. Where one

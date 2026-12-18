@@ -265,6 +265,10 @@ jobs:
           $declared = (Select-String -Path Directory.Build.props -Pattern '<Version>([^<]*)</Version>').Matches[0].Groups[1].Value
           echo "DECLARED=$declared" >> $env:GITHUB_ENV
 
+      - name: Verify stand-in archive layouts and runtime licences
+        shell: pwsh
+        run: tests/packaging/Test-ReleaseArchives.ps1 -Rid ${{ matrix.rid }}
+
       - name: Publish + archive okf (packaging/Publish-Cli.ps1)
         shell: pwsh
         run: packaging/Publish-Cli.ps1 -Rid ${{ matrix.rid }} -Version $env:DECLARED -OutDir dist -ProjectDir src/OKF4net.Cli -BinName okf
@@ -275,75 +279,7 @@ jobs:
 
       - name: Archives exist, hold exactly their declared files, and (on Unix) their binaries are executable
         shell: pwsh
-        run: |
-          $isWin = '${{ matrix.rid }}'.StartsWith('win-')
-          $ext = if ($isWin) { 'zip' } else { 'tar.gz' }
-          $exe = if ($isWin) { '.exe' } else { '' }
-
-          # Each archive's files, exactly (packaging/New-ReleaseArchive.ps1):
-          # the binary AT THE ROOT -- install.sh extracts "$BIN" from there and
-          # winget's RelativeFilePath points there -- and, for okf-render, the
-          # licences that must travel with it: NOTICE, the LGPL and GPL texts,
-          # the SIL OFL text of each font family OKF4net.Viewer embeds, and the
-          # MIT licence text of the marked it embeds.
-          $expected = @{
-            'okf'        = @("okf$exe")
-            'okf-render' = @("okf-render$exe", 'NOTICE', 'LICENSE', 'LICENSE.GPL-3.0',
-                             'licenses/OFL-Inter.txt', 'licenses/OFL-InterTight.txt', 'licenses/OFL-SpaceMono.txt',
-                             'licenses/marked-LICENSE.md')
-          }
-
-          function Get-ArchiveEntries([string]$archive) {
-            if ($isWin) {
-              Add-Type -AssemblyName System.IO.Compression.FileSystem
-              $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $archive).Path)
-              try { $names = @($zip.Entries | ForEach-Object { $_.FullName }) } finally { $zip.Dispose() }
-            } else {
-              $names = @(tar tzf $archive)
-              if ($LASTEXITCODE -ne 0) { throw "tar list failed for $archive" }
-            }
-            # Directory entries hold no file; a zip may spell its separator "\".
-            @($names | ForEach-Object { $_ -replace '\\', '/' } | Where-Object { -not $_.EndsWith('/') })
-          }
-
-          function Test-Archive([string]$bin) {
-            $archive = "dist/$bin-$env:DECLARED-${{ matrix.rid }}.$ext"
-            if (-not (Test-Path $archive)) { throw "archive not found: $archive" }
-            $len = (Get-Item $archive).Length
-            if ($len -eq 0) { throw "archive is empty: $archive" }
-            if (-not (Test-Path "$archive.sha256")) { throw "sha256 sidecar not found: $archive.sha256" }
-            Write-Host "OK: $archive ($len bytes)"
-
-            $entries = Get-ArchiveEntries $archive
-            $diff = Compare-Object -CaseSensitive -ReferenceObject $expected[$bin] -DifferenceObject $entries
-            if ($diff) {
-              $missing = @($diff | Where-Object SideIndicator -eq '<=' | ForEach-Object InputObject)
-              $extra = @($diff | Where-Object SideIndicator -eq '=>' | ForEach-Object InputObject)
-              throw "$archive does not hold exactly its declared files -- missing: [$($missing -join ', ')]; unexpected: [$($extra -join ', ')]"
-            }
-            Write-Host "OK: $archive holds $($entries -join ', ')"
-
-            if (-not $isWin) {
-              # The bug this whole packaging change exists to prevent:
-              # Compress-Archive does not preserve the Unix executable bit, so a
-              # naively-zipped Unix binary would extract non-executable. tar
-              # preserves file mode, so extract the *archived* binary here and
-              # check its permission bit directly, rather than trusting that
-              # what went into the archive is what comes out.
-              $extractDir = "dist/extract-${{ matrix.rid }}-$bin"
-              New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
-              tar xzf $archive -C $extractDir
-              if ($LASTEXITCODE -ne 0) { throw "tar extract failed for $archive" }
-              $mode = [System.IO.File]::GetUnixFileMode("$extractDir/$bin")
-              if (($mode -band [System.IO.UnixFileMode]::UserExecute) -eq 0) {
-                throw "$bin extracted from $archive is not executable (mode: $mode)"
-              }
-              Write-Host "OK: $bin extracted from archive is executable ($mode)"
-            }
-          }
-
-          Test-Archive 'okf'
-          Test-Archive 'okf-render'
+        run: tests/packaging/Test-ReleaseArchives.ps1 -Rid ${{ matrix.rid }} -ArchiveDir dist -Version $env:DECLARED
 
       - name: Locate published okf
         shell: pwsh

@@ -782,6 +782,9 @@ On Windows, install via [winget](https://github.com/microsoft/winget-pkgs):
 winget install Coderise.OKF4net
 ```
 
+The portable winget packages install the executable only. The Windows ZIPs on
+GitHub Releases include the accompanying licence files.
+
 On Linux or macOS, install a release binary with the install script:
 
 ```sh
@@ -797,6 +800,10 @@ to `~/.local/bin` when that isn't writable — it never calls `sudo`). Pass
 `--dry-run` to see what it would do without touching disk or network beyond
 resolving the version. Run it with `-h` for the full option list; see
 [`packaging/install.sh`](packaging/install.sh) for the implementation.
+
+For either binary, `install.sh` copies the archive's licence files into
+`<prefix>/share/doc/<bin>` when installing into `<prefix>/bin`, or into
+`<dir>/<bin>-licenses` for other destinations. See the [release archive layout](packaging/README.md).
 
 If the machine has the .NET SDK, `okf` is also a
 [dotnet tool](https://www.nuget.org/packages/OKF4net.Cli), and that is the
@@ -1630,7 +1637,9 @@ What this project distributes does include third-party work in three places:
   is in [`THIRD-PARTY-NOTICES.md`](src/OKF4net.Mcp/THIRD-PARTY-NOTICES.md),
   shipped in the package.
 - **The Native AOT binaries** (`okf`, `okf-render`) have the .NET runtime and
-  base class libraries compiled into them (MIT).
+  base class libraries compiled into them (MIT). Both release archives carry
+  `NOTICE`, `LICENSE`, `LICENSE.GPL-3.0`, and the runtime's MIT licence and
+  third-party notices under `licenses/`.
 - **`OKF4net.Viewer`** and `okf-render`, as follows.
 
 `OKF4net.Viewer` (not itself published to NuGet) vendors a copy of

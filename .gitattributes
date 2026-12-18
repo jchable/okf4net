@@ -20,6 +20,9 @@ src/OKF4net.Viewer/Assets/licenses/** -text
 # src/OKF4net.Mcp/THIRD-PARTY-NOTICES.md): same reason.
 src/OKF4net.Mcp/third-party-licenses/** -text
 
+# The Native AOT runtime's licence and notices are vendored with LF endings.
+packaging/licenses/*.txt text eol=lf
+
 # The viewer's scripts and stylesheet are embedded into okf-render and written to
 # every generated site as-is, and the graph page is written with explicit LF
 # (HtmlWriter), so a Windows checkout (autocrlf) must not turn them into CRLF:

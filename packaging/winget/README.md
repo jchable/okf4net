@@ -8,7 +8,8 @@ scripts:
 | `okf`        | **`Coderise.OKF4net`**        | `okf`         | `okf-<version>-*`        |
 | `okf-render` | **`Coderise.OKF4net.Render`** | `okf-render`  | `okf-render-<version>-*` |
 
-Both are portable zips (a single `.exe` nested inside).
+Both are portable ZIP packages. Winget installs the named `.exe` only. Users
+can get the accompanying licence files from the same ZIP on GitHub Releases.
 **`Coderise.OKF4net.Render` was first submitted by hand for 0.6.0** (microsoft/winget-pkgs
 PR 444993, closed on 2026-10-14: the 0.6.0 binary exited 1 without arguments, which the
 validator rejects) and again for 0.7.0 (PR 452891, waiting in moderation on 2026-10-14).
@@ -26,11 +27,9 @@ Windows RIDs of each binary feed winget:
 
 1. `win-x64` (`windows-latest`) and `win-arm64` (`windows-11-arm`) each
    produce `okf-<version>-<rid>.zip` and `okf-render-<version>-<rid>.zip`
-   (each with its `.exe` at the archive root, which the manifests'
-   `RelativeFilePath` names; `okf-render`'s also carries `NOTICE`, `LICENSE`,
-   `LICENSE.GPL-3.0`, `licenses/OFL-*.txt` and `licenses/marked-LICENSE.md`, see
-   `packaging/New-ReleaseArchive.ps1`); every non-Windows archive (eight
-   `.tar.gz`s across both binaries) is ignored by winget packaging. Each
+   with its `.exe` at the archive root, which the manifests' `RelativeFilePath`
+   names. Both ZIPs include [licence files](../README.md). Every non-Windows
+   archive (eight `.tar.gz`s across both binaries) is ignored by winget packaging. Each
    `winget-submit*` job's `installers-regex` is anchored so it matches only
    its own binary's Windows zips — see *Two packages, two regexes* below.
 2. Creates the GitHub Release and attaches every archive + `checksums.txt`.
