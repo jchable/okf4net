@@ -3,8 +3,8 @@
 * [Shapes.Boxed](boxed.md) - A type whose header spans three lines, which nothing else here does. The header cap (R48) is the churn bound the whole id scheme rests on, and with every fixture type putting { on the next line it would produce a byte-identical golden if it simply returned StartLine + 1. This declaration is what makes that substitution visible.
 * [Shapes.Corner](corner.md) - An enum, whose members are deliberately NOT emitted as concepts of their own.
 * [Shapes.Holder](holder.md) - Non-generic, and the first of three declarations that differ only by arity.
-* [Shapes.Holder`1](holder-1.md) - Arity one. A separate concept from Holder, which it was not before.
-* [Shapes.Holder`2](holder-2.md) - Arity two.
+* [Shapes.Holder\`1](holder-1.md) - Arity one. A separate concept from Holder, which it was not before.
+* [Shapes.Holder\`2](holder-2.md) - Arity two.
 * [Shapes.IShape](i-shape.md) - A contract with one member, so an interface_declaration reaches the golden.
 * [Shapes.Point](point.md) - A struct, so the value-type arm of the declaration query is exercised.
 * [Shapes.Size](size.md) - A positional record, whose header carries no body at all.

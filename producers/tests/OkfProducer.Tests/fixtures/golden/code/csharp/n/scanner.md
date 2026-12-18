@@ -7,7 +7,7 @@ tags:
   - csharp
   - type
   - public
-description_source: doc-comment
+x-okfgen-description-source: doc-comment
 generated:
   by: okfgen/0.1.0
 ---
@@ -22,7 +22,7 @@ Walks a repository and reports what it finds.
 
 ## Contains
 
-- [Scanner.Gone](/code/csharp/n/scanner/gone)
-- [Scanner.Normalize](/code/csharp/n/scanner/normalize)
-- [Scanner.Root](/code/csharp/n/scanner/root)
-- [Scanner.Scan](/code/csharp/n/scanner/scan)
+- [Scanner.Gone](/code/csharp/n/scanner/gone.md)
+- [Scanner.Normalize](/code/csharp/n/scanner/normalize.md)
+- [Scanner.Root](/code/csharp/n/scanner/root.md)
+- [Scanner.Scan](/code/csharp/n/scanner/scan.md)

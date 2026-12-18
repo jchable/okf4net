@@ -510,14 +510,8 @@ public class SiteModelTests
         using var tmp = new TempDir();
         tmp.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root\n---\n");
         tmp.Write("good.md", "---\ntype: note\ntitle: Good\ndescription: d\n---\nBody\n");
-        // Missing `type` alone would NOT reach Bundle.ParseErrors: neither
-        // OkfDocument.Parse nor ConceptId.FromPath require it (§11 `type`
-        // conformance is a *validation* concern, checked by
-        // OkfDocument.ValidateConformance, not a *parse* one) -- such a file
-        // loads as an ordinary concept. An unterminated frontmatter block is
-        // a genuine parse failure (OkfDocument.Parse throws
-        // DocumentParseException("Unterminated YAML frontmatter block")),
-        // which Bundle.Load does collect into ParseErrors.
+        // A mapping that omits `type` is a non-concept (§3.2). An unterminated
+        // frontmatter block is a parse failure (§11.1) that Bundle.Load records.
         tmp.Write("broken.md", "---\ntitle: No closing delimiter\nBody\n");
 
         var site = SiteModel.Build(Bundle.Load(tmp.Path));

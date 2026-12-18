@@ -487,7 +487,7 @@ public class DescriptionTests
     private static Frontmatter FrontmatterWith(string description, string descriptionSource) =>
         OkfDocumentBuilder.ForType("Member")
             .Description(description)
-            .Extension(DescriptionResolver.DescriptionSourceKey, new YamlString(descriptionSource))
+            .Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new YamlString(descriptionSource))
             .Body("body\n")
             .Build()
             .Frontmatter;

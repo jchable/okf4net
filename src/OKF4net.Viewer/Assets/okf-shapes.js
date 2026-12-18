@@ -16,12 +16,14 @@
   var KINDS = Object.freeze(["circle", "square", "diamond", "triangle", "ring", "other"]);
   var OTHER_SLOT = 5;
   var BOXES = Object.freeze({ icon: 12, chip: 10, flag: 10 });
+  var MALFORMED_LABEL = "malformed-stale-after";
 
   // Class of each shape: the six type kinds by rank, then the marks.
   var SHAPE_CLASS = Object.freeze({
     circle: "okf-shape-0", square: "okf-shape-1", diamond: "okf-shape-2",
     triangle: "okf-shape-3", ring: "okf-shape-4", other: "okf-shape-5",
     human: "okf-trust-human", machine: "okf-trust-machine", stale: "okf-stale-mark", ghost: "okf-ghost-mark",
+    malformed: "okf-malformed-mark",
   });
 
   function cell(values, ring, focus) {
@@ -48,7 +50,7 @@
   var SIZES = Object.freeze({
     icon: row(0, 0, { circle: [10], square: [9], diamond: [11.3], triangle: [11], ring: [10, 2], other: [9, 1.5], ghost: [10, 1.2, [2, 2]] }),
     chip: row(0, 0, { circle: [8], square: [8], diamond: [9], triangle: [9], ring: [8, 1.5], other: [8, 1.5] }),
-    flag: row(0, 0, { human: [8], machine: [8, 2], stale: [10] }),
+    flag: row(0, 0, { human: [8], machine: [8, 2], stale: [10], malformed: [10] }),
     local: row(0, 0, { circle: [14], square: [16], diamond: [18], triangle: [15.5], ring: [14, 2], other: [14, 1.5], ghost: [15.2, 1.2, [2, 2]] }),
     localCenter: row(2, 0, { circle: [18], square: [19.5], diamond: [22], triangle: [17], ring: [18, 2], other: [18, 1.5] }),
     graph: row(2.4, 2, { circle: [18], square: [21], diamond: [22], triangle: [17], ring: [18, 2], other: [18, 1.5], ghost: [19.2, 1.2, [2, 2]] }),
@@ -169,6 +171,14 @@
       el.setAttribute("width", fmt(side));
       el.setAttribute("height", fmt(side));
       el.setAttribute("stroke-width", fmt(w));
+    } else if (kind === "malformed") {
+      // An exclamation mark: distinct from the stale hourglass and type shapes.
+      el = svg("path");
+      var a = size * 0.1;
+      el.setAttribute("d", pathData([["M", cx - a, cy - h], ["L", cx + a, cy - h],
+        ["L", cx + a, cy + a], ["L", cx - a, cy + a]]) + " "
+        + pathData([["M", cx - a, cy + h - 2 * a], ["L", cx + a, cy + h - 2 * a],
+          ["L", cx + a, cy + h], ["L", cx - a, cy + h]]));
     } else {
       // stale: an hourglass, two triangles joined tip to tip, 0.9 x size wide.
       var a = 0.45 * size;
@@ -312,6 +322,9 @@
       label.appendChild(html("span", "okf-legend-mono", "stale_after"));
       label.appendChild(doc.createTextNode(")"));
       li.appendChild(label);
+    } else if (role === "malformed") {
+      li.appendChild(icon("malformed", "flag"));
+      li.appendChild(html("span", "", MALFORMED_LABEL));
     } else if (role === "ghost") {
       li.appendChild(icon("ghost", "icon"));
       li.appendChild(html("span", "", "absent concept"));
@@ -329,6 +342,7 @@
 
   window.OkfShapes = Object.freeze({
     KINDS: KINDS,
+    MALFORMED_LABEL: MALFORMED_LABEL,
     OTHER_SLOT: OTHER_SLOT,
     BOXES: BOXES,
     SIZES: SIZES,

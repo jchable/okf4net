@@ -240,7 +240,7 @@ public class CliTests
 
         var frontmatter = Frontmatter(bundle, RunConcept);
         Assert.Equal(Handwritten, frontmatter.Get("description")?.AsDisplayString());
-        Assert.Equal(DescriptionResolver.ManualLabel, frontmatter.Get(DescriptionResolver.DescriptionSourceKey)?.AsDisplayString());
+        Assert.Equal(DescriptionResolver.ManualLabel, frontmatter.Get(DescriptionResolver.NamespacedDescriptionSourceKey)?.AsDisplayString());
     }
 
     [Fact]
@@ -325,6 +325,103 @@ public class CliTests
     }
 
     [Fact]
+    public void A_new_bundle_declares_0_3_in_the_root_index_only()
+    {
+        using var workspace = NewWorkspace(out var repo, out var bundle);
+
+        Assert.Equal(0, Run("generate", "--repo", repo, "--out", bundle).ExitCode);
+
+        var index = File.ReadAllText(Path.Combine(bundle, "index.md"));
+        Assert.Contains("okf_version: \"0.3\"", index, StringComparison.Ordinal);
+        Assert.Equal("0.3", OkfDocument.Parse(index).Frontmatter.Get("okf_version")?.AsString());
+        Assert.DoesNotContain("okf_version", File.ReadAllText(Path.Combine(bundle, "packages", "index.md")), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, "Legacy editorial description.", "manual")]
+    [InlineData(true, "Legacy editorial description.", "llm")]
+    public void Update_reads_legacy_description_labels_and_writes_only_namespaced_keys(
+        bool hasNewLabel, string description, string expectedLabel)
+    {
+        using var workspace = NewWorkspace(out var repo, out var bundle);
+        Assert.Equal(0, Run("generate", "--repo", repo, "--out", bundle).ExitCode);
+        var path = ConceptPath(bundle, "code/csharp/demo/widget/run");
+        var document = OkfDocument.Parse(File.ReadAllText(path));
+        var frontmatter = document.Frontmatter;
+        frontmatter.AsMapping().Remove("x-okfgen-description-source");
+        frontmatter.Set("description_source", new OKF4net.Yaml.YamlString("manual"));
+        if (hasNewLabel)
+        {
+            frontmatter.Set("x-okfgen-description-source", new OKF4net.Yaml.YamlString("llm"));
+        }
+        frontmatter.Set("description", new OKF4net.Yaml.YamlString(description));
+        File.WriteAllText(path, document.Serialize());
+
+        Assert.Equal(0, Run("generate", "--repo", repo, "--out", bundle, "--update").ExitCode);
+
+        var updated = Frontmatter(bundle, "code/csharp/demo/widget/run");
+        Assert.Equal(description, updated.Description);
+        Assert.Equal(expectedLabel, updated.Get("x-okfgen-description-source")?.AsString());
+        Assert.Null(updated.Get("description_source"));
+        Assert.Equal(0, Run("generate", "--repo", repo, "--out", bundle, "--check").ExitCode);
+    }
+
+    [Fact]
+    public void Update_keeps_unowned_frontmatter_and_check_is_clean_on_repeated_runs()
+    {
+        using var workspace = NewWorkspace(out var repo, out var bundle);
+        Commit(repo);
+        Assert.Equal(0, Run("generate", "--repo", repo, "--out", bundle).ExitCode);
+
+        var path = ConceptPath(bundle, "overview");
+        const string unowned = """
+            x-operator: { nested: [null, false, "001", { case: Keep }] } # editorial comment
+            sources:
+              - { resource: "https://example.test/a#b", x-extra: { reviewed: false } }
+            verified: { by: "human:ada", at: "2020-01-02", x-proof: [one, two] }
+            generated:
+              by: okfgen/0.0.0
+              at: "2020-01-01"
+              engines: [legacy/1]
+              x-editor: { note: "# keep: this", id: "0007" }
+            revision: obsolete
+            """;
+        File.WriteAllText(path, "---\ntype: Old\n" + unowned + "\n---\n\nOld body.\n");
+        const string root = "---\nokf_version: \"0.2\" # pinned\ntitle: My bundle\nx-root: { child: [false, \"001\"] }\n---\n";
+        var index = Path.Combine(bundle, "index.md");
+        File.WriteAllText(index, root + "\n# Old contents\n");
+
+        var result = Run("generate", "--repo", repo, "--out", bundle, "--update");
+        Assert.True(result.ExitCode == 0, result.Error);
+
+        var actual = File.ReadAllText(path);
+        var updated = OkfDocument.Parse(actual).Frontmatter;
+        var old = OkfDocument.Parse("---\n" + unowned + "\n---\n").Frontmatter;
+        foreach (var key in new[] { "x-operator", "sources", "verified" })
+        {
+            Assert.Equal(old.Get(key), updated.Get(key));
+        }
+        var generated = Assert.IsType<OKF4net.Yaml.YamlMapping>(updated.Get("generated"));
+        Assert.Equal(old.Get("generated")?.AsMapping()?.Get("x-editor"), generated.Get("x-editor"));
+        Assert.Contains("} # editorial comment", actual, StringComparison.Ordinal);
+        Assert.Contains("x-editor: { note: \"# keep: this\", id: \"0007\" }", actual, StringComparison.Ordinal);
+        Assert.Equal("Repository", updated.Type);
+        Assert.Equal(GitRevision.HeadCommitInstant(repo), updated.GeneratedAt);
+        Assert.Equal(GitRevision.HeadSha(repo), updated.Get("x-okfgen-revision")?.AsString());
+        Assert.NotNull(generated.Get("x-okfgen-engines"));
+        Assert.Null(updated.Get("revision"));
+        Assert.Null(generated.Get("engines"));
+        Assert.StartsWith(root, File.ReadAllText(index), StringComparison.Ordinal);
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var check = Run("generate", "--repo", repo, "--out", bundle, "--check");
+            Assert.True(check.ExitCode == 0, check.Output + check.Error);
+        }
+        Assert.Equal(actual, File.ReadAllText(path));
+    }
+
+    [Fact]
     public void A_run_that_never_reached_roslyn_does_not_name_roslyn_as_having_produced_it()
     {
         // §6.2: `generated.by` is a determinism claim -- "these engine versions produced these bytes"
@@ -348,7 +445,7 @@ public class CliTests
         // says nothing about engines at all -- which is why this assertion had to move with it rather
         // than merely be adjusted.
         var generated = Frontmatter(bundle, "overview").Get("generated")?.AsMapping();
-        var engines = generated?.Get("engines")?.AsSequence()?.Select(i => i.AsDisplayString()).ToList();
+        var engines = generated?.Get("x-okfgen-engines")?.AsSequence()?.Select(i => i.AsDisplayString()).ToList();
 
         Assert.Equal(ConceptGenerator.ProducerActor, generated?.Get("by")?.AsDisplayString());
         Assert.NotNull(engines);
@@ -1217,15 +1314,8 @@ public class CliTests
     public void Reachability_uses_the_validators_own_resolver_and_not_a_hand_rolled_prefix_strip()
     {
         // The doc comment claims the walk "gives the validator's own answer". Half that answer is
-        // `ConceptLink.Resolve`, which also strips a `#anchor` and a `.md` suffix and normalizes
-        // `.`/`..`; the walk used `link.Target.Trim()[1..]`, which does none of it. This producer writes
-        // only the bare `](/{id})` form today, so no test built from its own output could separate the
-        // two -- this one is built from link forms it does not emit, which is why the claim was
-        // over-strong rather than
-        // wrong. The link forms below are ones `okf validate` resolves and the strip does not, so this
-        // pins the claim instead of the current output shape: with the strip, the targets read
-        // `code/csharp/n/t.md` and `code/csharp/n#types`, neither of which is a concept id, and the two
-        // leaves below drop out of the count.
+        // `ConceptLink.Resolve` decodes segments and strips queries and fragments. The
+        // walk follows the same root-relative document keys that the bundle resolves (§6).
         var lines = GenerateRun.Summarize(
             noMsBuild: false,
             new RunStatus(true, [("src/A.cs", FileStatus.Extracted)]),
@@ -1233,9 +1323,9 @@ public class CliTests
             [],
             owns: null,
             [
-                ReportConcept("overview", "# r\n\n## Contains\n\n- [p](/packages/p)\n"),
-                ReportConcept("packages/p", "# p\n\n## Contains\n\n- [n](/code/csharp/n#types)\n"),
-                ReportConcept("code/csharp/n", "# n\n\n## Contains\n\n- [t](/code/csharp/n/t.md)\n"),
+                ReportConcept("overview", "# r\n\n## Contains\n\n- [p](/packages/p.md)\n"),
+                ReportConcept("packages/p", "# p\n\n## Contains\n\n- [n](/code/csharp/%6E.md#types)\n"),
+                ReportConcept("code/csharp/n", "# n\n\n## Contains\n\n- [t](/code/csharp/n/t.md?view=1)\n"),
                 ReportConcept("code/csharp/n/t", "# t\n"),
             ]);
 
@@ -1253,9 +1343,9 @@ public class CliTests
     /// </summary>
     private static IReadOnlyList<GeneratedConcept> LinkedConcepts() =>
     [
-        ReportConcept("overview", "# r\n\n## Contains\n\n- [p](/packages/p)\n"),
-        ReportConcept("packages/p", "# p\n\n## Contains\n\n- [n](/code/csharp/n)\n"),
-        ReportConcept("code/csharp/n", "# n\n\n## Contains\n\n- [t](/code/csharp/n/t)\n"),
+        ReportConcept("overview", "# r\n\n## Contains\n\n- [p](/packages/p.md)\n"),
+        ReportConcept("packages/p", "# p\n\n## Contains\n\n- [n](/code/csharp/n.md)\n"),
+        ReportConcept("code/csharp/n", "# n\n\n## Contains\n\n- [t](/code/csharp/n/t.md)\n"),
         ReportConcept("code/csharp/n/t", "# t\n"),
     ];
 
@@ -1611,7 +1701,7 @@ public class CliTests
         var document = OkfDocument.Parse(File.ReadAllText(path));
 
         document.Frontmatter.Set("description", new OKF4net.Yaml.YamlString(description));
-        document.Frontmatter.Set(DescriptionResolver.DescriptionSourceKey, new OKF4net.Yaml.YamlString(source));
+        document.Frontmatter.Set(DescriptionResolver.NamespacedDescriptionSourceKey, new OKF4net.Yaml.YamlString(source));
 
         var body = document.Body;
         var afterHeading = body.IndexOf("\n\n", StringComparison.Ordinal);

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // the obsolete synchronous tool methods are the subject (#152): kept one version, bridged over a provider that completes synchronously
+using System.Text.Json;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using OKF4net.Agents;
 using OKF4net.Agents.Internal;
+using OKF4net.Attestation;
 using OKF4net.Providers;
 using OKF4net.Tests.Providers;
 using OKF4net.Yaml;
@@ -24,6 +26,8 @@ public class ObservationTests
 {
     private const string Fm = "type: Note\ntitle: A\ndescription: a.\n";
     private const string Doc = "---\n" + Fm + "---\n\nA.\n";
+    private const string ComputationFm = "type: Attested Computation\ntitle: Revenue\ndescription: Revenue.\n";
+    private const string ComputationDoc = "---\n" + ComputationFm + "---\n# Computation\n\n```sql\nSELECT 1\n```\n";
     private const string Refusal = "Error: 'notes/a' has not been read by this session; read it first with okf_read_concept (a context block injected for you, or okf_get_computation, does not count), then write it.";
 
     private static BundleKey K(string s) => BundleKey.Parse(s);
@@ -37,6 +41,165 @@ public class ObservationTests
         }
 
         return (storage, new OkfBundleTools(new BundleHandle(storage)));
+    }
+
+    [Theory]
+    [InlineData(null, ComputationFm)]
+    [InlineData(Doc, ComputationFm)]
+    [InlineData(ComputationDoc, ComputationFm)]
+    [InlineData(ComputationDoc, Fm)]
+    [InlineData(null, "{title: Revenue, description: Revenue, x-kind: &kind 'Attested Computation', type: *kind}")]
+    public async Task okf_write_concept_refuses_an_attested_computation_by_default(string? existing, string wanted)
+    {
+        var (storage, tools) = existing is null ? ToolsOver() : ToolsOver(("target.md", existing));
+        await tools.ReadConceptTool("target");
+
+        var result = await InvokeWrite(tools, "target", wanted);
+
+        Assert.Contains("computation writes are disabled", result, StringComparison.Ordinal);
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("computation: ../code/target.md\n")]
+    [InlineData("attester: {resource: /code/%74arget.md}\n")]
+    [InlineData("executor: {resource: /code/./%74arget.md}\n")]
+    public async Task okf_write_concept_refuses_the_concept_that_names_a_computation_file(string reference)
+    {
+        var (storage, tools) = ToolsOver(
+            ("c/revenue.md", "---\n" + ComputationFm + reference + "---\n"),
+            ("code/target.md", Doc));
+        await tools.ReadConceptTool("code/target");
+
+        var result = await InvokeWrite(tools, "code/target", Fm);
+
+        Assert.Contains("computation writes are disabled", result, StringComparison.Ordinal);
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("computation: ./%74arget.md\n", true)]
+    [InlineData("attester: {resource: ./%74arget.md}\n", true)]
+    [InlineData("executor: {resource: ./%74arget.md}\n", false)]
+    public async Task okf_write_concept_cannot_create_a_declared_resource(string reference, bool neededByCapture)
+    {
+        var (storage, tools) = ToolsOver(
+            ("index.md", "---\nokf_version: '0.3'\n---\n"),
+            ("c/att.py", "attester"),
+            ("c/revenue.md", "---\n" + ComputationFm + "runtime: python\n"
+                + (reference.StartsWith("attester:", StringComparison.Ordinal) ? "" : "attester: {resource: ./att.py}\n")
+                + reference + "---\n# Computation\n\n~~~\nSANCTIONED\n~~~\n"));
+        await tools.ReadConceptTool("c/target");
+
+        var result = await InvokeWrite(tools, "c/target", Fm);
+
+        Assert.Contains("computation writes are disabled", result, StringComparison.Ordinal);
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+
+        var bundle = await tools.Handle.RefreshAsync();
+        var declaringConcept = bundle.Get(ConceptId.Parse("c/revenue"))!;
+        if (neededByCapture)
+        {
+            Assert.Null(AttestationOrchestrator.Capture(bundle, declaringConcept).Capture);
+        }
+        else
+        {
+            var instructions = declaringConcept.Document.Frontmatter.ComputationContract.Executor!.Value.Resource!;
+            var (_, status) = await bundle.ResolveResourceKeyAsync(declaringConcept, instructions);
+            Assert.Equal(ResourceResolutionStatus.Missing, status);
+        }
+    }
+
+    [Theory]
+    [InlineData("target")]
+    [InlineData("c/target")]
+    public async Task okf_write_concept_cannot_supply_a_missing_legacy_path_candidate(string target)
+    {
+        var (storage, tools) = ToolsOver(
+            ("c/revenue.md", "---\n" + ComputationFm + "computation: ./%74arget.md\n---\n"));
+        await tools.ReadConceptTool(target);
+
+        var result = await InvokeWrite(tools, target, Fm);
+
+        Assert.Contains("computation writes are disabled", result, StringComparison.Ordinal);
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task okf_write_concept_sees_a_declaration_added_after_the_manual_image_was_loaded()
+    {
+        using var tmp = new TempDir();
+        var path = tmp.Write("target.md", Doc);
+        var tools = new OkfBundleTools(tmp.Path);
+        await tools.ReadConceptTool("target");
+        tmp.Write("revenue.md", "---\n" + ComputationFm + "computation: ./target.md\n---\n");
+
+        var result = await InvokeWrite(tools, "target", Fm);
+
+        Assert.Contains("computation writes are disabled", result, StringComparison.Ordinal);
+        Assert.Equal(Doc, File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData("okf_regenerate_indexes", "index.md", "computation: /index.md\n", "# Original index\n")]
+    [InlineData("okf_regenerate_indexes", "c/index.md", "executor: {resource: ./%69ndex.md}\n", null)]
+    [InlineData("okf_append_log", "log.md", "attester: {resource: /log.md}\n", "# Original log\n")]
+    public async Task Bound_reserved_file_tools_refuse_to_write_declared_resources(string tool, string path, string reference, string? original)
+    {
+        var (storage, tools) = ToolsOver(("c/revenue.md", "---\n" + ComputationFm + reference + "---\n"));
+        if (original is not null)
+        {
+            storage.Add(path, original);
+        }
+
+        var args = tool == "okf_append_log" ? new AIFunctionArguments { ["kind"] = "Update", ["text"] = "A change." } : new AIFunctionArguments();
+
+        var result = await InvokeTool(tools, tool, args);
+
+        Assert.Contains("computation writes are disabled", result, StringComparison.Ordinal);
+        Assert.DoesNotContain(storage.Calls, c => c.StartsWith("write ", StringComparison.Ordinal));
+
+        tools.AllowComputationWrites = true;
+        await InvokeTool(tools, tool, args);
+        Assert.Contains(storage.Calls, c => c.StartsWith($"write {path} ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_host_can_allow_computation_writes()
+    {
+        var (storage, tools) = ToolsOver(("target.md", ComputationDoc));
+        Assert.False(tools.AllowComputationWrites);
+        tools.AllowComputationWrites = true;
+
+        Assert.Contains("has not been read", await InvokeWrite(tools, "target", ComputationFm), StringComparison.Ordinal);
+        await tools.ReadConceptTool("target");
+        Assert.StartsWith("Written", await InvokeWrite(tools, "target", ComputationFm), StringComparison.Ordinal);
+        Assert.Contains("write target.md IfMatch", storage.Calls);
+    }
+
+    [Fact]
+    public async Task The_public_WriteConcept_is_unaffected()
+    {
+        var (storage, tools) = ToolsOver();
+        Assert.StartsWith("Written", tools.WriteConcept("target", ComputationFm, "Creation."), StringComparison.Ordinal);
+        Assert.StartsWith("Written", await tools.WriteConceptAsync("target", ComputationFm, "Update."), StringComparison.Ordinal);
+        Assert.Contains("write target.md IfMatch", storage.Calls);
+        Assert.Equal(0, tools.Observations.Count);
+    }
+
+    private static Task<string> InvokeWrite(OkfBundleTools tools, string id, string frontmatter) =>
+        InvokeTool(tools, "okf_write_concept", new AIFunctionArguments
+        {
+            ["conceptId"] = id,
+            ["frontmatterYaml"] = frontmatter,
+            ["body"] = "Replacement.",
+        });
+
+    private static async Task<string> InvokeTool(OkfBundleTools tools, string name, AIFunctionArguments args)
+    {
+        var function = tools.GetTools().OfType<AIFunction>().Single(f => f.Name == name);
+        var result = await function.InvokeAsync(args);
+        return Assert.IsType<JsonElement>(result).GetString()!;
     }
 
     [Fact]
@@ -156,6 +319,7 @@ public class ObservationTests
             ("notes/a.md", Doc),
             ("c/rev.md", "---\ntype: Attested Computation\nruntime: bigquery\nattester: { resource: att.py }\n---\n# Computation\n\n```sql\nSELECT 1\n```\n"),
             ("att.py", "def attest(**_):\n    return {}\n"));
+        tools.AllowComputationWrites = true; // Exercise the observation gate independently of §10.3's write policy.
 
         Assert.Contains("A.", tools.ReadConcept("notes/a"), StringComparison.Ordinal); // the public method, as a host calls it
         Assert.Equal(Refusal, tools.WriteConceptTool("notes/a", Fm, "Changed.\n").Sync());

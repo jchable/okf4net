@@ -9,6 +9,52 @@ namespace OKF4net.Tests;
 public class LinksTests
 {
     [Fact]
+    public void A_link_without_md_is_not_a_concept_link()
+    {
+        Assert.Null(Assert.Single(LinkScanner.ExtractLinks("[bare](other)")).Resolve(ConceptId.Parse("source")));
+    }
+
+    [Theory]
+    [InlineData("ne%69ghbor.md?rev=1#heading", "neighbor")]
+    [InlineData("./ne%69ghbor%2Emd", "neighbor")]
+    public void A_percent_encoded_target_resolves_to_the_decoded_concept(string path, string expected)
+    {
+        var link = Assert.Single(LinkScanner.ExtractLinks($"[encoded]({path})"));
+        Assert.Equal(expected, link.Resolve(ConceptId.Parse("nested/source"))?.Name);
+    }
+
+    [Fact]
+    public void Excess_dotdot_is_outside_not_clamped()
+    {
+        var link = Assert.Single(LinkScanner.ExtractLinks("[outside](../../neighbor.md)"));
+        Assert.Null(link.Resolve(ConceptId.Parse("nested/source")));
+    }
+
+    [Fact]
+    public void An_image_is_not_a_link_but_a_linked_image_is()
+    {
+        const string body = "![i](a.png) ![i][pic] [![i](a.png)](b.md) [![i][pic]][page]\n\n[pic]: a.png\n[page]: c.md";
+        Assert.Equal(["b.md", "c.md"], Targets(body));
+    }
+
+    [Theory]
+    [InlineData("![a [b](/x.md) c](/y.png)\n")]
+    [InlineData("![[a](/x.md)](/y.png)\n")]
+    public void An_image_description_does_not_add_links(string body)
+    {
+        Assert.Empty(Targets(body));
+    }
+
+    [Fact]
+    public void Reference_style_links_use_the_same_resolution()
+    {
+        var links = LinkScanner.ExtractLinks("[inline](ne%69ghbor.md#top) [reference][r]\n\n[r]: ne%69ghbor.md?rev=1");
+        var source = ConceptId.Parse("nested/source");
+        Assert.Equal(2, links.Count);
+        Assert.All(links, link => Assert.Equal(ConceptId.Parse("nested/neighbor"), link.Resolve(source)));
+    }
+
+    [Fact]
     public void Classify_link_kinds()
     {
         Assert.Equal(LinkKind.Absolute, ConceptLink.Classify("/tables/users.md"));
@@ -173,9 +219,13 @@ public class LinksTests
             openers.RemoveAt(openers.Count - 1);
             if ((opener.Image || opener.Order >= inactiveBelow) && Inline(s, i + 1) is { } m)
             {
-                found.Add((opener.Image ? opener.Index - 1 : opener.Index, s[(opener.Index + 1)..i], m.Target));
-                if (!opener.Image)
+                if (opener.Image)
                 {
+                    found.RemoveAll(link => link.Start > opener.Index);
+                }
+                else
+                {
+                    found.Add((opener.Index, s[(opener.Index + 1)..i], m.Target));
                     inactiveBelow = order;
                 }
 
@@ -769,15 +819,13 @@ public class LinksTests
     /// <summary>
     /// The four reference forms (CommonMark §6.3), each resolved against a link reference
     /// definition (§4.7) anywhere in the body: full <c>[text][label]</c>, collapsed
-    /// <c>[label][]</c>, shortcut <c>[label]</c>, and an image <c>![alt][label]</c> —
-    /// extracted like an inline image. The link's target is the definition's destination,
+    /// <c>[label][]</c> and shortcut <c>[label]</c>. The link's target is the definition's destination,
     /// its title dropped as an inline link's is. Expected results are commonmark.js's.
     /// </summary>
     [Theory]
     [InlineData("See [the table][tbl].\n\n[tbl]: /tables/orders.md\n", "/tables/orders.md")]
     [InlineData("See [tbl][].\n\n[tbl]: /tables/orders.md \"Orders\"\n", "/tables/orders.md")]
     [InlineData("See [tbl].\n\n[tbl]: /tables/orders.md\n", "/tables/orders.md")]
-    [InlineData("A chart: ![chart][c]\n\n[c]: /img/chart.png\n", "/img/chart.png")]
     [InlineData("[tbl]: /tables/orders.md\n\nDefined before use: [tbl].\n", "/tables/orders.md")]
     [InlineData("> [q]: /quoted.md\n\nA definition in a quote counts: [q]\n", "/quoted.md")]
     [InlineData("A claim.[^k][r]\n\n[r]: /x.md\n", "/x.md")]
@@ -984,8 +1032,6 @@ public class LinksTests
     [Theory]
     [InlineData("[a [b](/x.md) c](/y.md)\n", "/x.md")]
     [InlineData("[[a](/x.md)](/y.md)\n", "/x.md")]
-    [InlineData("![a [b](/x.md) c](/y.png)\n", "/y.png,/x.md")]
-    [InlineData("![[a](/x.md)](/y.png)\n", "/y.png,/x.md")]
     public void A_link_inside_link_text_suppresses_the_outer_link(string body, string expected)
     {
         Assert.Equal(expected.Split(','), Targets(body));

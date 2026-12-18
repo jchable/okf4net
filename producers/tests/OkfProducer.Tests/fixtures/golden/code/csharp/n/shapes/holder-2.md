@@ -7,7 +7,7 @@ tags:
   - csharp
   - type
   - public
-description_source: doc-comment
+x-okfgen-description-source: doc-comment
 generated:
   by: okfgen/0.1.0
 ---
@@ -22,4 +22,4 @@ Arity two.
 
 ## Contains
 
-- [Holder&#96;2.Find](/code/csharp/n/shapes/holder-2/find)
+- [Holder&#96;2.Find](/code/csharp/n/shapes/holder-2/find.md)

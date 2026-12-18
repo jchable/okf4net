@@ -15,7 +15,7 @@ namespace OkfProducer.Tests.Generation;
 ///
 /// <para>
 /// The property is the same everywhere: render lifted text into the shape a generated body gives it,
-/// follow it with one link the PRODUCER wrote (<c>[A](/a)</c>), and ask the scanner what it finds. The
+/// follow it with one link the PRODUCER wrote (<c>[A](/a.md)</c>), and ask the scanner what it finds. The
 /// answer has to be exactly that one link -- not an extra link manufactured by the lifted text, and not
 /// the producer's own link severed by it (an unclosed span or fence swallowing what comes after, the
 /// failure <c>okf validate</c> cannot see because nothing dangles).
@@ -29,7 +29,7 @@ namespace OkfProducer.Tests.Generation;
 /// </summary>
 public sealed class LiftedMarkdownAgreementTests
 {
-    private const string OwnLink = "- [A](/a)";
+    private const string OwnLink = "- [A](/a.md)";
 
     // Each context is how the generator actually places the transform's output.
     private static readonly (string Name, Func<string, string> Render)[] Contexts =
@@ -155,11 +155,12 @@ public sealed class LiftedMarkdownAgreementTests
                 ("documentation title", Generate("my-repo", "pkg", "A package.", hostile)),
             })
             {
-                var ids = concepts.Select(c => "/" + c.Id).ToHashSet(StringComparer.Ordinal);
+                var ids = concepts.Select(c => c.Id).ToHashSet();
                 foreach (var concept in concepts)
                 {
                     var links = LinkScanner.ExtractLinks(concept.Document.Body);
-                    foreach (var link in links.Where(l => !ids.Contains(l.Target)))
+                    foreach (var link in links.Where(l => l.Kind != LinkKind.Absolute
+                        || l.Resolve(concept.Id) is not { } target || !ids.Contains(target)))
                     {
                         failures.Add($"[{slot}] {Show(hostile)} -> {concept.Id} links to [{link.Text}]({link.Target}), which is not a concept");
                     }
@@ -202,7 +203,7 @@ public sealed class LiftedMarkdownAgreementTests
             }
 
             var links = LinkScanner.ExtractLinks(body);
-            if (links is not [{ Text: "A", Target: "/a" }])
+            if (links is not [{ Text: "A", Target: "/a.md" }])
             {
                 failures.Add($"[{name}] {Show(text)} -> {string.Join(" ", links.Select(l => $"[{l.Text}]({l.Target})"))}");
             }
@@ -228,7 +229,7 @@ public sealed class LiftedMarkdownAgreementTests
     {
         var context = failure[..(failure.IndexOf(']') + 1)];
         var found = failure[(failure.LastIndexOf("-> ", StringComparison.Ordinal) + 3)..];
-        return context + (found.Contains("[A](/a)", StringComparison.Ordinal)
+        return context + (found.Contains("[A](/a.md)", StringComparison.Ordinal)
             ? " extra link"
             : found.Length == 0 ? " own link lost" : " own link lost, others found");
     }

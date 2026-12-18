@@ -263,10 +263,11 @@ public class ConsumersTests
         using var p = S3Test.Provider(S3Test.Serving(S3Test.Objects(("kb/c:x.md", Note))));
         var bundle = await Bundle.LoadAsync(p);
 
-        // ':' is not a concept id character (spec §2), so the object is a parse problem, not a concept: its key is
-        // what must survive exactly. Path is display only (spec §4.3); on Windows Path.Combine may drop the location.
-        Assert.Empty(bundle.Concepts);
-        Assert.Equal("c:x.md", Assert.Single(bundle.ParseProblems).Key!.ToString());
+        // OKF v0.3 §2: the provider's raw key determines the concept ID, including the colon.
+        var concept = Assert.Single(bundle.Concepts);
+        Assert.Equal("c:x", concept.Id.ToString());
+        Assert.Equal("c:x.md", Assert.IsType<BundleKey>(concept.Key).ToString());
+        Assert.Empty(bundle.ParseProblems);
         Assert.Equal("c:x.md", Assert.Single(bundle.PortabilityIssues).Key.ToString());
     }
 

@@ -20,9 +20,10 @@ public interface IBundleWriter
     ///
     /// <para><b>What the guarantee does not cover is the commit itself, and it is not the same size
     /// under both policies.</b> Under <see cref="WritePolicy.Update"/> and
-    /// <see cref="WritePolicy.RequireEmpty"/> the commit only moves staged files in one at a time, so
-    /// an interruption leaves a mix of new and old concepts and the next run corrects it -- nothing is
-    /// lost. Under <see cref="WritePolicy.Reset"/> the commit <i>opens</i> by deleting the whole
+    /// <see cref="WritePolicy.RequireEmpty"/> the commit writes staged concepts one at a time, so
+    /// an interruption leaves a mix of new and old concepts and the next run corrects it.
+    /// Updates keep existing frontmatter fields the producer does not own (OKF v0.3 §4.1).
+    /// Under <see cref="WritePolicy.Reset"/> the commit <i>opens</i> by deleting the whole
     /// bundle, so an interruption between that delete and the last move leaves an empty or partly
     /// repopulated directory. That window costs the concepts <see cref="WritePolicy.Reset"/> was going
     /// to replace and, unlike every other operation here, the hand-written ones outside the owned

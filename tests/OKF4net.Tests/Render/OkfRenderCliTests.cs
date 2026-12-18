@@ -254,7 +254,7 @@ public class OkfRenderCliTests
         var r = Run("--version");
         Assert.Equal(0, r.Code);
         Assert.Contains("okf-render ", r.Out);
-        Assert.Contains("OKF spec v0.2", r.Out);
+        Assert.Contains("OKF spec v0.3", r.Out);
         Assert.Equal("", r.Err);
     }
 

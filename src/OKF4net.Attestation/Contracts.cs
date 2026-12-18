@@ -13,7 +13,7 @@ public interface IParameterBinder
     /// </summary>
     /// <param name="contract">The §10.2 contract projected from the concept's frontmatter.</param>
     /// <param name="computation">The sanctioned computation: inline code, or (for a file source) its already-read text.</param>
-    /// <param name="values">The parameter values supplied for this run.</param>
+    /// <param name="values">The supplied values for declared parameters. The orchestrator filters by exact parameter name (v0.3 §10.3).</param>
     /// <param name="cancellationToken">A token to cancel the binding.</param>
     ValueTask<BoundComputation> BindAsync(
         AttestedComputationContract contract,

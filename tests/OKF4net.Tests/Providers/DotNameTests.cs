@@ -92,6 +92,100 @@ public class DotNameTests
     }
 
     [Fact]
+    public async Task Many_empty_dot_directories_trip_the_entry_bound_of_a_load_and_of_a_version()
+    {
+        // Copilot, PR #340: the contents of a dot directory are never walked, but its NAME is
+        // still listed, sorted and examined, so the names count toward MaxEntries.
+        using var tmp = new TempDir();
+        tmp.Write("a.md", Doc);
+        for (var i = 0; i < 50; i++)
+        {
+            Directory.CreateDirectory(Path.Combine(tmp.Path, $".h{i}"));
+        }
+
+        var provider = new FileSystemBundleProvider(tmp.Path);
+        var limits = new BundleLimits { MaxEntries = 5 };
+        var load = await Assert.ThrowsAsync<BundleLoadException>(async () =>
+            await Bundle.LoadAsync(provider, new BundleLoadOptions { Limits = limits }));
+        Assert.Equal(BundleBound.Entries, Assert.IsType<BundleLimitExceededException>(load.InnerException).Bound);
+        var version = await Assert.ThrowsAsync<BundleLimitExceededException>(async () =>
+            await provider.GetVersionAsync(limits, default));
+        Assert.Equal(BundleBound.Entries, version.Bound);
+    }
+
+    [Fact]
+    public async Task A_memo_filled_by_a_raw_walk_does_not_bypass_the_entry_bound_of_dot_directory_names()
+    {
+        // The scope's memo keeps every storage name, so the bound must be applied again when a
+        // pruned walk reads it (the memo path, not the fresh one, which the test above covers).
+        using var tmp = new TempDir();
+        tmp.Write("a.md", Doc);
+        for (var i = 0; i < 50; i++)
+        {
+            Directory.CreateDirectory(Path.Combine(tmp.Path, $".h{i}"));
+        }
+
+        var provider = new FileSystemBundleProvider(tmp.Path);
+        using var scope = ProviderScopes.Begin(provider);
+        await foreach (var _ in provider.EnumerateAsync(null, BundleLimits.Default, default))
+        {
+        }
+
+        var listings = provider.DirectoryListings;
+        var limits = new BundleLimits { MaxEntries = 5 };
+        var names = await Assert.ThrowsAsync<BundleLimitExceededException>(async () =>
+            await Bundle.ListNamesAsync(provider, limits, default));
+        Assert.Equal(BundleBound.Entries, names.Bound);
+        var version = await Assert.ThrowsAsync<BundleLimitExceededException>(async () =>
+            await provider.GetVersionAsync(limits, default));
+        Assert.Equal(BundleBound.Entries, version.Bound);
+        Assert.Equal(listings, provider.DirectoryListings); // answered from the memo
+    }
+
+    [Fact]
+    public async Task A_read_lookup_inside_a_scope_never_copies_more_names_than_the_memo_can_keep()
+    {
+        // PR #343 review: FindEntryMemoised listed a whole directory into memory before the memo
+        // dropped it for passing its budget (the provider's MaxEntries). It now stops at the budget
+        // and answers by streaming, so the answer is the same and the copy is bounded.
+        using var tmp = new TempDir();
+        for (var i = 0; i < 100; i++)
+        {
+            tmp.Write($"sub/f{i:000}.md", Doc);
+        }
+
+        var provider = new FileSystemBundleProvider(tmp.Path, limits: new BundleLimits { MaxEntries = 10 });
+        using var scope = ProviderScopes.Begin(provider);
+        var read = await provider.ReadAsync(BundleKey.Parse("sub/f077.md"), null, default);
+        Assert.NotNull(read);
+        // Budget 10, less 2 held for the root listing (1 + "sub"), less 1 for sub itself: room for 7.
+        Assert.Equal(7, provider.PeakMaterializedNames);
+        var listings = provider.DirectoryListings;
+        await provider.ReadAsync(BundleKey.Parse("sub/f078.md"), null, default);
+        Assert.True(provider.DirectoryListings > listings); // the memo kept nothing, as without a scope
+    }
+
+    [Fact]
+    public async Task A_listing_that_exactly_fits_the_memo_is_still_kept()
+    {
+        // Frontier of the bound above: 7 names fit (root 2 + sub 1 + 7 = 10), so the second lookup
+        // is answered from the memo, which has not been stopped.
+        using var tmp = new TempDir();
+        for (var i = 0; i < 7; i++)
+        {
+            tmp.Write($"sub/f{i:000}.md", Doc);
+        }
+
+        var provider = new FileSystemBundleProvider(tmp.Path, limits: new BundleLimits { MaxEntries = 10 });
+        using var scope = ProviderScopes.Begin(provider);
+        Assert.NotNull(await provider.ReadAsync(BundleKey.Parse("sub/f003.md"), null, default));
+        Assert.Equal(7, provider.PeakMaterializedNames);
+        var listings = provider.DirectoryListings;
+        Assert.NotNull(await provider.ReadAsync(BundleKey.Parse("sub/f004.md"), null, default));
+        Assert.Equal(listings, provider.DirectoryListings);
+    }
+
+    [Fact]
     public async Task A_host_decorator_counts_dot_directories_but_does_not_load_dot_concepts()
     {
         using var tmp = new TempDir();
@@ -311,7 +405,7 @@ public class DotNameTests
             using var scope = ProviderScopes.Begin(provider);
             foreach (var raw in new[] { rawFirst, !rawFirst })
             {
-                var limits = raw ? BundleLimits.Default : new BundleLimits { MaxEntries = 1, MaxDepth = 1 };
+                var limits = raw ? BundleLimits.Default : new BundleLimits { MaxEntries = 2, MaxDepth = 1 }; // a.md and the NAME .x count; .x's contents never do
                 var (names, _) = await Bundle.ListNamesAsync(provider, limits, default, includeDotNames: raw);
                 Assert.Equal(raw ? new[] { ".x/y.md", "a.md" } : ["a.md"], names);
             }

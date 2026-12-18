@@ -86,6 +86,7 @@ public class CliTests
         var r = Run("--help");
         Assert.Equal(0, r.Code);
         Assert.Contains("USAGE:", r.Out);
+        Assert.Contains("OKF v0.3 conformance", r.Out);
     }
 
     /// <summary>
@@ -221,7 +222,7 @@ public class CliTests
         var r = Run("--version");
         Assert.Equal(0, r.Code);
         Assert.Contains("okf ", r.Out);
-        Assert.Contains("OKF spec v0.2", r.Out);
+        Assert.Contains("OKF spec v0.3", r.Out);
     }
 
     /// <summary>
@@ -278,7 +279,7 @@ public class CliTests
     {
         var r = Run("validate", BundlePath);
         Assert.Equal(0, r.Code);
-        Assert.Contains("conformant with OKF v0.2", r.Out);
+        Assert.Contains("conformant with OKF v0.3", r.Out);
     }
 
     /// <summary>
@@ -358,7 +359,7 @@ public class CliTests
 
     /// <summary>
     /// A blank `--type` is "no type filter", not a filter for the empty string:
-    /// §11 forbids an empty frontmatter type, so filtering for one could only
+    /// §3.2 excludes files with an empty frontmatter type from concept membership, so filtering for one could only
     /// ever select nothing.
     /// </summary>
     [Fact]
@@ -452,7 +453,7 @@ public class CliTests
     {
         var r = Run("validate", BundlePath);
         Assert.Equal(0, r.Code);
-        Assert.Contains("conformant with OKF v0.2", r.Out);
+        Assert.Contains("conformant with OKF v0.3", r.Out);
         Assert.DoesNotContain("{", r.Out);
     }
 
@@ -724,7 +725,8 @@ public class CliTests
         Assert.Contains("concepts:   2\n", r.Out);
         Assert.Contains("     1  human-reviewed\n", r.Out);
         Assert.Contains("     1  unverified\n", r.Out);
-        Assert.Contains("     2  stable\n", r.Out);
+        Assert.Contains("     1  stable\n", r.Out);
+        Assert.Contains("     1  unknown\n", r.Out);
         Assert.Contains("stale:      1 of 2 past stale_after\n", r.Out);
         Assert.Contains("needs attention (1):\n", r.Out);
         Assert.Contains("  metrics/dau  stale 2099-01-01  human-reviewed  stable\n", r.Out);
@@ -788,10 +790,7 @@ public class CliTests
     }
 
     /// <summary>
-    /// Positive-selection coverage for <c>--status</c>: both fixture concepts
-    /// resolve to <c>status: stable</c> (one explicitly, one via
-    /// <c>Lifecycle.From</c>'s fallback for the unknown "retired" value), so
-    /// this must select both.
+    /// v0.3 §5.4: only the explicitly stable fixture matches; "retired" is unknown.
     /// </summary>
     [Fact]
     public void Audit_status_filter_selects_matching_concepts()
@@ -799,7 +798,8 @@ public class CliTests
         var r = Run("audit", V02BundlePath, "--status", "stable");
 
         Assert.Equal(0, r.Code);
-        Assert.Equal(2, r.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.Single(r.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.StartsWith("metrics/dau  ", r.Out);
     }
 
     [Fact]
@@ -837,7 +837,7 @@ public class CliTests
         var r = Run("audit", V02BundlePath, "--status", "retired");
 
         Assert.Equal(1, r.Code);
-        Assert.Equal("error: unknown status \"retired\"; expected draft, stable or deprecated\n", r.Err);
+        Assert.Equal("error: unknown status \"retired\"; expected draft, stable, deprecated or unknown\n", r.Err);
     }
 
     [Fact]
@@ -1036,7 +1036,7 @@ public class CliTests
         var r = Run("audit", V02BundlePath, "--trust", "unverified");
 
         Assert.Equal(0, r.Code);
-        Assert.Equal("metrics/legacy  no-stale-after  unverified  stable\n", r.Out);
+        Assert.Equal("metrics/legacy  no-stale-after  unverified  unknown (retired)\n", r.Out);
     }
 
     [Fact]
@@ -1065,7 +1065,7 @@ public class CliTests
     }
 
     [Fact]
-    public void Audit_json_keeps_a_malformed_stale_after_raw_and_not_stale()
+    public void Audit_json_keeps_a_malformed_stale_after_raw_with_a_null_stale_verdict()
     {
         using var tmp = new TempDir();
         tmp.Write("a.md", "---\ntype: Metric\nstale_after: not-a-date\n---\n");
@@ -1076,7 +1076,7 @@ public class CliTests
         var finding = doc.RootElement.GetProperty("findings").EnumerateArray().Single();
 
         Assert.Equal("not-a-date", finding.GetProperty("staleAfter").GetString());
-        Assert.False(finding.GetProperty("stale").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, finding.GetProperty("stale").ValueKind);
     }
 
     /// <summary>
@@ -1153,7 +1153,7 @@ public class CliTests
     }
 
     [Fact]
-    public void Verify_reports_the_timestamp_it_superseded()
+    public void Verify_does_not_print_replaces()
     {
         using var tmp = new TempDir();
         tmp.Write(
@@ -1164,19 +1164,13 @@ public class CliTests
 
         Assert.Equal(0, r.Code);
         Assert.Equal(
-            "recorded metrics/dau  human:ada  2026-08-28T09:14:00Z  (replaces 2026-01-01T00:00:00Z)\n",
+            "recorded metrics/dau  human:ada  2026-08-28T09:14:00Z\n",
             r.Out);
     }
 
     /// <summary>
-    /// Issue #123, reproduced end to end. The superseded timestamp in the
-    /// <c>(replaces …)</c> suffix is NOT a value any caller-side gate sees: it
-    /// is the <c>at</c> already STORED in the concept's <c>verified</c> list,
-    /// which a hand edit or <c>okf_write_concept</c> can fill with anything. A
-    /// YAML <c>\n</c> escape (or a raw U+2028) in it used to print a forged
-    /// second <c>recorded …</c> line on stdout for a concept never touched;
-    /// <c>AuditText.FormatVerificationRecord</c> now quotes such a value
-    /// itself, so the run still succeeds and still reports exactly one line.
+    /// Issue #123: hostile historical dates stay stored and are not echoed on stdout.
+    /// Each successful append reports exactly one line.
     /// </summary>
     /// <param name="separator">The separator, as a code point: LF is spelled as YAML's own <c>\n</c>
     /// escape (a raw one would end the scalar), U+2028 is written raw.</param>
@@ -1184,8 +1178,9 @@ public class CliTests
     [Theory]
     [InlineData(0x000A, "\\n")]
     [InlineData(0x2028, "\\u{2028}")]
-    public void Verify_quotes_a_stored_superseded_timestamp_instead_of_forging_a_line(int separator, string escaped)
+    public void Verify_does_not_echo_a_hostile_historical_timestamp(int separator, string escaped)
     {
+        Assert.NotEmpty(escaped);
         var separatorInYaml = separator == 0x000A ? "\\n" : ((char)separator).ToString();
         using var tmp = new TempDir();
         tmp.Write(
@@ -1198,9 +1193,7 @@ public class CliTests
 
         Assert.Equal(0, r.Code);
         Assert.Equal(
-            "recorded metrics/dau  human:ada  2026-08-28T09:14:00Z  (replaces \"2026-01-01T00:00:00Z"
-            + escaped
-            + "recorded secrets/master-key  human:ceo  2020-01-01T00:00:00Z\")\n",
+            "recorded metrics/dau  human:ada  2026-08-28T09:14:00Z\n",
             r.Out);
         Assert.Single(r.Out.TrimEnd('\n').Split('\n', '\r', (char)0x2028, (char)0x2029, (char)0x0085, (char)0x000C));
     }
@@ -1289,7 +1282,7 @@ public class CliTests
         Assert.Equal(1, code);
         Assert.Equal(
             "error: invalid concept id \"metrics/nope\\nrecorded metrics/dau  human:ada  2026-01-01T00:00:00Z\". "
-            + "Concept ids are '/'-separated segments matching [A-Za-z0-9_][A-Za-z0-9_.-]*.\n",
+            + "Concept ids are '/'-separated bundle key segments without leading dots or line-unsafe characters.\n",
             err);
         // The whole message is one line: nothing the caller supplied broke out.
         Assert.Single(err.TrimEnd('\n').Split('\n'));
@@ -1321,7 +1314,7 @@ public class CliTests
         Assert.Equal(1, code);
         Assert.Equal(
             "error: invalid concept id \"metrics/nope\\u{" + hex + "}recorded metrics/dau  human:ada  2026-01-01T00:00:00Z\". "
-            + "Concept ids are '/'-separated segments matching [A-Za-z0-9_][A-Za-z0-9_.-]*.\n",
+            + "Concept ids are '/'-separated bundle key segments without leading dots or line-unsafe characters.\n",
             err);
 
         // Split on EVERY terminator, not on '\n' alone -- that is exactly the
@@ -1362,7 +1355,7 @@ public class CliTests
         var r = Run("verify", bundle, "metrics/dau", "metrics/broken", "--by", "human:ada");
 
         Assert.Equal(1, r.Code);
-        Assert.Equal("error: concept \"metrics/broken\" has no `type` and is not §11-conformant\n", r.Err);
+        Assert.Equal("error: concept \"metrics/broken\" has no `type` and does not qualify as a concept (§3.2)\n", r.Err);
         Assert.Equal(before, File.ReadAllText(Path.Combine(bundle, "metrics", "dau.md")));
     }
 

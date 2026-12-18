@@ -119,7 +119,7 @@ public class IndexScriptTests
         var script = IndexScript.Render(index);
 
         Assert.StartsWith("window.OKF_INDEX = {\"version\":2,\"concepts\":[", script);
-        Assert.Contains("\"staleAfterMs\":null,\"staleAfterDate\":null,\"typeIndex\":0,\"description\":\"Gross margin.\"}", script);
+        Assert.Contains("\"staleAfterMs\":null,\"staleAfterDate\":null,\"staleAfterMalformed\":false,\"typeIndex\":0,\"description\":\"Gross margin.\"}", script);
         Assert.EndsWith(",\"types\":[{\"name\":\"Metric\",\"count\":1,\"slot\":0},{\"name\":\"\",\"count\":2,\"slot\":5}]};\n", script);
     }
 

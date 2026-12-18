@@ -150,6 +150,10 @@
       text.appendChild(el("span", "okf-palette-title", concept.title));
       text.appendChild(el("span", "okf-palette-id", concept.id));
       option.appendChild(text);
+      if (concept.staleAfterMalformed === true) {
+        option.appendChild(shapes.icon("malformed", "flag", shapes.MALFORMED_LABEL));
+        option.appendChild(el("span", "okf-sr", shapes.MALFORMED_LABEL));
+      }
       option.addEventListener("click", activate.bind(null, k));
       list.appendChild(option);
     }

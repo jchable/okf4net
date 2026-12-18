@@ -495,57 +495,14 @@ README mapping: `OKF4net.LinkScanner`, `Bundle.LinksFrom`/`Backlinks`.
   list with `Exists=false` rather than dropped or erroring. Test:
   `Broken_links_are_detected_but_not_fatal`,
   `tests/OKF4net.Tests/BundleTests.cs:86-99`.
-- **S6.2-1** (path-valued fields: the base a *relative* path resolves
-  against) — **Underspecified in the spec; interpreted here** (Major, added
-  2026-09-11). §6.2 lists three accepted shapes — an absolute URL, a
-  bundle-relative path beginning with `/`, and "a relative path (for example
-  `../computations/revenue.md`)" — but never states what the third is
-  relative *to*. No normative sentence supplies it, so what follows is an
-  interpretation, not a derivation: the spec's own examples point strongly
-  one way, and they require two different bases:
-  - `../computations/revenue.md` (§6.2) and `./other.md` (§6.1) are
-    document-relative by construction.
-  - A **bare** path is not. §6.3 gives `references/attesters/revenue.py`;
-    §10.2's example concept declares `executor.resource:
-    references/skills/run-on-bq.md`; and Appendix A gives that example's
-    layout — `computations/revenue.md` as the concept, with `references/`
-    at the **bundle root**. Resolving the bare path against the concept's
-    directory would point it at `computations/references/…`, which Appendix
-    A's own layout does not contain.
+- **S6.2-1** (base for relative path fields) — **Superseded on 2026-12-17.**
+  The v0.2 implementation resolved bare paths from the bundle root to match
+  Appendix A. Under v0.3 §6 and §6.2, a leading slash selects the root and
+  other local values resolve from the containing file's directory.
+  The bundle retries an absent file-relative candidate from the root when
+  the bundle declares v0.2 or earlier, or has no version (§12.1).
+  [Lot 6 design](../superpowers/specs/2026-12-17-okf-v0.3-lot6-links-design.md#3-algorithme-6).
 
-  The strongest counter-reading, and why it does not hold: §5.1
-  (`docs/spec/SPEC.md:305-308`) describes a source `resource` as "an absolute
-  URL, a **bundle-relative path**, or **a path into a `references/`
-  subdirectory**" — three items, the third named *separately from*
-  bundle-relative, which would only be necessary if a bare `references/…`
-  were something other than bundle-relative. That is a phrase; Appendix A is
-  a directory listing, and it puts `references/` at the bundle root while the
-  concept naming it sits in `computations/`. Whatever category the third item
-  belongs to, its target still has to be found where the spec itself puts it.
-  Under this rule the §5.1 item is merely redundant with the second; under the
-  old rule Appendix A is unresolvable. Redundancy in prose loses to a layout
-  that must work.
-
-  OKF4net therefore resolves by prefix: a leading `/` → bundle root; an
-  explicit `./` or `../` → the concept's own directory; anything else (a
-  bare path) → bundle root. Of the readings considered it is the only one
-  under which every example in the spec resolves to a file the spec itself
-  places in the bundle — which is why it was chosen, not a proof that the
-  spec mandates it. A consumer trying both bases in some precedence would
-  also satisfy the examples; the spec defines neither that policy nor its
-  conflict rule, so OKF4net picks the single-base form and says so here.
-  `FrontmatterResourceKind` names the two local cases `BundleRelative` and
-  `ConceptRelative` accordingly. `src/OKF4net/FrontmatterResource.cs`
-  (`FrontmatterResourceClassifier.KindOf`) and
-  `src/OKF4net/Bundle.cs` (`TryResolveResource`). Tests:
-  `Bare_path_resolves_from_the_bundle_root_per_Appendix_A`,
-  `Dot_prefixed_path_resolves_relative_to_the_concept`,
-  `tests/OKF4net.Tests/FrontmatterResourceTests.cs`.
-
-  Observable consequence: `bundles/acme_retail/` — a verbatim copy of an
-  upstream sample, laid out exactly as Appendix A is — is conformant under
-  this reading, and the twelve `… not found` warnings OKF4net used to emit
-  against it were the implementation's error, not the bundle's.
 - **S6.2-2** (a `sources[].resource` scope descriptor is not a path) — **Not
   implemented** (Minor, recorded 2026-09-11). §6.2 says so two lines above
   the list of accepted shapes (`docs/spec/SPEC.md:472-473`): "A

@@ -1,9 +1,9 @@
 # Sample bundles
 
-Sample [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)
-v0.2 bundles used in this repo for manual testing and samples — distinct
-from [`tests/fixtures/`](../tests/fixtures/README.md), which holds
-snapshots of our own CLI output. Consumed together by
+Four sample Open Knowledge Format v0.3 bundles support manual testing and the sample
+applications. The test corpus is documented separately in
+[`tests/fixtures/`](../tests/fixtures/README.md), which describes input bundles and
+CLI snapshots. The two upstream bundles are used together by
 [`samples/catalog-explorer/`](../samples/catalog-explorer/README.md);
 `acme_retail` alone is also consumed by
 [`samples/acme-retail-agent/`](../samples/acme-retail-agent/README.md),
@@ -22,28 +22,20 @@ deprecated concept kept for historical reproducibility.
 
 ### Provenance
 
-Copied verbatim from `okf/bundles/acme_retail` in
-[`GoogleCloudPlatform/knowledge-catalog`](https://github.com/GoogleCloudPlatform/knowledge-catalog),
-commit [`3fcbb9f828c2f23d109c855ee403c3a4c81f3a96`](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96/okf/bundles/acme_retail),
-licensed under the Apache License, Version 2.0 — see `LICENSE.Apache-2.0` at
-the repo root and the attribution entry in `NOTICE`.
+Copied verbatim from `bundles/acme_retail` in
+`open-knowledge-format/open-knowledge-format` at commit `527e81a`. The
+previous copy came from `okf/bundles/acme_retail` in
+`GoogleCloudPlatform/knowledge-catalog` at `3fcbb9f`. The bundle is licensed
+under the Apache License, Version 2.0. See `LICENSE.Apache-2.0` and `NOTICE`.
+[Current source](https://github.com/open-knowledge-format/open-knowledge-format/tree/527e81aff55992be21507e97004286789126f88c/bundles/acme_retail)
 
 ### What's different from upstream
 
-- `viz.html` was **not** carried over: it's a generated artifact of the
-  upstream Python `reference_agent` visualizer (Cytoscape JS/CSS tied to
-  that toolchain), not OKF bundle content — nothing in this repo generates
-  or keeps it in sync.
-- `attesters/sql_equality.py` **is** carried over, untouched, as a plain
-  reference resource (the `attester.resource` target for
-  `computations/*.md`). Nothing in this repo ports or reimplements its logic
-  in C# — that part has never changed, and is the whole point. What has
-  changed is the first half of this sentence: `OKF4net.Attestation.Containers`
-  now runs an attester script like this one *as itself*, inside a container,
-  rather than not at all. See
-  [`samples/acme-retail-agent/README.md`](../samples/acme-retail-agent/README.md)
-  for why, and what actually running an Attested Computation against this
-  bundle would require.
+The copy excludes `viz.html`, a generated artifact of the upstream Python
+`reference_agent` visualizer. The upstream `attesters/sql_equality.py` ships
+with the bundle as the `attester.resource` target of its two computations.
+The agent sample describes what it takes to execute and attest those BigQuery
+computations. [Acme Retail agent sample](../samples/acme-retail-agent/README.md)
 
 ### Validating
 
@@ -51,39 +43,13 @@ the repo root and the attribution entry in `NOTICE`.
 dotnet run --project src/OKF4net.Cli -- validate bundles/acme_retail
 ```
 
-Exits `0` (conformant): 9 concepts, 0 errors, 22 warnings, 0 info. The
-warnings are expected and harmless:
-
-- 18 of the 22 are `LegacyDateOnlyTimestamp`: 7 `stale_after` values plus
-  §5.1 `sources[].last_modified` and `usage_window` bounds written as bare
-  `YYYY-MM-DD`. OKF v0.2 §5 requires "an ISO 8601 datetime with an explicit
-  UTC offset" for every timestamp-valued key, so the upstream sample is in
-  drift with its own spec. The values are still read (normalized to midnight
-  UTC); this is upstream drift to report upstream, **not** something to patch
-  locally — the bundle is a verbatim copy (see `NOTICE`).
-- The remaining 4 of the 22 are "missing recommended frontmatter field
-  `resource`" on `Metric` and `Skill` concepts — abstract concepts, where
-  §4.1 says a `resource` URI is expected to be absent rather than missing.
-  OKF4net still warns, because §4.1 draws that line by meaning and leaves the
-  type vocabulary open, so nothing syntactic decides it. The two
-  `Attested Computation` concepts used to warn here too and no longer do:
-  §10.1 names that type normatively and every example the spec gives of it
-  omits `resource`, which is the one case a rule can be keyed on. See
-  **S4.1-8** in `docs/spec-conformance/2026-07-31-okf-spec-gap-report.md`.
-
-This file previously recorded a third group — twelve `sources[].resource` /
-`executor.resource` / `attester.resource` paths reported as "not found" — and
-explained them as upstream writing bundle-root-relative paths where §6.2
-wanted concept-relative ones. **That explanation was wrong, and the twelve
-warnings were ours, not upstream's.** §6.2 never says what base a relative
-path resolves against; OKF4net now reads it as bundle-rooted, because the
-spec's own Appendix A only works that way — it lays out
-`computations/revenue.md` beside a bundle-root `references/` directory that
-the concept names as a bare `references/skills/run-on-bq.md`. `acme_retail`
-is laid out exactly that way and was conformant all along. `Bundle.TryResolveResource`
-now resolves a bare path from the bundle root, an explicit `./` or `../` from
-the concept's directory, and the twelve warnings are gone. See **S6.2-1** in
-`docs/spec-conformance/2026-07-31-okf-spec-gap-report.md`.
+Exits `0` (conformant) with 9 concepts, 0 errors, 4 warnings, and 0 info
+diagnostics. The three `Metric` concepts and `skills/run-on-bq.md` each
+trigger the §4.1 warning for a missing recommended `resource` field. OKF
+v0.3 §5 accepts the bundle's date-only values as midnight UTC. The copy
+declares v0.3, uses a leading `/` for bundle-root path fields (§6.2), and
+links the deprecated gross-margin metric to its successor with
+`superseded_by` (§5.4).
 
 ## Meridian Transit
 
@@ -92,6 +58,9 @@ the way `acme_retail` is — metrics narrating figures, policies as the source o
 truth, a table concept, and one Attested Computation per figure — but with both
 computations **actually runnable** on the executors in
 `src/OKF4net.Attestation.Containers/`.
+
+The root index declares OKF v0.3 (§8.1). Local path fields use a leading `/`
+to resolve from the bundle root (§6.2).
 
 It carries one of each kind, and the split is the point rather than a demonstration
 of coverage:
@@ -128,16 +97,14 @@ does, feeding it `[0, 250, 250, 200]` through the real `ContainerAttester`.
 
 ## Attestation Containers demo
 
-A small, self-authored bundle (`attestation_containers_demo/`) whose two
+A small, self-authored OKF v0.3 bundle (`attestation_containers_demo/`) whose two
 Attested Computations exist to be *run*, not just read — one `python` runtime
 and one `postgres`, each with its own attester script. It is the fixture
 `samples/attestation-containers-demo/` drives through
 `OKF4net.Attestation.Containers` against a real container engine.
 
-Unlike `acme_retail` and `ga4` below, this one is **not** an upstream copy, so
-it is free to be shaped for the demonstration: its paths use the explicit
-`/attesters/…` bundle-root form, and its computations are deliberately trivial
-so that what the sample shows is the *pipeline*, not the query.
+Its paths use the explicit `/attesters/…` bundle-root form. The computations
+are simple so the sample can focus on the attestation pipeline.
 
 One honest caveat, worth knowing before reading its attester: the SQL
 computation's attester compares `receipt.executed_sql` against the sanctioned
@@ -161,18 +128,16 @@ set of `Reference` concepts documenting ecommerce audience metrics
 
 ### Provenance
 
-Copied verbatim from `okf/bundles/ga4` in
-[`GoogleCloudPlatform/knowledge-catalog`](https://github.com/GoogleCloudPlatform/knowledge-catalog),
-commit [`3fcbb9f828c2f23d109c855ee403c3a4c81f3a96`](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96/okf/bundles/ga4),
-licensed under the Apache License, Version 2.0 — see `LICENSE.Apache-2.0` at
-the repo root and the attribution entry in `NOTICE`.
+Copied verbatim from `bundles/ga4` in `open-knowledge-format/open-knowledge-format`
+at commit `527e81a`. The previous copy came from `okf/bundles/ga4` in
+`GoogleCloudPlatform/knowledge-catalog` at `3fcbb9f`. The bundle is licensed
+under the Apache License, Version 2.0. See `LICENSE.Apache-2.0` and `NOTICE`.
+[Current source](https://github.com/open-knowledge-format/open-knowledge-format/tree/527e81aff55992be21507e97004286789126f88c/bundles/ga4)
 
 ### What's different from upstream
 
-- `viz.html` was **not** carried over: it's a generated artifact of the
-  upstream Python `reference_agent` visualizer (Cytoscape JS/CSS tied to
-  that toolchain), not OKF bundle content — nothing in this repo generates
-  or keeps it in sync (same as `acme_retail`).
+The copy excludes `viz.html`, a generated artifact of the upstream Python
+`reference_agent` visualizer.
 
 ### Validating
 

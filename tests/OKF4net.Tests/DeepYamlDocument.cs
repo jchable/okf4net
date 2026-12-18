@@ -36,7 +36,7 @@ namespace OKF4net.Tests;
 internal static class DeepYamlDocument
 {
     /// <summary>
-    /// A §11-conformant document (non-empty <c>type</c>, so it is stampable)
+    /// A concept document (non-empty <c>type</c> under §3.2, so it is stampable)
     /// whose <paramref name="key"/> key nests <paramref name="blockLevels"/>
     /// block mappings and then <paramref name="flowLevels"/> flow mappings.
     /// </summary>

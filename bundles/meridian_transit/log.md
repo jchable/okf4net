@@ -1,9 +1,8 @@
----
-type: Log
-title: Meridian Transit bundle history
----
-
 # Bundle history
+
+## 2026-12-18
+
+- **Migration** to OKF v0.3. The root index declares `okf_version: "0.3"` (§8.1), and the seven local path fields use a leading `/` to resolve from the bundle root (§6.2).
 
 ## 2026-09-14
 

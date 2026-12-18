@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using OKF4net;
 using OKF4net.Attestation;
 using OKF4net.Providers;
+using OKF4net.Tests.Providers;
 using Xunit;
 
 namespace OKF4net.Tests.Attestation;
@@ -24,6 +25,45 @@ namespace OKF4net.Tests.Attestation;
 [Collection(TokenIgnoringStageTimingCollection.Name)]
 public class AttestationOrchestratorTests
 {
+    [Theory]
+    [InlineData("next quarter")]
+    [InlineData("[2026-01-01]")]
+    [InlineData("{a: b}")]
+    public async Task Attestation_strict_refuses_an_unreadable_deadline(string deadline)
+    {
+        foreach (var policy in new[] { StalePolicy.Strict, StalePolicy.Tolerate(365) })
+        {
+            var outcome = await RunWithDeadline(deadline, policy);
+            Assert.False(outcome.Displayable);
+            Assert.Equal(StaleState.Unknown, outcome.Stale);
+            Assert.True(outcome.Verdict!.Value.Passed);
+            Assert.Contains(outcome.Reasons, r => r.Contains("malformed-stale-after", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData("next quarter")]
+    [InlineData("[2026-01-01]")]
+    [InlineData("{a: b}")]
+    public async Task Attestation_use_still_runs_and_reports_unknown_freshness(string deadline)
+    {
+        var outcome = await RunWithDeadline(deadline, StalePolicy.Use);
+        Assert.True(outcome.Displayable);
+        Assert.Equal(StaleState.Unknown, outcome.Stale);
+        Assert.True(outcome.Verdict!.Value.Passed);
+        Assert.Null(outcome.Error);
+    }
+
+    private static async Task<AttestationOutcome> RunWithDeadline(string deadline, StalePolicy policy)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/rev.md", $"---\ntype: Attested Computation\nruntime: bigquery\nstale_after: {deadline}\nattester: {{resource: att.py}}\n---\n# Computation\n\n```\nX\n```\n");
+        tmp.Write("att.py", "pass\n");
+        var reg = new AttestationRuntimeRegistry(new Dictionary<string, IAttestationRuntime> { ["bigquery"] = FakeRuntime.Passing() });
+        var orch = new AttestationOrchestrator(reg, clock: new FixedClock(new DateOnly(2026, 1, 1)));
+        return await orch.RunAsync(Bundle.Load(tmp.Path), ConceptId.Parse("c/rev"), new Dictionary<string, object?>(), policy);
+    }
+
     private static (Bundle, ConceptId) InlineComputation(TempDir tmp)
     {
         tmp.Write("c/rev.md",
@@ -792,6 +832,34 @@ public class AttestationOrchestratorTests
     }
 
     [Fact]
+    public async Task A_computation_next_to_its_concept_wins_over_the_same_name_at_the_root()
+    {
+        var store = new InMemoryBundleProvider()
+            .Add("c/rev.md", AttestedConcept("query.sql", "att.py"))
+            .Add("c/query.sql", "SELECT 'sibling';\n")
+            .Add("query.sql", "SELECT 'root';\n")
+            .Add("c/att.py", PinnedAttester)
+            .Add("att.py", "root decoy");
+        var bundle = Bundle.Load(store);
+        var id = ConceptId.Parse("c/rev");
+        string? code = null;
+        var runtime = FakeRuntime.Passing(receipt: new Receipt(new Dictionary<string, object?> { ["job_id"] = "j1" }));
+        runtime.BindFunc = (contract, computation, values, _) =>
+        {
+            code = computation.InlineCode;
+            return ValueTask.FromResult(new BoundComputation(contract.Runtime!, code, null, values));
+        };
+
+        var outcome = await OrchestratorWith(runtime).RunAsync(bundle, id, new Dictionary<string, object?>());
+
+        Assert.True(outcome.Displayable);
+        Assert.Equal("SELECT 'sibling';\n", code);
+        Assert.Equal(BundleKey.Parse("c/att.py"), bundle.ExecutableResources[id].Attester.Key);
+        Assert.DoesNotContain("read query.sql", store.Calls);
+        Assert.DoesNotContain("read att.py", store.Calls);
+    }
+
+    [Fact]
     public async Task File_based_computation_resolved_and_read()
     {
         using var tmp = new TempDir();
@@ -799,8 +867,7 @@ public class AttestationOrchestratorTests
             "---\ntype: Attested Computation\nruntime: bigquery\ncomputation: references/revenue.sql\n" +
             "executor: { resource: references/run.md, receipt: [job_id] }\nattester: { resource: att.py }\n---\n");
         tmp.Write("att.py", "def attest(**_):\n    return {}\n");
-        // Laid out as Appendix A does: the concept sits in a subdirectory and its
-        // bare `computation` path resolves from the BUNDLE ROOT, not from "c/".
+        // With no declared version and no sibling file, §12.1 permits the root fallback.
         tmp.Write("references/revenue.sql", "SELECT revenue FROM t;\n");
         string? capturedText = null;
         var runtime = FakeRuntime.Passing(receipt: new Receipt(new Dictionary<string, object?> { ["job_id"] = "j1" }));
@@ -841,10 +908,7 @@ public class AttestationOrchestratorTests
         tmp.Write("c/rev.md",
             "---\ntype: Attested Computation\nruntime: bigquery\ncomputation: references/revenue.sql\nattester: { resource: att.py }\n---\n");
         tmp.Write("att.py", "def attest(**_):\n    return {}\n");
-        // At the BUNDLE ROOT, because a bare `computation` path resolves from
-        // there (§6.2) -- same layout as File_based_computation_resolved_and_read,
-        // so the only thing that differs between the two is the file's BYTES,
-        // which is the variable under test here.
+        // The version-less bundle uses the §12.1 root fallback, as in the readable file test.
         var sqlPath = System.IO.Path.Combine(tmp.Path, "references", "revenue.sql");
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(sqlPath)!);
         // Lone UTF-8 continuation bytes with no leading byte: invalid UTF-8 that
@@ -891,7 +955,7 @@ public class AttestationOrchestratorTests
         tmp.Write("c/rev.md",
             "---\ntype: Attested Computation\nruntime: bigquery\ncomputation: references/revenue.sql\nattester: { resource: att.py }\n---\n");
         tmp.Write("att.py", "def attest(**_):\n    return {}\n");
-        // At the BUNDLE ROOT: a bare `computation` path resolves from there (§6.2).
+        // The version-less bundle uses the §12.1 root fallback.
         var sqlPath = System.IO.Path.Combine(tmp.Path, "references", "revenue.sql");
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(sqlPath)!);
         File.WriteAllBytes(sqlPath, new byte[] { 0xFF, 0xFE, 0x00, 0xD8 });
@@ -979,11 +1043,7 @@ public class AttestationOrchestratorTests
 
     private static (Bundle, ConceptId) InlineComputationWithAttesterFile(TempDir tmp, string attesterBody)
     {
-        // Laid out as §6.2 resolves it and as Appendix A shows it: the concept sits in a
-        // subdirectory, its bare `attester.resource` resolves from the BUNDLE ROOT, and the
-        // attester file lives there -- the shape bundles/acme_retail/ uses for its shared
-        // attesters. Co-locating the script with the concept needs the explicit `./` form
-        // instead, which Attester_resource_can_be_concept_relative below covers.
+        // The bare attester path can use the §12.1 root fallback in this version-less bundle.
         tmp.Write("att.py", attesterBody);
         tmp.Write("c/rev.md",
             "---\ntype: Attested Computation\nruntime: bigquery\n" +
@@ -1015,13 +1075,6 @@ public class AttestationOrchestratorTests
         Assert.Equal("def attest(**_):\n    return {}\n", captured!.AttesterSourceText);
     }
 
-    /// <summary>
-    /// The other §6.2 base, through the one consumer that READS and then hands off what it
-    /// resolves: an `attester.resource` written `./att.py` resolves beside the concept, not
-    /// from the bundle root. Pinned with a decoy at the root, which is what the bare form
-    /// would have found -- this interaction is what broke two tests when the §6.2 change
-    /// landed, and neither of them could tell the two bases apart.
-    /// </summary>
     [Fact]
     public async Task Attester_resource_can_be_concept_relative()
     {
@@ -1298,6 +1351,146 @@ public class AttestationOrchestratorTests
         new(new AttestationRuntimeRegistry(new Dictionary<string, IAttestationRuntime> { ["bigquery"] = runtime }),
             clock: new FixedClock(new DateOnly(2026, 1, 1)));
 
+    [Theory]
+    [InlineData("{path: /refs/query.sql}", null)]
+    [InlineData("[/refs/query.sql]", null)]
+    [InlineData("42", "42")]
+    [InlineData("true", "true")]
+    [InlineData("!!timestamp 2026-01-01", "2026-01-01")]
+    public void Capture_refuses_a_malformed_computation_value(string value, string? fileName)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/rev.md", AttestedConcept(value, "att.py"));
+        tmp.Write("att.py", PinnedAttester);
+        if (fileName is not null)
+        {
+            tmp.Write($"c/{fileName}", "FILE");
+        }
+
+        var bundle = Bundle.Load(tmp.Path);
+        var concept = bundle.Get(ConceptId.Parse("c/rev"))!;
+
+        Assert.True(concept.Document.Frontmatter.ComputationContract.HasMalformedComputation);
+        Assert.Contains(BundleValidator.Validate(bundle).Diagnostics,
+            d => d.Code == DiagnosticCode.ComputationMalformed && d.Severity == Severity.Warning);
+        var capture = AttestationOrchestrator.Capture(bundle, concept);
+
+        Assert.Null(capture.Capture);
+        Assert.Contains("'computation'", Assert.Single(capture.Failure!.Reasons));
+        Assert.False(capture.ImageOutdated);
+    }
+
+    [Fact]
+    public async Task An_outline_container_limit_refuses_the_computation_before_binding()
+    {
+        using var tmp = new TempDir();
+        var quotes = string.Concat(Enumerable.Repeat("> ", 101));
+        tmp.Write("c/rev.md", AttestedConcept(null, "att.py", inlineFence: false)
+            + $"# Computation\n\n{quotes}~~~\n{quotes}~~~\n\n~~~sql\nLATER\n~~~\n");
+        tmp.Write("att.py", PinnedAttester);
+        var bundle = Bundle.Load(tmp.Path);
+        var id = ConceptId.Parse("c/rev");
+        var runtime = FakeRuntime.Passing(new Receipt(new Dictionary<string, object?> { ["job_id"] = "j1" }));
+        var binderCalled = false;
+        runtime.BindFunc = (_, computation, values, _) =>
+        {
+            binderCalled = true;
+            return ValueTask.FromResult(new BoundComputation("bigquery", computation.InlineCode, null, values));
+        };
+
+        var outcome = await OrchestratorWith(runtime).RunAsync(bundle, id, new Dictionary<string, object?>());
+
+        Assert.False(binderCalled);
+        Assert.False(outcome.Displayable);
+        Assert.Null(bundle.Get(id)!.Document.Computation().InlineCode);
+        Assert.Contains(BundleValidator.Validate(bundle).Diagnostics,
+            d => d.Code == DiagnosticCode.ComputationOutlineLimitReached && d.Severity == Severity.Warning);
+    }
+
+    [Theory]
+    [InlineData("[job_id, {field: result}]")]
+    [InlineData("[job_id, [result]]")]
+    [InlineData("[job_id, []]")]
+    [InlineData("[job_id, {}]")]
+    [InlineData("{field: result}")]
+    public async Task A_receipt_list_with_a_non_scalar_item_is_refused_not_ignored(string receipt)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/rev.md", AttestedConcept(null, "att.py").Replace("[job_id]", receipt));
+        tmp.Write("att.py", PinnedAttester);
+        var bundle = Bundle.Load(tmp.Path);
+        var runtime = FakeRuntime.Passing(new Receipt(new Dictionary<string, object?> { ["job_id"] = "j1" }));
+        var binderCalled = false;
+        runtime.BindFunc = (_, computation, values, _) =>
+        {
+            binderCalled = true;
+            return ValueTask.FromResult(new BoundComputation("bigquery", computation.InlineCode, null, values));
+        };
+
+        var outcome = await OrchestratorWith(runtime).RunAsync(bundle, ConceptId.Parse("c/rev"), new Dictionary<string, object?>());
+
+        Assert.False(outcome.Displayable);
+        Assert.Contains("executor.receipt", Assert.Single(outcome.Reasons));
+        Assert.False(binderCalled);
+        Assert.True(bundle.Get(ConceptId.Parse("c/rev"))!.Document.Frontmatter.ComputationContract.Executor!.Value.HasIgnoredReceiptItems);
+        var code = receipt.StartsWith('[') ? DiagnosticCode.ExecutorReceiptItemIgnored : DiagnosticCode.ExecutorReceiptInvalid;
+        Assert.Contains(BundleValidator.Validate(bundle).Diagnostics, d => d.Code == code && d.Severity == Severity.Warning);
+    }
+
+    [Fact]
+    public async Task RunCaptured_refuses_a_contract_that_became_malformed()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/rev.md", AttestedConcept(null, "att.py"));
+        tmp.Write("att.py", PinnedAttester);
+        var bundle = Bundle.Load(tmp.Path);
+        var id = ConceptId.Parse("c/rev");
+        var concept = bundle.Get(id)!;
+        var capture = AttestationOrchestrator.Capture(bundle, concept).Capture!;
+        concept.Document.Frontmatter.Set("executor", OKF4net.Yaml.YamlValue.Parse("{receipt: [job_id, {}]}"));
+        var runtime = FakeRuntime.Passing(new Receipt(new Dictionary<string, object?> { ["job_id"] = "j1" }));
+
+        var outcome = await OrchestratorWith(runtime).RunCapturedAsync(bundle, id, new Dictionary<string, object?>(), capture);
+
+        Assert.False(outcome.Displayable);
+        Assert.Contains("executor.receipt", Assert.Single(outcome.Reasons));
+        Assert.Null(outcome.Receipt);
+    }
+
+    [Fact]
+    public async Task The_binder_receives_declared_values_only()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/rev.md", "---\ntype: Attested Computation\nruntime: bigquery\n" +
+            "parameters: [{name: year, type: integer, required: true}, {name: label, type: string}, {name: region, type: string}]\n" +
+            "attester: {resource: att.py}\n---\n# Computation\n\n```sql\nSELECT @year\n```\n");
+        tmp.Write("att.py", PinnedAttester);
+        var bundle = Bundle.Load(tmp.Path);
+        var runtime = FakeRuntime.Passing();
+        IReadOnlyDictionary<string, object?>? supplied = null;
+        runtime.BindFunc = (_, computation, values, _) =>
+        {
+            supplied = values;
+            return ValueTask.FromResult(new BoundComputation("bigquery", computation.InlineCode, null, values));
+        };
+
+        var outcome = await OrchestratorWith(runtime).RunAsync(bundle, ConceptId.Parse("c/rev"),
+            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["year"] = 2026L,
+                ["label"] = null,
+                ["REGION"] = "undeclared spelling",
+                ["computation"] = "SELECT 'replacement'",
+            });
+
+        Assert.True(outcome.Displayable);
+        Assert.NotNull(supplied);
+        Assert.Equal(2, supplied.Count);
+        Assert.Equal(2026L, supplied["year"]);
+        Assert.True(supplied.TryGetValue("label", out var label));
+        Assert.Null(label);
+    }
+
     /// <summary>
     /// Sanctioned code is pinned to the image (spec §5.1, §5.4): a <c>computation:</c> file replaced
     /// after the load, same length and timestamp, is refused and never reaches the runtime, exactly
@@ -1410,7 +1603,8 @@ public class AttestationOrchestratorTests
 
         Assert.Null(captured.Capture);
         Assert.False(captured.ImageOutdated);
-        Assert.StartsWith("attested computation has no computation", Assert.Single(captured.Failure!.Reasons), StringComparison.Ordinal);
+        Assert.Equal("attested computation has no computation (neither an inline Computation section nor a `computation:` path)",
+            Assert.Single(captured.Failure!.Reasons));
     }
 
     /// <summary>A concept object that is not the one this image holds (a namesake from another image) is not captured.</summary>

@@ -9,7 +9,7 @@ parameters:
 executor:
   receipt: [executed_sql, result]
 attester:
-  resource: attesters/ridership_shape.py
+  resource: /attesters/ridership_shape.py
 generated: { by: human:dlemoine@meridian, at: 2026-09-11T09:00:00Z }
 verified:
   - { by: human:dlemoine@meridian, at: 2026-09-11T09:30:00Z }
@@ -17,12 +17,12 @@ status: stable
 stale_after: 2027-06-30T00:00:00Z
 sources:
   - id: trip-counting
-    resource: policies/trip-counting.md
+    resource: /policies/trip-counting.md
     title: Trip Counting Policy (2026)
     author: human:dlemoine@meridian
     last_modified: 2026-08-20T00:00:00Z
   - id: trips-table
-    resource: tables/trips.md
+    resource: /tables/trips.md
     title: trips (Postgres table)
     author: team:data-platform
     last_modified: 2026-09-01T00:00:00Z

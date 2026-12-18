@@ -35,7 +35,7 @@ public class StalePolicyTests
     [Fact]
     public void No_stale_after_is_always_admitted()
     {
-        var noExpiry = Lifecycle.From(null, null);
+        var noExpiry = Lifecycle.From((string?)null, null);
         Assert.True(StalePolicy.Strict.Admits(noExpiry, WellPastStale));
     }
 
@@ -67,15 +67,18 @@ public class StalePolicyTests
         Assert.True(StalePolicy.Use.Admits(lc, DateTimeOffset.UtcNow));
     }
 
-    [Fact]
-    public void A_malformed_stale_after_is_admitted_by_every_mode()
+    [Theory]
+    [InlineData("'next quarter'")]
+    [InlineData("[2026-01-01]")]
+    [InlineData("{a: b}")]
+    public void Strict_and_Tolerate_refuse_an_unreadable_deadline_Use_admits_it(string yaml)
     {
-        // The validator owns that diagnostic; a policy must not silently drop a
-        // concept because its stamp was unreadable.
-        var bad = Lifecycle.From(null, "not-a-date");
+        // OKF v0.3 §5.5/§11.2: an unreadable deadline must never count as fresh.
+        var bad = Frontmatter.FromMapping((OKF4net.Yaml.YamlMapping)OKF4net.Yaml.YamlValue.Parse($"stale_after: {yaml}")).Lifecycle;
 
-        Assert.True(StalePolicy.Strict.Admits(bad, WellPastStale));
-        Assert.True(StalePolicy.Tolerate(0).Admits(bad, WellPastStale));
+        Assert.False(StalePolicy.Strict.Admits(bad, WellPastStale));
+        Assert.False(StalePolicy.Tolerate(10).Admits(bad, WellPastStale));
+        Assert.True(StalePolicy.Use.Admits(bad, WellPastStale));
     }
 
     /// <summary>

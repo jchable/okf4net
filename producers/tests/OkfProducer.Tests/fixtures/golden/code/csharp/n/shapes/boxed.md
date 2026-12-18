@@ -7,7 +7,7 @@ tags:
   - csharp
   - type
   - public
-description_source: doc-comment
+x-okfgen-description-source: doc-comment
 generated:
   by: okfgen/0.1.0
 ---
@@ -22,7 +22,7 @@ A type whose header spans three lines, which nothing else here does. The header 
 
 ## Contains
 
-- [Boxed.Boxed](/code/csharp/n/shapes/boxed/boxed)
-- [Boxed.Builder](/code/csharp/n/shapes/boxed/builder)
-- [Boxed.Changed](/code/csharp/n/shapes/boxed/changed)
-- [Boxed.Render](/code/csharp/n/shapes/boxed/render)
+- [Boxed.Boxed](/code/csharp/n/shapes/boxed/boxed.md)
+- [Boxed.Builder](/code/csharp/n/shapes/boxed/builder.md)
+- [Boxed.Changed](/code/csharp/n/shapes/boxed/changed.md)
+- [Boxed.Render](/code/csharp/n/shapes/boxed/render.md)

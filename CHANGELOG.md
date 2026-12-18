@@ -8,7 +8,52 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Spec conformance: OKF v0.3
+
+- YAML 1.2 Core Schema frontmatter, preserved extension keys, and diagnostics
+  for malformed documents. Untyped Markdown stays outside the concept graph.
+- Trust tiers derive from current verifications. Audit and rendering surface
+  unreadable review deadlines and link deprecated concepts to replacements.
+- Links and path fields support file-relative and bundle-root forms. Path
+  fields contribute graph edges and retain the §12.1 fallback for older and
+  undeclared bundles.
+- Root index metadata, reserved-file validation, structured log handling, and
+  clearer attested-computation diagnostics. New producer bundles can declare
+  v0.3 through the opt-in index API.
+
+### Changed
+
+- **Bundles and examples (lot 8).** Acme Retail and GA4 now use the upstream
+  v0.3 copies at `527e81a`. Meridian Transit, the container attestation demo,
+  and the second-brain sample declare v0.3. Tutorials and website links now
+  refer to the current upstream and the v0.3 spec, including Appendix B.1
+  for the legacy timestamp and citations fallbacks.
+
 ### Added
+
+- **v0.3 conformance fixtures (lot 8).** A repository-only corpus exercises
+  validation, metadata, audit, graph and index outputs. It is excluded from
+  the published packages and binaries.
+- **Opt-in bundle version for index generation (OKF v0.3 §8.1, lot 8).**
+  The provider-based `IndexGenerator` overloads, including the async variants,
+  accept `IndexOptions.OkfVersionWhenAbsent`. Set it to the bundle's version
+  to declare it in a generated root index when the root is missing or has no
+  frontmatter. Existing frontmatter is preserved in full. By default, an
+  undeclared bundle version stays undeclared, preserving the §12.1 fallback.
+- **Unreadable review deadlines (OKF v0.3 §5.5, lot 5).** `Lifecycle.FreshnessAt`
+  exposes `Freshness.NoDeadline`, `Fresh`, `Stale` and `Unreadable`.
+  Audit includes unreadable deadlines in its stale worklist, labels them
+  `malformed-stale-after` and counts them separately from elapsed deadlines.
+  The viewer shows the malformed marker on concept pages, in the explorer and
+  palette, and in the graph's stale worklist and details.
+- **Lifecycle on agent passages (OKF v0.3 §5.3–§5.5, lot 5).** Injected passages
+  can show the current trust tier, lifecycle status (including an unknown raw
+  value) and review deadline, with a marker for an unreadable deadline. A host
+  passage with only a trust tier shows that tier and omits the lifecycle.
+- **Verification warnings (OKF v0.3 §5.3, lot 5).** `okf verify` warns on stderr
+  when `--at` is before `generated.at` or later than the writer's clock, or when
+  a generation mapping has no readable `at`. The warnings leave the exit code
+  at 0 and also appear with `--dry-run`. `okf_verify` includes them in its result.
 
 - `Bundle.NonConceptFiles` lists skipped non-reserved `.md` files as `NonConceptFile`
   records (`Key`, `Reason`: `NonConceptReason.NoFrontmatter`, `NoType`, `NotUtf8`).
@@ -53,12 +98,282 @@ and this project adheres to
 
 ### Changed (breaking)
 
+- **`okfgen` output and updates (OKF v0.3 §4.1, §5.2, §8.1, lot 8).** New
+  bundles declare `okf_version: "0.3"`. The producer emits
+  `x-okfgen-description-source`, `x-okfgen-revision`, and
+  `generated.x-okfgen-engines`. `--update` reads the former key names as a
+  fallback and preserves unknown frontmatter keys at every level.
+  `overview.md` records the source commit time in `generated.at` when HEAD
+  is available. Update scripts that read the former key names.
+
+- **OKF v0.3 is the conformance target (lot 8).** `OkfSpec.Version` is now
+  `"0.3"`. **Migration:** rebuild callers that use this public constant because
+  the compiler inlines its value. Update scripts that match the CLI verdict or
+  version text. `UnsupportedOkfVersion` warns only for a declaration other than
+  `"0.2"` or `"0.3"` in the bundle-root index. An unknown declaration still
+  allows best-effort loading (OKF v0.3 §8.1 and §12).
+- **Invalid UTF-8 no longer aborts a bundle load (OKF v0.3 §4 and §11.1, lot 8).**
+  A non-reserved Markdown file with an exact opening `---` followed by CR or LF
+  remains a non-concept and appears in `Bundle.ParseProblems`. The validator
+  reports a `NotUtf8` error with no field. **Migration:** check `ParseProblems`
+  or the validation report for per-file encoding errors that previously raised
+  `BundleLoadException`.
+- **Root-index diagnostics (OKF v0.3 §4.1, §8.1, §11.2, lot 7).**
+  `DiagnosticCode.RootIndexExtraFrontmatter` is obsolete and the validator
+  no longer emits it. Root metadata and extension keys are allowed.
+  **Migration:** remove the obsolete case from diagnostic handlers and keep bundle metadata in the root index.
+- **Root-index regeneration (OKF v0.3 §4.1, §8.1, lot 7).**
+  Regeneration keeps the whole root frontmatter, including roots without
+  `okf_version`. With no parsed frontmatter, a first non-blank line beginning
+  with `---` is enough to skip the root and report the fence problem.
+  For a BOM the CLI reports “the existing index.md was left as it is: line 1
+  starts with a byte-order mark, so it opens no frontmatter; fix line 1 first”.
+  **Migration:** fix the opening fence before regenerating and remove obsolete keys explicitly.
+- **Bundle metadata (OKF v0.3 §8.1, lot 7).** `Bundle.Metadata` returns
+  `BundleMetadata` with `OkfVersion`, `Title`, `Description`, `License`
+  and `Extensions`. `okf info` and `okf info --json` show available
+  metadata, with the JSON `extensions` field rendered as YAML text.
+  **Migration:** read `Bundle.Metadata` in hosts and allow the new optional fields in consumers of `okf info`.
+- **Diagnostic codes (OKF v0.3 §8–§10, lot 7).** Appended
+  `ComputationMalformed`, `ExecutorReceiptItemIgnored`,
+  `BundleMetadataNotText`, `InvalidBundleLicense`, `LogHasFrontmatter`,
+  `LogDayOutOfOrder`, `LogDateDuplicate`, `LogEntryOutsideDay`,
+  `IndexMissingSectionHeading` and `ComputationOutlineLimitReached`.
+  **Migration:** extend enum switches and JSON diagnostic allowlists with these names.
+- **Log parsing (OKF v0.3 §9, lot 7).** `ChangeLog.Parse` gets days from
+  top-level level-two Markdown headings, including setext headings, and reads
+  prose paragraphs and list items until the next top-level heading.
+  `LogEntry.Text` can span multiple lines. `ChangeLog.IsIsoDate` checks the
+  date shape and the Gregorian calendar, including leap year `0000`.
+  Complete self-closing raw-text tags such as `<script/>` can open a CommonMark
+  HTML block. A day heading inside that block is ignored (§4.2).
+  **Migration:** handle multiline entry text and use real calendar dates in all day headings.
+- **Log frontmatter (OKF v0.3 §9, §11.1, lot 7).** A leading block delimited
+  by exact `---` lines in `log.md` is a `LogHasFrontmatter` error even when it
+  contains a list, a scalar, only comments, or invalid YAML. Readers skip
+  YAML mappings and recover Markdown entries from other blocks. The writer
+  preserves all source text. The current Acme Retail log comes from the
+  upstream v0.3 bundle. The mapping in `bundles/meridian_transit/log.md`
+  was removed by hand.
+  **Migration:** remove the frontmatter fences and mapping from each log, keeping its Markdown history.
+- **Log insertion (OKF v0.3 §9, lot 7).** `BundleConceptWriter.AppendLog`
+  inserts text in a matching day or adds a day at its date position, keeping
+  the existing text and using its line endings. It inserts before the next
+  top-level heading and adds a blank line when a setext heading could be
+  absorbed by the new bullet. It writes only when parsing the candidate
+  finds the requested entry at the end of its day and preserves the existing
+  parsed history. Logs with an unreadable leading block, a mapping with lone
+  CR line endings or a day heading before ungrouped entries, or an unclosed
+  opening `---` fence can still be appended to when read-back succeeds
+  (R25, R26, R33). A hidden insertion, such as at the end of an unclosed code
+  fence, HTML comment or preformatted block, returns an error and leaves the
+  file untouched.
+  **Migration:** use `AppendLog` for edits and repair unwanted log text separately.
+- **Multiline log serialization (OKF v0.3 §9, lot 7).** `ChangeLog.ToMarkdown`
+  indents continuation lines under their bullet. `ChangeLog.Parse` removes
+  list marker indentation so the entry model round-trips.
+- **Inline computation location (OKF v0.3 §10.3, lot 7).**
+  `OkfDocument.Computation()` finds the first fenced block under a
+  top-level ATX heading with visible text `Computation` at any level.
+  Prose and deeper headings can precede the fence. A top-level heading
+  at the same or a higher level ends the section, including setext.
+  Hidden headings and fences are ignored, including those in HTML blocks
+  opened by self-closing raw-text tags (§4.2).
+  An outline exceeding 100 levels of container nesting refuses inline
+  attestation and warns with `ComputationOutlineLimitReached`.
+  **Migration:** review which block is first under the visible heading and keep a single sanctioned fence there.
+- **Malformed computation contracts (OKF v0.3 §10.2–§10.3, lot 7).**
+  `AttestedComputationContract.HasMalformedComputation` reports a present
+  `computation` value that is not a YAML string, including numbers, booleans
+  and explicitly timestamp-tagged values. This blocks fallback to inline code.
+  `Executor.HasIgnoredReceiptItems` reports malformed receipt entries,
+  including empty sequences and mappings nested in a receipt list.
+  `AttestationOrchestrator.Capture` refuses both contracts.
+  **Migration:** supply a YAML string computation path or omit it, and give receipt requirements as field names.
+- **Host binder input (OKF v0.3 §10.3, lot 7).** The orchestrator passes
+  only values for declared parameters to `IParameterBinder`, matched
+  by exact name.
+  **Migration:** put host settings in host configuration and declare every parameter the binder consumes.
+- **Container temporal parameters (OKF v0.3 §10.2, lot 7).**
+  `AllowlistParameterBinder` checks `date` and `timestamp`. Strings
+  must be calendar-valid RFC 3339 full dates or date-times with offsets,
+  respectively. A date accepts `DateOnly`, `DateTime` or `DateTimeOffset`.
+  A timestamp accepts `DateTime` or `DateTimeOffset`.
+  **Migration:** send a full date for `date` and an offset-bearing date-time for `timestamp` when passing strings.
+- **Agent computation writes (OKF v0.3 §10.2–§10.3, lot 7).** The model-facing
+  `okf_write_concept` tool refuses writes to existing or proposed
+  Attested Computation concepts. It protects declared `computation`,
+  `attester.resource` and `executor.resource` keys, including missing files.
+  Path spelling is normalized by the bundle resolver, including percent escapes
+  and dot segments.
+  The tool refreshes its bundle image immediately before checking the guard.
+  A declaration another writer adds between that check and commit remains a
+  host-trust window.
+  `okf_regenerate_indexes` refuses the whole pass if it plans to write a
+  protected index. `okf_append_log` refuses to write a protected root log.
+  **Migration:** set `OkfBundleTools.AllowComputationWrites = true` for a host that explicitly permits these tool writes.
+- **Generated index entries (OKF v0.3 §8, lot 7).** `IndexGenerator`
+  folds titles and descriptions to one line. Titles escape backslashes,
+  brackets, backticks, `<`, and `&` before a character reference.
+  Descriptions retain Markdown syntax, including links. The validator warns on
+  entries before the first top-level heading or with no section heading,
+  including entries without links.
+  **Migration:** regenerate indexes and put hand-written entries under a heading.
+
+- **Concept names (OKF v0.3 §2, §3.2, lot 6).** `ConceptId` now accepts the
+  bundle's permitted names, including spaces, accents and punctuation. IDs keep
+  their spelling. `ConceptId.Slugify` produces ASCII slugs, truncating oversized
+  results to the segment limit and trimming trailing dots and dashes from the cut.
+  Catalog, scope and memory identifiers keep their ASCII rules through `CatalogIdentifier`.
+  `OkfProducer.Core` shares `CatalogIdentifier.IsValidSegment` to validate ASCII manifest IDs at the prune boundary.
+  **Migration:** use `ConceptId` for bundle paths and retain ASCII validation for host identifiers.
+- **Markdown destinations (OKF v0.3 §6, §6.1, lot 6).** `ConceptLink.Classify`
+  treats every URI scheme and `//` as external. `ConceptLink.Resolve` strips
+  query and fragment suffixes, decodes path segments, requires an explicit `.md`
+  for concept targets and rejects climbs above the bundle root. Under §4.2,
+  the scanner decodes CommonMark escapes and character references before URI resolution.
+  **Migration:** write explicit `.md` destinations with percent-encoded segments and use a leading `/` for the bundle root.
+- **Image syntax (OKF v0.3 §3.2, §6.1, lot 6).** `LinkScanner.ExtractLinks`
+  omits image destinations and still returns the outer link of a linked image.
+  **Migration:** collect images with a Markdown image parser when you need an asset inventory.
+- **Path-field resolution (OKF v0.3 §6, §6.2, §12.1, lot 6).** Bare paths
+  passed to `ResourceKeyResolver.Resolve` start in the containing file's folder.
+  Invalid or empty paths can return `ResourceKeyOutcome.Unresolvable`.
+  `Bundle.ResolveResourceKeyAsync` can retry a missing local object from the
+  root for path fields in bundles declaring 0.2 or earlier or no version.
+  The fallback accepts finite unquoted YAML numbers at or below 0.2, so numeric
+  `0.20` equals `0.2`. Quoted versions still use version components.
+  Terminal dot segments denote directories, and trimming preserves Unicode edge
+  spaces in file names.
+  **Migration:** prefix intended root paths with `/` and handle `Unresolvable` in resolver switches.
+- **Graph projections (OKF v0.3 §6.4, lot 6).** `Bundle.LinksFrom` and
+  `Bundle.Backlinks` include concept edges from path fields. Body occurrences
+  stay distinct, field edges are unique per field and target, and backlinks
+  list each source once. `ResolvedLink` adds `Field`, `Key` and `TargetKind`,
+  and `Target` is nullable.
+  **Migration:** filter on `Field is null` for body links and check `TargetKind` and `Target` before using a concept ID.
+- **Replacements (OKF v0.3 §5.4, §6.2, lot 6).**
+  `OkfDocument.FrontmatterResources()` includes `superseded_by` as its last
+  field when present. `Frontmatter.ExtensionKeys` omits it, and
+  `Frontmatter.SupersededBy` and `Bundle.ReplacementOf` expose the path and
+  the result of following the chain.
+  **Migration:** read the typed property for the stored path and use `ReplacementOf` when presenting current knowledge.
+- **Enum members (OKF v0.3 §5.1, §5.4, §6.2, lot 6).** Appended
+  `FrontmatterResourceKind.ScopeDescriptor` and `DiagnosticCode` members
+  `SupersededByNotAPath`, `SupersededByWithoutDeprecated`,
+  `SupersededByTargetInvalid`, `SupersededByCycle` and `SourceScopeDescriptor`.
+  **Migration:** extend enum switches and encode spaces as `%20` in source paths so they resolve as paths.
+- **Generated URI references (OKF v0.3 §6, lot 6).** `IndexGenerator`
+  percent-encodes each link segment. `okfgen` also escapes generated references
+  and writes explicit `.md` destinations for generated concept links.
+  **Migration:** decode destinations per segment when mapping them to stored names and regenerate downstream captures of generated indexes or links.
+- **Case-only creation (OKF v0.3 §6, lot 6).** Writers reject new case-only
+  siblings under every key policy, including collisions in directory segments.
+  **Migration:** use the exact spelling for an existing path or choose a distinct name for a new one.
+- **Viewer footnotes (OKF v0.3 §4.2, lot 6).** `okf-render` displays numbered
+  footnotes with generated anchors and return links.
+  **Migration:** reference the same `[^label]` in the body and its definition and use the matching `sources[].id` for attribution.
+- **Viewer image copying (OKF v0.3 §3.2, lot 6).** `okf-render` copies referenced
+  in-bundle images under `~okf-images/`. The internal
+  `SiteModel.MaxCopiedAssetFileBytes` and `SiteModel.MaxCopiedAssetBytes` bounds
+  are 8 MiB per file and 32 MiB per site. Unavailable images keep their alt text.
+  For asynchronous providers, the synchronous writer skips local image reads and adds a tooltip.
+  **Migration:** use encoded bundle paths for local images and resize or remove images to stay within the copy budgets.
+- **Viewer filenames (OKF v0.3 §2, §3.2, §6, lot 6).** `okf-render` uses bounded
+  `~`-prefixed aliases for output components that need them and percent-encodes
+  each component in generated hrefs. Directories that could occupy generated file
+  paths receive aliases, and the writer rejects conflicting output paths before writing.
+  **Migration:** link to the generated index or use `SiteModel.RelativeHref` for concept-to-concept links.
+- **Viewer anchors (OKF v0.3 §6, §6.1, lot 6).** Body anchors navigate only to
+  generated targets, pure fragments or allowed external URLs. Rewiring handles
+  percent-encoded colons before checking the authored URL scheme.
+- **Friend assemblies (lots 6–7).** The core grants `InternalsVisibleTo`
+  to `OkfProducer.Core` for `CatalogIdentifier.IsValidSegment`, the shared ASCII
+  manifest ID rule at the prune boundary.
+  The core also grants `InternalsVisibleTo` to `OKF4net.Attestation.Containers`
+  so the container binder can use the shared RFC 3339 reader.
+  **Migration:** rebuild `OkfProducer.Core` with the matching core assembly.
+
+- **`Frontmatter.TrustTier` counts only current events (OKF v0.3 §5.3, lot 5).**
+  A readable event is current at or after `generated.at`, with a readable legacy
+  `timestamp` as fallback when the generation mapping is absent. A generation
+  mapping without a readable `at` makes every event historical.
+  **Migration:** use `CurrentVerified` for current reviews and `Verified` for
+  complete history. An unreadable event `at` is never current, even with both
+  generation and legacy timestamp absent.
+  - **Actor migration:** a stored `human:` with no id no longer qualifies for
+    `TrustTier.HumanReviewed`. Use a well-formed `human:<id>`. Code checking
+    `Actor.IsHuman` directly should also check `Actor.IsWellFormed`.
+- **The one-argument `Trust.DeriveTier` overload is obsolete (OKF v0.3 §5.3, lot 5).**
+  It still treats the supplied events as current.
+  **Migration:** pass `Trust.DeriveTier(frontmatter.Verified, frontmatter.Generated, frontmatter.Timestamp)`
+  or use `frontmatter.TrustTier`.
+- **`ConceptStatus.Unknown` (OKF v0.3 §5.4, lot 5).** An unrecognized or
+  non-scalar status is excluded by a stable-status filter. `Lifecycle.StatusRaw`
+  carries the original scalar spelling when available.
+  **Migration:** add a `ConceptStatus.Unknown` arm to exhaustive switches and
+  exclude it when selecting current knowledge.
+- **Audit projections (OKF v0.3 §5.3–§5.5, lot 5).** `AuditFinding` exposes
+  `Freshness` and `StatusRaw`. `IsReviewOutdated` means there is complete
+  verification history and no current event. `AuditReport.StatusCounts`
+  includes the unknown key. Audit JSON can emit `stale: null` for an unreadable
+  deadline and `status: "unknown"`, with `statusRaw` for unknown status and
+  `unreadableStaleAfter` when the count is nonzero. The viewer's site index
+  gains the additive boolean `staleAfterMalformed`.
+  **Migration:** read `AuditFinding.Freshness` for deadline decisions and accept
+  the fourth status key, nullable JSON `stale` and the additive fields.
+  A generation mapping without a readable `at` gives `lastChangedAt: null`
+  even when a legacy `timestamp` exists.
+  - **Manually constructed findings:** initialize `Freshness` and
+    `IsReviewOutdated` explicitly. Both are stored values.
+- **`StalePolicy` rejects unreadable deadlines under `Strict` and `Tolerate`
+  (OKF v0.3 §5.5, lot 5).** Attestation refuses the concept under those modes
+  and reports `StaleState.Unknown`. `Use` still admits it.
+  **Migration:** repair or remove unreadable deadlines before serving a bundle
+  under `Strict` or `Tolerate`.
+- **`BundleConceptWriter.RecordVerifications` appends every event (OKF v0.3
+  §5.2–§5.3, lot 5).** Repeated checks by the same actor grow the history.
+  `VerificationRecord.ReplacedAt` is always null and the `(replaces …)` text
+  is gone.
+  **Migration:** consume the appended event and use `Trust.LatestEvent` when
+  you need the latest readable check.
+  - **Byte preservation:** use an anchor-free block-style `verified` list
+    under an ordinary key in block-style frontmatter. An anchor or alias
+    that requires rewriting `verified`, a scalar or null, a bare mapping,
+    and a flow list are re-emitted. Every existing list value is kept, a
+    bare mapping becomes the first item, and a scalar or null is replaced by
+    the list.
+  - **Concurrent filesystem writes:** a pre-existing filesystem-provider race
+    can lose an event when two `okf verify` processes write the same file.
+    Serialize calls to the same file across processes.
+    [Issue #178](https://github.com/jchable/okf4net/issues/178)
+- **Meaningful writes refresh `generated.at` (OKF v0.3 §5.2, lot 5).**
+  `BundleConceptWriter.WriteConcept` and `AppendToConceptAtomic`, including
+  their async forms, take `ContentChange change = ContentChange.Meaningful`
+  and set the written generation mapping's `at` to the current UTC second,
+  advancing it by one second when a complete review falls within that second.
+  An identical rewrite or append compares the parsed frontmatter and body and
+  preserves the timestamp.
+  `okf fmt`, `okf verify` and index regeneration are trivial operations and
+  never advance a concept's `generated.at`. Auto-stamping replaces an absent
+  or non-mapping `generated` with a stamp naming `okf4net/<version>`. An
+  existing mapping keeps its `by` or its absence.
+  **Migration:** rebuild against the new signatures and pass
+  `change: ContentChange.Trivial` for writes that should preserve the generation time.
+  - **Method groups:** wrap bindings such as `Func<…> f = writer.WriteConcept`
+    in a lambda, for example `(id, yaml, body) => writer.WriteConcept(id, yaml, body)`.
+  - **Host writes without a generation mapping:** the internal
+    `AutoStampGenerated` switch is enabled for agent writes and memory capture.
+    A host write without a generation mapping keeps the existing currency rules.
+    Supply a `generated` mapping in the frontmatter to demote prior reviews on
+    a meaningful change.
+
 - **OKF v0.3 §5 timestamps (lot 4).** The six timestamp keys now accept only
   RFC 3339 date-time values with an offset or full dates (midnight UTC):
   `generated.at`, `verified[].at`, `stale_after`, `sources[].last_modified`,
   `usage_window.from` and `usage_window.to` (including per-source windows).
   Lowercase `t`/`z`, `-00:00`, leap seconds and offsets through `±23:59` are
-  accepted; fractional seconds beyond seven digits are truncated. Other
+  accepted. Other
   spellings and instants outside .NET's range produce a field-specific warning
   and no instant. The legacy `timestamp` fallback keeps its previous reading.
   **Migration:** replace offsetless date-times, missing seconds, comma fractions
@@ -68,16 +383,9 @@ and this project adheres to
   of `Lifecycle.StaleAfterIsLegacyDate`; full dates are now conformant, and
   `StaleAfterMalformed` identifies unreadable deadlines. `LegacyDateOnlyTimestamp`
   and `NonIso8601Timestamp` remain enum members but are no longer emitted.
-  **Interim limitation until lot 5:** a previously tolerated `stale_after`,
-  `generated.at` or `verified[].at` that is now unreadable has no instant.
-  The "concept is stale" signal and the viewer's stale chip can disappear;
-  the "review outdated" audit filter and flag can stop identifying a concept,
-  and `lastVerifiedAt` can become earlier or null. `StalePolicy.Strict` can
-  admit an otherwise attested value whose deadline is unreadable: the
-  orchestrator reports freshness `Unknown`. The validator does warn with the
-  field's invalid-date code. Lot 5 closes these gaps (conformance rows 5.5-5
-  and 5.2-x). **Do not release `dev` between lot 4 and lot 5.**
-  `OkfSpec.Version` stays `0.2`.
+  - **Instant precision:** the lot 4 reader truncates fractions beyond seven
+    digits and reads `23:59:60` as the next midnight. Avoid relying on ordering
+    between stamps that read as the same instant.
 
 - **Empty values read as absent (OKF v0.3 §11.2, lot 4).** Typed accessors and
   validation treat `null`, `""` and `[]` as an absent spec-defined key, including
@@ -155,16 +463,17 @@ and this project adheres to
   contribute neither broken links nor graph edges (v0.3 §6.1); `ResolvedLink.TargetIsNonConceptFile`
   distinguishes them while `Exists` still means a concept exists. **Migration:** add frontmatter with a
   non-empty `type` to documents meant as knowledge; use `NonConceptFiles` for the rest.
+  Membership treats null, empty text, and empty lists as absent (§11.2), and also
+  excludes empty mappings under §3.2. Zero, `false`, and non-empty mappings qualify.
 - **`DiagnosticCode.MissingType` is a warning, not an error (v0.3 §3.2, §11.1).**
   A non-concept receives no concept-level checks; opening-fence and key-portability warnings
-  remain. A bundle of only non-concepts validates with exit 0. **Migration:** check warnings
+  remain. Non-concept membership alone leaves the bundle conformant. **Migration:** check warnings
   if your pipeline requires every `.md` file to be a concept, and fix BOM-prefixed, indented
   or trailing-blank opening fences on intended concepts. `ValidateConformance()` and
   `okf parse` still check for a non-empty `type`; use `BundleValidator` for bundle conformance.
 - **Non-UTF-8 Markdown without an exact opening `---` followed by CR or LF no longer
   aborts loading.** It is reported as `NonConceptReason.NotUtf8`, with the appended
-  `DiagnosticCode.NotUtf8` warning and no field; a file with
-  that opening still aborts. **Migration:** convert such files to UTF-8 before making them
+  `DiagnosticCode.NotUtf8` warning and no field. **Migration:** convert such files to UTF-8 before making them
   concepts or repairing them through agent tools (v0.3 §3.2).
 - **`OkfDocument.Parse` refuses an empty or comment-only frontmatter block** with
   `DocumentParseException` (`Frontmatter must be a YAML mapping`, v0.3 §4, §11.1).
@@ -179,8 +488,8 @@ and this project adheres to
   host's own filesystem decorator still count them
   against `MaxEntries`; keep large `.git/` trees outside those bundle prefixes.
 - **`FileSystemBundleProvider`'s version token ignores dot names**, so changes there no
-  longer trigger a version-based reload. Loading through it or an in-library wrapper prunes
-  dot directories; its public `EnumerateAsync` keeps listing all storage objects.
+  longer trigger a version-based reload. Loading through it or an in-library wrapper does not enter
+  dot directories (their names count toward `MaxEntries`, their contents do not); its public `EnumerateAsync` keeps listing all storage objects.
   `FileMemoryStore.DeleteScopeAsync` still erases dot objects and temporaries, including
   through a host's own decorator.
 - **Generated `index.md` files list concepts and omit non-concepts and `log.md`.**
@@ -267,64 +576,18 @@ and this project adheres to
   the block is YAML content, no longer the "indented frontmatter fence" error (`title: T` then
   ` ---` reads `T ---`). **Migration:** delete the blanks after `---`. `log.md` finds its
   leading block by the same rule, so a `log.md` block fenced by `--- ` is no longer a block:
-  `okf validate` reads it as log text, and `AppendLog` refuses it (see below).
-- **Index regeneration leaves a root `index.md` without frontmatter whose first non-blank line
-  only looks like a fence** (`---` followed by blanks, a non-breaking space or a `# comment`,
-  an indented `---`, a byte-order mark before it, or, after blank lines (a line holding only a
-  byte-order mark among them), such a line or a `---` whose lines, up to the next fence-like
-  line or the end, hold an `okf_version` key), since rewriting it would drop its block,
-  `okf_version` included: the provider overloads of `IndexGenerator` report it as a failure naming that line
-  and the cause, while the string overloads skip it silently, as they skip an unreadable root;
-  `okf index` and `okf_regenerate_indexes` skip it too and, when they wrote no other index, give
-  that reason instead of `(empty bundle?)` (`no index files written:` and the reason, exit code
-  0 as before; `No index.md files were regenerated:` and the reason). A root without
-  frontmatter and without such a line is regenerated as before, a thematic break after blank
-  lines included.
-  **Migration:** make the file start with exactly `---`, then regenerate.
-- **`AppendLog` and `okf_append_log` refuse a `log.md` whose leading fenced block a rewrite
-  would delete.** The block is the region between a first line that is `---` or only looks
-  like it (blanks after it, indented, after a byte-order mark) and the next `---` line, when
-  it does not read as frontmatter: invalid YAML 1.2 such as `description: Note: text`, a
-  duplicate key, a value that is no mapping, or a non-empty mapping behind a first line that
-  only looks like a fence. Such a block is read as the log (a thematic break around it: its
-  lines are rewritten as the log and its fences dropped) only when every line of it, split at
-  LF, CRLF or a lone CR, is blank (spaces or tabs only), starts with `#` at column 0, or
-  starts with `* ` or `- ` at column 0 and has text, after a line that starts with `## ` and
-  has text (a day: `## 2026-01-01`, `## Unreleased`, a malformed date), and when neither the
-  fences nor the block hold a lone CR. Otherwise the append is refused (nothing is written,
-  the result is an `Error:` text): an indented line, a key (`title: T`, `-flag: on`), a
-  bullet before any day, whatever `## ` headings the block also holds, since such a heading
-  may be YAML. As anywhere in `log.md`, the rewrite keeps the first `# ` title before any day,
-  the days and their entries, and drops blank lines and other `#` lines (a second title,
-  `### x`, `#c`). **Migration:** fix the block so that it reads as a YAML mapping, or remove
-  it, then append again. A block that does read as frontmatter is kept byte for byte, but
-  the append is refused too when the block holds a CR not followed by LF (**Migration:** use
-  LF or CRLF line breaks in it), or a line the log would read as a day (`## ` and text) while
-  the text after the block has an entry before its first day (**Migration:** put those
-  entries under a day heading, or remove the day line from the block): kept as bytes, the
-  block would strand log lines. This refuses any `log.md` frontmatter whose fences end with
-  a lone CR. The opening line is the first non-blank one, found as `okf fmt` and index
-  regeneration find it: a `---` after blank lines (a line holding only a byte-order mark among
-  them), or followed by a no-break space or a `# comment`, opens such a block too. An opening
-  `---` never closed is held to the same test for the lines between it and the first day,
-  which a rewrite used to delete (`---`, `title: x`, then the days): the append is refused
-  with ``log.md opens with a `---` line that is never closed``, nothing written
-  (**Migration:** close the block with a `---` line, or remove those lines). A byte-order mark
-  opening `log.md` no longer hides its first line from `ChangeLog.Parse`, so a `# ` title or a
-  day there is kept by the append instead of deleted; the mark itself is not written back.
+  `okf validate` reads it as log text.
 - **A lone CR ends a line** in the frontmatter and its fences, as YAML 1.2 §5.4 says, so a file
   whose line breaks are all lone CRs has a frontmatter, where it had none. Its `Body` has LF
   line breaks like every other body (a lone CR inside an LF or CRLF body is kept, as before),
   and `okf verify` stamps it. Which reading applies follows the opening fence: in a document
   whose opening fence ends with a lone CR, a body a write hands in has each CR or CRLF taken
-  for a line break and written as the file's line break, as the reader takes it; after an LF
-  or CRLF opening fence a lone CR stays a character of the body. The days of a `log.md` whose
-  line breaks are lone CRs are not read yet: its content is still split on LF (the `log.md`
-  rules move in a later change).
+  for a line break and written as the file's line break, as the reader takes it. After an LF
+  or CRLF opening fence a lone CR stays a character of the body.
 - **What the emitter writes changes (#324)**, so the output of every write path changes where
   it writes such a value: `okf fmt`, a creation, a value a write adds, changes or emits again
-  (`WriteConcept` and `okf_write_concept`, memory capture, `okf verify`'s stamp, the root
-  `index.md` when its frontmatter is emitted again), and `okfgen`.
+  (`WriteConcept` and `okf_write_concept`, memory capture, and `okf verify`'s stamp),
+  and `okfgen`.
   - A text that a YAML 1.2 reader would not read back as the same text, or that a YAML 1.1
     reader would take for a boolean or a number, is double-quoted, keys included: `y`, `n`,
     `yes`, `no`, `on`, `off` in their case variants, `0b101`, `1_000`, `1:30` (`title: "N"`,
@@ -353,8 +616,8 @@ and this project adheres to
 - **Every write over an existing file edits it instead of re-serializing it (OKF v0.3 §4: a
   producer SHOULD NOT re-serialize values it did not change; #324).** `WriteConcept` and
   `okf_write_concept`, `AppendToConceptAtomic` (so memory capture and `FileMemoryStore`),
-  `okf verify` and `okf_verify`, and the regeneration of a root `index.md` that declares
-  `okf_version` go through one engine, `Internal/FrontmatterEdit`. It compares the file with
+  `okf verify` and `okf_verify`, and the regeneration of a root `index.md` with frontmatter
+  go through one engine, `Internal/FrontmatterEdit`. It compares the file with
   the document wanted and rewrites only the nodes that differ, each at the smallest grain: a
   scalar written on one line, in place (in a flow collection too; its key, spacing and
   end-of-line comment stay); else the value of the nearest block entry or item; an entry
@@ -423,22 +686,14 @@ and this project adheres to
     nothing written: ``Error: concept "<id>" could not be read: the provider cancelled the
     read (OperationCanceledException).`` It used to propagate; the caller's own cancellation
     still does.
-  - **`okf verify`, `okf_verify` and `RecordVerifications`** edit only the stamp they record,
-    where 0.8.0 re-emitted the whole `verified` block in block form. A new stamp is inserted
-    after the last one (at column 0 in a list written at column 0); a replaced stamp's `at`,
-    written on one line, is rewritten in place, its end-of-line comment kept; other actors'
-    stamps keep their spelling, and a comment line inside `verified` is kept (it used to be
-    replaced with the block). What cannot stay in place is rewritten in block form at the
-    smallest grain: a key the replaced stamp had beside `by` and `at` is removed with its
-    line, a flow stamp that gains or loses a key is written again as its list item, and a
-    `verified` that is not a block list (a flow list whose items change otherwise than an `at`
-    in place, a scalar, null, a bare mapping) is written again as a value, the comments on
-    its lines going with it. Three shapes emit the whole frontmatter again: an anchor that an
-    alias uses on `verified`, on a stamp or inside what is rewritten; `? verified`; a flow
-    root. **Stamped:** a frontmatter holding `.nan` (0.8.0 refused it, since NaN never
-    equals itself), a block ending with a YAML `...` marker, an anchored `verified` that an
-    alias uses, and a `verified` list carrying a tag only a `%TAG` directive can write (kept
-    as written; refused only when the list must be written again). **Still
+  - **`okf verify`, `okf_verify` and `RecordVerifications`** use targeted edits.
+    A new stamp is inserted after the last one, at column 0 in a list written at column 0.
+    A scalar, null or bare mapping is rewritten at the value grain. An anchor used by an
+    alias on `verified`, an explicitly keyed `? verified` or a flow root can require
+    rewriting the whole frontmatter. Frontmatter holding `.nan`, a block ending with a
+    YAML `...` marker, and an anchored `verified` that an alias uses can all be stamped.
+    A tag that only a `%TAG` directive can write is kept as written when the list can
+    be edited in place. **Still
     refused**, writing nothing: a stamp that would replace or discard a tagged value (the
     new stamp would drop the tag), an emitter refusal and a non-conformant concept, each
     naming the concept, and a concept without a frontmatter block: `okf verify` and
@@ -446,21 +701,6 @@ and this project adheres to
     `RecordVerifications` gets `document has no frontmatter fence to edit`, which does not
     name it. A cancellation the provider raises itself on a read (the caller's token not
     cancelled) is refused like an unreadable concept, naming it, where it used to propagate.
-    The snapshot `verify-dau.md` now differs from its source fixture by the one date the
-    stamp changes.
-  - **The root `index.md`** keeps its `okf_version` entry as written (number spelling,
-    quotes, comment) and its root tag; every other key is removed, a comment on its lines
-    with it, while a comment line before or after it stays. A root that declares
-    `okf_version` is no longer normalised: a CRLF root stays CRLF (the other indexes are
-    written LF), and when the listing has not changed the lines after the closing fence are
-    left as they are. Where the other keys cannot be removed alone (a flow root, a key written
-    with `? `, a removed entry holding an anchor that an alias uses) the whole frontmatter is
-    emitted again with the same value. A root whose frontmatter cannot be edited that way (a
-    whole re-emission under a tag the emitter cannot write, on the root or on `okf_version`) is left as it is and
-    reported as not written, naming `index.md` and the exception type; `okf index` and
-    `okf_regenerate_indexes` skip it and say why when they wrote nothing, as for a root
-    whose first line only looks like a fence. A root without `okf_version` is the listing
-    alone, as before.
 - **`okf fmt` reads its own output back and refuses to change a value (#324).** It still
   rewrites the whole document by request, the one write that does so whatever the file
   holds (`WriteConcept` does only over a file that gives no base, or after three
@@ -518,6 +758,18 @@ and this project adheres to
 - Security: `okf-mcp` now ships `System.Text.Json` 11.0.1 (through `Microsoft.Extensions.Hosting` 11.0.1).
   The 11.0.0 bundled in the `OKF4net.Mcp` 0.8.0 package has two denial-of-service advisories,
   CVE-2026-128145 (GHSA-jhxf-6qff-p2jg) and CVE-2026-136570 (GHSA-mr7c-36pq-2g89).
+- okfgen records the source commit's UTC committer time as `generated.at` on overview
+  and code concepts, including containers, so a verification can be current (OKF v0.3 §5.2–§5.3).
+  Without a readable source commit time, generation omits the timestamp.
+- `okf_verify` recognizes an existing concept ID containing a comma when passed by
+  itself. Otherwise it accepts a mix of comma and newline separators and trims each ID.
+- `okf_write_concept` tells callers to resend every key shown by `okf_read_concept`,
+  including extension keys, because omitted keys are removed (§4.1).
+- Root and nested `index.md` files warn when a UTF-8 BOM displaces the opening
+  frontmatter fence (§4, §8.1).
+- Computation validation and run refusals refer to the inline `Computation` section,
+  which accepts any ATX heading level (§10.3).
+- Verification writes through `RecordVerifications`, `okf verify` and `okf_verify` reject actors whose id, producer or version has no visible character (OKF v0.3 §7); existing files retain their parsing and trust grading.
 - `okf index` names a root `index.md` left unchanged because its frontmatter could not be
   read, parsed or edited, including an empty or comment-only block (OKF v0.3 §4), even
   when subdirectory indexes were regenerated. Its exit code is unchanged.
@@ -578,7 +830,32 @@ and this project adheres to
   stored frontmatter. What is written to disk is unchanged (#324).
 - `okf_write_concept`'s model-facing description of its `frontmatter` parameter says YAML 1.2
   instead of a YAML subset (#324); a host that caches tool schemas sees the new text.
-- Index regeneration (`okf index`, every `IndexGenerator` method, `okf_regenerate_indexes`) no longer enters files and directories whose names start with a dot. On a git working tree it wrote `index.md` files inside `.git/`, and one beside a branch whose name ends in `.md` made `git fsck` fail; it also wrote `.github/index.md` and listed `.github` in the root index. Such names below the bundle root are now neither listed, read nor indexed, and a bundle whose own root is a dot directory is indexed as before. Loading and `okf validate` are unchanged and still read the `.md` files there. An `index.md` an earlier version wrote under such a name is left in place: delete it by hand (under `.git/refs`, until you do, `git fsck` keeps failing). A subdirectory's index also stops listing its dot entries at the next regeneration. `okfgen` relied on the old listing: it wrote the empty `index.md` of a directory kept only for a writer's `.okf-write-*.tmp` files after regenerating the indexes, so the parent's index no longer listed that directory and the next `okf index` changed its output. This regression, caught by `okfgen`'s own test suite before any release, is fixed in `okfgen`, which now writes that index before the regeneration.
+- Index regeneration (`okf index`, every `IndexGenerator` method, `okf_regenerate_indexes`) no longer enters files and directories whose names start with a dot. On a git working tree it wrote `index.md` files inside `.git/`, and one beside a branch whose name ends in `.md` made `git fsck` fail; it also wrote `.github/index.md` and listed `.github` in the root index. Such names below the bundle root are now neither listed, read nor indexed, and a bundle whose own root is a dot directory is indexed as before. An `index.md` an earlier version wrote under such a name is left in place: delete it by hand (under `.git/refs`, until you do, `git fsck` keeps failing). A subdirectory's index also stops listing its dot entries at the next regeneration. `okfgen` relied on the old listing: it wrote the empty `index.md` of a directory kept only for a writer's `.okf-write-*.tmp` files after regenerating the indexes, so the parent's index no longer listed that directory and the next `okf index` changed its output. This regression, caught by `okfgen`'s own test suite before any release, is fixed in `okfgen`, which now writes that index before the regeneration.
+
+### Known limits
+
+- The graph's listing-based fallback can skip past a refused junction or symlink
+  directory that is absent from the listing. Live validation still reports `FrontmatterPathUnsafe`.
+- Empty directories are absent from the listing, so the graph reports a link such
+  as `[x](empty.md)` as broken when `empty.md` is an empty directory.
+- The obsolete `Bundle.TryResolveResource` still uses the OS `File.Exists` probe,
+  which is case-insensitive on ordinary NTFS directories.
+- Concept IDs can contain bidirectional or invisible characters such as U+202E,
+  and `okf` prints them raw.
+- For non-filesystem providers, `BundleTreeCheck` lists the bundle on each concept creation.
+- Lot 6 changed 16 hand-derived golden files under `producers/tests` to reflect
+  `okfgen` emitting explicit `.md` links.
+
+## [0.8.1] - 2026-12-15
+
+A patch release with two fixes, one of them a security fix for `okf-mcp`. The other packages are rebuilt at 0.8.1 with
+the same contents as 0.8.0, apart from the S3 provider fix below.
+
+### Fixed
+
+- Security: `okf-mcp` now ships `System.Text.Json` 11.0.1 (through `Microsoft.Extensions.Hosting` 11.0.1).
+  The 11.0.0 bundled in the `OKF4net.Mcp` 0.8.0 package has two denial-of-service advisories,
+  CVE-2026-128145 (GHSA-jhxf-6qff-p2jg) and CVE-2026-136570 (GHSA-mr7c-36pq-2g89).
 
 - `OKF4net.Providers.S3`: a bundle can be read again with AWSSDK.S3 4.1.4 and later. From that version the SDK puts `?x-id=GetObject` on every read, and the provider's guard, which allowed a read no query at all, refused it as `RefusedHost`, so every load failed. A read now admits exactly that one parameter, spelled so and alone, and nothing else; a listing's allowlist and every other refusal are unchanged. Verified against RustFS at AWSSDK.S3 4.1.4.1 and at the 4.1.0 minimum.
 
@@ -5278,7 +5555,8 @@ host-scopeable long-term memory — all built on the same zero-dependency core.
 - Relicensed from Apache-2.0 to LGPL-3.0-or-later; Apache-2.0 attribution for
   upstream ported portions is preserved in `NOTICE` and `LICENSE.Apache-2.0`.
 
-[Unreleased]: https://github.com/jchable/okf4net/compare/v0.8.0...main
+[Unreleased]: https://github.com/jchable/okf4net/compare/v0.8.1...main
+[0.8.1]: https://github.com/jchable/okf4net/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/jchable/okf4net/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jchable/okf4net/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jchable/okf4net/compare/v0.5.0...v0.6.0

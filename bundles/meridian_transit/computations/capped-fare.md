@@ -10,7 +10,7 @@ parameters:
 executor:
   receipt: [charged_cents, waived_cents, per_trip_cents]
 attester:
-  resource: attesters/fare_cap.py
+  resource: /attesters/fare_cap.py
 generated: { by: human:dlemoine@meridian, at: 2026-09-11T09:00:00Z }
 verified:
   - { by: human:rkaur@meridian, at: 2026-09-11T10:15:00Z }
@@ -18,7 +18,7 @@ status: stable
 stale_after: 2027-06-30T00:00:00Z
 sources:
   - id: fare-capping
-    resource: policies/fare-capping.md
+    resource: /policies/fare-capping.md
     title: Daily Fare Capping Policy (2026)
     author: human:rkaur@meridian
     last_modified: 2026-08-20T00:00:00Z

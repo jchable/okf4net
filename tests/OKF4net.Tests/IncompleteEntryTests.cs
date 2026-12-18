@@ -148,7 +148,7 @@ public class IncompleteEntryTests
         Assert.Null(page.Head.VerifiedDate);
         var source = new OkfBundleKnowledgeSource("test", handle);
         Assert.Equal(TrustTier.Unverified, Assert.Single((await source.SearchAsync(new KnowledgeQuery("Before"))).Passages).TrustTier);
-        var tools = new OkfBundleTools(handle);
+        var tools = new OkfBundleTools(handle) { UtcNow = () => new DateTime(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc) };
         var shown = await tools.ReadConceptAsync("example");
         Assert.Contains("Unlocated", shown, StringComparison.Ordinal); // Raw frontmatter remains inspectable.
         Assert.DoesNotContain("human-reviewed", shown, StringComparison.Ordinal);
@@ -196,7 +196,7 @@ public class IncompleteEntryTests
         var writer = new BundleConceptWriter(storage) { UtcNow = () => new DateTime(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc) };
         var result = writer.RecordVerifications(["example"], "human:ada");
         Assert.True(result.Recorded, result.Message);
-        Assert.Equal(Encoding.UTF8.GetBytes(before.Replace("2025-01-01", "2026-12-11T00:00:00Z", StringComparison.Ordinal)), Bytes(storage));
+        Assert.Equal(Encoding.UTF8.GetBytes(before.Replace("    at: 2025-01-01\r\n", "    at: 2025-01-01\r\n  -\r\n    by: human:ada\r\n    at: 2026-12-11T00:00:00Z\r\n", StringComparison.Ordinal)), Bytes(storage));
     }
 
     [Fact]
@@ -223,7 +223,7 @@ public class IncompleteEntryTests
     {
         var storage = new InMemoryBundleProvider(canWrite: true).Add("example.md", StoredDocument);
         var doc = OkfDocument.Parse(StoredDocument);
-        var writer = new BundleConceptWriter(storage);
+        var writer = new BundleConceptWriter(storage) { UtcNow = () => new DateTime(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc) };
         string result;
         if (path == "append")
         {
@@ -235,7 +235,7 @@ public class IncompleteEntryTests
             if (path == "tool")
             {
                 using var handle = new BundleHandle(storage);
-                var tools = new OkfBundleTools(handle);
+                var tools = new OkfBundleTools(handle) { UtcNow = () => new DateTime(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc) };
                 await tools.ReadConceptTool("example");
                 result = await tools.WriteConceptTool("example", doc.Frontmatter.AsMapping().ToYamlString(), doc.Body);
             }
@@ -247,7 +247,7 @@ public class IncompleteEntryTests
 
         Assert.StartsWith("Written", result, StringComparison.Ordinal);
         var expected = path == "append" ? StoredDocument + "More.\n" : StoredDocument.Replace("title: Before", "title: After", StringComparison.Ordinal);
-        Assert.Equal(Encoding.UTF8.GetBytes(expected), Bytes(storage));
+        Assert.Equal(Encoding.UTF8.GetBytes(expected.Replace("at: 2026-01-01", "at: 2026-12-16T10:00:00Z", StringComparison.Ordinal)), Bytes(storage));
     }
 
     private static byte[] Bytes(InMemoryBundleProvider storage)

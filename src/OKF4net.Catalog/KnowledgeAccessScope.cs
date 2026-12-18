@@ -3,7 +3,7 @@ namespace OKF4net.Catalog;
 
 /// <summary>
 /// An immutable, host-authenticated access scope: opaque tenant/user/session
-/// identifiers, each validated via <see cref="OKF4net.ConceptId.ValidateSegment"/>
+/// identifiers, each matching <c>[A-Za-z0-9_][A-Za-z0-9_.-]*</c>
 /// so a scope is a path-safe key by construction. All-null is the degenerate
 /// "local" (desktop/CLI) single-scope case. Never derived from a message.
 /// The <see cref="MemoryPath.LocalSentinel"/> segment is reserved for that
@@ -16,7 +16,7 @@ public sealed class KnowledgeAccessScope
 
     /// <summary>Creates a scope, validating every non-null segment.</summary>
     /// <exception cref="ArgumentException">
-    /// A non-null segment is not a valid concept-id segment, or equals the reserved
+    /// A non-null segment fails the ASCII identifier rule, or equals the reserved
     /// <see cref="MemoryPath.LocalSentinel"/> segment.
     /// </exception>
     public KnowledgeAccessScope(string? tenantId = null, string? userId = null, string? sessionId = null)
@@ -52,7 +52,7 @@ public sealed class KnowledgeAccessScope
 
         try
         {
-            OKF4net.ConceptId.ValidateSegment(value);
+            OKF4net.Internal.CatalogIdentifier.ValidateSegment(value);
         }
         catch (OKF4net.ConceptIdException ex)
         {

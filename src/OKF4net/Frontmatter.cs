@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using OKF4net.Internal;
 using OKF4net.Yaml;
 
 namespace OKF4net;
@@ -23,8 +24,8 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
 {
     /// <summary>
     /// Frontmatter keys a producer's enrichment workflow requires before a
-    /// document is considered publishable. Note this is *stricter* than spec
-    /// conformance (§11), which requires only <c>type</c>.
+    /// document is considered publishable. This is stricter than the concept eligibility
+    /// rule in §3.2, which requires a non-empty <c>type</c>.
     /// </summary>
     public static IReadOnlyList<string> RequiredKeys { get; } = Array.AsReadOnly(["type", "title", "description"]);
 
@@ -36,9 +37,9 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// carry: <see cref="RecommendedFields"/>, minus <c>resource</c> for an
     /// Attested Computation whose <c>resource</c> is absent under §11.2.
     ///
-    /// §4.1 recommends <c>resource</c> but qualifies it in the same breath:
-    /// "Absent for concepts that describe abstract ideas rather than physical
-    /// resources." A §10 Attested Computation is the one concept the spec both
+    /// In v0.3 §4.1, a concept describing a physical resource can use <c>resource</c> as
+    /// the URI that uniquely identifies that asset. Abstract concepts have no <c>resource</c>.
+    /// A §10 Attested Computation is the one concept the spec both
     /// names normatively (§10.1) and shows without a <c>resource</c> in every
     /// example it gives (§10.2, Appendix A), so warning there would call a
     /// well-formed concept deficient. Keyed on that type alone: §4.1 leaves the
@@ -59,10 +60,10 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     private static readonly string[] KnownKeys =
     [
         "type", "title", "description", "resource", "tags",
-        "timestamp",              // legacy §13.1, still recognized (not an extension)
+        "timestamp",              // legacy Appendix B.1, still recognized (not an extension)
         "generated", "verified",  // §5.2
         "sources", "usage_window",// §5.1
-        "status", "stale_after",  // §5.4/§5.5
+        "status", "stale_after", "superseded_by", // §5.4/§5.5
         "runtime", "parameters", "computation", "executor", "attester", // §10
     ];
 
@@ -117,6 +118,9 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// <summary>The optional <c>resource</c> URI for the underlying asset.</summary>
     public string? Resource => Present(_map.Get("resource"))?.AsDisplayString();
 
+    /// <summary>The optional text of the <c>superseded_by</c> path (OKF v0.3 §5.4).</summary>
+    public string? SupersededBy => Present(_map.Get("superseded_by"))?.AsString();
+
     /// <summary>The optional ISO-8601 <c>timestamp</c> of last meaningful change.</summary>
     public string? Timestamp => Present(_map.Get("timestamp"))?.AsDisplayString();
 
@@ -151,14 +155,17 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// <summary>The §5.2 <c>verified</c> stamps (a bare mapping normalizes to one element).</summary>
     public IReadOnlyList<Stamp> Verified => Trust.ParseVerified(Present(_map.Get("verified")));
 
-    /// <summary>The §5.3 trust tier derived from <see cref="Verified"/>.</summary>
-    public TrustTier TrustTier => Trust.DeriveTier(Verified);
+    /// <summary>The current verification events, in document order (OKF v0.3 §5.3). <see cref="Verified"/> retains the complete history.</summary>
+    public IReadOnlyList<Stamp> CurrentVerified => Trust.CurrentEvents(Verified, Generated, Timestamp);
+
+    /// <summary>The OKF v0.3 §5.3 trust tier derived only from current events; historical reviews no longer raise the tier.</summary>
+    public TrustTier TrustTier => Trust.DeriveTier(Verified, Generated, Timestamp);
 
     /// <summary>The §5.4/§5.5 lifecycle (<c>status</c>, <c>stale_after</c>).</summary>
     // The static factory is namespace-qualified because this property shares
     // its name with the Lifecycle type (the C# "Color Color" case) — qualifying
     // keeps the static call unambiguous.
-    public Lifecycle Lifecycle => OKF4net.Lifecycle.From(Present(_map.Get("status"))?.AsDisplayString(), Present(_map.Get("stale_after"))?.AsDisplayString());
+    public Lifecycle Lifecycle => OKF4net.Lifecycle.From(_map.Get("status"), _map.Get("stale_after"));
 
     /// <summary><c>true</c> if <see cref="Type"/> is exactly <c>"Attested Computation"</c> (§10, ordinal comparison).</summary>
     public bool IsAttestedComputation =>
@@ -170,8 +177,13 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// <summary>The §5.2 <c>generated.at</c> timestamp, if any.</summary>
     public string? GeneratedAt => Generated?.At;
 
-    /// <summary>The canonical "last meaningful change" time: <see cref="GeneratedAt"/>, falling back to the legacy <see cref="Timestamp"/> (§13.1).</summary>
-    public string? LastChangedAt => GeneratedAt ?? Timestamp;
+    /// <summary>
+    /// The readable time of the last meaningful change from a generation mapping (OKF v0.3 §5.2–§5.3).
+    /// Without a generation mapping, returns the legacy <see cref="Timestamp"/> (Appendix B).
+    /// </summary>
+    public string? LastChangedAt => Generated is { } generation
+        ? generation.At is { } at && OkfTimestamp.IsConformant(at) ? at : null
+        : Timestamp;
 
     /// <summary>
     /// The optional <c>tags</c> list. A single scalar is one tag, never split

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using OKF4net.Attestation.Internal;
 using OKF4net.Providers;
 
 namespace OKF4net.Attestation;
@@ -157,7 +158,7 @@ public sealed class AttestationOrchestrator
 
     /// <summary>
     /// Captures, once and before any runtime is called, everything a run executes (spec §5.4):
-    /// the sanctioned computation — the inline <c># Computation</c> fence, or the
+    /// the sanctioned computation — the fence in the inline <c>Computation</c> section, or the
     /// <c>computation:</c> file read through the provider (the key the load surveyed,
     /// <see cref="Bundle.ReadResourceText(BundleKey, BundleObjectVersion?, out BundleObjectVersion)"/>),
     /// pinned to the version the image was loaded with (<see cref="Bundle.ExecutableResources"/>)
@@ -224,11 +225,9 @@ public sealed class AttestationOrchestrator
             return Refused($"concept '{concept.Id}' is not part of the bundle image it was given with", imageOutdated: false);
         }
 
-        // v0.3 §11.2 rule 3; lot 4 design §6: running the remaining parameters
-        // could omit a required input. Refuse before reading code or entering a runtime.
-        if (concept.Document.Frontmatter.ComputationContract.HasIgnoredParameters)
+        if (MalformedContractReason(concept.Document.Frontmatter.ComputationContract) is { } reason)
         {
-            return Refused("computation has ignored parameter entries; repair their name and type before running", imageOutdated: false);
+            return Refused(reason, imageOutdated: false);
         }
 
         SanctionedComputation resolved;
@@ -295,7 +294,7 @@ public sealed class AttestationOrchestrator
                 break;
 
             default:
-                return Refused("attested computation has no computation (neither an inline `# Computation` fence nor a `computation:` path)", imageOutdated: false);
+                return Refused("attested computation has no computation (neither an inline Computation section nor a `computation:` path)", imageOutdated: false);
         }
 
         // A positive check: anything that is not a fully pinned resource refuses, so that a
@@ -337,6 +336,16 @@ public sealed class AttestationOrchestrator
 
         return new AttestationCaptureResult(new AttestationCapture(concept.Id, bundle, resolved, attesterSourceText), null, false);
     }
+
+    // v0.3 §10.2, §10.3 and §11.2: an unreadable declaration cannot select
+    // different code or silently reduce the required inputs or evidence.
+    private static string? MalformedContractReason(AttestedComputationContract contract) => contract switch
+    {
+        { HasIgnoredParameters: true } => "computation has ignored parameter entries; repair their name and type before running",
+        { HasMalformedComputation: true } => "malformed 'computation' declaration; supply a file path before running",
+        { Executor.HasIgnoredReceiptItems: true } => "executor.receipt has ignored entries; supply receipt field names before running",
+        _ => null,
+    };
 
     private static AttestationCaptureResult Refused(string reason, bool imageOutdated) => new(null, Fail(reason), imageOutdated);
 
@@ -390,6 +399,11 @@ public sealed class AttestationOrchestrator
 
         var frontmatter = concept.Document.Frontmatter;
         var contract = frontmatter.ComputationContract;
+        if (MalformedContractReason(contract) is { } reason)
+        {
+            return Fail(reason);
+        }
+
         var resolved = capture.Computation;
         var attesterSourceText = capture.AttesterSourceText;
 
@@ -429,8 +443,9 @@ public sealed class AttestationOrchestrator
         }
 
         // Step 4: every required parameter must be supplied; extra values are ignored (§10.3).
+        var declaredValues = DeclaredParameterValues.Filter(parameterValues, contract.Parameters);
         var missingParameters = contract.Parameters
-            .Where(p => p.Required && !parameterValues.ContainsKey(p.Name))
+            .Where(p => p.Required && !declaredValues.ContainsKey(p.Name))
             .Select(p => $"missing required parameter '{p.Name}'")
             .ToArray();
         if (missingParameters.Length > 0)
@@ -459,7 +474,7 @@ public sealed class AttestationOrchestrator
         // wrong visible as a displayable success.
         var (bindOk, bound, bindReason, bindError) = await RunStageAsync(
             "binder",
-            ct => runtime.Binder.BindAsync(contract, resolved, parameterValues, ct),
+            ct => runtime.Binder.BindAsync(contract, resolved, declaredValues, ct),
             cancellationToken).ConfigureAwait(false);
         if (!bindOk)
         {
@@ -508,7 +523,9 @@ public sealed class AttestationOrchestrator
         var (stale, staleAdmitted) = EvaluateStaleness(frontmatter.Lifecycle, effectivePolicy);
         if (!staleAdmitted)
         {
-            reasons.Add("concept is stale and the gating policy does not admit it");
+            reasons.Add(stale == StaleState.Unknown
+                ? $"concept has {AuditVocabulary.Freshness(frontmatter.Lifecycle, false)} and the gating policy does not admit it"
+                : "concept is stale and the gating policy does not admit it");
         }
 
         var displayable = receiptShapeOk && verdict is { Passed: true } && staleAdmitted;
@@ -782,24 +799,13 @@ public sealed class AttestationOrchestrator
         return (ComputeStale(lifecycle, now), policy.Admits(lifecycle, now));
     }
 
-    private static StaleState ComputeStale(Lifecycle lifecycle, DateTimeOffset now)
-    {
-        // A stale_after that is absent *or unparseable* is Unknown, never
-        // Fresh: IsStale alone returns false for both, so Fresh would assert a
-        // freshness nothing established. This is reporting, not gating -- the
-        // gate admits the concept either way (StalePolicy.Admits returns true
-        // when StaleAfter is null, under every mode, which
-        // StalePolicyTests.A_malformed_stale_after_is_admitted_by_every_mode
-        // pins as deliberate: the validator owns that diagnostic, and a policy
-        // must not silently drop a concept over an unreadable stamp). What
-        // Unknown buys is that a caller inspecting Outcome.Stale can tell "we
-        // checked, it is current" from "we could not check", instead of being
-        // told the second is the first.
-        if (lifecycle.StaleAfter is null)
+    // Keep the existing public outcome enum: no deadline and an unreadable deadline
+    // both report Unknown, but only the latter is refused by Strict/Tolerate (§5.5).
+    private static StaleState ComputeStale(Lifecycle lifecycle, DateTimeOffset now) =>
+        lifecycle.FreshnessAt(now) switch
         {
-            return StaleState.Unknown;
-        }
-
-        return lifecycle.IsStale(now) ? StaleState.Stale : StaleState.Fresh;
-    }
+            Freshness.Fresh => StaleState.Fresh,
+            Freshness.Stale => StaleState.Stale,
+            _ => StaleState.Unknown,
+        };
 }

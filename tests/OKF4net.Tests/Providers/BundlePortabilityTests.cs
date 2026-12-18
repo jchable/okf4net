@@ -10,7 +10,7 @@ namespace OKF4net.Tests.Providers;
 /// a load refuses only what the provider's storage cannot hold or would alias; what the
 /// portable profile (<see cref="BundleKeyPolicy.Strict"/>) would refuse beyond that becomes a
 /// <see cref="Bundle.PortabilityIssues"/> entry and a <see cref="DiagnosticCode.KeyNotPortable"/>
-/// warning. OKF §11 imposes no naming constraint, so none of these names makes a bundle
+/// warning. OKF §11.1 imposes no naming constraint, so none of these names makes a bundle
 /// non-conformant by itself.
 /// </summary>
 public class BundlePortabilityTests
@@ -99,16 +99,15 @@ public class BundlePortabilityTests
     }
 
     [Fact]
-    public void On_windows_constraints_a_superscript_device_name_is_accepted_and_reported_but_is_no_concept_id()
+    public void On_windows_constraints_a_superscript_device_name_loads_as_a_concept_with_a_warning()
     {
-        // As on `dev`, the concept id rule (ASCII) refuses `COM\u00b9` ; the key itself is one
-        // Windows holds, so the default load reports it as not portable and Strict refuses it.
+        // Windows can hold the name. Strict still reports it as a reserved device name.
         var raw = "COM\u00b9.md";
         var p = new InMemoryBundleProvider(BundleKeyConstraintSets.Windows).Add(raw, Doc).Add("ok.md", Doc);
         var bundle = Bundle.Load(p);
-        Assert.Equal([ConceptId.Parse("ok")], bundle.Concepts.Select(c => c.Id));
+        Assert.NotNull(bundle.Get(ConceptId.Parse("COM\u00b9")));
         Assert.Empty(bundle.RejectedKeys);
-        Assert.Contains("Invalid concept id segment", Assert.Single(bundle.ParseProblems).Error);
+        Assert.Empty(bundle.ParseProblems);
         var reason = StrictReason(BundleKeyConstraintSets.Windows, raw);
         Assert.Contains("reserved Windows device name 'COM\u00b9'", reason);
         Assert.Equal([new BundlePortabilityIssue(BundleKey.Parse(raw), reason)], bundle.PortabilityIssues);
@@ -118,19 +117,16 @@ public class BundlePortabilityTests
     }
 
     [Fact]
-    public void A_space_before_the_extension_is_portable_and_no_concept_id_as_on_dev()
+    public void A_space_before_the_extension_is_portable_and_loads_as_a_concept()
     {
         // `a .md` does not END with a space: Windows holds it, so it is no portability issue.
-        // The concept id rule (`[A-Za-z0-9_][A-Za-z0-9_.-]*`) refuses it, as `dev` did.
         var p = new InMemoryBundleProvider(BundleKeyConstraintSets.Linux).Add("a .md", Doc).Add("ok.md", Doc);
         Assert.Null(new BundleKeyValidator(BundleKeyConstraintSets.Linux, BundleKeyPolicy.Strict).CheckKey(BundleKey.Parse("a .md")));
         foreach (var bundle in new[] { Bundle.Load(p), Bundle.Load(p, StrictOptions) })
         {
-            Assert.Equal([ConceptId.Parse("ok")], bundle.Concepts.Select(c => c.Id));
+            Assert.NotNull(bundle.Get(ConceptId.Parse("a ")));
             Assert.Empty(bundle.RejectedKeys);
-            var problem = Assert.Single(bundle.ParseProblems);
-            Assert.Equal("a .md", problem.RawName);
-            Assert.Contains("Invalid concept id segment", problem.Error);
+            Assert.Empty(bundle.ParseProblems);
             Assert.Empty(bundle.PortabilityIssues);
         }
     }
@@ -153,18 +149,14 @@ public class BundlePortabilityTests
     }
 
     [Fact]
-    public void On_linux_constraints_a_directory_ending_with_a_space_is_accepted_and_reported_but_is_no_concept_id()
+    public void On_linux_constraints_a_directory_ending_with_a_space_loads_as_a_concept_with_a_warning()
     {
-        // The key is one the storage holds; the concept id rule refuses the space, as on `dev`,
-        // so the file is an unparseable document AND a non-portable name.
         const string raw = "a /x.md";
         var p = new InMemoryBundleProvider(BundleKeyConstraintSets.Linux).Add(raw, Doc).Add("ok.md", Doc);
         var bundle = Bundle.Load(p);
-        Assert.Equal([ConceptId.Parse("ok")], bundle.Concepts.Select(c => c.Id));
+        Assert.NotNull(bundle.Get(ConceptId.Parse("a /x")));
         Assert.Empty(bundle.RejectedKeys);
-        var problem = Assert.Single(bundle.ParseProblems);
-        Assert.Equal(raw, problem.RawName);
-        Assert.Contains("Invalid concept id segment", problem.Error);
+        Assert.Empty(bundle.ParseProblems);
 
         var reason = StrictReason(BundleKeyConstraintSets.Linux, raw);
         Assert.Contains("ends with '.' or a space", reason);
@@ -174,12 +166,9 @@ public class BundlePortabilityTests
         var warning = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.KeyNotPortable);
         Assert.Equal(Severity.Warning, warning.Severity);
         Assert.Equal(BundleDisplayPath.Compose(p.Location, BundleKey.Parse(raw)), warning.Path);
-        Assert.Null(warning.Concept);
+        Assert.Equal(ConceptId.Parse("a /x"), warning.Concept);
         Assert.Equal("the name is not portable: " + reason, warning.Message);
-
-        // Reported right after the unparseable-document error of the same file.
-        var all = report.Diagnostics.ToList();
-        Assert.Equal(all.FindIndex(d => d.Code == DiagnosticCode.UnparseableDocument) + 1, all.IndexOf(warning));
+        Assert.True(report.IsConformant);
 
         var strict = Bundle.Load(p, StrictOptions);
         Assert.Equal(reason, Assert.Single(strict.ParseProblems).Error);
@@ -225,10 +214,9 @@ public class BundlePortabilityTests
         var p = new InMemoryBundleProvider(BundleKeyConstraintSets.MacOS).Add(nfd, Doc).Add("ok.md", Doc);
         var bundle = Bundle.Load(p);
 
-        // The key is accepted (macOS holds a decomposed name); like any non-ASCII name it is
-        // no concept id, which `dev` reported the same way.
         Assert.Empty(bundle.RejectedKeys);
-        Assert.Contains("Invalid concept id segment", Assert.Single(bundle.ParseProblems).Error);
+        Assert.Empty(bundle.ParseProblems);
+        Assert.NotNull(bundle.Get(ConceptId.Parse(nfd[..^3])));
         var reason = StrictReason(BundleKeyConstraintSets.MacOS, nfd);
         Assert.Contains("U+0301", reason);
         Assert.Equal([new BundlePortabilityIssue(BundleKey.Parse(nfd), reason)], bundle.PortabilityIssues);

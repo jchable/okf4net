@@ -1,3 +1,7 @@
+---
+okf_version: "0.3"
+---
+
 # Subdirectories
 
 * [tables](tables/index.md) - The Postgres tables this bundle grounds against.

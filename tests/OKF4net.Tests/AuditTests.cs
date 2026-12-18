@@ -18,6 +18,40 @@ public class AuditTests
         => ConceptAudit.Run(Load(tmp), query, new FixedClock(Today));
 
     [Fact]
+    public void The_audit_tier_counts_current_events_only()
+    {
+        // v0.3 §5.3: an old human review cannot raise the current tier.
+        using var tmp = new TempDir();
+        const string history = "verified:\n  - { by: human:ada, at: 2026-01-01 }\n  - { by: process:bot, at: 2026-02-01 }\n";
+        tmp.Write("machine.md", "---\ntype: Note\ngenerated: { by: process:writer, at: 2026-02-01 }\n" + history + "---\n");
+        tmp.Write("unknown-change.md", "---\ntype: Note\ngenerated: { by: process:writer }\n" + history + "---\n");
+        tmp.Write("human.md", "---\ntype: Note\n" + history + "---\n");
+
+        var report = Audit(tmp, new AuditQuery(Trust: new HashSet<TrustTier> { TrustTier.MachineConfirmed }));
+
+        Assert.Equal("machine", Assert.Single(report.Findings).Id.ToString());
+        Assert.Equal(1, report.TrustCounts[TrustTier.Unverified]);
+        Assert.Equal(1, report.TrustCounts[TrustTier.MachineConfirmed]);
+        Assert.Equal(1, report.TrustCounts[TrustTier.HumanReviewed]);
+    }
+
+    [Theory]
+    [InlineData("generated: { by: process:writer }\n", "{ by: human:ada, at: 2026-01-01 }", true)]
+    [InlineData("generated: { by: process:writer, at: unreadable }\n", "{ by: human:ada, at: 2026-01-01 }", true)]
+    [InlineData("generated: { by: process:writer, at: 2026-02-01 }\n", "{ by: human:ada, at: unreadable }", true)]
+    [InlineData("generated: { by: process:writer }\n", "{ by: human:ada }", false)]
+    [InlineData("", "{ by: human:ada, at: 2026-01-01 }", false)]
+    [InlineData("generated: { by: process:writer, at: 2026-01-01 }\n", "{ by: human:ada, at: 2026-01-01 }", false)]
+    public void Review_outdated_means_events_exist_and_none_is_current(string generated, string verified, bool expected)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("note.md", "---\ntype: Note\n" + generated + "verified: " + verified + "\n---\n");
+
+        Assert.Equal(expected, Assert.Single(Audit(tmp).Findings).IsReviewOutdated);
+        Assert.Equal(expected ? 1 : 0, Audit(tmp, new AuditQuery(ReviewOutdatedOnly: true)).Findings.Count);
+    }
+
+    [Fact]
     public void Counts_the_three_trust_tiers()
     {
         using var tmp = new TempDir();
@@ -34,7 +68,7 @@ public class AuditTests
     }
 
     [Fact]
-    public void Unknown_status_counts_as_stable()
+    public void Unknown_status_is_counted_separately()
     {
         using var tmp = new TempDir();
         tmp.Write("a.md", "---\ntype: Metric\nstatus: retired\n---\n");
@@ -42,9 +76,12 @@ public class AuditTests
 
         var report = Audit(tmp);
 
-        Assert.Equal(1, report.StatusCounts[ConceptStatus.Stable]);
+        Assert.Equal(0, report.StatusCounts[ConceptStatus.Stable]);
+        Assert.Equal(1, report.StatusCounts[ConceptStatus.Unknown]);
         Assert.Equal(1, report.StatusCounts[ConceptStatus.Draft]);
         Assert.Equal(0, report.StatusCounts[ConceptStatus.Deprecated]);
+        Assert.Equal("retired", report.Findings.Single(f => f.Id.ToString() == "a").StatusRaw);
+        Assert.Null(report.Findings.Single(f => f.Id.ToString() == "b").StatusRaw);
     }
 
     [Theory]
@@ -59,6 +96,7 @@ public class AuditTests
         var report = Audit(tmp);
 
         Assert.Equal(expectedStale, report.Findings.Single().IsStale);
+        Assert.Equal(expectedStale ? Freshness.Stale : Freshness.Fresh, report.Findings.Single().Freshness);
         Assert.Equal(expectedStale ? 1 : 0, report.StaleCount);
     }
 
@@ -72,7 +110,11 @@ public class AuditTests
         var report = Audit(tmp);
 
         Assert.Equal(0, report.StaleCount);
-        Assert.Empty(ConceptAudit.Run(Load(tmp), new AuditQuery(StaleOnly: true), new FixedClock(Today)).Findings);
+        Assert.Equal(1, report.UnreadableStaleAfterCount);
+        Assert.Equal(Freshness.Unreadable, report.Findings.Single(f => f.Id.ToString() == "bad").Freshness);
+        Assert.Equal(Freshness.NoDeadline, report.Findings.Single(f => f.Id.ToString() == "none").Freshness);
+        Assert.Equal(1, Audit(tmp, new AuditQuery(Type: "Other")).UnreadableStaleAfterCount);
+        Assert.Equal("bad", Assert.Single(Audit(tmp, new AuditQuery(StaleOnly: true)).Findings).Id.ToString());
         Assert.True(report.Findings.Single(f => f.Id.ToString() == "bad").Lifecycle.StaleAfterMalformed);
     }
 
@@ -282,10 +324,7 @@ public class AuditTests
     }
 
     /// <summary>
-    /// #156: a review is outdated when the content's last change (§5.2 <c>generated.at</c>,
-    /// §13.1 <c>timestamp</c> as fallback) is strictly later than the latest readable
-    /// <c>verified[].at</c>. Neither the tier nor any count moves; without either instant
-    /// nothing is claimed.
+    /// v0.3 §5.3: complete events with none current make the review outdated and the tier unverified.
     /// </summary>
     [Fact]
     public void A_review_is_outdated_only_when_the_content_changed_strictly_after_the_latest_stamp()
@@ -302,7 +341,7 @@ public class AuditTests
         var all = Audit(tmp).Findings.ToDictionary(f => f.Id.ToString());
 
         Assert.True(all["after"].IsReviewOutdated);
-        Assert.Equal(TrustTier.MachineConfirmed, all["after"].Trust); // a signal, not a tier change
+        Assert.Equal(TrustTier.Unverified, all["after"].Trust);
         Assert.False(all["before"].IsReviewOutdated); // the latest stamp counts, not the first
         Assert.Equal(new DateTimeOffset(2026, 7, 5, 10, 0, 0, TimeSpan.Zero), all["before"].LastVerifiedAt);
         Assert.False(all["equal"].IsReviewOutdated); // strictly later only; a bare mapping is a one-element list
@@ -310,12 +349,12 @@ public class AuditTests
         Assert.Equal(new DateTimeOffset(2026, 7, 9, 0, 0, 0, TimeSpan.Zero), all["legacy"].LastChangedAt);
         Assert.False(all["nochange"].IsReviewOutdated);
         Assert.Null(all["nochange"].LastChangedAt);
-        Assert.False(all["unread"].IsReviewOutdated);
+        Assert.True(all["unread"].IsReviewOutdated);
         Assert.Null(all["unread"].LastVerifiedAt);
         Assert.False(all["unverified"].IsReviewOutdated);
 
         var selected = Audit(tmp, new AuditQuery(ReviewOutdatedOnly: true));
-        Assert.Equal(["after", "legacy"], selected.Findings.Select(f => f.Id.ToString()));
+        Assert.Equal(["after", "legacy", "unread"], selected.Findings.Select(f => f.Id.ToString()));
         Assert.Equal(7, selected.ConceptCount); // the counts never narrow with the query
     }
 

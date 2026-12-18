@@ -58,7 +58,22 @@ public class FrontmatterSyntaxDiagnosticsTests
         Assert.Equal((int)DiagnosticCode.ComputationParameterMissingType + 1, (int)DiagnosticCode.ComputationParameterRequiredNotBoolean);
         Assert.Equal((int)DiagnosticCode.ComputationParameterRequiredNotBoolean + 1, (int)DiagnosticCode.SourceInvalidAuthor);
         Assert.Equal((int)DiagnosticCode.SourceInvalidAuthor + 1, (int)DiagnosticCode.ActorSchemeCaseVariant);
-        Assert.Equal(DiagnosticCode.ActorSchemeCaseVariant, Enum.GetValues<DiagnosticCode>().Max());
+        Assert.Equal((int)DiagnosticCode.ActorSchemeCaseVariant + 1, (int)DiagnosticCode.SupersededByNotAPath);
+        Assert.Equal((int)DiagnosticCode.SupersededByNotAPath + 1, (int)DiagnosticCode.SupersededByWithoutDeprecated);
+        Assert.Equal((int)DiagnosticCode.SupersededByWithoutDeprecated + 1, (int)DiagnosticCode.SupersededByTargetInvalid);
+        Assert.Equal((int)DiagnosticCode.SupersededByTargetInvalid + 1, (int)DiagnosticCode.SupersededByCycle);
+        Assert.Equal((int)DiagnosticCode.SupersededByCycle + 1, (int)DiagnosticCode.SourceScopeDescriptor);
+        Assert.Equal((int)DiagnosticCode.SourceScopeDescriptor + 1, (int)DiagnosticCode.ComputationMalformed);
+        Assert.Equal((int)DiagnosticCode.ComputationMalformed + 1, (int)DiagnosticCode.ExecutorReceiptItemIgnored);
+        Assert.Equal((int)DiagnosticCode.ExecutorReceiptItemIgnored + 1, (int)DiagnosticCode.BundleMetadataNotText);
+        Assert.Equal((int)DiagnosticCode.BundleMetadataNotText + 1, (int)DiagnosticCode.InvalidBundleLicense);
+        Assert.Equal((int)DiagnosticCode.InvalidBundleLicense + 1, (int)DiagnosticCode.LogHasFrontmatter);
+        Assert.Equal((int)DiagnosticCode.LogHasFrontmatter + 1, (int)DiagnosticCode.LogDayOutOfOrder);
+        Assert.Equal((int)DiagnosticCode.LogDayOutOfOrder + 1, (int)DiagnosticCode.LogDateDuplicate);
+        Assert.Equal((int)DiagnosticCode.LogDateDuplicate + 1, (int)DiagnosticCode.LogEntryOutsideDay);
+        Assert.Equal((int)DiagnosticCode.LogEntryOutsideDay + 1, (int)DiagnosticCode.IndexMissingSectionHeading);
+        Assert.Equal((int)DiagnosticCode.IndexMissingSectionHeading + 1, (int)DiagnosticCode.ComputationOutlineLimitReached);
+        Assert.Equal(DiagnosticCode.ComputationOutlineLimitReached, Enum.GetValues<DiagnosticCode>().Max());
     }
 
     [Fact]
@@ -326,16 +341,16 @@ public class FrontmatterSyntaxDiagnosticsTests
         Assert.Single(Of(report, DiagnosticCode.YamlVersionDirective));
         Assert.Single(Of(report, DiagnosticCode.CustomYamlTag));
         Assert.Single(Of(report, DiagnosticCode.MergeKey));
-        Assert.Single(Of(report, DiagnosticCode.RootIndexExtraFrontmatter));
+        Assert.True(report.IsConformant);
     }
 
     [Fact]
     public void A_tagged_key_in_the_root_index_is_another_key_and_warns()
     {
-        // `!x okf_version` is not the key `okf_version` (§12): the existing error, and the tag.
+        // `!x okf_version` is an extension key (v0.3 §8.1) and still carries a custom tag.
         var report = ValidateRootIndex("---\n!x okf_version: '0.2'\n---\n\n# Listing\n");
 
-        Assert.Single(Of(report, DiagnosticCode.RootIndexExtraFrontmatter));
+        Assert.True(report.IsConformant);
         Assert.Single(Of(report, DiagnosticCode.CustomYamlTag));
         Assert.Empty(Of(report, DiagnosticCode.UnsupportedOkfVersion));
     }

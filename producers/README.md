@@ -1,6 +1,6 @@
 # `okfgen` — the OKF producer
 
-A standalone CLI that reads a repository and writes an OKF v0.2 bundle describing it:
+A standalone CLI that reads a repository and writes an OKF v0.3 bundle describing it:
 a repository `overview`, one concept per detected package and doc, and — for C# —
 one concept per namespace, type and member, with `## Calls` links between them.
 
@@ -9,6 +9,10 @@ by project reference, is **not** part of `OKF4net.sln`, is **not** published to 
 today, and is exempt from the repository's zero-third-party-dependency rule
 (`Microsoft.Extensions.Hosting`, `System.CommandLine`, `Microsoft.CodeAnalysis.CSharp`,
 `TreeSitter.DotNet`). `OkfProducer.Core` itself still references only `OKF4net`.
+
+The root `index.md` declares `okf_version: "0.3"` when the index has no frontmatter.
+Index regeneration keeps any existing root frontmatter, including a version already
+declared there (OKF v0.3 §8.1).
 
 ## Before you touch this code
 
@@ -47,7 +51,7 @@ dotnet run --project producers/src/OkfProducer.Cli -- validate --okf ./bundle
 |---|---|---|
 | `--repo <path>` | required | Repository to scan. |
 | `--out <path>` | required | Bundle to write. |
-| `--update` | off | Write into a non-empty `--out`. Concepts this run does not generate are preserved — except under `code`, where a concept the previous run claimed and this one no longer produces is pruned. Without it or `--reset`, a non-empty `--out` is refused; a directory holding nothing but the `.okf-write-<32 hex>.tmp` files an interrupted write leaves behind counts as empty. Those files are never copied into a bundle, and the run names the ones it leaves in place (here, and in a directory pruning would otherwise have removed). A directory kept only for such files gets an `index.md` that lists nothing, written before the indexes are regenerated, so that its parent's index lists it as a later `okf index` would (index regeneration skips names starting with a dot, so it sees the directory through that index only), never as a missing file. |
+| `--update` | off | Write into a non-empty `--out`. Regenerated concepts keep all frontmatter keys okfgen does not own, including nested keys, with best-effort preservation of comments (§4 and §4.1). Concepts this run does not generate are preserved — except under `code`, where a concept the previous run claimed and this one no longer produces is pruned. Without it or `--reset`, a non-empty `--out` is refused; a directory holding nothing but the `.okf-write-<32 hex>.tmp` files an interrupted write leaves behind counts as empty. Those files are never copied into a bundle, and the run names the ones it leaves in place (here, and in a directory pruning would otherwise have removed). A directory kept only for such files gets an `index.md` that lists nothing, written before the indexes are regenerated, so that its parent's index lists it as a later `okf index` would (index regeneration skips names starting with a dot, so it sees the directory through that index only), never as a missing file. |
 | `--reset` / `--force` | off | Delete and recreate `--out` first. Refused when `--out` is, or contains, `--repo`, and refused when `--out` holds a symbolic link or junction (see below). The delete happens at the commit boundary, so a run that fails while *generating* leaves the old bundle — but a run interrupted during the commit itself leaves an empty or half-repopulated directory, and unlike every other operation here that costs the hand-written concepts outside `code` too. `--reset` means "throw this bundle away and write it again"; `--update` is the flag with no such window. |
 | `--repo-url <url>` | absent | Permalink base, e.g. `https://github.com/owner/repo`. With a ref, every concept gets a forge-URL `resource`: a code concept links to its declaration with a line span, a `packages/`/`docs/` one to the whole file it describes. Without both, a code concept emits **no `resource` at all** and a `packages/`/`docs/` one falls back to its repository-relative path — see below. |
 | `--rev <ref>` | current branch | The ref permalinks point at. Never a commit sha by default: a sha would rewrite every code concept's `resource` on the next commit. On a detached HEAD there is no branch name, so this becomes required for permalinks. |
@@ -150,40 +154,38 @@ no MSBuild logic from the scanned tree is evaluated**, and calls are resolved by
 name-matching baseline — which refuses an ambiguous name rather than guessing it, so the call
 links you lose are edges, not correctness. The run says so in a note.
 
-Two things it is **not**. It does not make the run process-free: `okfgen` runs `git` in the
-scanned tree, with the repository as the working directory, reading its `.git/config`. How
-many times depends on the flags, so here is the whole of it rather than a number. `git show
--s` and `git rev-parse` run on *every* generate — they stamp `overview`'s `generated.at`
-and `revision`. `git symbolic-ref` runs as well, **unless `--rev` already named the ref**, in
-which case the branch is never read — and where it succeeds it is followed by a second
-`git rev-parse --verify HEAD`, because an *unborn* branch (`git init` with no commit yet) is a
-branch name that names no commit, and permalinks built against it point at nothing. And
-`--check` runs one further `git rev-parse` in the scanned tree before the regeneration it
-compares against, on top of that regeneration's own. Two to five invocations, then. Far less exposure than MSBuild — none of them triggers a hook,
-an fsmonitor, or a pager with stdout redirected — but it is not nothing, and this section
-used to say "no process is spawned". And it is not free of structural cost: the source-ownership
-map comes out of the same MSBuild query, so with the flag on there is **no `packages` →
-namespace containment link at all**, and under `--update` those links are overwritten.
+`okfgen` runs `git` with the scanned repository as its working directory. Every
+generation runs `git rev-parse` to resolve HEAD, then `git show -s` to read the
+resolved commit's timestamp. When `--rev` is omitted, `git symbolic-ref` looks
+up the branch and `git rev-parse --verify HEAD` checks that the branch has a
+commit before it is used for permalinks. `--check` reads HEAD once more before
+regeneration. These commands read the repository's `.git/config` and run with
+stdout redirected, without invoking hooks, fsmonitor, or a pager.
+
+Source ownership comes from the same MSBuild query. With `--no-msbuild`, package
+concepts omit their namespace containment links. `--update` also removes the
+links from previously generated package concepts.
 
 It is **off by default on purpose**. Turning it on by default would silently degrade the
 resolution quality of every run that exists today, which is a worse trade than a documented
 hazard with a lever next to it.
 
-### What `revision` on `overview` does and does not say
+### Source provenance and generation timestamps
 
-`overview` carries a `revision` field holding the exact HEAD sha, and it names the
-**committed HEAD — never the working tree**. Both `git show -s` and `git rev-parse` report
-the commit currently checked out regardless of any uncommitted change to the source the run
-actually scanned, so on a dirty tree `revision` names a commit this bundle was **not**, byte
-for byte, generated from. There is no attempt to detect that and no fabricated value in its
-place: a sha is either the checked-out one or absent.
+`x-okfgen-revision` records the checked-out HEAD SHA. For content derived from a
+source commit, okfgen uses that commit's UTC committer time as `generated.at`
+on both `overview` and every `code/` concept, including containers. This is
+okfgen's reading of the last meaningful content change in OKF v0.3 §5.2.
+Generation scans the working tree, so uncommitted edits can affect the output.
+The timestamp and verification currency only see those edits after they are committed.
+Reproducing the bundle from the recorded SHA requires a clean source tree. With
+no readable HEAD, generation omits the timestamp and revision and `--check`
+excludes the two overview fields for compatibility with older bundles.
 
-Two consequences worth stating rather than discovering. A reader treating `revision` as
-"check out this commit and you get this bundle" is right only when the tree was clean at
-generation time. And `--check` cannot see the difference either: both sides carry the same
-revision, so a bundle generated from uncommitted edits can be reported as having no drift.
-
-Generating from a clean tree is what makes the field mean what it appears to mean.
+`generated.x-okfgen-engines` records the versions of the engines that ran.
+These producer keys and `x-okfgen-description-source` use the namespace from
+§4.1. During update, the current description-source key takes precedence over
+the legacy `description_source` label.
 
 
 ### What a run says about itself
@@ -342,14 +344,13 @@ unlabelled bullet means the mapping has not been checked, not that it holds.
 - `--rev` supplied without `--repo-url`, which does nothing;
 - **a file under `code` that this run took ownership of.** §6.3 stops this producer
   *deleting* a concept no manifest claims; nothing stops it *overwriting* one, because
-  the moment the generator produces the same id the staged file is moved over it. A
-  concept you wrote by hand at an id the producer later generates is replaced — body and
-  all — and this note, naming the file, is the only signal there is. The note says which
-  of the two happened to the *description*: a concept carrying a `description_source` this
+  the moment the generator produces the same id, it updates the concept's body and
+  producer-owned fields. The note names the concept and says what happened to its
+  *description*: a concept carrying an `x-okfgen-description-source` this
   producer does not derive (`manual`, `llm`, anything it never wrote) keeps its
   description under §4.2 and the note says so; anything else loses it with the body. Field
-  preservation applies to concepts this producer wrote before, so the way to keep a
-  hand-written concept whole is to give it an id the producer does not generate;
+  preservation applies to the description, so use a separate id to keep an
+  entire hand-written concept;
 - **a scope narrower than the run that wrote the manifest**, e.g. dropping
   `--include-internal`. Nothing is pruned in that run: a concept missing from it may
   simply be out of scope rather than gone from the repository, and the two are

@@ -6,17 +6,18 @@ import { PageDoc, Chapter, MapTable, Next } from '../../components/doc'
 // Whitespace-significant code samples (blank lines are part of the displayed
 // code) mixing inline syntax-highlighting spans with literal text — kept as
 // verbatim HTML strings per the technique established in Home.tsx, since JSX
-// would collapse the blank lines. Sourced verbatim from
-// website/docs/cli.html.
+// would collapse the blank lines.
 const versionHtml = `$ okf --version
-okf ${__OKF4NET_VERSION__} (OKF spec v0.2)`
+okf ${__OKF4NET_VERSION__} (OKF spec v0.3)`
 
-const validateHtml = `$ okf validate tests/fixtures/appendix_a
-<span class="c">[warning] tests/fixtures/appendix_a/tables/users.md: missing recommended frontmatter field \`description\`</span>
-<span class="c">[warning] tests/fixtures/appendix_a/tables/users.md: missing recommended frontmatter field \`timestamp\`</span>
+const validateHtml = `$ okf validate bundles/acme_retail --as-of 2026-12-18
+[warning] bundles/acme_retail/metrics/gross-margin-legacy.md: missing recommended frontmatter field \`resource\`
+[warning] bundles/acme_retail/metrics/gross-margin.md: missing recommended frontmatter field \`resource\`
+[warning] bundles/acme_retail/metrics/revenue.md: missing recommended frontmatter field \`resource\`
+[warning] bundles/acme_retail/skills/run-on-bq.md: missing recommended frontmatter field \`resource\`
 
-4 concept(s); 0 error(s), 2 warning(s), 0 info.
-<span class="ok">✓ conformant with OKF v0.2</span>`
+9 concept(s); 0 error(s), 4 warning(s), 0 info.
+<span class="ok">✓ conformant with OKF v0.3</span>`
 
 const auditHtml = `$ okf audit bundles/acme_retail --as-of 2027-06-01
 bundle:     bundles/acme_retail
@@ -44,23 +45,22 @@ needs attention (7):
   policies/revenue-recognition  stale 2026-12-31  human-reviewed  stable
   tables/orders  stale 2026-12-31  human-reviewed  stable`
 
-const auditQueryHtml = `<span class="c"># any filter flag switches to one line per concept — pipe-friendly</span>
-$ okf audit bundles/acme_retail --trust unverified
+const auditQueryHtml = `<span class="c"># filter flags produce one line per matching concept</span>
+$ okf audit acme_retail --trust unverified --as-of 2026-12-18
 skills/run-on-bq  no-stale-after  unverified  stable`
 
-const verifyHtml = `$ okf verify bundles/acme_retail metrics/revenue --by human:ada --at 2026-08-28T09:14:00Z
-recorded metrics/revenue  human:ada  2026-08-28T09:14:00Z
+const verifyHtml = `$ okf verify acme_retail metrics/revenue --by human:ada --at 2026-12-18T09:00:00Z
+recorded metrics/revenue  human:ada  2026-12-18T09:00:00Z
 
-<span class="c"># a repeat review from the same actor replaces its own stamp</span>
-$ okf verify bundles/acme_retail metrics/revenue --by human:ada --at 2026-09-15T09:00:00Z
-recorded metrics/revenue  human:ada  2026-09-15T09:00:00Z  (replaces 2026-08-28T09:14:00Z)`
+<span class="c"># a later review appends a second event for the same actor</span>
+$ okf verify acme_retail metrics/revenue --by human:ada --at 2026-12-18T10:00:00Z
+recorded metrics/revenue  human:ada  2026-12-18T10:00:00Z`
 
-const verifyLoopHtml = `<span class="c"># "-" reads concept ids from standard input, one per line -- audit's worklist becomes verify's input</span>
-$ okf audit bundles/acme_retail --trust unverified | cut -d' ' -f1 | okf verify bundles/acme_retail --by human:ada -
-recorded skills/run-on-bq  human:ada  2026-08-28T21:22:23Z`
+const verifyLoopHtml = `$ okf audit acme_retail --trust unverified --as-of 2026-12-18 | cut -d' ' -f1 | okf verify acme_retail --by human:ada --at 2026-12-18T10:00:00Z -
+recorded skills/run-on-bq  human:ada  2026-12-18T10:00:00Z`
 
-const verifyDryRunHtml = `$ okf verify bundles/acme_retail metrics/gross-margin --by human:ada --dry-run
-would record metrics/gross-margin  human:ada  (now)`
+const verifyDryRunHtml = `$ okf verify acme_retail metrics/gross-margin --by human:ada --at 2026-12-18T10:00:00Z --dry-run
+would record metrics/gross-margin  human:ada  2026-12-18T10:00:00Z`
 
 const infoHtml = `$ okf info tests/fixtures/appendix_a
 bundle:     tests/fixtures/appendix_a
@@ -210,7 +210,7 @@ export default function Cli() {
                   <a href="#validate">validate</a>
                 </td>
                 <td>&lt;bundle&gt;</td>
-                <td>Check a bundle against OKF v0.2 conformance (§11)</td>
+                <td>Check a bundle against OKF v0.3 conformance (§11)</td>
               </tr>
               <tr>
                 <td>
@@ -354,9 +354,10 @@ export default function Cli() {
 
         <Chapter id="verify" title="verify <bundle> <id>… --by <actor>" refText="§5.2 — the verb that answers audit">
           <p>
-            Records a review: adds — or, for a repeat review from the same actor, replaces — a{' '}
-            <code>{'{by, at}'}</code> entry in each named concept's <code>verified</code> list. Every id is checked
-            for existence and §11 conformance <strong>before anything is written</strong>, so a batch with one bad id
+            In these commands, <code>acme_retail</code> is a writable copy of <code>bundles/acme_retail</code>.
+            The command appends a{' '}
+            <code>{'{by, at}'}</code> entry to each named concept's <code>verified</code> history. Every id is checked
+            for existence and concept eligibility (§3.2) <strong>before anything is written</strong>, so a batch with one bad id
             is rejected as a whole at that stage; a failure partway through the write phase (I/O, permissions) can
             still leave the concepts already written stamped, and the output says exactly what landed. Exits{' '}
             <code>0</code> on success, <code>1</code> otherwise.
@@ -376,8 +377,7 @@ export default function Cli() {
             is still an error.
           </p>
           <p>
-            Re-running <code>okf audit … --trust unverified</code> afterward prints nothing — the concept it just
-            stamped left the worklist. <code>--dry-run</code> shows what would be recorded without writing;{' '}
+            With a current stamp, the concept leaves the <code>--trust unverified</code> worklist. <code>--dry-run</code> shows what would be recorded without writing;{' '}
             <code>--at &lt;yyyy-MM-ddTHH:mm:ssZ&gt;</code> overrides the default of "now" for reproducible scripting.
           </p>
           <pre className="block" dangerouslySetInnerHTML={{ __html: verifyDryRunHtml }} />

@@ -7,7 +7,7 @@ tags:
   - csharp
   - type
   - public
-description_source: doc-comment
+x-okfgen-description-source: doc-comment
 generated:
   by: okfgen/0.1.0
 ---
@@ -22,5 +22,5 @@ Keeps the scanners one run knows about.
 
 ## Contains
 
-- [Registry.Count](/code/csharp/n/registry/count)
-- [Registry.Register](/code/csharp/n/registry/register)
+- [Registry.Count](/code/csharp/n/registry/count.md)
+- [Registry.Register](/code/csharp/n/registry/register.md)

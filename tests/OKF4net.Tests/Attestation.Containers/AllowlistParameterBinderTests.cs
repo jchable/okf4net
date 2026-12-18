@@ -44,6 +44,39 @@ public class AllowlistParameterBinderTests
             async () => await binder.BindAsync(Contract, Computation, new Dictionary<string, object?> { ["name"] = 42 }));
     }
 
+    [Theory]
+    [InlineData("timestamp", 42)]
+    [InlineData("timestamp", true)]
+    [InlineData("timestamp", "2026-02-30T00:00:00Z")]
+    [InlineData("timestamp", "2026-01-01T00:00:00")]
+    [InlineData("timestamp", "2026-01-01")]
+    [InlineData("date", "2026-02-30")]
+    [InlineData("date", "2026-13-01")]
+    [InlineData("date", "0000-01-01")]
+    [InlineData("date", "2026-01-01T00:00:00Z")]
+    public async Task The_container_filter_rejects_a_mistyped_timestamp_or_date(string type, object value)
+    {
+        var contract = Contract with { Parameters = [new ComputationParameter("when", type, Required: true)] };
+
+        var error = await Assert.ThrowsAsync<AttestationDiagnosticException>(async () =>
+            await new AllowlistParameterBinder().BindAsync(contract, Computation, new Dictionary<string, object?> { ["when"] = value }));
+
+        Assert.Contains($"declared type '{type}'", error.Message);
+    }
+
+    [Theory]
+    [InlineData("date", "2024-02-29")]
+    [InlineData("timestamp", "2024-02-29T04:05:06.789+02:00")]
+    [InlineData("runtime-specific", "2026-02-30")]
+    public async Task The_container_filter_preserves_valid_temporal_and_runtime_specific_values(string type, string value)
+    {
+        var contract = Contract with { Parameters = [new ComputationParameter("when", type, Required: true)] };
+
+        var bound = await new AllowlistParameterBinder().BindAsync(contract, Computation, new Dictionary<string, object?> { ["when"] = value });
+
+        Assert.Equal(value, bound.Values["when"]);
+    }
+
     /// <summary>
     /// The non-regression case the design names, and the reason this whole design
     /// exists: the bound text must be the sanctioned text byte-for-byte

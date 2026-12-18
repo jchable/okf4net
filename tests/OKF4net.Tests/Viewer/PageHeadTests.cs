@@ -7,6 +7,20 @@ namespace OKF4net.Tests.Viewer;
 /// <summary>The centre column's head and "Referenced by", as written (spec §11.3 C2–C6, §11.4 X10, §12.3).</summary>
 public class PageHeadTests
 {
+    [Theory]
+    [InlineData("archived", "unknown (archived)")]
+    [InlineData("'<b>x</b>'", "unknown (&lt;b&gt;x&lt;/b&gt;)")]
+    [InlineData("[deprecated]", "unknown")]
+    public void An_unknown_status_shows_its_raw_value_in_the_head(string status, string expected)
+    {
+        using var src = new TempDir();
+        using var dest = new TempDir();
+        src.Write("c.md", $"---\ntype: Note\nstatus: {status}\n---\n");
+        var page = Write(SiteModel.Build(Bundle.Load(src.Path)), dest, "c.html");
+        Assert.Contains($"<span class=\"okf-chip okf-chip-status\">{expected}</span>", page);
+        Assert.DoesNotContain("okf-chip-status\">stable", page);
+    }
+
     private const string Period =
         "---\ntype: Attested Computation\ntitle: Gross margin for a period\nstatus: stable\n"
         + "verified:\n  - { by: \"human:jsmith\", at: \"2026-07-01T09:00:00Z\" }\n"
@@ -201,8 +215,10 @@ public class PageHeadTests
         }
 
         Assert.Contains("&lt;b&gt;T&lt;/b&gt;</span>", head);
-        Assert.Contains("<span class=\"okf-chip okf-chip-status\">&lt;img src=x onerror=alert(1)&gt;</span>", head);
-        Assert.Contains("human-reviewed · &lt;script&gt;x&lt;/script&gt; · &lt;i&gt;2026&lt;/i&gt;</span>", head);
+        Assert.Contains("<span class=\"okf-chip okf-chip-status\">unknown (&lt;img src=x onerror=alert(1)&gt;)</span>", head);
+        Assert.Contains("unverified</span>", head);
+        Assert.Contains("&lt;script&gt;x&lt;/script&gt;", head);
+        Assert.Contains("&lt;i&gt;2026&lt;/i&gt;", head);
         Assert.Contains("<span class=\"okf-fm-key\">bad&lt;key&gt;</span><span class=\"okf-fm-value\">&lt;v&gt;&amp;&quot;</span>", head);
     }
 }

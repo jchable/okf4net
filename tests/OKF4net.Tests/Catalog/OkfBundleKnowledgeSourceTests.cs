@@ -14,6 +14,25 @@ namespace OKF4net.Tests.Catalog;
 /// </summary>
 public class OkfBundleKnowledgeSourceTests
 {
+    [Theory]
+    [InlineData("generated: {by: process:writer, at: 2026-02-01}", "", TrustTier.Unverified)]
+    [InlineData("generated: {by: process:writer}", "", TrustTier.Unverified)]
+    [InlineData("", "", TrustTier.HumanReviewed)]
+    [InlineData("timestamp: 2026-02-01", "", TrustTier.Unverified)]
+    [InlineData("generated: {at: 2026-02-01}", "  - {by: process:check, at: 2026-02-02}\n", TrustTier.MachineConfirmed)]
+    public async Task Passages_carry_the_current_event_tier(string generation, string extraEvent, TrustTier expected)
+    {
+        var storage = new InMemoryBundleProvider().Add("a.md",
+            $"---\ntype: Note\n{generation}\nverified:\n  - {{by: human:ada, at: 2026-01-01}}\n{extraEvent}status: archived\nstale_after: next quarter\n---\nneedle\n");
+        using var handle = new BundleHandle(storage);
+        var result = await new OkfBundleKnowledgeSource("k", handle).SearchAsync(new KnowledgeQuery("needle"));
+        var passage = Assert.Single(result.Passages);
+        Assert.Equal(expected, passage.TrustTier);
+        Assert.Equal(ConceptStatus.Unknown, passage.Lifecycle.Status);
+        Assert.Equal("archived", passage.Lifecycle.StatusRaw);
+        Assert.Equal(Freshness.Unreadable, passage.Lifecycle.FreshnessAt(DateTimeOffset.UtcNow));
+    }
+
     private static readonly string BundlePath = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "appendix_a");
 
     private const string Doc = "---\ntype: Note\ntitle: Orders\ndescription: d\n---\n\nOrders and refunds.\n";

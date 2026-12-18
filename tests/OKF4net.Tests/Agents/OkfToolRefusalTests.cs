@@ -148,9 +148,9 @@ public class OkfToolRefusalTests
         Assert.Equal(Root, File.ReadAllText(rootPath));
     }
 
-    /// <summary>Final review (M1): a root the frontmatter edit refuses is left as it is, and the tool says why, naming index.md.</summary>
+    /// <summary>The model tool preserves root metadata with a tag that depends on a directive (v0.3 §8.1).</summary>
     [Fact]
-    public async Task Regenerating_the_indexes_says_why_a_root_the_edit_refuses_was_left()
+    public async Task Regenerating_the_indexes_keeps_tagged_root_frontmatter()
     {
         using var tmp = new TempDir();
         const string Root = "---\n%TAG !e! foo\n--- !e!bar\n{okf_version: \"0.3\", extra: 1}\n---\n";
@@ -160,10 +160,8 @@ public class OkfToolRefusalTests
 
         var result = await tools.RegenerateIndexesAsync(CancellationToken.None);
 
-        Assert.Equal(
-            "No index.md files were regenerated: the existing index.md was left as it is: its frontmatter could not be edited to keep okf_version alone (YamlEmitException).\n",
-            result);
-        Assert.Equal(Root, File.ReadAllText(rootPath));
+        Assert.Contains("index.md", result);
+        Assert.Equal(Root + "\n# Note\n\n* [A](a.md) - a.\n", File.ReadAllText(rootPath));
     }
 
     private static OkfBundleTools Wired(TempDir tmp, FakeRuntime runtime) =>

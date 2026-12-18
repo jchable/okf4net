@@ -107,6 +107,7 @@
       typeIndex: raw.typeIndex,
       tags: Array.isArray(rawTags) ? rawTags.filter(function (tag) { return typeof tag === "string"; }) : [],
       staleAfterMs: raw.staleAfterMs,
+      staleAfterMalformed: raw.staleAfterMalformed === true,
       staleAfterDate: typeof raw.staleAfterDate === "string" ? raw.staleAfterDate : null,
       description: textOf(raw.description),
     });
@@ -241,7 +242,7 @@
     if (concept === null) { return false; }
     if (isIndex(concept.typeIndex, state.types.length) && !state.types[concept.typeIndex]) { return false; }
     if (!state.trust[trustSlot(concept.trust)]) { return false; }
-    if (state.staleOnly && !site.isStale(concept.staleAfterMs, nowMs)) { return false; }
+    if (state.staleOnly && !site.isStaleOrMalformed(concept, nowMs)) { return false; }
     if (state.tags.size > 0) {
       for (var t = 0; t < concept.tags.length; t++) {
         if (state.tags.has(concept.tags[t])) { return true; }
@@ -497,7 +498,9 @@
     var trust = shapes.trustKind(concept.trust);
     chips.appendChild(chip(trust ? "okf-chip okf-chip-trust" : "okf-chip okf-chip-trust okf-chip-unverified",
       trust, "flag", concept.trust));
-    if (typeof concept.staleAfterDate === "string") {
+    if (concept.staleAfterMalformed) {
+      chips.appendChild(chip("okf-chip okf-chip-stale", "malformed", "flag", shapes.MALFORMED_LABEL));
+    } else if (typeof concept.staleAfterDate === "string") {
       var staleNow = site.isStale(concept.staleAfterMs, nowMs);
       var staleChip = staleNow
         ? chip("okf-chip okf-chip-stale", "stale", "flag", "stale since " + concept.staleAfterDate)
@@ -559,6 +562,7 @@
     "Blue = selection and its links",
     "Drag to pan " + MIDDOT + " scroll to zoom",
   ].forEach(function (text) { legendBox.appendChild(el("span", "okf-graph-legend-item", text)); });
+  legendBox.appendChild(shapes.legend([{ role: "malformed" }]));
 
   // === facets ===
   var facetInputs = { types: [], trust: [], stale: null, labels: null, dim: null };
@@ -602,11 +606,7 @@
   }
 
   function staleNowCount() {
-    var n = 0;
-    for (var i = 0; i < N; i++) {
-      if (concepts[i] !== null && site.isStale(concepts[i].staleAfterMs, nowMs)) { n++; }
-    }
-    return n;
+    return site.staleCount(concepts, nowMs);
   }
 
   function buildFacets() {
@@ -646,7 +646,7 @@
 
     // G5: stale as of now, re-evaluated with nowMs (§4.4).
     var freshSection = facetSection("Freshness", "freshness");
-    var fresh = checkboxRow(false, shapes.icon("stale", "flag"), "Stale only (as of now)", staleNowCount(),
+    var fresh = checkboxRow(false, shapes.icon("stale", "flag"), "Stale or malformed (as of now)", staleNowCount(),
       function (on) { state.staleOnly = on; refresh(); });
     facetInputs.stale = fresh.input;
     staleCount = fresh.count;

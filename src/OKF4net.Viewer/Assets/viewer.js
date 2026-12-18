@@ -49,7 +49,7 @@
     P: 1, H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1,
     UL: 1, OL: 1, LI: 1, A: 1, IMG: 1, CODE: 1, PRE: 1, BLOCKQUOTE: 1,
     TABLE: 1, THEAD: 1, TBODY: 1, TFOOT: 1, TR: 1, TH: 1, TD: 1,
-    STRONG: 1, EM: 1, DEL: 1, HR: 1, BR: 1,
+    STRONG: 1, EM: 1, DEL: 1, HR: 1, BR: 1, SUP: 1,
     // INPUT is gated further by TAG_VALUE_CONSTRAINTS below: being on this
     // list is necessary but not sufficient for an <input> to survive.
     INPUT: 1,
@@ -87,11 +87,9 @@
     INPUT: { type: 1, disabled: 1, checked: 1 },
   };
 
-  // Attributes in this set additionally have their value validated as a
-  // URL once the tag/attribute allowlists above have already let them
-  // through.
-  var URL_ATTRS = { href: 1, src: 1 };
+  // Schemes allowed in authored external destinations.
   var SAFE_SCHEMES = { "http:": 1, "https:": 1, "mailto:": 1 };
+  var URI_SCHEME = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
 
   // Tags whose element content is source, not prose, plus tags whose content
   // must never be exposed as page text at all. SCRIPT, STYLE, IFRAME,
@@ -158,7 +156,8 @@
     return stripped;
   }
 
-  function isSafeUrl(raw) {
+  function isSafeUrl(raw, externalOnly) {
+    if (externalOnly && !URI_SCHEME.test(raw)) { return false; }
     // A missing or empty value is inert: no navigation, no fetch.
     if (!raw) { return true; }
     var value = String(raw);
@@ -184,10 +183,8 @@
       if (decoded === value) { break; }
       value = decoded;
     }
-    var scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(value);
-    // No scheme at all: a relative path, a fragment, or a query string,
-    // safe, and exactly what the link-rewiring step below expects to see
-    // for in-bundle links.
+    var scheme = URI_SCHEME.exec(value);
+    // A caller separately restricts where a scheme-less URL may point.
     if (!scheme) { return true; }
     // Own-property lookup, for the same reason as every other allowlist
     // table in this file: a URL literally beginning "constructor:" or
@@ -195,7 +192,29 @@
     return Object.prototype.hasOwnProperty.call(SAFE_SCHEMES, scheme[1].toLowerCase() + ":");
   }
 
-  function sanitizeAttributes(el) {
+  function imageSourceKey(raw) {
+    // Match marked's URL spelling without decoding any existing escape.
+    try { return encodeURI(raw).replace(/%25/g, "%"); } catch (e) { return raw; }
+  }
+
+  function sanitizeImageSource(el, images) {
+    var raw = el.getAttribute("src");
+    var entry = images.get(imageSourceKey(raw));
+    var src = entry && entry.src;
+    var web = /^https?:\/\//i.test(src || "");
+    var copied = entry && /^(?:\.\.\/)*~okf-images\/\d+\.[a-z]+$/.test(src || "");
+    if (web && /^https?:\/\//i.test(raw) && isSafeUrl(raw)) {
+      return;
+    }
+    if (copied && isSafeUrl(src)) {
+      el.setAttribute("src", src);
+    } else {
+      el.removeAttribute("src");
+      if (entry && entry.note) { el.setAttribute("title", entry.note); }
+    }
+  }
+
+  function sanitizeAttributes(el, images) {
     var allowed = Object.prototype.hasOwnProperty.call(ALLOWED_ATTRS, el.tagName)
       ? ALLOWED_ATTRS[el.tagName]
       : {};
@@ -205,7 +224,7 @@
     for (var i = 0; i < el.attributes.length; i++) { names.push(el.attributes[i].name); }
     for (var j = 0; j < names.length; j++) {
       var name = names[j].toLowerCase();
-      // Own-property lookups, not bare `allowed[name]`/`URL_ATTRS[name]`:
+      // Own-property lookups, not bare `allowed[name]`:
       // a bracket lookup on a plain object also resolves inherited
       // Object.prototype members, so an attribute literally named
       // "constructor", "__proto__", "hasOwnProperty", etc. would otherwise
@@ -215,11 +234,8 @@
         el.removeAttribute(names[j]);
         continue;
       }
-      if (
-        Object.prototype.hasOwnProperty.call(URL_ATTRS, name) &&
-        !isSafeUrl(el.getAttribute(names[j]))
-      ) {
-        el.removeAttribute(names[j]);
+      if (el.tagName === "IMG" && name === "src") {
+        sanitizeImageSource(el, images);
       }
     }
   }
@@ -241,7 +257,7 @@
     return Object.prototype.hasOwnProperty.call(constraint.values, actual);
   }
 
-  function sanitize(root) {
+  function sanitize(root, images) {
     // Phase 1 decides and cleans; phase 2 only restructures.
     //
     // Phase 1 walks a static snapshot of every descendant element
@@ -286,7 +302,7 @@
         unwrapCount++;
         continue;
       }
-      sanitizeAttributes(node);
+      sanitizeAttributes(node, images);
       if (node.tagName === "INPUT") {
         // The only INPUT shape that reaches here is a checkbox (see
         // TAG_VALUE_CONSTRAINTS above). GFM task-list checkboxes
@@ -432,6 +448,119 @@
     return root;
   }
 
+  // OKF v0.3 §4.2. Tokenize notes before marked can treat their definitions
+  // as link references. Marked still parses note contents and ordinary Markdown.
+  function renderMarkdown(body) {
+    var markdown = new marked.Marked();
+    var definitions = new Map();
+    var notes = [];
+    var references = [];
+    var nonce;
+    var definition = /^ {0,3}\[\^([^\][\s]+)\]:[ \t]*([^\n]*)(?:\n|$)/;
+    var continuation = /(?:[ \t]*\n)*(?: {4}|\t)[^\n]*(?:\n|$)/y;
+    var marker = "data-okf-footnote";
+
+    markdown.use({ extensions: [{
+      name: "okfFootnoteDefinition",
+      level: "block",
+      start: function (src) {
+        return src.search(/(?:^|\n) {0,3}\[\^[^\][\s]+\]:/);
+      },
+      tokenizer: function (src) {
+        var match = definition.exec(src);
+        if (!match) { return; }
+        var end = match[0].length;
+        var lines = [match[2]];
+        continuation.lastIndex = end;
+        var more;
+        while ((more = continuation.exec(src)) !== null) {
+          lines.push(more[0].replace(/^ {4}|^\t/gm, "").replace(/\n$/, ""));
+          end = continuation.lastIndex;
+        }
+        if (!definitions.has(match[1])) {
+          var note = { tokens: [] };
+          definitions.set(match[1], note);
+          var top = this.lexer.state.top;
+          this.lexer.state.top = true;
+          this.lexer.blockTokens(lines.join("\n"), note.tokens);
+          this.lexer.state.top = top;
+        }
+        return { type: "okfFootnoteDefinition", raw: src.slice(0, end) };
+      },
+      renderer: function () { return ""; },
+    }, {
+      name: "okfFootnoteReference",
+      level: "inline",
+      start: function (src) { return src.indexOf("[^"); },
+      tokenizer: function (src) {
+        var match = /^\[\^([^\][\s]+)\]/.exec(src);
+        if (match) { return { type: "okfFootnoteReference", raw: match[0], label: match[1] }; }
+      },
+      renderer: function (token) {
+        var note = definitions.get(token.label);
+        if (!note) {
+          return token.raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        }
+        if (!note.number) {
+          note.number = notes.push(note);
+          note.references = [];
+        }
+        // Only this render's placeholders may receive generated attributes.
+        // The nonce stays in the inert parse and the sanitizer strips it.
+        nonce = nonce || Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+        var number = references.push(note);
+        return '<sup ' + marker + '="' + nonce + '-ref-' + number + '"></sup>';
+      },
+    }] });
+
+    var html = markdown.parse(body);
+    if (notes.length) {
+      var list = ["<hr><ol>"];
+      // Parsing a note can add another referenced note. Each enters this list once.
+      for (var i = 0; i < notes.length; i++) {
+        list.push('<li ' + marker + '="' + nonce + '-note-' + (i + 1) + '">',
+          markdown.parser(notes[i].tokens), "</li>");
+      }
+      list.push("</ol>");
+      html += list.join("");
+    }
+
+    return {
+      html: html,
+      bind: function (root) {
+        if (!nonce) { return function () {}; }
+        var nodes = new Map(Array.from(root.querySelectorAll("[" + marker + "]"), function (node) {
+          return [node.getAttribute(marker), node];
+        }));
+        return function () {
+          references.forEach(function (note, index) {
+            var sup = nodes.get(nonce + "-ref-" + (index + 1));
+            if (!sup || !root.contains(sup)) { return; }
+            var id = "okf-footnote-ref-" + (index + 1);
+            var link = root.ownerDocument.createElement("a");
+            link.setAttribute("id", id);
+            link.setAttribute("href", "#okf-footnote-" + note.number);
+            link.textContent = note.number;
+            sup.appendChild(link);
+            note.references.push(id);
+          });
+          notes.forEach(function (note) {
+            var li = nodes.get(nonce + "-note-" + note.number);
+            if (!li || !root.contains(li)) { return; }
+            li.setAttribute("id", "okf-footnote-" + note.number);
+            note.references.forEach(function (id, index) {
+              var back = root.ownerDocument.createElement("a");
+              back.setAttribute("href", "#" + id);
+              back.setAttribute("aria-label", "Back to footnote " + note.number + " reference " + (index + 1));
+              back.textContent = "↩";
+              li.append(" ", back);
+            });
+          });
+        };
+      },
+    };
+  }
+
   var payloadEl = document.getElementById("okf-payload");
   if (!payloadEl) { return; }
   var payload = JSON.parse(payloadEl.textContent);
@@ -441,8 +570,58 @@
   // similar resources, so sanitizing here, before anything touches the
   // live page, cannot be raced by a resource load or a handler firing
   // first.
-  var parsed = new DOMParser().parseFromString(marked.parse(payload.body || ""), "text/html");
-  var clean = sanitize(parsed.body);
+  var rendered = renderMarkdown(payload.body || "");
+  var parsed = new DOMParser().parseFromString(rendered.html, "text/html");
+  var bindNotes = rendered.bind(parsed.body);
+  var images = new Map(Object.entries(payload.images || {}).map(function (pair) {
+    return [imageSourceKey(pair[0]), pair[1]];
+  }));
+  var clean = sanitize(parsed.body, images);
+  bindNotes();
+
+  // Apply the generated rewiring table in the inert document before publishing
+  // anchors. A percent-encoded colon can be part of an in-bundle filename (§6).
+  // For unlisted destinations, allow only fragments and approved external schemes.
+  var map = payload.links || {};
+  var decodedMap;
+  function decodedTarget(value) {
+    try { return decodeURI(value); } catch (e) { return value; }
+  }
+
+  var anchors = clean.getElementsByTagName("a");
+  for (var i = 0; i < anchors.length; i++) {
+    var raw = anchors[i].getAttribute("href");
+    if (raw === null) { continue; }
+    var entry;
+    if (Object.prototype.hasOwnProperty.call(map, raw)) {
+      entry = map[raw];
+    } else {
+      // Marked encodes raw spaces and accents but preserves existing escapes.
+      // Decode both spellings once, keeping escaped URI delimiters intact.
+      if (!decodedMap) {
+        decodedMap = new Map(Object.keys(map).map(function (key) {
+          return [decodedTarget(key), map[key]];
+        }));
+      }
+      entry = decodedMap.get(decodedTarget(raw));
+    }
+    if (!entry) {
+      if (raw.charAt(0) === "#" || isSafeUrl(raw, true)) {
+        continue;
+      }
+      anchors[i].removeAttribute("href");
+      anchors[i].setAttribute("title", "not a concept: " + raw);
+    } else if (entry.exists) {
+      anchors[i].setAttribute("href", entry.href);
+    } else if (entry.nonConcept) {
+      anchors[i].removeAttribute("href");
+      anchors[i].setAttribute("title", "not a concept: " + raw);
+    } else {
+      anchors[i].removeAttribute("href");
+      anchors[i].className = "broken";
+      anchors[i].setAttribute("title", "broken link: " + raw);
+    }
+  }
 
   // Load-bearing: the sanitized tree is moved into the live page with
   // appendChild (live DOM nodes) and is NEVER serialized back to an HTML
@@ -463,59 +642,4 @@
   target.innerHTML = "";
   while (clean.firstChild) { target.appendChild(clean.firstChild); }
 
-  // Rewire internal links from the generation-time table. Anything absent
-  // from the table (external URLs, anchors) is left exactly as authored.
-  //
-  // Reference-style links (`[x][ref]` with a `[ref]: ../glossary/term.md`
-  // definition) and angle-bracket destinations (`[x](<../glossary/term.md>)`)
-  // are in the table: `LinkScanner` (src/OKF4net/Links.cs) resolves the first
-  // to its definition's destination and strips the brackets from the second,
-  // which is exactly the href marked emits for each. Both used to be missing,
-  // leaving a dead link to a `.md` file that does not exist in the site.
-  //
-  // What the table can still miss is a link `LinkScanner` does not extract --
-  // a raw HTML `<a href="../glossary/term.md">`, for instance, or a case where
-  // marked's reading departs from CommonMark's. It fails open, as those did: a
-  // dead link, not a broken page. A cheap general safety
-  // net, not implemented here: after this loop runs, any anchor whose href
-  // still ends in `.md` is by construction a link the table missed (every href
-  // this loop rewires becomes `.html`), so a follow-up pass could flag or
-  // neutralize those without needing to know *why* each one was missed.
-  var map = payload.links || {};
-  var anchors = target.getElementsByTagName("a");
-  for (var i = 0; i < anchors.length; i++) {
-    var raw = anchors[i].getAttribute("href");
-    if (!raw) { continue; }
-    var key = raw;
-    if (!Object.prototype.hasOwnProperty.call(map, key)) {
-      // marked's cleanUrl() step (see the big sanitizer comment above) runs
-      // encodeURI() over every link destination before it reaches the DOM,
-      // while the generation-time table below is keyed by the raw,
-      // un-encoded destination. Given ConceptId's restricted segment
-      // charset, the only place a target can carry a character encodeURI
-      // would rewrite is its #fragment -- e.g. `a/b.md#café` reaches here
-      // as `a/b.md#caf%C3%A9`, missing the raw key by construction even
-      // though the target is perfectly valid. Retry once with the encoding
-      // undone before giving up on the lookup.
-      try {
-        var decoded = decodeURI(key);
-        if (Object.prototype.hasOwnProperty.call(map, decoded)) { key = decoded; }
-      } catch (e) {
-        // Malformed percent-encoding: nothing left to recover, fall through
-        // to the miss below.
-      }
-    }
-    if (!Object.prototype.hasOwnProperty.call(map, key)) { continue; }
-    var entry = map[key];
-    if (entry.exists) {
-      anchors[i].setAttribute("href", entry.href);
-    } else if (entry.nonConcept) {
-      anchors[i].removeAttribute("href");
-      anchors[i].setAttribute("title", "not a concept: " + raw);
-    } else {
-      anchors[i].removeAttribute("href");
-      anchors[i].className = "broken";
-      anchors[i].setAttribute("title", "broken link: " + raw);
-    }
-  }
 })();

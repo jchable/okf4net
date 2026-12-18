@@ -271,6 +271,7 @@ svg .okf-shape-5 { fill: none; stroke: var(--okf-type-5); }
 svg .okf-trust-human { fill: var(--blue); }
 svg .okf-trust-machine { fill: none; stroke: var(--blue); }
 svg .okf-stale-mark { fill: var(--stale); }
+svg .okf-malformed-mark { fill: var(--stale); }
 svg .okf-ghost-mark { fill: var(--white); stroke: var(--ghost); }
 svg .okf-node-ring, svg .okf-node-focus { fill: none; visibility: hidden; }
 svg .okf-node-ring { stroke: var(--blue); }
@@ -301,6 +302,7 @@ svg .okf-node.okf-selected > .okf-node-ring, svg .okf-node.okf-focused > .okf-no
    without a class. */
 #okf-body { font-size: 15.5px; line-height: 1.65; }
 #okf-body p { margin: 0 0 20px; }
+#okf-body img { max-width: 100%; height: auto; }
 /* A body that opens its own sections with "# ..." (C4 keeps every h1 that is not
    the page title): subordinate to the 34 px page title and above the 21 px h2,
    in the 600 face (the 700 an unstyled h1 asks for would be drawn with the 900

@@ -126,8 +126,7 @@ public sealed class OkfContextProvider : AIContextProvider
     /// <exception cref="ArgumentNullException"><paramref name="tools"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
     /// <paramref name="options"/>.<see cref="OkfContextProviderOptions.MemoryDirectory"/>
-    /// is not a single valid <see cref="ConceptId"/> segment (see
-    /// <see cref="ConceptId.ValidateSegment"/>).
+    /// fails the ASCII identifier rule <c>[A-Za-z0-9_][A-Za-z0-9_.-]*</c>.
     /// </exception>
     public OkfContextProvider(OkfBundleTools tools, OkfContextProviderOptions? options = null)
     {
@@ -138,7 +137,7 @@ public sealed class OkfContextProvider : AIContextProvider
         try
         {
 #pragma warning disable CS0618 // MemoryDirectory: deliberately retained V1 path.
-            ConceptId.ValidateSegment(effectiveOptions.MemoryDirectory);
+            OKF4net.Internal.CatalogIdentifier.ValidateSegment(effectiveOptions.MemoryDirectory);
 #pragma warning restore CS0618
         }
         catch (ConceptIdException ex)
@@ -477,13 +476,14 @@ public sealed class OkfContextProvider : AIContextProvider
         var rankedKnowledge = ConceptSearch.TopDiversifiedBy(knowledge, FamilyOf, knowledge.Count);
 
         var text = new ModelTextBuilder();
-        var (kCount1, kUsed1) = AppendPassages(text, rankedKnowledge, "knowledge", kFloor);
-        var (mCount1, mUsed1) = AppendPassages(text, memory, "memory", mFloor);
+        var now = new DateTimeOffset(DateTime.SpecifyKind(UtcNow(), DateTimeKind.Utc), TimeSpan.Zero);
+        var (kCount1, kUsed1) = AppendPassages(text, rankedKnowledge, "knowledge", kFloor, now);
+        var (mCount1, mUsed1) = AppendPassages(text, memory, "memory", mFloor, now);
 
         var remaining = totalBudget - kUsed1 - mUsed1;
-        var (_, kUsed2) = AppendPassages(text, rankedKnowledge.Skip(kCount1), "knowledge", remaining);
+        var (_, kUsed2) = AppendPassages(text, rankedKnowledge.Skip(kCount1), "knowledge", remaining, now);
         remaining -= kUsed2;
-        AppendPassages(text, memory.Skip(mCount1), "memory", remaining);
+        AppendPassages(text, memory.Skip(mCount1), "memory", remaining, now);
 
         if (text.IsEmpty)
         {
@@ -510,7 +510,7 @@ public sealed class OkfContextProvider : AIContextProvider
     }
 
     /// <returns>How many passages were rendered (a contiguous prefix of <paramref name="passages"/>), and the total token estimate they used.</returns>
-    private static (int Rendered, int TokensUsed) AppendPassages(ModelTextBuilder text, IEnumerable<KnowledgePassage> passages, string surface, int budget)
+    private static (int Rendered, int TokensUsed) AppendPassages(ModelTextBuilder text, IEnumerable<KnowledgePassage> passages, string surface, int budget, DateTimeOffset now)
     {
         var used = 0;
         var rendered = 0;
@@ -522,17 +522,19 @@ public sealed class OkfContextProvider : AIContextProvider
                 break;
             }
 
-            // A passage is two lines, each one value: the title and the excerpt are
-            // folded (#122, defects 2 and 3: the title, a frontmatter value, used to be
-            // prepended raw, and an excerpt from any IKnowledgeResolver is folded here
-            // whatever its source did).
-            var content = ModelTextBuilder.Message(p.Excerpt ?? string.Empty);
+            // Host-supplied passages cross the same boundary as concept reads, including
+            // raw unknown status and unreadable deadline values (OKF v0.3 §5.4–§5.5).
+            var content = new ModelTextBuilder();
             if (p.Title is not null)
             {
-                content = ModelTextBuilder.Message(p.Title) + "\n" + content;
+                content.Line($"{p.Title}");
             }
 
-            var (block, blockUsed) = RenderBlock($"{surface}:{p.SourceId}:{p.ConceptId}", content, remaining, alwaysInclude: false);
+            // KnowledgePassage uses the all-zero value for an omitted lifecycle (OKF v0.3 §5.4).
+            content.LifecycleHeader(p.Lifecycle == default ? null : p.Lifecycle, p.TrustTier, now);
+            content.Write($"{p.Excerpt ?? string.Empty}");
+
+            var (block, blockUsed) = RenderBlock($"{surface}:{p.SourceId}:{p.ConceptId}", content.ToString(), remaining, alwaysInclude: false);
             if (block is null)
             {
                 break;
@@ -805,7 +807,7 @@ public sealed class OkfContextProvider : AIContextProvider
     /// One helper rather than a copy per path: the two copies it replaced were
     /// identical, and both were identically wrong.
     ///
-    /// Provenance is the §5.2 <c>generated</c> stamp, not the legacy §13.1
+    /// Provenance is the §5.2 <c>generated</c> stamp, not the legacy Appendix B.1
     /// <c>timestamp</c> these paths used to write. The provider is a producer,
     /// and a <c>timestamp</c> here made every captured concept trip
     /// <c>BundleValidator</c>'s <c>LegacyTimestamp</c> warning the moment the

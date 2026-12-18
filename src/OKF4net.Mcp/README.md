@@ -167,7 +167,7 @@ it has been tested with are in the
    walking up, the first directory that is a *marked* bundle — testing at
    each level the directory itself, then its `knowledge/` child. A marked
    bundle has a root `index.md` whose frontmatter declares `okf_version`
-   (§12).
+   (§8.1 and §12).
 
 Discovery is deliberately strict — an unmarked bundle (no `okf_version` in
 its root `index.md`) is **not** discovered, so a writable server can never
@@ -185,10 +185,10 @@ or `OKF_BUNDLE_ROOT` in `claude_desktop_config.json`.
 `okf_write_concept`, `okf_verify`, `okf_append_log`, `okf_regenerate_indexes`,
 `okf_validate_bundle`, `okf_changes_since`, `okf_get_computation`.
 
-Each is the corresponding `OkfBundleTools` operation, so all OKF v0.2 behaviour,
+Each is the corresponding `OkfBundleTools` operation, so the same OKF behaviour,
 path-safety, and locking apply unchanged — including each write tool's exact
 validation level, which differs per tool: producer-grade (non-empty `type`,
-`title`, `description`) for `okf_write_concept`; only §11 conformance (a
+`title`, `description`) for `okf_write_concept`; concept eligibility (§3.2, a
 non-empty `type`) for `okf_verify`, deliberately, so a concept missing a
 `description` can still be reviewed; `okf_append_log` validates only its own
 `kind`/`text` arguments, not any concept document; and `okf_regenerate_indexes`
@@ -201,7 +201,10 @@ That's eight tools by default (the read-only ones above), or twelve when
 sanctioned computation source — read-only, no attestation runtime needed.
 `okf_audit` reads the bundle's trust/freshness/lifecycle signals — also
 read-only. `okf_verify` records a `{by, at}` review stamp (§5.2) in a named
-concept's `verified` list — a dated declaration, not a proof; see the project
+concept's `verified` list. If the whole trimmed input matches an existing
+concept ID, the tool verifies that concept alone. Otherwise it splits on commas
+and newlines and trims each ID. Pass an ID containing a comma by itself.
+The review is a dated declaration. See the project
 README's `okf verify` section for what it does and doesn't guarantee. The
 thirteenth `OkfBundleTools` tool, `okf_run_computation`, is **not** exposed
 by this server: it only appears in `GetTools()` when the tool set is

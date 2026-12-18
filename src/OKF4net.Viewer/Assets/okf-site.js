@@ -78,6 +78,16 @@
     return typeof staleAfterMs === "number" && nowMs >= staleAfterMs;
   }
 
+  // OKF v0.3 §5.5: the stale worklist includes unreadable deadlines. The
+  // flag comes from ConceptAudit; the clock comparison above is unchanged.
+  function isStaleOrMalformed(concept, nowMs) {
+    return !!concept && (concept.staleAfterMalformed === true || isStale(concept.staleAfterMs, nowMs));
+  }
+
+  function staleCount(concepts, nowMs) {
+    return concepts.reduce(function (count, concept) { return count + (isStaleOrMalformed(concept, nowMs) ? 1 : 0); }, 0);
+  }
+
   // This page's way back to the site root, as HtmlWriter wrote it. Anything
   // but a chain of "../" is refused: the resolver below concatenates it.
   function rootOf(doc) {
@@ -86,9 +96,14 @@
   }
 
   // The only resolver the interactive scripts use (spec §3.5): index paths
-  // are relative to the site root, never to the page or to the script.
+  // are unescaped file paths relative to the site root. Encode each segment
+  // as an RFC 3986 path component (OKF v0.3 §6).
   function resolve(root, path) {
-    return root + path;
+    return root + path.split("/").map(function (segment) {
+      return encodeURIComponent(segment).replace(/[!'()*]/g, function (c) {
+        return "%" + c.charCodeAt(0).toString(16).toUpperCase();
+      });
+    }).join("/");
   }
 
   // Letters, digits and hyphens only; "" when nothing is left.
@@ -154,6 +169,8 @@
     normalize: normalize,
     rank: rank,
     isStale: isStale,
+    isStaleOrMalformed: isStaleOrMalformed,
+    staleCount: staleCount,
     rootOf: rootOf,
     resolve: resolve,
     slugify: slugify,

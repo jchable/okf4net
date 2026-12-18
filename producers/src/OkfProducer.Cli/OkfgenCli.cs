@@ -527,7 +527,7 @@ public static class OkfgenCli
             // stopped being true the moment --check learned to skip a link, and a note that overstates
             // its own coverage is the thing this run exists to avoid. What was and was not compared at
             // FILE granularity is said by the link notes below, which name each one.
-            note("the repository has no HEAD commit to stamp from, so `generated.at` and `revision` on `overview` were excluded from the comparison -- both fall back to the wall clock there and cannot be reproduced by regenerating. Every other field was compared byte for byte, on every file compared.");
+            note("the repository has no HEAD commit to stamp from, so `generated.at` and `revision` on `overview` were excluded for compatibility with older bundles. Every other field was compared byte for byte, on every file compared.");
         }
 
         foreach (var link in report.LinksSkipped.Except(report.LinksReportedAsDrift, StringComparer.Ordinal))

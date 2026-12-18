@@ -1,0 +1,18 @@
+bundle:     tests/fixtures/okf_v03
+okf_version: 0.3
+title: Café Sales Bundle
+description: Sales definitions and a sample computation.
+license: CC-BY-4.0
+extensions:
+  x-owner: retail
+concepts:   4
+non-concepts: 1
+index.md:   1
+log.md:     1
+
+types:
+     1  Attested Computation
+     2  Metric
+     1  Note
+
+links:      7 internal (0 broken)

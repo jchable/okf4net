@@ -59,6 +59,14 @@ internal readonly record struct FrontmatterEnvelope(int BlockStart, int BlockEnd
             return FrontmatterEnvelopeKind.None;
         }
 
+        return FindAfterOpeningLine(text, open, out envelope, out blankFenceLine);
+    }
+
+    /// <summary>Finds the closing fence after a line the caller has identified as the opening fence.</summary>
+    internal static FrontmatterEnvelopeKind FindAfterOpeningLine(string text, LineSpan open, out FrontmatterEnvelope envelope, out int blankFenceLine)
+    {
+        envelope = default;
+        blankFenceLine = 0;
         var openTerminator = text[open.ContentEnd..open.TerminatorEnd];
         var next = open.TerminatorEnd;
         var line = 1;

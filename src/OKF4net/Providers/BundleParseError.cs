@@ -6,4 +6,7 @@ namespace OKF4net.Providers;
 /// listed it, the validated key when the name passed validation (<see langword="null"/>
 /// when it is precisely the name that was rejected), and the reason.
 /// </summary>
-public sealed record BundleParseError(string RawName, BundleKey? Key, string Error);
+public sealed record BundleParseError(string RawName, BundleKey? Key, string Error)
+{
+    internal DiagnosticCode Code { get; init; } = DiagnosticCode.UnparseableDocument;
+}

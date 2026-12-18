@@ -13,6 +13,19 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfSearchTests
 {
+    [Theory]
+    [InlineData("archived", "next quarter", "unknown (archived)")]
+    [InlineData("Deprecated", "[2026-01-01]", "unknown (Deprecated)")]
+    [InlineData("[deprecated]", "{a: b}", "unknown")]
+    public async Task Search_marks_unknown_status_and_malformed_deadline(string status, string deadline, string label)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", $"---\ntype: Note\nstatus: {status}\nstale_after: {deadline}\n---\nneedle\n");
+        var text = await new OkfBundleTools(tmp.Path).SearchAsync("needle");
+        Assert.Contains($"[status {label}]", text);
+        Assert.Contains("[malformed-stale-after]", text);
+    }
+
     private static readonly string BundlePath = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "appendix_a");
 
     private static OkfBundleTools NewToolsOverFixtureCopy(TempDir tmp)
