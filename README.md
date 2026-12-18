@@ -677,6 +677,10 @@ no frontmatter contain the listing alone by default. Generated entries fold
 titles and descriptions onto one line. Titles escape backslashes, brackets,
 backticks, `<`, and `&` before a character reference. Descriptions keep their
 Markdown syntax, including links.
+Under OKF v0.3 §8, regeneration keeps a non-empty subdirectory description from
+the existing parent index when its entry links to the directory or its `index.md`.
+Descriptions starting with `Contains ` are recomputed from the current contents.
+Concept entries take their descriptions from concept frontmatter.
 An unreadable, unparseable or uneditable root index is left in place and the
 report gives the reason. This includes a root without parsed frontmatter whose
 first non-blank line begins with `---`.

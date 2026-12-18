@@ -335,7 +335,7 @@ public static class LinkScanner
     ///
     /// Structure — the bullet and the link — is read from the code-blanked line, so a
     /// link written inside an inline code span is never mistaken for an entry. The
-    /// description is read from the line as written, so an inline code span in it
+    /// description is read from the paragraph as written, so an inline code span in it
     /// (<c>— `runtime: python`</c>) counts as the visible text it is.
     /// </summary>
     internal static IReadOnlyList<(ConceptLink Link, string Description)> ExtractIndexEntries(string body)
@@ -396,21 +396,37 @@ public static class LinkScanner
 
             var link = first.Link;
             n = first.EndLine;
-            var description = lines[n].Raw[first.EndColumn..].Trim().TrimStart('-', '–', '—', ':').Trim();
+            var description = new StringBuilder(WithoutDescriptionSeparator(lines[n].Raw[first.EndColumn..]));
 
             // A list item's paragraph continues onto the following lines, indented or
             // not, until a blank line or the start of another block — so a description
             // wrapped there is still the entry's.
-            while (description.Length == 0 && n + 1 < lines.Count && IsParagraphContinuation(lines[n + 1]))
+            while (n + 1 < lines.Count && IsParagraphContinuation(lines[n + 1]))
             {
                 n++;
-                description = lines[n].Raw.Trim().TrimStart('-', '–', '—', ':').Trim();
+                var continuation = lines[n].Raw;
+                if (description.Length == 0)
+                {
+                    description.Append(WithoutDescriptionSeparator(continuation));
+                }
+                else
+                {
+                    description.Append('\n').Append(continuation.Trim());
+                }
             }
 
-            items.Add((link, description, true, start + 1));
+            items.Add((link, description.ToString(), true, start + 1));
         }
 
         return items;
+    }
+
+    private static string WithoutDescriptionSeparator(string text)
+    {
+        var trimmed = text.Trim();
+        return trimmed.Length > 0 && trimmed[0] is '-' or '–' or '—' or ':'
+            ? trimmed[1..].TrimStart()
+            : trimmed;
     }
 
     /// <summary>A link and where it stands: the line and column of its <c>[</c> and of the offset just past it.</summary>
