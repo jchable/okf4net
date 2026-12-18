@@ -6,6 +6,51 @@ namespace OKF4net.Tests;
 /// </summary>
 public class IndexTests
 {
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void A_multiline_description_is_folded_to_one_line(string lineEnd)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("notes/a.md", "---\ntype: Note\n" +
+            "title: \"  First\\n##  title\\t  \"\n" +
+            "description: \"  Line one\\n# line\\t  two\\u00A0  \"\n---\n");
+        WriteDoc(tmp, "other/b.md", "Note", "B", "Other note.");
+        var index = IndexGenerator.BuildIndexText(
+        [
+            new IndexEntry("Note", $"  First{lineEnd}##  title\t  ", "a.md", $"  Line one{lineEnd}# line\t  two\u00A0  "),
+            new IndexEntry("Note", "Blank", "b.md", $" \t{lineEnd} "),
+        ]);
+
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Equal("# Note\n\n* [First ## title](a.md) - Line one # line two\n* [Blank](b.md)\n", index);
+        Assert.Equal("# Note\n\n* [First ## title](a.md) - Line one # line two\n", File.ReadAllText(Path.Combine(tmp.Path, "notes", "index.md")));
+        Assert.Contains("* [notes](notes/index.md) - Line one # line two\n", File.ReadAllText(Path.Combine(tmp.Path, "index.md")), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Brackets_in_a_title_are_escaped_and_the_link_still_resolves(bool explicitTitle)
+    {
+        using var tmp = new TempDir();
+        var name = explicitTitle ? "my concept (1)" : "my [concept] (1)`&";
+        var title = explicitTitle ? "title: 'Revenue ] \\[net]\\'\n" : string.Empty;
+        tmp.Write($"{name}.md", $"---\ntype: Note\n{title}description: A note.\n---\n");
+
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        var body = File.ReadAllText(Path.Combine(tmp.Path, "index.md"));
+        var expectedEntry = explicitTitle
+            ? "* [Revenue \\] \\\\\\[net\\]\\\\](my%20concept%20%281%29.md) - A note.\n"
+            : "* [my \\[concept\\] (1)\\`\\&](my%20%5Bconcept%5D%20%281%29%60%26.md) - A note.\n";
+        Assert.Equal("# Note\n\n" + expectedEntry, body);
+        var link = Assert.Single(LinkScanner.ExtractIndexEntries(body)).Link;
+        Assert.Equal(Assert.Single(Bundle.Load(tmp.Path).Concepts).Id, link.Resolve(ConceptId.Parse("index")));
+    }
+
     /// <summary>Writes a concept document into the temp bundle.</summary>
     private static void WriteDoc(TempDir tmp, string rel, string type_, string title, string description)
     {

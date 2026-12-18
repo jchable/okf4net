@@ -15,6 +15,35 @@ namespace OKF4net.Tests;
 public class ValidateTests
 {
     [Theory]
+    [InlineData("", "\n")]
+    [InlineData("```md\n# Hidden\n```\n\n", "\n")]
+    [InlineData("    # Indented\n\n", "\n")]
+    [InlineData("<!--\n# Comment\n-->\n\n", "\r\n")]
+    [InlineData("<div>\n# HTML\n</div>\n\n", "\r")]
+    [InlineData("> # Quoted\n\n", "\n")]
+    [InlineData("* # Nested\n\n", "\n")]
+    [InlineData("\uFEFF<!--\n# Comment\n-->\n\n", "\r\n")]
+    public void An_index_body_with_entries_and_no_section_heading_warns(string prefix, string lineEnd)
+    {
+        using var tmp = new TempDir();
+        const string entry = "* [A](a.md) - First.\n";
+        tmp.Write("index.md", (prefix + entry).Replace("\n", lineEnd, StringComparison.Ordinal));
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: First.\n---\n");
+        // A real ATX or setext heading groups entries. Prose and hidden entries do not need a heading.
+        tmp.Write("atx/index.md", "## Section ###\r" + entry.Replace("\n", "\r", StringComparison.Ordinal));
+        tmp.Write("setext/index.md", "Section\r\n=======\r\n" + entry.Replace("\n", "\r\n", StringComparison.Ordinal));
+        tmp.Write("empty/index.md", "Intro prose.\n\n```md\n" + entry + "```\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.IndexMissingSectionHeading);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.Equal(Path.Combine(tmp.Path, "index.md"), diagnostic.Path);
+        Assert.Null(diagnostic.Field);
+        Assert.True(report.IsConformant);
+    }
+
+    [Theory]
     [InlineData("bob")]
     [InlineData(":x")]
     [InlineData("x:")]
@@ -1778,6 +1807,7 @@ public class ValidateTests
     [InlineData("# Metrics\n\n* **[Revenue](revenue.md)** - Revenue, recognized.\n")]
     [InlineData("# Metrics\n\n* ![icon](icon.png) [Revenue](revenue.md) - Revenue, recognized.\n")]
     [InlineData("# Metrics\n\n* Revenue, recognized:\n  [Revenue](revenue.md)\n")]
+    [InlineData("# Metrics\n\n* ## [Revenue](revenue.md)\n")]
     public void Index_list_item_containing_a_link_anywhere_is_not_warned_as_having_none(string index)
     {
         using var tmp = new TempDir();

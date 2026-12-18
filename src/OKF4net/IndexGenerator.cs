@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Text.RegularExpressions;
 using OKF4net.Internal;
 using OKF4net.Providers;
 using OKF4net.Yaml;
@@ -28,11 +29,12 @@ public static class IndexGenerator
     /// Builds the markdown text of an <c>index.md</c> from a set of entries:
     /// entries are grouped by type under <c>#</c>-headings (types sorted
     /// ascending, ordinal), and within each group sorted by title
-    /// (case-insensitive).
+    /// (case-insensitive). Titles and descriptions are folded to one line, and
+    /// brackets and backslashes in link labels are escaped (OKF v0.3 §8).
     /// </summary>
     public static string BuildIndexText(IReadOnlyList<IndexEntry> entries)
     {
-        var grouped = new SortedDictionary<string, List<(string Title, string Link, string Description)>>(StringComparer.Ordinal);
+        var grouped = new SortedDictionary<string, List<IndexEntry>>(StringComparer.Ordinal);
         foreach (var e in entries)
         {
             var key = e.Type.Length == 0 ? "Other" : e.Type;
@@ -42,7 +44,7 @@ public static class IndexGenerator
                 grouped[key] = list;
             }
 
-            list.Add((e.Title, e.Link, e.Description));
+            list.Add(e);
         }
 
         var sections = new List<string>();
@@ -62,10 +64,12 @@ public static class IndexGenerator
                 .ToList();
 
             var lines = new List<string> { $"# {typ}", string.Empty };
-            foreach (var (title, link, description) in sorted)
+            foreach (var item in sorted)
             {
+                var title = EscapeLinkLabel(FoldWhitespace(item.Title), item.TitleIsName);
+                var description = FoldWhitespace(item.Description);
                 var suffix = description.Length == 0 ? string.Empty : $" - {description}";
-                lines.Add($"* [{title}]({link}){suffix}");
+                lines.Add($"* [{title}]({item.Link}){suffix}");
             }
 
             sections.Add(string.Join('\n', lines));
@@ -455,7 +459,7 @@ public static class IndexGenerator
                 else if (child.IsPrefix && (directories.Contains(path) || existingIndexes.Contains(path) || !markdownDirectories.Contains(path)))
                 {
                     var description = dirDescriptions.GetValueOrDefault(path, string.Empty);
-                    entries.Add(new IndexEntry("Subdirectories", EscapeNameLabel(name), OkfPathResolver.EncodePath($"{name}/{IndexFile}"), description));
+                    entries.Add(new IndexEntry("Subdirectories", name, OkfPathResolver.EncodePath($"{name}/{IndexFile}"), description) { TitleIsName = true });
                 }
             }
 
@@ -484,7 +488,7 @@ public static class IndexGenerator
                 continue;
             }
 
-            var pairs = entries.Select(e => (e.Title, e.Description)).ToList();
+            var pairs = entries.Select(e => (Title: e.TitleIsName ? EscapeLinkLabel(e.Title, titleIsName: true) : e.Title, e.Description)).ToList();
             string desc;
             if (pairs.Count == 1 && pairs[0].Description.Length != 0)
             {
@@ -671,18 +675,29 @@ public static class IndexGenerator
         }
 
         var stem = key.Name[..^3];
-        return new IndexEntry(doc.Frontmatter.Type ?? string.Empty, doc.Frontmatter.Title ?? EscapeNameLabel(stem),
-            OkfPathResolver.EncodePath(key.Name), doc.Frontmatter.Description ?? string.Empty);
+        var title = doc.Frontmatter.Title;
+        return new IndexEntry(doc.Frontmatter.Type ?? string.Empty, title ?? stem,
+            OkfPathResolver.EncodePath(key.Name), doc.Frontmatter.Description ?? string.Empty)
+        {
+            TitleIsName = title is null,
+        };
     }
 
-    /// <summary>Keeps label delimiters in a filename from changing the structure of the index's link.</summary>
-    internal static string EscapeNameLabel(string name) =>
-        name.Replace("[", "\\[", StringComparison.Ordinal)
-            .Replace("]", "\\]", StringComparison.Ordinal)
-            .Replace("`", "\\`", StringComparison.Ordinal)
+    private static string FoldWhitespace(string text) => Regex.Replace(text.Trim(), @"\s+", " ");
+
+    private static string EscapeLinkLabel(string title, bool titleIsName)
+    {
+        var label = title.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("[", "\\[", StringComparison.Ordinal)
+            .Replace("]", "\\]", StringComparison.Ordinal);
+
+        // A storage name is literal text, including characters that could open
+        // a code span, an HTML tag, or an entity inside the label.
+        return titleIsName ? label.Replace("`", "\\`", StringComparison.Ordinal)
             .Replace("<", "\\<", StringComparison.Ordinal)
             .Replace(">", "\\>", StringComparison.Ordinal)
-            .Replace("&", "\\&", StringComparison.Ordinal);
+            .Replace("&", "\\&", StringComparison.Ordinal) : label;
+    }
 
     /// <summary>The number of segments of a key prefix (0 for the root).</summary>
     private static int Depth(string prefix) => prefix.Length == 0 ? 0 : prefix.Count(c => c == '/') + 1;
@@ -696,7 +711,10 @@ public static class IndexGenerator
 /// description)</c> tuple.
 /// </summary>
 /// <param name="Type">The concept type, or <c>"Subdirectories"</c> for a child directory.</param>
-/// <param name="Title">Display title.</param>
+/// <param name="Title">Display title before link-label escaping.</param>
 /// <param name="Link">Relative link target.</param>
-/// <param name="Description">One-line description (may be empty).</param>
-public sealed record IndexEntry(string Type, string Title, string Link, string Description);
+/// <param name="Description">Description (may be empty), folded for display.</param>
+public sealed record IndexEntry(string Type, string Title, string Link, string Description)
+{
+    internal bool TitleIsName { get; init; }
+}

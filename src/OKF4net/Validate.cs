@@ -332,6 +332,9 @@ public enum DiagnosticCode
 
     /// <summary>A <c>log.md</c> entry appears before the first day heading (§9).</summary>
     LogEntryOutsideDay,
+
+    /// <summary>An <c>index.md</c> body lists entries without a section heading (OKF v0.3 §8).</summary>
+    IndexMissingSectionHeading,
 }
 
 /// <summary>
@@ -985,9 +988,21 @@ public static class BundleValidator
     /// a link without opening on one — <c>**[A](a.md)**</c>, an icon before the link —
     /// still gives a reader something to follow, and is not warned.
     /// </summary>
-    private static void CheckIndexEntriesAreLinks(string indexPath, string body, List<Diagnostic> diagnostics)
+    private static void CheckIndexEntryStructure(string indexPath, string body, List<Diagnostic> diagnostics)
     {
-        foreach (var (link, text, containsLink) in LinkScanner.ExtractIndexListItems(body))
+        var headings = new List<OutlineHeading>();
+        var items = LinkScanner.ExtractIndexListItems(body, headings);
+        if (items.Count != 0 && !headings.Any(heading => heading.ContainerDepth == 0))
+        {
+            diagnostics.Add(new Diagnostic(
+                Severity.Warning,
+                indexPath,
+                null,
+                "index body has entries but no section heading (§8)",
+                DiagnosticCode.IndexMissingSectionHeading));
+        }
+
+        foreach (var (link, text, containsLink) in items)
         {
             if (link is not null || containsLink)
             {
@@ -1106,7 +1121,7 @@ public static class BundleValidator
 
         // Check the entries even when the index has no frontmatter (§8).
         CheckIndexEntryDescriptions(bundle, key, path, doc.Body, diagnostics);
-        CheckIndexEntriesAreLinks(path, doc.Body, diagnostics);
+        CheckIndexEntryStructure(path, doc.Body, diagnostics);
 
         if (key.Segments.Count == 1)
         {

@@ -324,11 +324,12 @@ public static class LinkScanner
     /// continuation line. Thematic breaks (<c>* * *</c>, <c>- - -</c>) are not items, and
     /// code is skipped.
     /// </summary>
-    internal static IReadOnlyList<(ConceptLink? Link, string Text, bool ContainsLink)> ExtractIndexListItems(string body)
+    internal static IReadOnlyList<(ConceptLink? Link, string Text, bool ContainsLink)> ExtractIndexListItems(
+        string body, List<OutlineHeading>? headings = null)
     {
         var items = new List<(ConceptLink?, string, bool)>();
         var located = new List<LocatedLink>();
-        var lines = CodeFreeLinePairs(body, links: located);
+        var lines = CodeFreeLinePairs(body, links: located, outlineHeadings: headings);
 
         // Links come from the paragraph pass, so one whose text or destination wraps is
         // found on the line it starts on. Each line's links, by where they start.
@@ -572,7 +573,7 @@ public static class LinkScanner
             // (§4.7), so they are blanked whole; inline parsing sees only what follows.
             var joined = string.Join('\n', paragraph.Select(p => result[p.Index].Item1[p.Offset..]));
             var definitionsEnd = LinkReferenceDefinitionsEnd(joined, definitions);
-            if (outlineHeadings is null || heading is not null)
+            if (outlineHeadings is null || heading is not null || links is not null)
             {
                 inline.Add(([.. paragraph], definitionsEnd, heading));
             }
@@ -881,7 +882,10 @@ public static class LinkScanner
                 {
                     SourceText = outlineEntries is null ? string.Empty : text,
                 });
-                continue;
+                if (links is null)
+                {
+                    continue;
+                }
             }
 
             var hidden = joined.ToCharArray(0, definitionsEnd);

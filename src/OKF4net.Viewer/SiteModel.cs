@@ -81,9 +81,12 @@ public static class SiteModel
             pages.Add(page);
             entries.Add(new IndexEntry(
                 Type: concept.Document.Frontmatter.Type ?? string.Empty,
-                Title: string.IsNullOrWhiteSpace(concept.Document.Frontmatter.Title) ? IndexGenerator.EscapeNameLabel(page.Title) : page.Title,
+                Title: page.Title,
                 Link: OkfPathResolver.EncodePath(page.RelativeHtmlPath),
-                Description: concept.Document.Frontmatter.Description ?? string.Empty));
+                Description: concept.Document.Frontmatter.Description ?? string.Empty)
+            {
+                TitleIsName = string.IsNullOrWhiteSpace(concept.Document.Frontmatter.Title),
+            });
         }
 
         // The location and the §8 display path of each problem (spec §9, Viewer row): the
