@@ -18,6 +18,7 @@ public class BundleConceptWriterProviderTests
 {
     private const string Fm = "type: Metric\ntitle: DAU\ndescription: Daily active users.\n";
     private const string Doc = "---\ntype: Metric\ntitle: DAU\ndescription: Daily active users.\n---\n\nbody\n";
+    private static readonly IndexOptions VersionedIndex = new() { OkfVersionWhenAbsent = "0.3" };
 
     private static BundleKey K(string s) => BundleKey.Parse(s);
 
@@ -43,7 +44,9 @@ public class BundleConceptWriterProviderTests
         ["WriteConcept(frontmatter, condition)"] = (w, _) => w.WriteConcept("metrics/dau", Frontmatter.FromMapping((YamlMapping)YamlValue.Parse(Fm)), "body\n", BundleWriteCondition.None),
         ["AppendLog"] = (w, _) => w.AppendLog("Update", "entry"),
         ["IndexGenerator.RegenerateIndexes(provider)"] = (_, p) => IndexGenerator.RegenerateIndexes(p),
+        ["IndexGenerator.RegenerateIndexes(provider, indexOptions)"] = (_, p) => IndexGenerator.RegenerateIndexes(p, null, VersionedIndex),
         ["IndexGenerator.RegenerateIndexesWith(provider)"] = (_, p) => IndexGenerator.RegenerateIndexesWith(p, IndexGenerator.DefaultSynthesize),
+        ["IndexGenerator.RegenerateIndexesWith(provider, indexOptions)"] = (_, p) => IndexGenerator.RegenerateIndexesWith(p, IndexGenerator.DefaultSynthesize, null, VersionedIndex),
 
         // The asynchronous spellings (#152): a refusal reaches the caller through the task, and the
         // blocking read of an already-completed task below rethrows the original exception.
@@ -55,7 +58,9 @@ public class BundleConceptWriterProviderTests
         ["WriteConceptAsync(frontmatter, condition)"] = (w, _) => Done(w.WriteConceptAsync("metrics/dau", Frontmatter.FromMapping((YamlMapping)YamlValue.Parse(Fm)), "body\n", BundleWriteCondition.None)),
         ["AppendLogAsync"] = (w, _) => Done(w.AppendLogAsync("Update", "entry")),
         ["IndexGenerator.RegenerateIndexesAsync(provider)"] = (_, p) => Done(IndexGenerator.RegenerateIndexesAsync(p)),
+        ["IndexGenerator.RegenerateIndexesAsync(provider, indexOptions)"] = (_, p) => Done(IndexGenerator.RegenerateIndexesAsync(p, null, default, VersionedIndex)),
         ["IndexGenerator.RegenerateIndexesWithAsync(provider)"] = (_, p) => Done(IndexGenerator.RegenerateIndexesWithAsync(p, IndexGenerator.DefaultSynthesize)),
+        ["IndexGenerator.RegenerateIndexesWithAsync(provider, indexOptions)"] = (_, p) => Done(IndexGenerator.RegenerateIndexesWithAsync(p, IndexGenerator.DefaultSynthesize, null, default, VersionedIndex)),
     };
 
     /// <summary>The result of a task that has already completed (the providers of these tests complete before they return), or its original exception.</summary>
@@ -82,8 +87,10 @@ public class BundleConceptWriterProviderTests
         // itself (a null one throws before any capability check, so it cannot be a row here): the
         // call is the valid one, which on an empty writable provider writes nothing.
         ["IndexGenerator.RegenerateIndexes(provider)"] = (_, p) => IndexGenerator.RegenerateIndexes(p),
+        ["IndexGenerator.RegenerateIndexes(provider, indexOptions)"] = (_, p) => IndexGenerator.RegenerateIndexes(p, null, VersionedIndex),
         // A null synthesizer is checked after the capability guard: read-only wins, writable throws.
         ["IndexGenerator.RegenerateIndexesWith(provider)"] = (_, p) => IndexGenerator.RegenerateIndexesWith(p, null!),
+        ["IndexGenerator.RegenerateIndexesWith(provider, indexOptions)"] = (_, p) => IndexGenerator.RegenerateIndexesWith(p, null!, null, VersionedIndex),
 
         ["WriteConceptAsync(yaml)"] = (w, _) => Done(w.WriteConceptAsync("", Fm, "body\n")),
         ["WriteConceptAsync(frontmatter)"] = (w, _) => Done(w.WriteConceptAsync("", Frontmatter.FromMapping((YamlMapping)YamlValue.Parse(Fm)), "body\n")),
@@ -93,7 +100,9 @@ public class BundleConceptWriterProviderTests
         ["WriteConceptAsync(frontmatter, condition)"] = (w, _) => Done(w.WriteConceptAsync("", Frontmatter.FromMapping((YamlMapping)YamlValue.Parse(Fm)), "body\n", BundleWriteCondition.None)),
         ["AppendLogAsync"] = (w, _) => Done(w.AppendLogAsync("", "entry")),
         ["IndexGenerator.RegenerateIndexesAsync(provider)"] = (_, p) => Done(IndexGenerator.RegenerateIndexesAsync(p)),
+        ["IndexGenerator.RegenerateIndexesAsync(provider, indexOptions)"] = (_, p) => Done(IndexGenerator.RegenerateIndexesAsync(p, null, default, VersionedIndex)),
         ["IndexGenerator.RegenerateIndexesWithAsync(provider)"] = (_, p) => Done(IndexGenerator.RegenerateIndexesWithAsync(p, null!)),
+        ["IndexGenerator.RegenerateIndexesWithAsync(provider, indexOptions)"] = (_, p) => Done(IndexGenerator.RegenerateIndexesWithAsync(p, null!, null, default, VersionedIndex)),
     };
 
     /// <summary>The names of <see cref="WriteCalls"/>, for the matrix theories.</summary>
@@ -138,7 +147,9 @@ public class BundleConceptWriterProviderTests
         var reflected = typeof(IndexGenerator)
             .GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly)
             .Where(m => !m.IsSpecialName && m.GetParameters().Any(p => p.ParameterType == typeof(IBundleProvider)))
-            .Select(m => $"IndexGenerator.{m.Name}(provider)")
+            .Select(m => m.GetParameters().Any(p => p.ParameterType == typeof(IndexOptions))
+                ? $"IndexGenerator.{m.Name}(provider, indexOptions)"
+                : $"IndexGenerator.{m.Name}(provider)")
             .Order(StringComparer.Ordinal)
             .ToArray();
 
@@ -163,7 +174,7 @@ public class BundleConceptWriterProviderTests
         // And on a writable provider the same call is an Error: text, so the guard is what the rows above pin.
         var writable = new InMemoryBundleProvider(canWrite: true);
         var writer = new BundleConceptWriter(writable);
-        if (entryPoint is "IndexGenerator.RegenerateIndexesWith(provider)" or "IndexGenerator.RegenerateIndexesWithAsync(provider)")
+        if (entryPoint.StartsWith("IndexGenerator.RegenerateIndexesWith", StringComparison.Ordinal))
         {
             // The generator's argument checks throw, as they do for any caller: the order is what the rows above pin.
             Assert.Throws<ArgumentNullException>(() => InvalidWriteCalls[entryPoint](writer, writable));

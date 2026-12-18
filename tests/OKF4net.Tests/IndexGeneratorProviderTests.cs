@@ -2,6 +2,7 @@
 using System.Text;
 using OKF4net.Providers;
 using OKF4net.Tests.Providers;
+using OKF4net.Yaml;
 
 namespace OKF4net.Tests;
 
@@ -89,13 +90,107 @@ public class IndexGeneratorProviderTests
         Assert.Equal(["write a/index.md IfMatch", "write index.md MustNotExist"], writes);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("# Old listing\n")]
+    public void Regenerate_never_invents_a_version(string? root)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", Doc("Note", "A", "a."));
+        if (root is not null)
+        {
+            tmp.Write("index.md", root);
+        }
+
+        var result = TestPaths.Run(["index", tmp.Path]);
+
+        Assert.Equal(0, result.Code);
+        Assert.Equal("# Note\n\n* [A](a.md) - a.\n", File.ReadAllText(Path.Combine(tmp.Path, "index.md")));
+    }
+
+    [Theory]
+    [InlineData(null, false, false)]
+    [InlineData("# Old listing\n", false, true)]
+    [InlineData("# Old listing\n", true, false)]
+    [InlineData(null, true, true)]
+    public async Task The_opt_in_writes_the_version_only_when_the_root_has_no_frontmatter(string? root, bool useAsync, bool synthesize)
+    {
+        var storage = Storage(("notes/a.md", Doc("Note", "A", "a.")));
+        if (root is not null)
+        {
+            storage.Add("index.md", root);
+        }
+
+        var indexOptions = new IndexOptions { OkfVersionWhenAbsent = "0.3" };
+        var report = (useAsync, synthesize) switch
+        {
+            (false, false) => IndexGenerator.RegenerateIndexes(storage, null, indexOptions),
+            (false, true) => IndexGenerator.RegenerateIndexesWith(storage, IndexGenerator.DefaultSynthesize, null, indexOptions),
+            (true, false) => await IndexGenerator.RegenerateIndexesAsync(storage, null, default, indexOptions),
+            (true, true) => await IndexGenerator.RegenerateIndexesWithAsync(storage, IndexGenerator.DefaultSynthesize, null, default, indexOptions),
+        };
+
+        Assert.True(report.Succeeded);
+        Assert.Equal([K("notes/index.md"), K("index.md")], report.Written);
+        Assert.Equal("---\nokf_version: \"0.3\"\n---\n\n# Subdirectories\n\n* [notes](notes/index.md) - a.\n", RawText(storage, "index.md"));
+        Assert.Equal("# Note\n\n* [A](a.md) - a.\n", RawText(storage, "notes/index.md"));
+    }
+
+    [Theory]
+    [InlineData("---\nokf_version: \"0.2\" # keep\n---\n\n")]
+    [InlineData("---\r\n# keep\r\nx-extra: &extra [a, b]\r\ntitle: *extra\r\n---\r\n\r\n")]
+    [InlineData("---\n{}\n---\n\n")]
+    public void The_opt_in_keeps_an_existing_root_untouched(string frontmatter)
+    {
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", frontmatter + "# stale\n"));
+
+        var report = IndexGenerator.RegenerateIndexes(storage, null, new IndexOptions { OkfVersionWhenAbsent = "0.3" });
+
+        Assert.True(report.Succeeded);
+        Assert.Equal([K("index.md")], report.Written);
+        var newline = frontmatter.Contains('\r') ? "\r\n" : "\n";
+        Assert.Equal(frontmatter + "# Note\n\n* [A](a.md) - a.\n".Replace("\n", newline, StringComparison.Ordinal), RawText(storage, "index.md"));
+    }
+
+    [Theory]
+    [InlineData("\uFEFF---\nokf_version: \"0.2\"\n---\n\n# stale\n")]
+    [InlineData("--- \ntitle: hidden\n---\n\n# stale\n")]
+    [InlineData("---\ntitle: [unterminated\n---\n\n# stale\n")]
+    public void The_opt_in_leaves_demoted_or_malformed_frontmatter_untouched(string root)
+    {
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", root));
+
+        var report = IndexGenerator.RegenerateIndexes(storage, null, new IndexOptions { OkfVersionWhenAbsent = "0.3" });
+
+        Assert.Equal(K("index.md"), Assert.Single(report.Failed).Key);
+        Assert.Empty(report.Written);
+        Assert.Equal(root, RawText(storage, "index.md"));
+    }
+
     [Fact]
-    public void A_root_index_written_meanwhile_is_read_again_and_its_marker_carried_forward()
+    public void The_opt_in_emits_the_option_value_as_a_single_yaml_string()
+    {
+        const string Version = "0.3\"\nx-extra: injected\n---";
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")));
+
+        var report = IndexGenerator.RegenerateIndexes(storage, null, new IndexOptions { OkfVersionWhenAbsent = Version });
+
+        Assert.True(report.Succeeded);
+        var document = OkfDocument.Parse(RawText(storage, "index.md"));
+        Assert.Single(document.Frontmatter.AsMapping().Entries);
+        Assert.Equal(Version, Assert.IsType<YamlString>(document.Frontmatter.Get("okf_version")).Value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_root_index_written_meanwhile_is_read_again_and_its_marker_carried_forward(bool optIn)
     {
         var storage = Storage(("a.md", Doc("Note", "A", "a.")));
         storage.BeforeNextWrite(p => p.Add("index.md", "---\nokf_version: \"0.2\"\n---\n\n# Knowledge\n"));
 
-        var report = IndexGenerator.RegenerateIndexes(storage);
+        var indexOptions = optIn ? new IndexOptions { OkfVersionWhenAbsent = "0.3" } : null;
+        var report = IndexGenerator.RegenerateIndexes(storage, null, indexOptions);
 
         Assert.Equal([K("index.md")], report.Written);
         Assert.Equal(

@@ -159,15 +159,11 @@ public static class IndexGenerator
     /// legitimate setup and is indexed like any other.
     /// </para>
     /// <para>
-    /// <b>The root's <c>okf_version</c>.</b> A root <c>index.md</c> that declares one keeps that
-    /// entry as it is written (number spelling, quotes, comment), its mapping's tag and the
-    /// comment lines that belong to no other key; every other key is removed, and the listing
+    /// <b>Root frontmatter (OKF v0.3 §8.1).</b> Regeneration preserves the entire existing block,
+    /// including every key and its spelling, tags, anchors, comments and line breaks. The listing
     /// takes the file's line breaks. A listing that has not changed leaves every byte after the
-    /// closing fence. Where the other keys cannot be removed alone (a mapping written in flow, a
-    /// key written with <c>?</c>, or any removed entry holding an
-    /// anchor that an alias uses, whether that alias is in <c>okf_version</c>'s value or in
-    /// another removed entry), the whole frontmatter is emitted again, with the same value. Without an <c>okf_version</c>, and in
-    /// every other <c>index.md</c>, the file is the listing alone.
+    /// closing fence. When the root has no block, this overload writes the listing alone, as it
+    /// does for every subdirectory index.
     /// </para>
     /// <para>
     /// <b>Atomic, conditional writes.</b> Each <c>index.md</c> is committed
@@ -182,9 +178,9 @@ public static class IndexGenerator
     /// <b>Failures.</b> A root <c>index.md</c> that cannot be read or parsed, or that has no
     /// frontmatter block while its first non-blank line only looks like a fence (line 1 a
     /// <c>---</c> followed by blanks or a comment, indented, or after a byte-order mark; or, after
-    /// blank lines, such a line or a <c>---</c> opening lines that hold an <c>okf_version</c> key),
-    /// or whose frontmatter cannot be edited down to its <c>okf_version</c> (a whole re-emission
-    /// the emitter refuses), is left untouched and skipped. Any other failure — an I/O error, a name the storage
+    /// blank lines, such a line or a <c>---</c> opening lines that hold a mapping or a key),
+    /// or whose frontmatter cannot be preserved by the edit, is left untouched and skipped.
+    /// Any other failure — an I/O error, a name the storage
     /// cannot hold, a write that kept conflicting — propagates and ends the run, as
     /// an I/O error did before the provider: the <c>index.md</c> files written
     /// until then stay written. A name the storage cannot hold ends the run with a
@@ -244,6 +240,13 @@ public static class IndexGenerator
     public static BundleWriteReport RegenerateIndexes(IBundleProvider provider, BundleLoadOptions? options = null) =>
         RegenerateIndexesWith(provider, DefaultSynthesize, options);
 
+    /// <inheritdoc cref="RegenerateIndexes(IBundleProvider, BundleLoadOptions?)"/>
+    /// <param name="provider">Where the bundle is read and written.</param>
+    /// <param name="options">The key policy and bounds, or <see langword="null"/> for the defaults.</param>
+    /// <param name="indexOptions">Options for the generated indexes, or <see langword="null"/> for the defaults.</param>
+    public static BundleWriteReport RegenerateIndexes(IBundleProvider provider, BundleLoadOptions? options, IndexOptions? indexOptions) =>
+        RegenerateIndexesWith(provider, DefaultSynthesize, options, indexOptions);
+
     /// <summary>
     /// Regenerates every <c>index.md</c> of the bundle held by <paramref name="provider"/>
     /// (spec §8, §9): the bundle is listed and validated as a load under
@@ -274,7 +277,15 @@ public static class IndexGenerator
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
     /// <exception cref="BundleProviderException">Listing the bundle failed or exceeded a bound of <paramref name="options"/>.</exception>
     /// <exception cref="IOException">Listing the bundle failed.</exception>
-    public static BundleWriteReport RegenerateIndexesWith(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions? options = null)
+    public static BundleWriteReport RegenerateIndexesWith(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions? options = null) =>
+        RegenerateIndexesWith(provider, synthesize, options, null);
+
+    /// <inheritdoc cref="RegenerateIndexesWith(IBundleProvider, Synthesize, BundleLoadOptions?)"/>
+    /// <param name="provider">Where the bundle is read and written.</param>
+    /// <param name="synthesize">The subdirectory-description synthesizer.</param>
+    /// <param name="options">The key policy and bounds, or <see langword="null"/> for the defaults.</param>
+    /// <param name="indexOptions">Options for the generated indexes, or <see langword="null"/> for the defaults.</param>
+    public static BundleWriteReport RegenerateIndexesWith(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions? options, IndexOptions? indexOptions)
     {
         ArgumentNullException.ThrowIfNull(provider);
         if (!provider.Capabilities.CanWrite)
@@ -283,7 +294,7 @@ public static class IndexGenerator
         }
 
         ArgumentNullException.ThrowIfNull(synthesize);
-        return Regenerate(provider, synthesize, options ?? BundleLoadOptions.Default, legacy: false);
+        return Regenerate(provider, synthesize, options ?? BundleLoadOptions.Default, legacy: false, okfVersionWhenAbsent: indexOptions?.OkfVersionWhenAbsent);
     }
 
     /// <summary>
@@ -298,12 +309,12 @@ public static class IndexGenerator
     /// read, parsed or edited, or whose first non-blank line only looks like a fence, was skipped
     /// (the report does not carry it).
     /// </summary>
-    internal static BundleWriteReport Regenerate(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, Action<string>? onRootLeft = null)
+    internal static BundleWriteReport Regenerate(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, Action<string>? onRootLeft = null, string? okfVersionWhenAbsent = null)
     {
         // The synchronous regeneration serves only a provider that completes before it returns
         // (#152); refused before any listing or write.
         SyncBridge.RequireSynchronousProvider(provider);
-        return SyncBridge.Run(RegenerateAsync(provider, synthesize, options, legacy, synchronous: true, CancellationToken.None, onRootLeft));
+        return SyncBridge.Run(RegenerateAsync(provider, synthesize, options, legacy, synchronous: true, CancellationToken.None, onRootLeft, okfVersionWhenAbsent));
     }
 
     /// <summary>
@@ -320,15 +331,32 @@ public static class IndexGenerator
     public static ValueTask<BundleWriteReport> RegenerateIndexesAsync(IBundleProvider provider, BundleLoadOptions? options = null, CancellationToken ct = default) =>
         RegenerateIndexesWithAsync(provider, DefaultSynthesize, options, ct);
 
+    /// <inheritdoc cref="RegenerateIndexesAsync(IBundleProvider, BundleLoadOptions?, CancellationToken)"/>
+    /// <param name="provider">Where the bundle is read and written.</param>
+    /// <param name="options">The key policy and bounds, or <see langword="null"/> for the defaults.</param>
+    /// <param name="ct">Cancels the run.</param>
+    /// <param name="indexOptions">Options for the generated indexes, or <see langword="null"/> for the defaults.</param>
+    public static ValueTask<BundleWriteReport> RegenerateIndexesAsync(IBundleProvider provider, BundleLoadOptions? options, CancellationToken ct, IndexOptions? indexOptions) =>
+        RegenerateIndexesWithAsync(provider, DefaultSynthesize, options, ct, indexOptions);
+
     /// <summary>
-    /// <see cref="RegenerateIndexesWith(IBundleProvider, Synthesize, BundleLoadOptions?)"/> without the blocking (#152), cancellable as <see cref="RegenerateIndexesAsync"/>.
+    /// <see cref="RegenerateIndexesWith(IBundleProvider, Synthesize, BundleLoadOptions?)"/> without the blocking (#152), cancellable as <see cref="RegenerateIndexesAsync(IBundleProvider, BundleLoadOptions?, CancellationToken)"/>.
     /// </summary>
     /// <param name="provider">Where the bundle is read and the indexes are written.</param>
     /// <param name="synthesize">Produces the description of a directory with several entries.</param>
     /// <param name="options">The key policy, extra validators and bounds, or <see langword="null"/> for the defaults.</param>
-    /// <param name="ct">Cancels the run, as <see cref="RegenerateIndexesAsync"/> says.</param>
-    /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted. Thrown at the call, as for <see cref="RegenerateIndexesAsync"/>.</exception>
-    public static ValueTask<BundleWriteReport> RegenerateIndexesWithAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions? options = null, CancellationToken ct = default)
+    /// <param name="ct">Cancels the run, as <see cref="RegenerateIndexesAsync(IBundleProvider, BundleLoadOptions?, CancellationToken)"/> says.</param>
+    /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted. Thrown at the call, as for <see cref="RegenerateIndexesAsync(IBundleProvider, BundleLoadOptions?, CancellationToken)"/>.</exception>
+    public static ValueTask<BundleWriteReport> RegenerateIndexesWithAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions? options = null, CancellationToken ct = default) =>
+        RegenerateIndexesWithAsync(provider, synthesize, options, ct, null);
+
+    /// <inheritdoc cref="RegenerateIndexesWithAsync(IBundleProvider, Synthesize, BundleLoadOptions?, CancellationToken)"/>
+    /// <param name="provider">Where the bundle is read and written.</param>
+    /// <param name="synthesize">The subdirectory-description synthesizer.</param>
+    /// <param name="options">The key policy and bounds, or <see langword="null"/> for the defaults.</param>
+    /// <param name="ct">Cancels the run.</param>
+    /// <param name="indexOptions">Options for the generated indexes, or <see langword="null"/> for the defaults.</param>
+    public static ValueTask<BundleWriteReport> RegenerateIndexesWithAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions? options, CancellationToken ct, IndexOptions? indexOptions)
     {
         ArgumentNullException.ThrowIfNull(provider);
         if (!provider.Capabilities.CanWrite)
@@ -337,7 +365,7 @@ public static class IndexGenerator
         }
 
         ArgumentNullException.ThrowIfNull(synthesize);
-        return RegenerateAsync(provider, synthesize, options ?? BundleLoadOptions.Default, legacy: false, synchronous: false, ct);
+        return RegenerateAsync(provider, synthesize, options ?? BundleLoadOptions.Default, legacy: false, synchronous: false, ct, okfVersionWhenAbsent: indexOptions?.OkfVersionWhenAbsent);
     }
 
     /// <summary>
@@ -346,7 +374,7 @@ public static class IndexGenerator
     /// read, parsed or edited, or whose first non-blank line only looks like a fence, was skipped
     /// (the report does not carry it).
     /// </summary>
-    internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct, Action<string>? onRootLeft = null)
+    internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct, Action<string>? onRootLeft = null, string? okfVersionWhenAbsent = null)
     {
         var limits = options.Limits;
         var validator = new BundleKeyValidator(provider.NativeConstraints, options.KeyPolicy, options.ExtraKeyValidators);
@@ -471,7 +499,7 @@ public static class IndexGenerator
             BeforeLateReparseCheckForTest?.Invoke(directory.Length == 0 ? provider.Location : BundleDisplayPath.Compose(provider.Location, BundleKey.Parse(directory)));
 
             var indexKey = BundleKey.Parse(directory.Length == 0 ? IndexFile : directory + "/" + IndexFile);
-            var failure = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, BuildIndexText(entries), legacy, synchronous, onRootLeft, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
+            var failure = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, BuildIndexText(entries), legacy, synchronous, onRootLeft, okfVersionWhenAbsent, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
             if (failure is not null)
             {
                 if (failure.Length > 0)
@@ -514,7 +542,7 @@ public static class IndexGenerator
     /// mode every other failure is thrown. A root skipped because of a read, parse or edit
     /// refusal, or a first non-blank line that only looks like a fence, is reported to <paramref name="onRootLeft"/>.
     /// </summary>
-    private static async ValueTask<string?> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, string body, bool legacy, bool synchronous, Action<string>? onRootLeft, CancellationToken ct)
+    private static async ValueTask<string?> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, string body, bool legacy, bool synchronous, Action<string>? onRootLeft, string? okfVersionWhenAbsent, CancellationToken ct)
     {
         // The run's key policy covers the index keys it produces, as it covers every concept the
         // writer writes (spec §2, decision B2): an index.md the validator refuses — a host's own
@@ -548,11 +576,22 @@ public static class IndexGenerator
 
                 // OKF v0.3 §8.1 keeps the whole root frontmatter, including unknown keys and
                 // comments. The targeted edit changes only the body (§4, §4.1).
-                if (current?.Root is { Document.HasFrontmatterBlock: true } root)
+                var root = current?.Root;
+                var wanted = root is { Document.HasFrontmatterBlock: true } existing
+                    ? existing.Document.Frontmatter.AsMapping()
+                    : null;
+                var preserveFrontmatter = wanted is not null;
+                if (!preserveFrontmatter && isRoot && okfVersionWhenAbsent is { } version)
+                {
+                    wanted = new YamlMapping();
+                    wanted.Insert("okf_version", new YamlString(version));
+                }
+
+                if (wanted is not null)
                 {
                     try
                     {
-                        content = FrontmatterEdit.Apply(root.Text, root.Document.Frontmatter.AsMapping(), body).Text;
+                        content = FrontmatterEdit.Apply(root?.Text ?? string.Empty, wanted, body).Text;
                     }
                     catch (Exception e) when (e is YamlEmitException or DocumentValidationException)
                     {
@@ -560,7 +599,9 @@ public static class IndexGenerator
                         // emitter refuses, a candidate that never reads back) is left as it is,
                         // like an unreadable one: the reason names index.md and the exception
                         // type, never the emitter's message, which can quote the file's tag.
-                        var left = $"the existing index.md was left as it is: its frontmatter could not be preserved ({e.GetType().Name})";
+                        var left = preserveFrontmatter
+                            ? $"the existing index.md was left as it is: its frontmatter could not be preserved ({e.GetType().Name})"
+                            : $"index.md was not written: its frontmatter could not be created ({e.GetType().Name})";
                         if (legacy)
                         {
                             onRootLeft?.Invoke(left);
@@ -704,6 +745,17 @@ public static class IndexGenerator
 
     /// <summary>What a name stands for under one prefix: an object, the prefix of other keys, or both (a tree the policy lets through).</summary>
     private readonly record struct Child(bool IsObject, bool IsPrefix);
+}
+
+/// <summary>Options for regenerating indexes through a bundle provider.</summary>
+public sealed class IndexOptions
+{
+    /// <summary>
+    /// The bundle version (<c>major.minor</c>) to write as <c>okf_version</c> (OKF v0.3 §8.1) when generating a root
+    /// index that is missing or has no frontmatter. The default, <see langword="null"/>, leaves
+    /// the bundle version undeclared in that case. Existing frontmatter is preserved in full.
+    /// </summary>
+    public string? OkfVersionWhenAbsent { get; init; }
 }
 
 /// <summary>

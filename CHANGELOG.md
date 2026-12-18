@@ -10,6 +10,12 @@ and this project adheres to
 
 ### Added
 
+- **Opt-in bundle version for index generation (OKF v0.3 §8.1, lot 8).**
+  The provider-based `IndexGenerator` overloads, including the async variants,
+  accept `IndexOptions.OkfVersionWhenAbsent`. Set it to the bundle's version
+  to declare it in a generated root index when the root is missing or has no
+  frontmatter. Existing frontmatter is preserved in full. By default, an
+  undeclared bundle version stays undeclared, preserving the §12.1 fallback.
 - **Unreadable review deadlines (OKF v0.3 §5.5, lot 5).** `Lifecycle.FreshnessAt`
   exposes `Freshness.NoDeadline`, `Fresh`, `Stale` and `Unreadable`.
   Audit includes unreadable deadlines in its stale worklist, labels them
