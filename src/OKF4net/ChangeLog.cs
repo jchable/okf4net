@@ -4,19 +4,6 @@ using OKF4net.Internal;
 
 namespace OKF4net;
 
-/// <summary>What a <c>log.md</c> without a frontmatter block opens with, as <see cref="ChangeLog.OpensWithUnreadableBlock"/> classifies it.</summary>
-internal enum LogOpening
-{
-    /// <summary>Nothing a re-render of the log would delete.</summary>
-    None,
-
-    /// <summary>A fenced region, closed, that holds a line the log cannot take, or a lone CR.</summary>
-    UnreadableBlock,
-
-    /// <summary>An opening fence never closed, followed before the first day by a line the log cannot take, or a lone CR (ruling R33).</summary>
-    UnclosedBlock,
-}
-
 /// <summary>A log entry. Kind is the optional leading bold marker, and Text may span multiple lines.</summary>
 public sealed record LogEntry(string? Kind, string Text);
 
@@ -78,14 +65,9 @@ public sealed class ChangeLog
     /// </summary>
     public static ChangeLog Parse(string text)
     {
-        var source = text.StartsWith(ByteOrderMark) ? text[1..] : text;
-        return ParseFrom(source, FrontmatterBlockLength(source, out _));
-    }
-
-    /// <summary><see cref="Parse(string)"/> over <paramref name="text"/> past its first <paramref name="start"/> characters — the frontmatter block <see cref="FrontmatterBlockLength"/> measured.</summary>
-    internal static ChangeLog ParseFrom(string text, int start)
-    {
-        var body = text[start..];
+        var source = WithoutBom(text);
+        var bodyStart = FrontmatterBlockLength(source, out _);
+        var body = source[bodyStart..];
         var outline = LinkScanner.ExtractProseOutline(body);
         var days = new List<LogDay>();
         string? title = null;
@@ -125,7 +107,7 @@ public sealed class ChangeLog
                 continue;
             }
 
-            if (heading.Level == 2)
+            if (IsDayHeading(heading))
             {
                 FinishDay(heading.Line);
                 currentDate = heading.SourceText;
@@ -137,8 +119,79 @@ public sealed class ChangeLog
         }
 
         FinishDay(int.MaxValue);
-        return new ChangeLog(title, days) { HasFrontmatter = start > 0, HasEntriesOutsideDays = ungrouped };
+        return new ChangeLog(title, days) { HasFrontmatter = bodyStart > 0, HasEntriesOutsideDays = ungrouped };
     }
+
+    private static bool IsDayHeading(OutlineHeading heading) => heading is { ContainerDepth: 0, Level: 2 };
+
+    private static string WithoutBom(string text) => text.StartsWith(ByteOrderMark) ? text[1..] : text;
+
+    /// <summary>Inserts a single entry into the source log, using the same day headings as <see cref="Parse"/> (OKF v0.3 §9).</summary>
+    internal static string InsertEntry(string text, string date, string kind, string entryText)
+    {
+        var source = WithoutBom(text);
+        var bodyStart = FrontmatterBlockLength(source, out _);
+        var htmlBlankBoundaries = new List<int>();
+        var headings = LinkScanner.ExtractProseOutline(source[bodyStart..], htmlBlankBoundaries).Headings.Where(IsDayHeading).ToList();
+        var lines = TextLines.SplitSpans(source);
+        var bodyLine = bodyStart == source.Length ? lines.Count : lines.FindIndex(line => line.Start == bodyStart);
+        var existingDay = headings.FindIndex(heading => heading.SourceText == date);
+        var lineIndex = lines.Count;
+        if (existingDay >= 0)
+        {
+            if (existingDay + 1 < headings.Count)
+            {
+                lineIndex = bodyLine + headings[existingDay + 1].Line - 1;
+            }
+
+            // Keep the blank lines separating days (or trailing at EOF) after the entry.
+            while (lineIndex > bodyLine + headings[existingDay].Line && IsBlankLine(source, lines[lineIndex - 1]))
+            {
+                lineIndex--;
+            }
+        }
+        else
+        {
+            // Compare only calendar dates and retain the original order of all existing sections.
+            var older = headings.Find(heading => IsIsoDate(heading.SourceText) && string.CompareOrdinal(heading.SourceText, date) < 0);
+            if (older is not null)
+            {
+                lineIndex = bodyLine + older.Line - 1;
+            }
+        }
+
+        // Match the preceding line's ending, or the file's first ending at the start of the
+        // file or after an unterminated last line. An empty or single-line file defaults to LF.
+        var preceding = lineIndex > 0 ? lines[lineIndex - 1] : default;
+        var lineEnd = preceding.TerminatorEnd > preceding.ContentEnd
+            ? source[preceding.ContentEnd..preceding.TerminatorEnd]
+            : lines.Count > 0 && lines[0].TerminatorEnd > lines[0].ContentEnd
+                ? source[lines[0].ContentEnd..lines[0].TerminatorEnd]
+                : "\n";
+        var prefix = lineIndex > 0 && preceding.TerminatorEnd == preceding.ContentEnd ? lineEnd : string.Empty;
+        var entry = $"* **{kind}**: {entryText}{lineEnd}";
+        if (existingDay < 0)
+        {
+            if (lineIndex > 0 && !IsBlankLine(source, preceding))
+            {
+                prefix += lineEnd;
+            }
+
+            var separator = lineIndex < lines.Count ? lineEnd : string.Empty;
+            entry = $"## {date}{lineEnd}{entry}{separator}";
+        }
+        else if (htmlBlankBoundaries.BinarySearch(lineIndex - bodyLine) >= 0)
+        {
+            // These CommonMark HTML blocks require a blank line before the bullet.
+            prefix += lineEnd;
+        }
+
+        var offset = lineIndex < lines.Count ? lines[lineIndex].Start : source.Length;
+        return text.Insert(text.Length - source.Length + offset, prefix + entry);
+    }
+
+    private static bool IsBlankLine(string source, LineSpan line) =>
+        source.AsSpan(line.Start, line.ContentEnd - line.Start).Trim(" \t").IsEmpty;
 
     /// <summary>
     /// The length of the frontmatter block <paramref name="text"/> opens with — its
@@ -179,174 +232,6 @@ public sealed class ChangeLog
 
         lineEnd = envelope.CloseTerminator.Length > 0 ? envelope.CloseTerminator : envelope.OpenTerminator;
         return end;
-    }
-
-    /// <summary>
-    /// What <paramref name="text"/>, which opens with no frontmatter block
-    /// (<see cref="FrontmatterBlockLength"/> gave 0), opens with instead when a re-rendering of
-    /// the log would delete some of it: a frontmatter its author meant, which the reader does
-    /// not take for one. The opening is the first non-blank line when it is <c>---</c> or only
-    /// looks like it (<see cref="OkfDocument.FindFenceLikeLine"/>, the predicate <c>okf fmt</c>
-    /// and index regeneration share: blank lines before it, a byte-order mark, indentation,
-    /// blanks or a comment after it). Then
-    /// <list type="bullet">
-    /// <item>a later line that is <c>---</c> once trailing spaces or tabs are removed, the
-    /// first such line, closes the region, which is <see cref="LogOpening.UnreadableBlock"/>
-    /// when it holds a line the log cannot take (<see cref="IsLogRegion"/>, ruling R25: only
-    /// what a re-render keeps, or drops anywhere in a log, is allowed, so any other line, a
-    /// YAML key above all, refuses rather than be deleted), or when the fences and the region
-    /// hold a lone CR (the legacy append guard checks LF-based log syntax);</item>
-    /// <item>with no such line, the opening fence is never closed, and the text is
-    /// <see cref="LogOpening.UnclosedBlock"/> (ruling R33) when the lines between it and the
-    /// first day line recognized by the legacy guard (or the end of the text) fail the same test, or a
-    /// lone CR comes before that day: the re-render keeps nothing before the first day but
-    /// the title.</item>
-    /// </list>
-    /// <see cref="LogOpening.None"/> otherwise. <see cref="BundleConceptWriter.AppendLog"/>
-    /// refuses such a log rather than delete those lines; <see cref="Parse"/> and the validator
-    /// read it as they did.
-    /// </summary>
-    internal static LogOpening OpensWithUnreadableBlock(string text)
-    {
-        if (OkfDocument.FindFenceLikeLine(text) is not { } opening)
-        {
-            return LogOpening.None;
-        }
-
-        var regionStart = opening.Line.TerminatorEnd;
-        for (var start = regionStart; start < text.Length;)
-        {
-            var line = TextLines.Next(text, start);
-            if (OkfDocument.IsFenceLine(text[line.Start..line.ContentEnd].TrimEnd(' ', '\t')))
-            {
-                // Keep the legacy writer's refusal for a lone CR in the fences or the region.
-                return HasLoneCr(text, line.TerminatorEnd) || !IsLogRegion(text[regionStart..line.Start])
-                    ? LogOpening.UnreadableBlock
-                    : LogOpening.None;
-            }
-
-            start = line.TerminatorEnd;
-        }
-
-        // Never closed: the text is the log, read from its start, and the re-render keeps nothing
-        // before the first day but the title. The lines before that day must be ones it may drop.
-        var firstDay = Math.Max(regionStart, FirstDayStart(text));
-        return HasLoneCr(text, firstDay) || !IsLogRegion(text[regionStart..firstDay])
-            ? LogOpening.UnclosedBlock
-            : LogOpening.None;
-    }
-
-    /// <summary>
-    /// Where the legacy append guard's first day line starts (a line split on LF, which
-    /// starts with <c>## </c> once trimmed), or the text's length when there is none.
-    /// </summary>
-    private static int FirstDayStart(string text)
-    {
-        for (var start = 0; start < text.Length;)
-        {
-            var end = text.IndexOf('\n', start);
-            var lineEnd = end < 0 ? text.Length : end;
-            if (text.AsSpan(start, lineEnd - start).Trim().StartsWith("## ", StringComparison.Ordinal))
-            {
-                return start;
-            }
-
-            start = lineEnd + 1;
-        }
-
-        return text.Length;
-    }
-
-    /// <summary>
-    /// Ruling R26, 1: whether the frontmatter block <paramref name="text"/> opens with (its first
-    /// <paramref name="blockLength"/> characters, <see cref="FrontmatterBlockLength"/>) holds a CR
-    /// not followed by LF. The legacy <see cref="BundleConceptWriter.AppendLog"/> guard refuses
-    /// such a block before rewriting the log.
-    /// </summary>
-    internal static bool BlockHoldsLoneCr(string text, int blockLength) => HasLoneCr(text, blockLength);
-
-    /// <summary>
-    /// Ruling R26, 2: whether the frontmatter block <paramref name="text"/> opens with holds a line
-    /// the legacy append guard considers a day (split on LF, <c>## </c> and text once trimmed)
-    /// while the text after it has an entry (<c>* </c> or <c>- </c> and text once trimmed) before
-    /// its first day. The legacy rewrite would drop that entry.
-    /// </summary>
-    internal static bool BlockDayStrandsEntries(string text, int blockLength)
-    {
-        if (!LfLines.Split(text[..blockLength]).Any(line => line.Trim().StartsWith("## ", StringComparison.Ordinal)))
-        {
-            return false;
-        }
-
-        foreach (var line in LfLines.Split(text[blockLength..]))
-        {
-            var t = line.Trim();
-            if (t.StartsWith("## ", StringComparison.Ordinal))
-            {
-                return false;
-            }
-
-            if (BulletBody(t) is not null)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>Whether the first <paramref name="length"/> characters of <paramref name="text"/> hold a CR not followed by LF.</summary>
-    private static bool HasLoneCr(string text, int length)
-    {
-        for (var i = 0; i < length; i++)
-        {
-            if (text[i] == '\r' && (i + 1 >= text.Length || text[i + 1] != '\n'))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Whether every line of <paramref name="region"/> (ended by LF, CRLF or a lone CR, as YAML
-    /// ends them) is one the log can take (ruling R25): blank (spaces or tabs only); starting with
-    /// <c>#</c> at column 0 (a title, a <c>## </c> day, a heading or comment the re-render drops
-    /// as it drops it anywhere in the log); or starting with <c>* </c> or <c>- </c> at column 0
-    /// after a line starting with <c>## </c> (an entry of that day). An empty region is one. No
-    /// YAML is guessed at: an indented line, a key, a bullet before any day, anything else is not.
-    /// </summary>
-    private static bool IsLogRegion(string region)
-    {
-        var daySeen = false;
-        for (var start = 0; start < region.Length;)
-        {
-            var line = TextLines.Next(region, start);
-            var content = region.AsSpan(line.Start, line.ContentEnd - line.Start);
-            start = line.TerminatorEnd;
-            if (content.TrimStart(" \t").IsEmpty)
-            {
-                continue;
-            }
-
-            // The legacy guard requires text after a date or bullet marker.
-            var trimmed = content.Trim();
-            if (content[0] == '#')
-            {
-                daySeen |= trimmed.StartsWith("## ", StringComparison.Ordinal);
-                continue;
-            }
-
-            if (daySeen && (content[0] is '*' or '-') && BulletBody(trimmed.ToString()) is not null)
-            {
-                continue;
-            }
-
-            return false;
-        }
-
-        return true;
     }
 
     /// <summary>U+FEFF, which a UTF-8 file may open with.</summary>
@@ -432,22 +317,6 @@ public sealed class ChangeLog
         }
 
         return month is >= 1 and <= 12 && day is >= 1 and <= 31;
-    }
-
-    /// <summary>Returns the text after a `*` or `-` bullet marker, if the line is a bullet.</summary>
-    private static string? BulletBody(string line)
-    {
-        if (line.StartsWith("* ", StringComparison.Ordinal))
-        {
-            return line.Substring(2);
-        }
-
-        if (line.StartsWith("- ", StringComparison.Ordinal))
-        {
-            return line.Substring(2);
-        }
-
-        return null;
     }
 
     /// <summary>Parses a bullet body into an optional bold `kind` and the remaining text.</summary>

@@ -231,11 +231,13 @@ public static class LinkScanner
     }
 
     /// <summary>Projects headings and prose entries from the CommonMark pass, skipping standalone code and HTML.</summary>
-    internal static MarkdownOutline ExtractProseOutline(string body)
+    /// <param name="body">The Markdown source.</param>
+    /// <param name="htmlBlankBoundaries">Optional zero-based line indices where a top-level HTML block ends at a blank line or EOF.</param>
+    internal static MarkdownOutline ExtractProseOutline(string body, List<int>? htmlBlankBoundaries = null)
     {
         var headings = new List<OutlineHeading>();
         var entries = new List<OutlineEntry>();
-        CodeFreeLinePairs(body, outlineHeadings: headings, outlineEntries: entries);
+        CodeFreeLinePairs(body, outlineHeadings: headings, outlineEntries: entries, htmlBlankBoundaries: htmlBlankBoundaries);
         return new MarkdownOutline(headings, [], entries);
     }
 
@@ -510,7 +512,8 @@ public static class LinkScanner
         List<(int Level, string Text, string Visible)>? headings = null,
         List<OutlineHeading>? outlineHeadings = null,
         List<OutlineFence>? outlineFences = null,
-        List<OutlineEntry>? outlineEntries = null)
+        List<OutlineEntry>? outlineEntries = null,
+        List<int>? htmlBlankBoundaries = null)
     {
         var result = new List<(string, string)>();
         var containers = new List<BlockContainer>();
@@ -699,6 +702,11 @@ public static class LinkScanner
             {
                 if (block.Kind >= 6 && cursor.Offset > lastText)
                 {
+                    if (block.Depth == 0)
+                    {
+                        htmlBlankBoundaries?.Add(result.Count);
+                    }
+
                     html = null;
                     result.Add((line, line));
                     continue;
@@ -863,6 +871,11 @@ public static class LinkScanner
 
             paragraph.Add((result.Count, inner.Offset));
             result.Add((line, line));
+        }
+
+        if (html is { Kind: >= 6, Depth: 0 })
+        {
+            htmlBlankBoundaries?.Add(result.Count);
         }
 
         EndParagraph();
