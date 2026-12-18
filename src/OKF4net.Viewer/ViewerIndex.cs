@@ -6,7 +6,7 @@ namespace OKF4net.Viewer;
 /// <param name="Title">The display title: the frontmatter <c>title</c>, else the id.</param>
 /// <param name="Type">The frontmatter <c>type</c>, or empty when absent.</param>
 /// <param name="Tags">The frontmatter <c>tags</c>, in document order.</param>
-/// <param name="Path">The page path relative to the site root, e.g. <c>tables/users.html</c>.</param>
+/// <param name="Path">The unescaped page file path relative to the site root, e.g. <c>tables/users.html</c>.</param>
 /// <param name="Trust">The §5.3 trust tier, under its <see cref="AuditVocabulary"/> name.</param>
 /// <param name="StaleAfterMs">
 /// The §5.5 deadline in milliseconds since the Unix epoch, rounded UP to a

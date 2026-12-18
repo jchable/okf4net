@@ -52,6 +52,8 @@
          HtmlWriter output-directory containment guards) instead of
          duplicating a platform-specific implementation. -->
     <InternalsVisibleTo Include="OKF4net.Viewer" />
+    <!-- Preserve okfgen's ASCII manifest-ID validation at its prune boundary. -->
+    <InternalsVisibleTo Include="OkfProducer.Core" />
   </ItemGroup>
 
 </Project>

@@ -1281,7 +1281,7 @@ public class CliTests
         Assert.Equal(1, code);
         Assert.Equal(
             "error: invalid concept id \"metrics/nope\\nrecorded metrics/dau  human:ada  2026-01-01T00:00:00Z\". "
-            + "Concept ids are '/'-separated segments matching [A-Za-z0-9_][A-Za-z0-9_.-]*.\n",
+            + "Concept ids are '/'-separated bundle key segments without leading dots or line-unsafe characters.\n",
             err);
         // The whole message is one line: nothing the caller supplied broke out.
         Assert.Single(err.TrimEnd('\n').Split('\n'));
@@ -1313,7 +1313,7 @@ public class CliTests
         Assert.Equal(1, code);
         Assert.Equal(
             "error: invalid concept id \"metrics/nope\\u{" + hex + "}recorded metrics/dau  human:ada  2026-01-01T00:00:00Z\". "
-            + "Concept ids are '/'-separated segments matching [A-Za-z0-9_][A-Za-z0-9_.-]*.\n",
+            + "Concept ids are '/'-separated bundle key segments without leading dots or line-unsafe characters.\n",
             err);
 
         // Split on EVERY terminator, not on '\n' alone -- that is exactly the

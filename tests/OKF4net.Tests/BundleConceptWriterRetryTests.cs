@@ -545,7 +545,7 @@ public class BundleConceptWriterRetryTests
 
         Assert.StartsWith("Written metrics/dau (updated,", result, StringComparison.Ordinal);
         Assert.Equal([null, "body"], seen);
-        Assert.Equal(["read metrics/dau.md", "write metrics/dau.md MustNotExist", "read metrics/dau.md", "write metrics/dau.md IfMatch"], storage.Calls);
+        Assert.Equal(["read metrics/dau.md", "enumerate ", "write metrics/dau.md MustNotExist", "read metrics/dau.md", "write metrics/dau.md IfMatch"], storage.Calls);
     }
 
     [Fact]

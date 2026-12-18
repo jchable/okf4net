@@ -235,7 +235,7 @@ public class BundleConceptWriterProviderTests
 
         // WriteConcept reads the current object for a base (design §6.5): the absence the read
         // finds stands for the existence check a creation made before.
-        Assert.Equal(["read metrics/dau.md", "write metrics/dau.md None", "read metrics/dau.md"], storage.Calls);
+        Assert.Equal(["read metrics/dau.md", "enumerate ", "write metrics/dau.md None", "read metrics/dau.md"], storage.Calls);
     }
 
     [Fact]
@@ -250,7 +250,7 @@ public class BundleConceptWriterProviderTests
 
         Assert.Equal(
             [
-                "read metrics/dau.md", "write metrics/dau.md MustNotExist",
+                "read metrics/dau.md", "enumerate ", "write metrics/dau.md MustNotExist",
                 "read metrics/dau.md", "write metrics/dau.md IfMatch",
                 "exists metrics/dau.md", "read metrics/dau.md", "read metrics/dau.md", "write metrics/dau.md IfMatch",
             ],

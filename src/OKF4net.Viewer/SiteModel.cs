@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using OKF4net.Internal;
+using OKF4net.Providers;
 using OKF4net.Yaml;
 
 namespace OKF4net.Viewer;
@@ -15,7 +18,7 @@ public static class SiteModel
     /// <summary>
     /// The href of <paramref name="to"/>'s generated page, relative to
     /// <paramref name="from"/>'s. Always <c>/</c>-separated and suffixed
-    /// <c>.html</c>, so the generated site is navigable straight off the
+    /// <c>.html</c>, with each segment URI-encoded, so the generated site is navigable straight off the
     /// filesystem (<c>file://</c>) at any nesting depth.
     /// </summary>
     /// <param name="from">The concept whose page contains the link.</param>
@@ -24,20 +27,20 @@ public static class SiteModel
     {
         // Only the directory part of `from` matters: a page at a/b/c.html
         // sits in directory a/b, so it is 2 levels deep.
-        var fromDir = from.Segments.Take(from.Segments.Count - 1).ToList();
+        var fromDir = from.Segments;
         var toPath = to.Segments;
 
         var common = 0;
-        while (common < fromDir.Count
+        while (common < fromDir.Count - 1
                && common < toPath.Count - 1
                && string.Equals(fromDir[common], toPath[common], StringComparison.Ordinal))
         {
             common++;
         }
 
-        var up = Enumerable.Repeat("..", fromDir.Count - common);
-        var down = toPath.Skip(common);
-        return string.Join('/', up.Concat(down)) + ".html";
+        var up = Enumerable.Repeat("..", fromDir.Count - 1 - common);
+        var down = PageSegments(to).Skip(common);
+        return OkfPathResolver.EncodePath(string.Join('/', up.Concat(down)));
     }
 
     /// <summary>
@@ -78,8 +81,8 @@ public static class SiteModel
             pages.Add(page);
             entries.Add(new IndexEntry(
                 Type: concept.Document.Frontmatter.Type ?? string.Empty,
-                Title: page.Title,
-                Link: page.RelativeHtmlPath,
+                Title: string.IsNullOrWhiteSpace(concept.Document.Frontmatter.Title) ? IndexGenerator.EscapeNameLabel(page.Title) : page.Title,
+                Link: OkfPathResolver.EncodePath(page.RelativeHtmlPath),
                 Description: concept.Document.Frontmatter.Description ?? string.Empty));
         }
 
@@ -139,17 +142,41 @@ public static class SiteModel
         return string.IsNullOrWhiteSpace(title) ? concept.Id.ToString() : title;
     }
 
-    /// <summary>The generated page's path relative to the site root.</summary>
-    internal static string PagePath(ConceptId id) => id + ".html";
+    /// <summary>The generated page's filesystem path relative to the site root.</summary>
+    internal static string PagePath(ConceptId id) => string.Join('/', PageSegments(id));
+
+    private static readonly BundleKeyValidator PageNameValidator = new(
+        BundleKeyConstraintSets.Windows | BundleKeyConstraints.WindowsReservedNames
+        | BundleKeyConstraints.WellFormedUnicode | BundleKeyConstraints.RequireNfc, BundleKeyPolicy.Native);
+
+    private static IEnumerable<string> PageSegments(ConceptId id)
+    {
+        for (var i = 0; i < id.Segments.Count; i++)
+        {
+            var segment = id.Segments[i];
+            var extension = i == id.Segments.Count - 1 ? ".html" : string.Empty;
+            var name = segment + extension;
+            if (name[0] != '~' && BundleKey.TryParse(name, out var key, out _)
+                && key.Utf8ByteCount <= 255 && PageNameValidator.CheckKey(key) is null)
+            {
+                yield return name;
+            }
+            else
+            {
+                // Reserve '~' for names remapped to a bounded, portable component. Hash the
+                // original code units so the result preserves distinctions between spellings.
+                var bytes = MemoryMarshal.AsBytes(segment.AsSpan());
+                yield return "~" + Convert.ToHexStringLower(SHA256.HashData(bytes)) + extension;
+            }
+        }
+    }
 
     /// <summary>
     /// The <c>#fragment</c> suffix of a raw link target, including the
     /// <c>#</c>, or the empty string when the target carries none.
     ///
-    /// <see cref="ConceptLink.Resolve"/> strips the fragment before turning
-    /// the target into a <see cref="ConceptId"/> (concept ids cannot contain
-    /// <c>#</c>), so <see cref="RelativeHref"/> -- which operates on that
-    /// resolved id -- never sees it. Re-attaching it here, onto the
+    /// <see cref="ConceptLink.Resolve"/> strips the fragment before decoding
+    /// the ID. Re-attaching it here, onto the
     /// generated href, is what keeps a deep link such as
     /// <c>[usage](a/b.md#usage)</c> landing on <c>a/b.html#usage</c> instead
     /// of the top of the target page. Applied unconditionally, including for

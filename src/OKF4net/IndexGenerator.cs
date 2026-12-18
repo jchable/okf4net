@@ -455,7 +455,7 @@ public static class IndexGenerator
                 else if (child.IsPrefix && (directories.Contains(path) || existingIndexes.Contains(path) || !markdownDirectories.Contains(path)))
                 {
                     var description = dirDescriptions.GetValueOrDefault(path, string.Empty);
-                    entries.Add(new IndexEntry("Subdirectories", name, $"{name}/{IndexFile}", description));
+                    entries.Add(new IndexEntry("Subdirectories", EscapeNameLabel(name), OkfPathResolver.EncodePath($"{name}/{IndexFile}"), description));
                 }
             }
 
@@ -660,7 +660,7 @@ public static class IndexGenerator
     /// <summary>
     /// The index entry of one <c>.md</c> child, or <see langword="null"/> when it cannot be read,
     /// decoded or parsed — such a document is left out of its directory's index, as before. The
-    /// title is the frontmatter's, or the file stem; the link is the file name.
+    /// title is the frontmatter's, or the file stem; the link is the URI-encoded file name (§6).
     /// </summary>
     private static async ValueTask<IndexEntry?> ReadEntryAsync(IBundleProvider provider, BundleKey key, BundleLimits limits, byte[] chunk, CancellationToken ct)
     {
@@ -679,9 +679,19 @@ public static class IndexGenerator
             return null;
         }
 
-        var stem = Path.GetFileNameWithoutExtension(key.Name);
-        return new IndexEntry(doc.Frontmatter.Type ?? string.Empty, doc.Frontmatter.Title ?? stem, key.Name, doc.Frontmatter.Description ?? string.Empty);
+        var stem = key.Name[..^3];
+        return new IndexEntry(doc.Frontmatter.Type ?? string.Empty, doc.Frontmatter.Title ?? EscapeNameLabel(stem),
+            OkfPathResolver.EncodePath(key.Name), doc.Frontmatter.Description ?? string.Empty);
     }
+
+    /// <summary>Keeps label delimiters in a filename from changing the structure of the index's link.</summary>
+    internal static string EscapeNameLabel(string name) =>
+        name.Replace("[", "\\[", StringComparison.Ordinal)
+            .Replace("]", "\\]", StringComparison.Ordinal)
+            .Replace("`", "\\`", StringComparison.Ordinal)
+            .Replace("<", "\\<", StringComparison.Ordinal)
+            .Replace(">", "\\>", StringComparison.Ordinal)
+            .Replace("&", "\\&", StringComparison.Ordinal);
 
     /// <summary>The number of segments of a key prefix (0 for the root).</summary>
     private static int Depth(string prefix) => prefix.Length == 0 ? 0 : prefix.Count(c => c == '/') + 1;

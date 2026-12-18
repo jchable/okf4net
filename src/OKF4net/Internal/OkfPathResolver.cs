@@ -27,6 +27,10 @@ internal static class OkfPathResolver
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
+    /// <summary>Encodes a slash-separated raw path as an OKF v0.3 §6 URI path.</summary>
+    internal static string EncodePath(string path) =>
+        string.Join('/', path.Split('/').Select(Uri.EscapeDataString));
+
     internal static PathResolution Resolve(BundleKey fileKey, string value, PathContext context)
     {
         var path = value.AsSpan().Trim();

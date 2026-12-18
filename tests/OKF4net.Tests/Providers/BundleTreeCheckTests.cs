@@ -6,8 +6,7 @@ namespace OKF4net.Tests.Providers;
 /// <summary>
 /// The tree check before a creation (spec §2, decision B10), through the in-memory provider, which
 /// can hold any set of names: case and Unicode-form twins, an object that is also a prefix. The
-/// validators are built the way the loader builds them, so what the check refuses is exactly what
-/// the next load would discard.
+/// check uses the loader's folds and also applies the OKF v0.3 §6 producer rule under Native.
 /// </summary>
 public class BundleTreeCheckTests
 {
@@ -32,9 +31,11 @@ public class BundleTreeCheckTests
         BundleTreeCheck.CheckCreation(p, new BundleKeyValidator(constraints, BundleKeyPolicy.Native), K(key), limits ?? BundleLimits.Default);
 
     [Theory]
-    [InlineData("new/y", false)]
-    [InlineData("a/y", true)]
-    public async Task Concept_creation_prunes_dot_directories_and_still_reports_a_case_twin(string id, bool twin)
+    [InlineData("new/y", false, BundleKeyPolicy.Native)]
+    [InlineData("a/y", true, BundleKeyPolicy.Native)]
+    [InlineData("new/y", false, BundleKeyPolicy.Strict)]
+    [InlineData("a/y", true, BundleKeyPolicy.Strict)]
+    public async Task Concept_creation_prunes_dot_directories_and_still_reports_a_case_twin(string id, bool twin, BundleKeyPolicy policy)
     {
         // OKF v0.3 §3.2 rule 4; lot 3 design §4.3: a filesystem walk never enters .git.
         using var tmp = new TempDir();
@@ -48,7 +49,7 @@ public class BundleTreeCheckTests
         provider.BeforeWalkEntersDirectory = path => Assert.DoesNotContain(".git", path, StringComparison.Ordinal);
         var writer = new BundleConceptWriter(provider, options: new BundleLoadOptions
         {
-            KeyPolicy = BundleKeyPolicy.Strict,
+            KeyPolicy = policy,
             Limits = new BundleLimits { MaxEntries = 5 },
         });
 
@@ -67,12 +68,10 @@ public class BundleTreeCheckTests
     }
 
     [Fact]
-    public void A_validator_without_collision_or_conflict_rules_reads_nothing_and_accepts()
+    public void A_validator_without_file_directory_rules_still_allows_matching_file_and_prefix_names()
     {
-        var p = Storage("A/x.md", "a.md");
-        Assert.Null(Check(p, BundleKeyConstraints.TrailingDotOrSpace, "a/y.md"));
+        var p = Storage("a.md");
         Assert.Null(Check(p, BundleKeyConstraints.None, "a.md/b.md"));
-        Assert.Empty(p.Calls);
     }
 
     [Theory]
@@ -96,9 +95,9 @@ public class BundleTreeCheckTests
     }
 
     [Fact]
-    public void A_case_twin_is_accepted_when_the_validator_does_not_fold_case()
+    public void A_case_twin_is_refused_when_the_validator_does_not_fold_case()
     {
-        Assert.Null(Check(Storage("A/x.md"), FileDir, "a/y.md"));
+        Assert.Contains("differs", Check(Storage("A/x.md"), FileDir, "a/y.md"));
     }
 
     [Fact]
@@ -153,19 +152,13 @@ public class BundleTreeCheckTests
             Check(p, Case | FileDir, "a/b.md/c.md"));
     }
 
-    [Fact]
-    public void Without_folding_it_asks_one_existence_per_proper_prefix_and_lists_only_under_the_key()
+    [Theory]
+    [InlineData(FileDir)]
+    [InlineData(Case | FileDir)]
+    public void It_lists_the_bundle_once_for_a_provider_without_sibling_listings(BundleKeyConstraints constraints)
     {
         var p = Storage("other.md");
-        Assert.Null(Check(p, FileDir, "a/b/c.md"));
-        Assert.Equal(["exists a", "exists a/b", "enumerate a/b/c.md"], p.Calls);
-    }
-
-    [Fact]
-    public void With_folding_it_lists_the_bundle_once()
-    {
-        var p = Storage("other.md");
-        Assert.Null(Check(p, Case | FileDir, "a/b/c.md"));
+        Assert.Null(Check(p, constraints, "a/b/c.md"));
         Assert.Equal(["enumerate "], p.Calls);
     }
 
@@ -188,15 +181,12 @@ public class BundleTreeCheckTests
     }
 
     [Fact]
-    public void A_listing_or_an_existence_question_that_fails_propagates()
+    public void A_listing_that_fails_propagates()
     {
         var unlistable = Storage("a.md");
         var failure = new IOException("the storage cannot be listed");
         unlistable.FailEnumerateWith = failure;
         Assert.Same(failure, Assert.Throws<IOException>(() => Check(unlistable, Case, "b.md")));
         Assert.Same(failure, Assert.Throws<IOException>(() => Check(unlistable, FileDir, "b.md")));
-
-        var refusing = Storage("a/x.md").RefuseExistsOf("a");
-        Assert.Throws<BundleAccessRefusedException>(() => Check(refusing, FileDir, "a/y.md"));
     }
 }

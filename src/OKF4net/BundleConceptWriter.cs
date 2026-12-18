@@ -2065,10 +2065,10 @@ public sealed class BundleConceptWriter
     {
         target = default;
 
-        if (!ConceptId.TryParse(conceptId, out var id))
+        if (LineSafeText.ContainsControlCharacter(conceptId) || !ConceptId.TryParse(conceptId, out var id))
         {
             return $"Error: invalid concept id {DebugQuote.Quote(conceptId)}. Concept ids are '/'-separated "
-                + "segments matching [A-Za-z0-9_][A-Za-z0-9_.-]*.";
+                + "bundle key segments without leading dots or line-unsafe characters.";
         }
 
         if (string.Equals(id.Name, "index", StringComparison.OrdinalIgnoreCase)
@@ -2435,8 +2435,8 @@ public sealed class BundleConceptWriter
     /// </summary>
     /// <remarks>
     /// <para>A creation — the key absent at the provider — is first checked against the tree
-    /// it would produce (<see cref="BundleTreeCheck"/>, spec §2, decision B10): a case or
-    /// Unicode-form twin under a policy that folds names, an object on a proper prefix, or
+    /// it would produce (<see cref="BundleTreeCheck"/>, OKF v0.3 §6, decision B10): a case twin,
+    /// a Unicode-form twin under a policy that folds forms, an object on a proper prefix, or
     /// objects under the key, is refused here with a message naming the conflicting name,
     /// before anything is written. An update skips it.</para>
     /// <para>Provider exceptions propagate (the caller's <see cref="RunToolAsync"/>

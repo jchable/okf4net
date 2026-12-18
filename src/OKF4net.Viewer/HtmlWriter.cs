@@ -447,7 +447,7 @@ public static class HtmlWriter
             sb.Append("<li>").Append(Separator);
             if (lookups.PathById.TryGetValue(folder, out var path))
             {
-                sb.Append("<a href=\"").Append(HtmlEscape(prefix + path)).Append("\">").Append(HtmlEscape(segments[i])).Append("</a>");
+                sb.Append("<a href=\"").Append(HtmlEscape(prefix + OkfPathResolver.EncodePath(path))).Append("\">").Append(HtmlEscape(segments[i])).Append("</a>");
             }
             else
             {

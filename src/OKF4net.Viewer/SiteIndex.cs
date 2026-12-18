@@ -44,7 +44,7 @@ public static class SiteIndex
                 SiteModel.DisplayTitle(concept),
                 frontmatter.Type ?? string.Empty,
                 frontmatter.Tags,
-                SiteModel.PagePath(concept.Id),
+                SiteModel.PagePath(concept.Id), // Root-relative file path, URI-encoded by OkfSite.resolve.
                 AuditVocabulary.Name(finding.Trust),
                 CeilingMilliseconds(finding.Lifecycle.StaleAfter),
                 finding.Lifecycle.StaleAfterDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))

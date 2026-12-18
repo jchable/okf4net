@@ -126,8 +126,7 @@ public sealed class OkfContextProvider : AIContextProvider
     /// <exception cref="ArgumentNullException"><paramref name="tools"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
     /// <paramref name="options"/>.<see cref="OkfContextProviderOptions.MemoryDirectory"/>
-    /// is not a single valid <see cref="ConceptId"/> segment (see
-    /// <see cref="ConceptId.ValidateSegment"/>).
+    /// fails the ASCII identifier rule <c>[A-Za-z0-9_][A-Za-z0-9_.-]*</c>.
     /// </exception>
     public OkfContextProvider(OkfBundleTools tools, OkfContextProviderOptions? options = null)
     {
@@ -138,7 +137,7 @@ public sealed class OkfContextProvider : AIContextProvider
         try
         {
 #pragma warning disable CS0618 // MemoryDirectory: deliberately retained V1 path.
-            ConceptId.ValidateSegment(effectiveOptions.MemoryDirectory);
+            OKF4net.Internal.CatalogIdentifier.ValidateSegment(effectiveOptions.MemoryDirectory);
 #pragma warning restore CS0618
         }
         catch (ConceptIdException ex)

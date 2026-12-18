@@ -432,6 +432,21 @@ public class PruningTests
     }
 
     [Fact]
+    public void A_manifest_cannot_claim_a_filename_outside_the_producer_identifier_rule()
+    {
+        using var tmp = new TempDir();
+        const string handWritten = "code/csharp/n/t/my notes";
+        WriteRun(tmp, [A], complete: true);
+        File.WriteAllText(Path.Combine(tmp.Path, handWritten + ".md"), "---\ntype: Note\n---\nHand-written.\n");
+        PlantManifestIds(tmp, Prefix, [A, handWritten]);
+
+        var result = WriteRun(tmp, [A], complete: true);
+
+        Assert.True(File.Exists(Path.Combine(tmp.Path, handWritten + ".md")));
+        Assert.Empty(result.Pruned);
+    }
+
+    [Fact]
     public void A_concept_the_bundle_reaches_only_through_a_link_is_never_deleted()
     {
         // THE ONE THAT WAS REACHABLE. Path.GetFullPath resolves `.` and `..` and nothing else -- it does

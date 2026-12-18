@@ -204,6 +204,76 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     IAsyncEnumerable<BundleListing> IPrunedBundleListing.EnumeratePrunedAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
         SyncAsyncEnumerable.Create(() => EnumerateCore(prefix, limits, includeDotNames: false), ct);
 
+    /// <summary>Lists sibling names at each level of a creation path without opening unrelated subtrees.</summary>
+    internal IEnumerable<BundleListing> EnumerateCreationNeighbors(BundleKey key, BundleLimits limits, CancellationToken ct)
+    {
+        CheckBoundary();
+        GuardStrictKey(key);
+        var directory = _fullRoot;
+        var prefix = string.Empty;
+        var count = 0;
+        for (var level = 0; level < key.Segments.Count; level++)
+        {
+            var segment = key.Segments[level];
+            string? exact = null;
+            IEnumerable<string> entries;
+            try
+            {
+                Interlocked.Increment(ref _directoryListings);
+                entries = Directory.EnumerateFileSystemEntries(directory);
+            }
+            catch (DirectoryNotFoundException) when (level == 0)
+            {
+                // The first write is allowed to create the bundle root.
+                yield break;
+            }
+
+            foreach (var entry in entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                var name = Path.GetFileName(entry);
+                if (!Counted(directory, name, includeDotNames: false))
+                {
+                    continue;
+                }
+
+                if (++count > limits.MaxEntries)
+                {
+                    throw new BundleLimitExceededException(BundleBound.Entries, limits.MaxEntries);
+                }
+
+                if (string.Equals(name, segment, StringComparison.Ordinal))
+                {
+                    exact = entry;
+                }
+                else
+                {
+                    yield return new BundleListing(prefix + name, null, null);
+                }
+            }
+
+            if (exact is null)
+            {
+                yield break;
+            }
+
+            var isDirectory = InspectResolved(key, exact);
+            if (level == key.Segments.Count - 1 || isDirectory is null)
+            {
+                yield break;
+            }
+
+            if (!isDirectory.Value)
+            {
+                yield return new BundleListing(prefix + segment, null, null);
+                yield break;
+            }
+
+            directory = exact;
+            prefix += segment + "/";
+        }
+    }
+
     /// <summary>Whether a name of <paramref name="dir"/> counts toward the entry bound: every name for storage, all but dot directories for a pruned bundle walk.</summary>
     private static bool Counted(string dir, string name, bool includeDotNames) =>
         includeDotNames || !BundleNames.HasDotSegment(name) || !Directory.Exists(Path.Combine(dir, name));
@@ -779,7 +849,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
         // link or cannot be inspected is refused as such, rather than surfacing as the raw
         // access-denied error of listing a directory that denies it (the early guard the writer
         // ran before #140).
-        GuardStrict(key, Path.Join(_fullRoot, string.Join(Path.DirectorySeparatorChar, key.Segments)));
+        GuardStrictKey(key);
 
         // A root that does not exist yet is created, as the writer's Directory.CreateDirectory of
         // the target's parent did before the provider seam (a first write into a new bundle). The
@@ -851,7 +921,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
         // answers "absent" for it, as before), since the OS would read that path as another one.
         if (!key.Segments.Any(CannotBeStoredLiterally))
         {
-            GuardStrict(key, Path.Join(_fullRoot, string.Join(Path.DirectorySeparatorChar, key.Segments)));
+            GuardStrictKey(key);
         }
 
         // A root that does not exist holds nothing, as for Exists: listing it would throw.
@@ -1458,6 +1528,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
             throw new BundleAccessRefusedException(key, "it resolves outside the bundle root, or through a reparse point or an entry that could not be inspected");
         }
     }
+
+    private void GuardStrictKey(BundleKey key) =>
+        GuardStrict(key, Path.Join(_fullRoot, string.Join(Path.DirectorySeparatorChar, key.Segments)));
 
     /// <summary>
     /// The walk's guard for a directory below its start: under the root, and itself neither a

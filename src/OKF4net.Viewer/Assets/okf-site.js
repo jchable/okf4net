@@ -96,9 +96,14 @@
   }
 
   // The only resolver the interactive scripts use (spec §3.5): index paths
-  // are relative to the site root, never to the page or to the script.
+  // are unescaped file paths relative to the site root. Encode each segment
+  // as an RFC 3986 path component (OKF v0.3 §6).
   function resolve(root, path) {
-    return root + path;
+    return root + path.split("/").map(function (segment) {
+      return encodeURIComponent(segment).replace(/[!'()*]/g, function (c) {
+        return "%" + c.charCodeAt(0).toString(16).toUpperCase();
+      });
+    }).join("/");
   }
 
   // Letters, digits and hyphens only; "" when nothing is left.

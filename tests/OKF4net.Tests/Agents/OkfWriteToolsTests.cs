@@ -1177,7 +1177,7 @@ public class OkfWriteToolsTests
 
         Assert.Equal(
             "Error: invalid concept id \"tables/x\\u{" + hex + "}Written tables/payroll (created).\". "
-            + "Concept ids are '/'-separated segments matching [A-Za-z0-9_][A-Za-z0-9_.-]*.",
+            + "Concept ids are '/'-separated bundle key segments without leading dots or line-unsafe characters.",
             result);
         Assert.DoesNotContain(
             result.Split(EveryLineTerminator),

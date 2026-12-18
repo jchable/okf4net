@@ -564,7 +564,7 @@ public sealed class Bundle
                         }
                         catch (ConceptIdException e)
                         {
-                            parseProblems.Add(new BundleParseError(key.ToString(), key, $"Missing required frontmatter keys: {e.Message}"));
+                            parseProblems.Add(new BundleParseError(key.ToString(), key, e.Message));
                         }
 
                         break;

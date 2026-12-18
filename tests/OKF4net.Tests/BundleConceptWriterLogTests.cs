@@ -42,7 +42,7 @@ public class BundleConceptWriterLogTests
 
         Assert.Equal(3, fired);
         Assert.Equal(
-            ["read log.md", "write log.md MustNotExist", "read log.md", "write log.md IfMatch", "read log.md", "write log.md IfMatch"],
+            ["read log.md", "enumerate ", "write log.md MustNotExist", "read log.md", "write log.md IfMatch", "read log.md", "write log.md IfMatch"],
             storage.Calls);
         var log = ChangeLog.Parse(Text(storage, "log.md"));
         Assert.Equal(["2026-07-23", "2026-07-22"], log.Days.Select(d => d.Date));

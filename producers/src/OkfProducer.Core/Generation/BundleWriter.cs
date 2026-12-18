@@ -842,7 +842,8 @@ public sealed class BundleWriter : IBundleWriter
         path = string.Empty;
         detail = string.Empty;
 
-        if (!ConceptId.TryParse(id, out var parsed) || !string.Equals(parsed.ToString(), id, StringComparison.Ordinal))
+        if (!ConceptId.TryParse(id, out var parsed) || !string.Equals(parsed.ToString(), id, StringComparison.Ordinal)
+            || !parsed.Segments.All(OKF4net.Internal.CatalogIdentifier.IsValidSegment))
         {
             return null;
         }

@@ -482,31 +482,29 @@
   // this loop rewires becomes `.html`), so a follow-up pass could flag or
   // neutralize those without needing to know *why* each one was missed.
   var map = payload.links || {};
+  var decodedMap;
+  function decodedTarget(value) {
+    try { return decodeURI(value); } catch (e) { return value; }
+  }
+
   var anchors = target.getElementsByTagName("a");
   for (var i = 0; i < anchors.length; i++) {
     var raw = anchors[i].getAttribute("href");
     if (!raw) { continue; }
-    var key = raw;
-    if (!Object.prototype.hasOwnProperty.call(map, key)) {
-      // marked's cleanUrl() step (see the big sanitizer comment above) runs
-      // encodeURI() over every link destination before it reaches the DOM,
-      // while the generation-time table below is keyed by the raw,
-      // un-encoded destination. Given ConceptId's restricted segment
-      // charset, the only place a target can carry a character encodeURI
-      // would rewrite is its #fragment -- e.g. `a/b.md#café` reaches here
-      // as `a/b.md#caf%C3%A9`, missing the raw key by construction even
-      // though the target is perfectly valid. Retry once with the encoding
-      // undone before giving up on the lookup.
-      try {
-        var decoded = decodeURI(key);
-        if (Object.prototype.hasOwnProperty.call(map, decoded)) { key = decoded; }
-      } catch (e) {
-        // Malformed percent-encoding: nothing left to recover, fall through
-        // to the miss below.
+    var entry;
+    if (Object.prototype.hasOwnProperty.call(map, raw)) {
+      entry = map[raw];
+    } else {
+      // Marked encodes raw spaces and accents but preserves existing escapes.
+      // Decode both spellings once, keeping escaped URI delimiters intact.
+      if (!decodedMap) {
+        decodedMap = new Map(Object.keys(map).map(function (key) {
+          return [decodedTarget(key), map[key]];
+        }));
       }
+      entry = decodedMap.get(decodedTarget(raw));
     }
-    if (!Object.prototype.hasOwnProperty.call(map, key)) { continue; }
-    var entry = map[key];
+    if (!entry) { continue; }
     if (entry.exists) {
       anchors[i].setAttribute("href", entry.href);
     } else if (entry.nonConcept) {

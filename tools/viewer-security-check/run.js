@@ -4828,7 +4828,7 @@ checkAsync("type chip glyph: a forced-colors rule gives the shapes CanvasText, a
 // checks with h.check (they run at once) and page cases with h.checkAsync
 // (they are queued and awaited with every other page case).
 const SLICE_HELPERS = Object.freeze({
-  check, assert, checkAsync, okfSite, okfShapes, siteResources, openPage, navigations,
+  check, assert, checkAsync, okfSite, okfShapes, siteResources, openPage, navigations, renderBody,
   key, type, unwrapMedia, isShown, paletteOptions, treeLink,
 });
 const CASES_DIR = path.join(__dirname, "cases");

@@ -311,7 +311,7 @@ public static class CatalogManifestParser
 
         try
         {
-            OKF4net.ConceptId.ValidateSegment(id);
+            OKF4net.Internal.CatalogIdentifier.ValidateSegment(id);
         }
         catch (OKF4net.ConceptIdException)
         {
