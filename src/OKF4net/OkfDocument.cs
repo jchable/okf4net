@@ -10,7 +10,7 @@ namespace OKF4net;
 /// parse, serialize, and validation behaviour keeps documents round-tripping
 /// compatibly between OKF implementations.
 ///
-/// Link/citation extraction (§6.1/§13.1) is provided by <see cref="Links"/> and
+/// Link/citation extraction (§6.1 and Appendix B.1) is provided by <see cref="Links"/> and
 /// <see cref="Citations"/>, which delegate to <see cref="LinkScanner"/>.
 /// </summary>
 public sealed class OkfDocument : IEquatable<OkfDocument>
@@ -540,7 +540,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// Producer-side validation: requires <c>type</c>, <c>title</c>, and
     /// <c>description</c> to all be present and non-empty.
     ///
-    /// For spec **conformance** (§11), which requires only a non-empty
+    /// To check whether the document qualifies as a concept (§3.2), which requires a non-empty
     /// <c>type</c>, use <see cref="ValidateConformance"/>.
     /// </summary>
     /// <exception cref="DocumentValidationException">One or more required keys are missing or empty.</exception>
@@ -589,7 +589,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     /// <summary>
     /// Extracts numbered citation entries from the <c># Citations</c>
-    /// section of <see cref="Body"/> (§13.1, legacy). Delegates to
+    /// section of <see cref="Body"/> (Appendix B.1, legacy). Delegates to
     /// <see cref="LinkScanner.ExtractCitations"/>.
     /// </summary>
     public IReadOnlyList<Citation> Citations() => LinkScanner.ExtractCitations(Body);
@@ -598,7 +598,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// The concept's provenance sources with v0.2 consumer semantics: the
     /// frontmatter <c>sources</c> field (§5.1) when present, otherwise the
     /// legacy <c># Citations</c> body list mapped to <see cref="Source"/>s
-    /// (§13.1 sanctions this fallback for v0.1 documents). Each citation maps
+    /// (Appendix B.1 sanctions this fallback for v0.1 documents). Each citation maps
     /// to a source with <see cref="Source.Resource"/> = its link target (or
     /// raw text) and <see cref="Source.Title"/> = its link text.
     /// </summary>

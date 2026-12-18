@@ -73,7 +73,7 @@ public sealed record BundleLimits
 {
     /// <summary>
     /// The spec's defaults: finite, so that a hostile or runaway provider cannot exhaust
-    /// memory, and large enough that no real bundle reaches them (OKF §11 imposes no size
+    /// memory, and large enough that no real bundle reaches them (OKF §11.1 imposes no size
     /// constraint). Hosts reading untrusted storage should lower them.
     /// </summary>
     public static BundleLimits Default { get; } = new();

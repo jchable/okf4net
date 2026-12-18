@@ -89,7 +89,7 @@ public sealed record ConceptLink(string Text, string Target, LinkKind Kind)
 }
 
 /// <summary>
-/// A numbered entry under the <c># Citations</c> heading (§13.1, legacy).
+/// A numbered entry under the <c># Citations</c> heading (Appendix B.1, legacy).
 /// </summary>
 public sealed record Citation(uint Number, string? Text, string? Target, string Raw);
 
@@ -123,7 +123,7 @@ public static class LinkScanner
 
     /// <summary>
     /// Extracts numbered citation entries from the <c># Citations</c>
-    /// section (§13.1, legacy).
+    /// section (Appendix B.1, legacy).
     /// </summary>
     public static IReadOnlyList<Citation> ExtractCitations(string body)
     {

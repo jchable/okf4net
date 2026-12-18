@@ -83,7 +83,7 @@ export default function Cli() {
           <MapTable
             head={['Command', 'Does']}
             rows={[
-              ['okf validate <bundle>', 'Check a bundle against OKF v0.2 conformance (§11); exits non-zero on failure'],
+              ['okf validate <bundle>', 'Check a bundle against OKF v0.3 conformance (§11). Exits non-zero on failure.'],
               [
                 'okf audit <bundle>',
                 <>

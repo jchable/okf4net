@@ -71,7 +71,7 @@ after they go stale.
 ## Commands
 
 ```text
-okf validate <bundle>    Check a bundle against OKF v0.2 conformance (§11)
+okf validate <bundle>    Check a bundle against OKF v0.3 conformance (§11)
 okf audit    <bundle>    Report trust, freshness and lifecycle across the bundle
 okf verify   <bundle> <id>…   Record a review of one or more concepts (--by <actor>)
 okf info     <bundle>    Summarize a bundle (concepts, types, links, version)

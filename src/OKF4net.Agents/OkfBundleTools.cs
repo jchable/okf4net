@@ -1248,7 +1248,7 @@ public sealed class OkfBundleTools
 
         return await DropBundleOnErrorAsync(await RunToolAsync(async () =>
         {
-            // The single governed §11 floor (BundleConceptWriter.CheckVerificationTargets,
+            // The shared concept eligibility check (§3.2) (BundleConceptWriter.CheckVerificationTargets,
             // also called first thing inside RecordVerifications itself, same
             // as the CLI's CmdVerify) — this call is not what stops a
             // half-stamped batch (the real write below refuses the whole
@@ -1264,7 +1264,7 @@ public sealed class OkfBundleTools
                 return problem.Kind switch
                 {
                     VerificationTargetProblemKind.NotConformant =>
-                        ModelTextBuilder.Message($"Error: concept {DebugQuote.Quote(problem.ConceptId)} has no `type` and is not §11-conformant."),
+                        ModelTextBuilder.Message($"Error: concept {DebugQuote.Quote(problem.ConceptId)} has no `type` and does not qualify as a concept (§3.2)."),
                     VerificationTargetProblemKind.DuplicateName =>
                         ModelTextBuilder.Message($"Error: concept {DebugQuote.Quote(problem.ConceptId)} is named more than once."),
                     // The file exists and names its own parse error: falling

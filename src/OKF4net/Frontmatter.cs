@@ -24,8 +24,8 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
 {
     /// <summary>
     /// Frontmatter keys a producer's enrichment workflow requires before a
-    /// document is considered publishable. Note this is *stricter* than spec
-    /// conformance (§11), which requires only <c>type</c>.
+    /// document is considered publishable. This is stricter than the concept eligibility
+    /// rule in §3.2, which requires a non-empty <c>type</c>.
     /// </summary>
     public static IReadOnlyList<string> RequiredKeys { get; } = Array.AsReadOnly(["type", "title", "description"]);
 
@@ -60,7 +60,7 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     private static readonly string[] KnownKeys =
     [
         "type", "title", "description", "resource", "tags",
-        "timestamp",              // legacy §13.1, still recognized (not an extension)
+        "timestamp",              // legacy Appendix B.1, still recognized (not an extension)
         "generated", "verified",  // §5.2
         "sources", "usage_window",// §5.1
         "status", "stale_after", "superseded_by", // §5.4/§5.5

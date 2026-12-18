@@ -26,7 +26,7 @@ Design and rationale: `docs/superpowers/specs/2026-09-22-golden-fixtures-authori
   - `tables/users.md` — a deliberately **non-strict** concept document: it
     has `type` and `title` but none of the recommended `description`,
     `resource` and `tags`, so `validate` emits one "missing recommended
-    frontmatter field" warning for each of the three (§11 soft guidance —
+    frontmatter field" warning for each of the three (§4.1 guidance —
     the bundle stays conformant, exit code 0).
 - `okf_v02/`, `okf_v02_computation/`, `okf_v02_reserved/` — hand-authored
   v0.2 input bundles; see the revision log below for what each isolates.
@@ -40,7 +40,7 @@ Design and rationale: `docs/superpowers/specs/2026-09-22-golden-fixtures-authori
 | `Validate_output_and_exitcode_match_golden` | `validate.out` | `okf validate tests/fixtures/appendix_a --as-of 2026-09-25` | line wording and order | the verdict, every diagnostic, the counts (`MachineOutputTests`, `ValidateTests`), exit code 0 |
 | `Validate_v02_fixture_matches_golden` | `validate-v02.out` | `okf validate tests/fixtures/okf_v02 --as-of 2026-09-25` | line wording | the rules behind these diagnostics, on their own inputs (`ValidateTests`); exit code 0 — this fixture's own diagnostic set and counts are guarded by the snapshot and the semantic regime |
 | `Validate_computation_fixture_matches_golden` | `validate-computation.out` | `okf validate tests/fixtures/okf_v02_computation --as-of 2026-09-25` | line wording | the §10/§6.2 rules, on their own inputs (`AttestedComputationTests`, `ValidateTests`); exit code 0 — this fixture's own diagnostic set and counts are guarded by the snapshot and the semantic regime |
-| `Validate_reserved_fixture_matches_golden` | `validate-reserved.out` | `okf validate tests/fixtures/okf_v02_reserved --as-of 2026-09-25` | line wording | the three §11 errors and the non-conformant verdict (`MachineOutputTests`), exit code 1 |
+| `Validate_reserved_fixture_matches_golden` | `validate-reserved.out` | `okf validate tests/fixtures/okf_v02_reserved --as-of 2026-09-25` | line wording | the three §11.1 errors and the non-conformant verdict (`MachineOutputTests`), exit code 1 |
 | `Info_output_matches_golden` | `info.out` | `okf info tests/fixtures/appendix_a` | column alignment, the `types:` block | every count (`MachineOutputTests.Info_json_*`), both numbers of the `links:` line |
 | `Audit_report_matches_golden` | `audit-v02.out` | `okf audit tests/fixtures/okf_v02 --as-of 2099-06-01` | column layout | the selection, tiers, statuses, staleness (`MachineOutputTests.Audit_json_*`, `AuditTests`) |
 | `Audit_json_matches_golden` | `audit-v02.json` | `okf audit tests/fixtures/okf_v02 --as-of 2099-06-01 --json` | property order | every value (`MachineOutputTests.Audit_json_projects_a_stale_finding_completely`) |

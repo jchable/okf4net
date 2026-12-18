@@ -733,7 +733,7 @@ public static class OkfCli
         // own (see its constructor) and writes nothing.
         var writer = new BundleConceptWriter(path);
 
-        // The single governed §11 floor (BundleConceptWriter.CheckVerificationTargets,
+        // The shared concept eligibility check (§3.2) (BundleConceptWriter.CheckVerificationTargets,
         // also called first thing inside RecordVerifications itself) — this
         // call does not exist to prevent a half-stamped batch, since the real
         // write below refuses the whole batch atomically on its own. What it
@@ -761,7 +761,7 @@ public static class OkfCli
             throw new CliOperationException(p.Kind switch
             {
                 VerificationTargetProblemKind.NotConformant =>
-                    $"concept {DebugQuote.Quote(p.ConceptId)} has no `type` and is not §11-conformant",
+                    $"concept {DebugQuote.Quote(p.ConceptId)} has no `type` and does not qualify as a concept (§3.2)",
                 VerificationTargetProblemKind.DuplicateName =>
                     $"concept {DebugQuote.Quote(p.ConceptId)} is named more than once",
                 // The file exists and names its own parse error: falling

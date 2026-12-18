@@ -21,7 +21,7 @@ namespace OKF4net;
 /// that cannot be inspected, a root outside its confinement boundary, an object gone or changed
 /// while it was read); or a global bound exceeded (entries, depth). Per-file problems — a
 /// rejected name, an oversized or unparseable concept — are recorded in
-/// <see cref="Bundle.ParseProblems"/> instead (loading is permissive, §11).
+/// <see cref="Bundle.ParseProblems"/> instead (a parse failure is a conformance error under §11.1).
 /// </para>
 /// <para>
 /// A read made on a loaded image raises it too (#247): <see cref="Bundle.ReadResourceTextAsync"/>
@@ -151,7 +151,7 @@ public sealed record ResolvedLink(ConceptId? Target, bool Exists, string Text, s
 /// <see cref="Load(string)"/> walks a directory, classifies every non-reserved
 /// <c>.md</c> file as a <see cref="Concept"/> or <see cref="NonConceptFile"/> (v0.3 §3.2), records the reserved
 /// <c>index.md</c> / <c>log.md</c> files, and builds the cross-link graph
-/// (§6). Loading is **permissive** by design (§11): files whose frontmatter
+/// (§6). Loading is **permissive** by design: files whose frontmatter
 /// cannot be parsed are collected into <see cref="ParseProblems"/> rather than
 /// aborting the load, and broken links are retained as edges to
 /// non-existent concepts.
@@ -301,7 +301,7 @@ public sealed class Bundle
     /// Loads a bundle through <paramref name="provider"/> (spec §1, §2, §6): consumes the
     /// listing under the core's own entry, depth and key-length bounds, validates the names
     /// as a tree under <paramref name="options"/>' policy, reads every <c>.md</c> object within
-    /// the byte bound, parses the concepts and builds the link graph. Permissive (§11): a
+    /// the byte bound, parses the concepts and builds the link graph. Permissive by design: a
     /// rejected name, an oversized or unparseable concept goes to <see cref="ParseProblems"/>;
     /// only a provider failure or a global bound (entries, depth) throws.
     /// </summary>
@@ -1314,7 +1314,7 @@ public sealed class Bundle
 
     /// <summary>
     /// The declared OKF version from the bundle-root <c>index.md</c>
-    /// frontmatter, if present (<c>okf_version</c>, §12). This is the only
+    /// frontmatter, if present (<c>okf_version</c>, §8.1 and §12). This is the only
     /// place frontmatter is permitted in an <c>index.md</c>.
     ///
     /// Computed once while <see cref="Load(IBundleProvider, BundleLoadOptions?)"/> builds the

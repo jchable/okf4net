@@ -237,7 +237,7 @@ public class RecordVerificationTests
     }
 
     /// <summary>
-    /// C13: a §11 non-conformance failing later in a batch must name the
+    /// C13: a missing <c>type</c> (§3.2) later in a batch must name the
     /// OFFENDING concept, not the writer's old, unattributed
     /// "Error: Missing required frontmatter keys: type" (which
     /// <c>reparsed.ValidateConformance()</c> throws with no concept id at
@@ -257,7 +257,7 @@ public class RecordVerificationTests
 
         Assert.False(outcome.Recorded);
         Assert.Equal(
-            "Error: concept \"metrics/notype\" has no `type` and is not §11-conformant.",
+            "Error: concept \"metrics/notype\" has no `type` and does not qualify as a concept (§3.2).",
             outcome.Message);
         Assert.Empty(outcome.Records);
         Assert.Equal(before, Read(tmp, "metrics/dau.md"));
@@ -436,7 +436,7 @@ public class RecordVerificationTests
     }
 
     /// <summary>
-    /// Conformance-level validation (§11, non-empty type), NOT producer-grade:
+    /// Concept eligibility (§3.2, non-empty type), NOT producer-grade:
     /// refusing to record a human's review because a third party omitted a
     /// `description` would make exactly the concepts the worklist surfaces
     /// unstampable. See the design spec §4.2.
@@ -813,7 +813,7 @@ public class RecordVerificationTests
     /// content now, so bob's entry is part of the frontmatter and the stamp merges
     /// into it: bob is kept as written, ada is appended, and <c>description</c> keeps its
     /// <c>---</c> line. The fixture gained <c>type: M</c> so the concept is
-    /// §11-conformant and the merge can be observed (without it, the concept is now
+    /// eligible under §3.2 and the merge can be observed (without it, the concept is now
     /// refused as having no <c>type</c>, which proves nothing about the fence).
     /// </summary>
     [Fact]

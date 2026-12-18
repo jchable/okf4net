@@ -807,7 +807,7 @@ public sealed class OkfContextProvider : AIContextProvider
     /// One helper rather than a copy per path: the two copies it replaced were
     /// identical, and both were identically wrong.
     ///
-    /// Provenance is the §5.2 <c>generated</c> stamp, not the legacy §13.1
+    /// Provenance is the §5.2 <c>generated</c> stamp, not the legacy Appendix B.1
     /// <c>timestamp</c> these paths used to write. The provider is a producer,
     /// and a <c>timestamp</c> here made every captured concept trip
     /// <c>BundleValidator</c>'s <c>LegacyTimestamp</c> warning the moment the

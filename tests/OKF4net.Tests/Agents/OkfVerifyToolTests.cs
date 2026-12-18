@@ -497,8 +497,8 @@ public class OkfVerifyToolTests
 
     /// <summary>
     /// Mirrors the CLI's own resolution loop (<c>OkfCli.cs</c>'s
-    /// <c>CmdVerify</c>): every id is checked for existence AND §11
-    /// conformance (non-empty <c>type</c>) before anything is written, and the
+    /// <c>CmdVerify</c>): every id is checked for existence and
+    /// concept eligibility (non-empty <c>type</c>, §3.2) before anything is written, and the
     /// rejection names the offending id — not a bare, unattributed writer
     /// error — so an agent clearing an <c>okf_audit</c> worklist in one call
     /// does not have to bisect an eight-id batch by hand to find which one
@@ -514,7 +514,7 @@ public class OkfVerifyToolTests
 
         var text = ToolsOver(tmp).Verify("a, b", "human:ada");
 
-        Assert.Contains("concept \"b\" has no `type` and is not §11-conformant", text);
+        Assert.Contains("concept \"b\" has no `type` and does not qualify as a concept (§3.2)", text);
         Assert.Equal(before, File.ReadAllText(Path.Combine(tmp.Path, "a.md")));
     }
 

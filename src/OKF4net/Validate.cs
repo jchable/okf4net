@@ -16,13 +16,13 @@ namespace OKF4net;
 /// missing optional fields, unknown types/keys, broken links, or missing
 /// <c>index.md</c> files.
 ///
-/// Accordingly, <see cref="BundleValidator.Validate"/> reports only true §11
+/// Accordingly, <see cref="BundleValidator.Validate"/> reports only true §11.1
 /// violations as <see cref="Severity.Error"/>; all softer issues are
 /// <see cref="Severity.Warning"/> or <see cref="Severity.Info"/>.
 /// </summary>
 public enum Severity
 {
-    /// <summary>A §11 conformance violation.</summary>
+    /// <summary>A §11.1 conformance violation.</summary>
     Error,
 
     /// <summary>A soft-guidance deviation (the bundle is still conformant).</summary>
@@ -140,10 +140,10 @@ public enum DiagnosticCode
     /// <summary>The concept is past its <c>stale_after</c> instant.</summary>
     ConceptStale,
 
-    /// <summary>The body uses the legacy <c># Citations</c> heading instead of the <c>sources</c> frontmatter field (§13.1).</summary>
+    /// <summary>The body uses the legacy <c># Citations</c> heading instead of the <c>sources</c> frontmatter field (Appendix B.1).</summary>
     LegacyCitations,
 
-    /// <summary>Frontmatter uses the legacy <c>timestamp</c> field instead of <c>generated.at</c> (§13.1).</summary>
+    /// <summary>Frontmatter uses the legacy <c>timestamp</c> field instead of <c>generated.at</c> (Appendix B.1).</summary>
     LegacyTimestamp,
 
     /// <summary>A §10 Attested Computation is missing its required <c>runtime</c>.</summary>
@@ -170,7 +170,7 @@ public enum DiagnosticCode
     /// <summary>A §6.2 path-valued frontmatter field resolves outside the bundle root.</summary>
     FrontmatterPathUnsafe,
 
-    /// <summary>A reserved <c>index.md</c> could not be read or parsed (§8, §11).</summary>
+    /// <summary>A reserved <c>index.md</c> could not be read or parsed (§8, §11.1).</summary>
     UnparseableIndex,
 
     /// <summary>A non-root <c>index.md</c> declares frontmatter, which §8 reserves for the bundle-root index only.</summary>
@@ -183,7 +183,7 @@ public enum DiagnosticCode
     /// <summary>The bundle-root <c>index.md</c> declares an <c>okf_version</c> this build does not recognize.</summary>
     UnsupportedOkfVersion,
 
-    /// <summary>A reserved <c>log.md</c> could not be read (§9, §11).</summary>
+    /// <summary>A reserved <c>log.md</c> could not be read (§9, §11.1).</summary>
     UnparseableLog,
 
     /// <summary>A <c>log.md</c> date heading is not ISO-8601 <c>YYYY-MM-DD</c> (§9).</summary>
@@ -240,7 +240,7 @@ public enum DiagnosticCode
     /// (<see cref="Providers.BundleKeyPolicy.Strict"/>) would have refused: a reserved Windows
     /// device name, a trailing dot or space, a character Windows forbids, a decomposed
     /// Unicode form, or a sibling that differs only by case or Unicode form
-    /// (<see cref="Bundle.PortabilityIssues"/>). A <see cref="Severity.Warning"/>: OKF §11
+    /// (<see cref="Bundle.PortabilityIssues"/>). A <see cref="Severity.Warning"/>: OKF §11.1
     /// imposes no naming constraint, so the bundle stays conformant, but the name would not
     /// survive every filesystem.
     /// </summary>
@@ -429,7 +429,7 @@ public sealed class ValidationReport
 
     /// <summary>
     /// <c>true</c> if there are no <see cref="Severity.Error"/> diagnostics
-    /// -- i.e. the bundle conforms to §11.
+    /// -- i.e. the bundle conforms to §11.1.
     /// </summary>
     public bool IsConformant => !Diagnostics.Any(d => d.Severity == Severity.Error);
 
@@ -511,7 +511,7 @@ public static class BundleValidator
         }
 
         // (1b) Names the load accepted but the portable profile would refuse (spec §2,
-        // layer 3): a warning, since §11 imposes no naming constraint. A concept's is reported
+        // layer 3): a warning, since §11.1 imposes no naming constraint. A concept's is reported
         // among its own warnings below; any other `.md` (index.md, log.md, a document that did
         // not parse) here, under its display path.
         var notPortable = new Dictionary<BundleKey, string>();
@@ -816,7 +816,7 @@ public static class BundleValidator
             }
 
             // §10 Attested Computation: soft guidance only -- §10 is not part
-            // of the §11 conformance floor, so a malformed Attested
+            // of the §11.1 conformance floor, so a malformed Attested
             // Computation concept still stays conformant (Warning, never
             // Error).
             if (fm.IsAttestedComputation)
@@ -881,7 +881,7 @@ public static class BundleValidator
             }
 
             // §6.2 path-valued frontmatter fields: a broken or bundle-escaping
-            // path is soft guidance (never a §11 conformance error).
+            // path is soft guidance (never a §11.1 conformance error).
             foreach (var resource in concept.Document.FrontmatterResources())
             {
                 if (resource.Kind == FrontmatterResourceKind.Url || resource.Field == "superseded_by")
@@ -1167,7 +1167,7 @@ public static class BundleValidator
         }
     }
 
-    /// <summary>Checks one <c>index.md</c> (§8, §12).</summary>
+    /// <summary>Checks one <c>index.md</c> (§8, including version metadata in §8.1 and §12).</summary>
     private static async ValueTask ValidateIndexAsync(Bundle bundle, BundleKey key, List<Diagnostic> diagnostics, CancellationToken ct)
     {
         var path = BundleDisplayPath.Compose(bundle.Location, key);
@@ -1423,8 +1423,8 @@ public static class BundleValidator
     /// <summary>
     /// Light ISO-8601 datetime check: a <c>YYYY-MM-DD</c> date shape,
     /// optionally followed by <c>T&lt;time&gt;</c> with an optional zone.
-    /// This is intentionally permissive -- the spec treats the legacy §13.1
-    /// <c>timestamp</c> formatting as soft guidance.
+    /// This is a permissive shape check retained for the legacy
+    /// <c>timestamp</c> field (Appendix B.1).
     /// </summary>
     /// <remarks>
     /// It checks only the date shape and month/day ranges, so it accepts an impossible

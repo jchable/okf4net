@@ -39,7 +39,7 @@ public class OkfDocumentBuilderTests
         var doc = OkfDocumentBuilder.ForType("CLI Tool").Body("body").Build();
 
         Assert.Throws<DocumentValidationException>(() => doc.Validate());
-        doc.ValidateConformance(); // does not throw: §11 requires only `type`
+        doc.ValidateConformance(); // does not throw: §3.2 requires a non-empty `type` for concept membership
     }
 
     [Fact]

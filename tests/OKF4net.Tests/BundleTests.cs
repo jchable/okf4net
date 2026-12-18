@@ -231,7 +231,7 @@ public class BundleTests
     /// <summary>
     /// A YAML alias in one concept's frontmatter is a parse error for that file
     /// only: it lands in <see cref="Bundle.ParseErrors"/> with a message naming the
-    /// feature, and the rest of the bundle still loads (permissive loading, §11).
+    /// feature, and the rest of the bundle still loads (permissive loading by design).
     /// </summary>
     [Fact]
     public void A_yaml_alias_lands_in_parse_errors_and_the_rest_loads()

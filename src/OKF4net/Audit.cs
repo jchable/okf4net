@@ -19,7 +19,7 @@ namespace OKF4net;
 /// <param name="Status">Keep only concepts with this lifecycle status; null keeps every status.</param>
 /// <param name="Type">
 /// Keep only concepts whose frontmatter <c>type</c> matches exactly (ordinal).
-/// Null — or blank, which §11 forbids as a concept's type and which callers
+/// Null — or blank, which §3.2 excludes as a concept's type and which callers
 /// emit for "unset" — keeps every type.
 /// </param>
 /// <param name="ReviewOutdatedOnly">
@@ -380,7 +380,7 @@ public static class ConceptAudit
             }
 
             // Blank is treated as "no type filter", not as a filter for the
-            // empty string: §11 requires a non-empty `type`, so no conformant
+            // empty string: §3.2 requires a non-empty `type`, so no
             // concept can carry one, and a blank filter could only ever select
             // nothing. Callers whose filters come from a model or a form pass
             // "" for "unset" far more often than they mean it literally.

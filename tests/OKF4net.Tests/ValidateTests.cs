@@ -924,7 +924,7 @@ public class ValidateTests
         using var tmp = new TempDir();
         tmp.Write("c/comp.md", "---\ntype: Attested Computation\n# Computation absent + pas de computation:\n---\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
-        Assert.True(report.IsConformant);                                   // Error reste §11-only
+        Assert.True(report.IsConformant);                                   // Errors are reserved for §11.1 violations.
         Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("runtime") && d.Code == DiagnosticCode.ComputationMissingRuntime && d.Field == "runtime");
         Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("no computation") && d.Code == DiagnosticCode.ComputationMissingBody);
     }
@@ -1621,7 +1621,7 @@ public class ValidateTests
         var diag = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.IndexEntryMissingDescription);
         Assert.Equal(Severity.Warning, diag.Severity);
         Assert.Contains("revenue.md", diag.Message, StringComparison.Ordinal);
-        // A SHOULD: warned, never a conformance failure (§11).
+        // A SHOULD: warned, never a conformance failure (§11.1).
         Assert.True(report.IsConformant);
     }
 

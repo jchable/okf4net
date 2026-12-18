@@ -94,7 +94,7 @@ internal static class LiftedMarkdown
     ///
     /// <para>The sharpest case is <c>#</c>. A description that opens a heading is a rendering fault on
     /// its own, and <c>LinkScanner.ExtractCitations</c> reads a heading whose title is exactly
-    /// <c>Citations</c> as §13.1's legacy citations marker -- a structural claim about the concept,
+    /// <c>Citations</c> as the legacy citations marker in Appendix B.1 -- a structural claim about the concept,
     /// made by text its author wrote for a compiler.</para>
     /// </summary>
     internal static string LiftedBodyParagraph(string text) => Guarded(text, Placement.Paragraph);

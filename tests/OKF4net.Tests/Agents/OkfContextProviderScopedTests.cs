@@ -147,7 +147,7 @@ public class OkfContextProviderScopedTests
     }
 
     /// <summary>
-    /// The scoped (V2) capture path wrote the same legacy §13.1 <c>timestamp</c>
+    /// The scoped (V2) capture path wrote the same legacy Appendix B.1 <c>timestamp</c>
     /// the V1 path did, so every memory concept a scoped host captured tripped
     /// <see cref="DiagnosticCode.LegacyTimestamp"/>. Both paths now share
     /// <c>MemoryFrontmatter</c>; this pins the V2 half of that so the two cannot

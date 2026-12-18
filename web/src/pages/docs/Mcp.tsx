@@ -118,7 +118,7 @@ export default function Mcp() {
                   Rewrite every <code>index.md</code> (§8)
                 </>,
               ],
-              ['okf_validate_bundle', 'Conformance report (§11)'],
+              ['okf_validate_bundle', 'Validate the bundle against OKF v0.3 conformance (§11). Returns the diagnostics report.'],
               ['okf_changes_since', 'What changed since an ISO date, across every log'],
               [
                 'okf_get_computation',

@@ -210,7 +210,7 @@ export default function Cli() {
                   <a href="#validate">validate</a>
                 </td>
                 <td>&lt;bundle&gt;</td>
-                <td>Check a bundle against OKF v0.2 conformance (§11)</td>
+                <td>Check a bundle against OKF v0.3 conformance (§11)</td>
               </tr>
               <tr>
                 <td>
@@ -356,7 +356,7 @@ export default function Cli() {
           <p>
             Records a review: adds — or, for a repeat review from the same actor, replaces — a{' '}
             <code>{'{by, at}'}</code> entry in each named concept's <code>verified</code> list. Every id is checked
-            for existence and §11 conformance <strong>before anything is written</strong>, so a batch with one bad id
+            for existence and concept eligibility (§3.2) <strong>before anything is written</strong>, so a batch with one bad id
             is rejected as a whole at that stage; a failure partway through the write phase (I/O, permissions) can
             still leave the concepts already written stamped, and the output says exactly what landed. Exits{' '}
             <code>0</code> on success, <code>1</code> otherwise.

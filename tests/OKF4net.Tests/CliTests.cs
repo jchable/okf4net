@@ -359,7 +359,7 @@ public class CliTests
 
     /// <summary>
     /// A blank `--type` is "no type filter", not a filter for the empty string:
-    /// §11 forbids an empty frontmatter type, so filtering for one could only
+    /// §3.2 excludes files with an empty frontmatter type from concept membership, so filtering for one could only
     /// ever select nothing.
     /// </summary>
     [Fact]
@@ -1355,7 +1355,7 @@ public class CliTests
         var r = Run("verify", bundle, "metrics/dau", "metrics/broken", "--by", "human:ada");
 
         Assert.Equal(1, r.Code);
-        Assert.Equal("error: concept \"metrics/broken\" has no `type` and is not §11-conformant\n", r.Err);
+        Assert.Equal("error: concept \"metrics/broken\" has no `type` and does not qualify as a concept (§3.2)\n", r.Err);
         Assert.Equal(before, File.ReadAllText(Path.Combine(bundle, "metrics", "dau.md")));
     }
 

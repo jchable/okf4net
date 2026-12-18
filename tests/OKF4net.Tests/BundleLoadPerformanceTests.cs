@@ -17,7 +17,7 @@ namespace OKF4net.Tests;
 /// <see cref="TempDir"/> at test time (nothing is checked in): one hub,
 /// <c>overview.md</c>, at the root, plus 4 domains x 5 sections x 100
 /// concepts at <c>{domain}/s{n}/c{nnnn}.md</c>, and a root <c>index.md</c>
-/// carrying <c>okf_version</c> (§12). Every concept has producer-grade v0.2
+/// carrying <c>okf_version</c> (§8.1 and §12). Every concept has producer-grade v0.2
 /// frontmatter (<c>type</c>, <c>title</c>, <c>description</c>,
 /// <c>resource</c>, <c>tags</c> and a <c>generated</c> stamp, §4.1/§5.2 —
 /// <see cref="BundleValidator"/> reports no error or warning on it, only the

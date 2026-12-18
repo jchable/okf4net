@@ -537,7 +537,7 @@ public class MachineOutputTests
     {
         // #156, hand-derived. `changed` was regenerated after its latest stamp (the human one at
         // 10:00, not the earlier process one): outdated. `legacy` has no `generated` and falls back to
-        // the §13.1 `timestamp`, later than its review: outdated. `offset` changed at 12:00+02:00 =
+        // the legacy `timestamp` (Appendix B.1), later than its review: outdated. `offset` changed at 12:00+02:00 =
         // 10:00Z, the instant of its review: not strictly later, kept out. `unreadable` has one
         // stamp whose `at` does not read and one that does (09:00Z), before its change: outdated, its
         // latest readable stamp counting. `never` has no stamp: no review to be outdated.

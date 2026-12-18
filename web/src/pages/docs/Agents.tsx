@@ -142,7 +142,7 @@ export default function Agents() {
               ['okf_regenerate_indexes', <>Regenerate every <code>index.md</code> in the bundle (§8).</>],
               [
                 'okf_validate_bundle',
-                <>Run <code>BundleValidator</code> and report the full diagnostics list plus a conformance verdict.</>,
+                'Validate the bundle against OKF v0.3 conformance (§11). Returns the diagnostics report.',
               ],
               [
                 'okf_changes_since',

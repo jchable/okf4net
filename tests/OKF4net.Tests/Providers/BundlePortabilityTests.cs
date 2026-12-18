@@ -10,7 +10,7 @@ namespace OKF4net.Tests.Providers;
 /// a load refuses only what the provider's storage cannot hold or would alias; what the
 /// portable profile (<see cref="BundleKeyPolicy.Strict"/>) would refuse beyond that becomes a
 /// <see cref="Bundle.PortabilityIssues"/> entry and a <see cref="DiagnosticCode.KeyNotPortable"/>
-/// warning. OKF §11 imposes no naming constraint, so none of these names makes a bundle
+/// warning. OKF §11.1 imposes no naming constraint, so none of these names makes a bundle
 /// non-conformant by itself.
 /// </summary>
 public class BundlePortabilityTests

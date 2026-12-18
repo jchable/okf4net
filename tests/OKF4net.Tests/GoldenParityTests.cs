@@ -154,7 +154,7 @@ public class GoldenParityTests(GoldenUpdate.Scope scope)
     public void Validate_reserved_fixture_matches_golden()
     {
         var r = WithRepoRootAsCwd(() => Run("validate", "tests/fixtures/okf_v02_reserved", "--as-of", PinnedAsOf));
-        // §11 condition 3 fails: the bundle is non-conformant, and this CLI's
+        // The reserved files fail §11.1: the bundle is non-conformant, and this CLI's
         // contract maps that verdict to exit code 1 -- the spec defines the
         // verdict, the integer is ours.
         AssertGolden(nameof(Validate_reserved_fixture_matches_golden), r.Code, 1,

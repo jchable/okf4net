@@ -812,7 +812,7 @@ On any OS, you can also build from source — see
 [Building & testing](#building--testing).
 
 ```
-okf validate <bundle>    Check a bundle against OKF v0.2 conformance (§11)
+okf validate <bundle>    Check a bundle against OKF v0.3 conformance (§11)
 okf audit    <bundle>    Report trust, freshness and lifecycle across the bundle
 okf verify   <bundle> <id>…   Record a review of one or more concepts (--by <actor>)
 okf info     <bundle>    Summarize a bundle (metadata, concepts, types, links)
@@ -1144,7 +1144,7 @@ verify → append → regenerate → validate → changes-since → get-computat
 | `okf_verify`             | Appends the caller's `{by, at}` review event to each concept's `verified` list (§5.2). Never infer a review from a PR approval. |
 | `okf_append_log`         | Insert an entry in the root log under today's ISO date and preserve the existing text. |
 | `okf_regenerate_indexes` | Regenerate every index.md in the bundle (progressive-disclosure listings). Run after adding or changing concepts.                                                                                             |
-| `okf_validate_bundle`    | Validate the bundle against OKF v0.2 conformance (§11). Returns the diagnostics report.                                                                                                                        |
+| `okf_validate_bundle`    | Validate the bundle against OKF v0.3 conformance (§11). Returns the diagnostics report.                                                                                                                        |
 | `okf_changes_since`      | Summarize bundle changes since a given ISO date, aggregated from every log.md in the bundle.                                                                                                                  |
 | `okf_get_computation`    | Read a §10 attested-computation concept's contract and sanctioned computation source. Always available; read-only, needs no attestation runtime.                                                             |
 | `okf_run_computation`    | Run a §10 attested computation end to end (bind → execute → attest → stale-gate) through a host-wired `AttestationOrchestrator`. Only present in `GetTools()` when one was passed to the constructor.         |

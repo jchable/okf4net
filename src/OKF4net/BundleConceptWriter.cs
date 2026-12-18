@@ -109,7 +109,7 @@ internal enum VerificationTargetProblemKind
     /// open exclusively by another process) or <see cref="UnauthorizedAccessException"/>.</summary>
     Unreadable,
 
-    /// <summary>The document parses but has no non-empty <c>type</c> — §11's floor.</summary>
+    /// <summary>The document parses but has no non-empty <c>type</c> (§3.2).</summary>
     NotConformant,
 
     /// <summary>Two or more ids in the batch resolve to the same file.</summary>
@@ -1242,7 +1242,7 @@ public sealed class BundleConceptWriter
                 // block scalar misread as the closing fence (finding #C7-A), no
                 // longer exists: OkfDocument.IsFenceLine accepts only a column-0
                 // fence, §4.) Short-circuiting on NotConformant here would let
-                // §11's generic message pre-empt a specific, better diagnostic. Bailing out here for the
+                // the generic missing-type message pre-empt a specific, better diagnostic. Bailing out here for the
                 // OTHER five kinds carries no such risk FOR THE SAME ID: an
                 // invalid id, a missing file, an unreadable file, an unparseable
                 // document or a resolved-path duplicate are all structurally
@@ -2005,12 +2005,12 @@ public sealed class BundleConceptWriter
 
     /// <summary>
     /// Checks whether every id in <paramref name="conceptIds"/> names a valid, existing,
-    /// parseable, §11-conformant concept, with no two ids resolving to the same file — the single
+    /// parseable document that qualifies as a concept (§3.2), with no two ids resolving to the same file — the single
     /// governed check behind <see cref="RecordVerifications"/> (called first thing, so its own
     /// refusal names the offender), the <c>okf verify</c> CLI verb, and the <c>okf_verify</c> tool.
     /// Before this method existed, the CLI and the tool each re-implemented an id-validity/existence/
     /// conformance loop of their own purely to phrase a nicer message than <see cref="RecordVerifications"/>'s
-    /// own (then-unattributed) refusal — three spellings of the same §11 floor. This is the one.
+    /// own (then-unattributed) refusal — three spellings of the same eligibility check. This is the one.
     ///
     /// Reads only the <c>k</c> concept documents named in <paramref name="conceptIds"/>, through the
     /// provider (<see cref="IBundleProvider.ExistsAsync"/> and <see cref="IBundleProvider.ReadAsync"/>, whose
@@ -2022,12 +2022,12 @@ public sealed class BundleConceptWriter
     /// <see langword="null"/> if every id is a valid, existing, parseable, conformant concept with
     /// no duplicate among the resolved paths; otherwise the FIRST offender this method finds,
     /// checking id validity for every id first, then the duplicate-by-resolved-path rule across
-    /// every id, then existence/parse/§11 per id in <paramref name="conceptIds"/> order. For any
+    /// every id, then existence, syntax, and concept eligibility per id in <paramref name="conceptIds"/> order. For any
     /// ONE id, this is the same order <see cref="RecordVerifications"/>'s own prepare loop checks
-    /// that id in afterwards, up through §11 conformance (the loop's own remaining checks — the
+    /// that id in afterwards, up through concept eligibility (the loop's own remaining checks — the
     /// fence/NaN-float/deep-nesting refusals — start only past that point, since this method's
     /// conformance check does not cover them). It is NOT the same ACROSS ids in a batch with more
-    /// than one problem: this method resolves validity, duplicates and existence/parse/§11 for the
+    /// than one problem: this method resolves validity, duplicates and existence, syntax, and concept eligibility for the
     /// WHOLE batch before the prepare loop ever starts, so a LATER id's not-found, unparseable,
     /// unreadable, invalid-id or duplicate problem (all caught here) now wins over an EARLIER id's
     /// fence, NaN-float or deep-nesting refusal (caught only downstream, in the prepare loop this
@@ -2134,7 +2134,7 @@ public sealed class BundleConceptWriter
                     return new VerificationTargetProblem(VerificationTargetProblemKind.NotFound, conceptIds[i]);
                 }
 
-                // One spelling of §11 conformance (OkfDocument.ValidateConformance
+                // The concept eligibility check (§3.2) (OkfDocument.ValidateConformance
                 // itself), not a second hand-rolled `Get("type")` check beside it.
                 var document = OkfDocument.Parse((await Bundle.ReadTextAtAsync(_provider, target.Key, _limits, new byte[Bundle.ReadChunkBytes], null, run.Ct).ConfigureAwait(false)).Text);
                 document.ValidateConformance();
@@ -2211,7 +2211,7 @@ public sealed class BundleConceptWriter
         VerificationTargetProblemKind.Unreadable =>
             $"Error: concept {DebugQuote.Quote(problem.ConceptId)} could not be read: {problem.DetailAsSentence()}",
         VerificationTargetProblemKind.NotConformant =>
-            $"Error: concept {DebugQuote.Quote(problem.ConceptId)} has no `type` and is not §11-conformant.",
+            $"Error: concept {DebugQuote.Quote(problem.ConceptId)} has no `type` and does not qualify as a concept (§3.2).",
         VerificationTargetProblemKind.DuplicateName =>
             $"Error: concept {DebugQuote.Quote(problem.ConceptId)} is named more than once.",
         _ => throw new ArgumentOutOfRangeException(nameof(problem)),
