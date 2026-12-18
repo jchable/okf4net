@@ -7,7 +7,10 @@ using OKF4net.Yaml;
 namespace OKF4net;
 
 /// <summary>
-/// Generation of <c>index.md</c> directory listings (§8).
+/// Generation of <c>index.md</c> directory listings (OKF v0.3 §8). Regeneration keeps
+/// a subdirectory's non-empty description from an existing parent entry whose link
+/// resolves to the directory or its <c>index.md</c>. Descriptions starting with
+/// <c>Contains </c> are recomputed. Concept descriptions come from frontmatter.
 ///
 /// Some producers synthesize subdirectory descriptions with an LLM; since
 /// OKF tooling must not require any particular model or network access, the
@@ -29,8 +32,8 @@ public static class IndexGenerator
     /// Builds the markdown text of an <c>index.md</c> from a set of entries:
     /// entries are grouped by type under <c>#</c>-headings (types sorted
     /// ascending, ordinal), and within each group sorted by title
-    /// (case-insensitive). Titles and descriptions are folded to one line and
-    /// escaped to keep links, code spans and HTML out of the generated entry text (OKF v0.3 §8).
+    /// (case-insensitive). Titles and descriptions are folded to one line. Titles
+    /// are escaped and descriptions retain their Markdown syntax (OKF v0.3 §8).
     /// </summary>
     public static string BuildIndexText(IReadOnlyList<IndexEntry> entries)
     {
@@ -95,7 +98,7 @@ public static class IndexGenerator
 
     /// <summary>
     /// Regenerates every <c>index.md</c> in the bundle using
-    /// <see cref="DefaultSynthesize"/>.
+    /// <see cref="DefaultSynthesize"/> when synthesis is needed.
     /// </summary>
     public static IReadOnlyList<string> RegenerateIndexes(string bundleRoot) =>
         RegenerateIndexesWith(bundleRoot, DefaultSynthesize);
@@ -117,8 +120,8 @@ public static class IndexGenerator
     internal static Action<string>? BeforeLateReparseCheckForTest { get; set; }
 
     /// <summary>
-    /// Regenerates every <c>index.md</c> in the bundle, deriving each
-    /// subdirectory's description with the supplied synthesizer.
+    /// Regenerates every <c>index.md</c> in the bundle, using the supplied
+    /// synthesizer when a subdirectory's description needs synthesis.
     ///
     /// Directories are processed deepest-first so a parent index can reuse
     /// the descriptions computed for its children. Directories with no concept
@@ -509,7 +512,7 @@ public static class IndexGenerator
             BeforeLateReparseCheckForTest?.Invoke(directory.Length == 0 ? provider.Location : BundleDisplayPath.Compose(provider.Location, BundleKey.Parse(directory)));
 
             var indexKey = IndexKey(directory);
-            var failure = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, BuildIndexText(entries), legacy, synchronous, onRootLeft, okfVersionWhenAbsent, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
+            var failure = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, entries, legacy, synchronous, onRootLeft, okfVersionWhenAbsent, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
             if (failure is not null)
             {
                 if (failure.Length > 0)
@@ -555,7 +558,7 @@ public static class IndexGenerator
     /// mode every other failure is thrown. A root skipped because of a read, parse or edit
     /// refusal, or a first non-blank line that only looks like a fence, is reported to <paramref name="onRootLeft"/>.
     /// </summary>
-    private static async ValueTask<string?> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, string body, bool legacy, bool synchronous, Action<string>? onRootLeft, string? okfVersionWhenAbsent, CancellationToken ct)
+    private static async ValueTask<string?> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, IReadOnlyList<IndexEntry> entries, bool legacy, bool synchronous, Action<string>? onRootLeft, string? okfVersionWhenAbsent, CancellationToken ct)
     {
         // The run's key policy covers the index keys it produces, as it covers every concept the
         // writer writes (spec §2, decision B2): an index.md the validator refuses — a host's own
@@ -565,11 +568,13 @@ public static class IndexGenerator
             return legacy ? string.Empty : $"index.md cannot be written under the bundle's key policy: {refused}";
         }
 
+        // Concept links consist of a single encoded segment.
+        var hasSubdirectories = entries.Any(entry => entry.Link.Contains('/'));
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                var (current, unreadable) = await ReadCurrentIndexAsync(provider, key, isRoot, limits, ct).ConfigureAwait(false);
+                var (current, unreadable) = await ReadCurrentIndexAsync(provider, key, isRoot, hasSubdirectories, limits, ct).ConfigureAwait(false);
                 if (unreadable is not null)
                 {
                     // A pre-existing root index.md that fails to read or parse (locked by
@@ -585,13 +590,17 @@ public static class IndexGenerator
                     return legacy ? string.Empty : unreadable;
                 }
 
+                var root = current?.Root;
+                var previousBody = root?.Body ?? current?.Text;
+                var body = BuildIndexText(hasSubdirectories && previousBody is not null
+                    ? CarryOverDescriptions(key, previousBody, entries)
+                    : entries);
                 var content = body;
 
                 // OKF v0.3 §8.1 keeps the whole root frontmatter, including unknown keys and
                 // comments. The targeted edit changes only the body (§4, §4.1).
-                var root = current?.Root;
-                var wanted = root is { Document.HasFrontmatterBlock: true } existing
-                    ? existing.Document.Frontmatter.AsMapping()
+                var wanted = root is { HasFrontmatterBlock: true }
+                    ? root.Frontmatter.AsMapping()
                     : null;
                 var preserveFrontmatter = wanted is not null;
                 if (!preserveFrontmatter && isRoot && okfVersionWhenAbsent is { } version)
@@ -604,7 +613,7 @@ public static class IndexGenerator
                 {
                     try
                     {
-                        content = FrontmatterEdit.Apply(root?.Text ?? string.Empty, wanted, body).Text;
+                        content = FrontmatterEdit.Apply(current?.Text ?? string.Empty, wanted, body).Text;
                     }
                     catch (Exception e) when (e is YamlEmitException or DocumentValidationException)
                     {
@@ -658,25 +667,52 @@ public static class IndexGenerator
         }
     }
 
+    private static IReadOnlyList<IndexEntry> CarryOverDescriptions(BundleKey indexKey, string body, IReadOnlyList<IndexEntry> entries)
+    {
+        var descriptions = new Dictionary<string, string>(StringComparer.Ordinal);
+        var directory = indexKey.Parent;
+        foreach (var (link, description) in LinkScanner.ExtractIndexEntries(body))
+        {
+            if (description.Length == 0 || FoldWhitespace(description).StartsWith("Contains ", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var resolved = link.ResolvePath(indexKey);
+            var target = resolved is { Kind: PathResolutionKind.Key, Key.Name: IndexFile }
+                ? resolved.Key.Parent
+                : resolved.Key;
+            if (target is not null && Equals(target.Parent, directory))
+            {
+                descriptions.TryAdd(OkfPathResolver.EncodePath($"{target.Name}/{IndexFile}"), description);
+            }
+        }
+
+        return descriptions.Count == 0 ? entries :
+            [.. entries.Select(entry => descriptions.TryGetValue(entry.Link, out var description)
+                ? entry with { Description = description }
+                : entry)];
+    }
+
     /// <summary>
     /// The <c>index.md</c> under <paramref name="key"/> as it is now: <see langword="null"/>
-    /// when there is none; otherwise its version and, for the root, its text and parsed
-    /// document (strict UTF-8, the core's one bounded reader). <c>Unreadable</c> is the reason a root
+    /// when there is none; otherwise its version, the text when needed for carry-over or root
+    /// metadata, and the parsed root document. <c>Unreadable</c> is the reason a root
     /// <c>index.md</c> that exists is left as it is: it cannot be read, decoded or parsed, or
     /// it has no frontmatter block while its first non-blank line starts with <c>---</c>
     /// (<see cref="OkfDocument.DemotedRootIndexFrontmatterProblem"/>, OKF v0.3 §4 and §8.1).
     /// The reason names the fence problem without quoting the file.
     /// </summary>
-    private static async ValueTask<((BundleObjectVersion Version, (string Text, OkfDocument Document)? Root)? Current, string? Unreadable)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
+    private static async ValueTask<((BundleObjectVersion Version, string? Text, OkfDocument? Root)? Current, string? Unreadable)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, bool hasSubdirectories, BundleLimits limits, CancellationToken ct)
     {
         try
         {
-            if (!isRoot)
+            if (!isRoot && !hasSubdirectories)
             {
                 var obj = await provider.ReadAsync(key, null, ct).ConfigureAwait(false);
                 try
                 {
-                    return ((obj.Version, null), null);
+                    return ((obj.Version, null, null), null);
                 }
                 finally
                 {
@@ -684,14 +720,23 @@ public static class IndexGenerator
                 }
             }
 
-            var read = await Bundle.ReadTextAtAsync(provider, key, limits, new byte[Bundle.ReadChunkBytes], null, ct).ConfigureAwait(false);
+            var read = await Bundle.ReadTextAtAsync(provider, key, limits, new byte[Bundle.ReadChunkBytes], null, ct, classifyMarkdownEncoding: !isRoot).ConfigureAwait(false);
+            if (!isRoot)
+            {
+                return ((read.Version, read.Text, null), null);
+            }
+
             var document = OkfDocument.Parse(read.Text);
             if (document.DemotedRootIndexFrontmatterProblem() is { } lookalike)
             {
                 return (null, "the existing index.md was left as it is: " + lookalike);
             }
 
-            return ((read.Version, (read.Text, document)), null);
+            return ((read.Version, read.Text, document), null);
+        }
+        catch (Bundle.MarkdownEncodingException e)
+        {
+            return ((e.Version, null, null), null);
         }
         catch (BundleObjectNotFoundException)
         {

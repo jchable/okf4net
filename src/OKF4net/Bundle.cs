@@ -1053,7 +1053,7 @@ public sealed class Bundle
         return buffer.Length >= 4 && bytes[0] == '-' && bytes[1] == '-' && bytes[2] == '-' && bytes[3] is (byte)'\r' or (byte)'\n';
     }
 
-    private sealed class MarkdownEncodingException(long byteCount, BundleObjectVersion version, bool hasOpeningFence) : Exception
+    internal sealed class MarkdownEncodingException(long byteCount, BundleObjectVersion version, bool hasOpeningFence) : Exception
     {
         internal long ByteCount { get; } = byteCount;
 

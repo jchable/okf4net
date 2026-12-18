@@ -916,4 +916,73 @@ public class IndexTests
         var rootIndex = File.ReadAllText(Path.Combine(tmp.Path, "index.md"));
         Assert.Contains("* [tables](tables/index.md) - Contains 3: Customers, Orders, Users.\n", rootIndex, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("./references/index.md#browse")]
+    [InlineData("/references/")]
+    [InlineData("ref%65rences?view=list")]
+    public void Regenerate_keeps_the_parent_description_and_is_byte_idempotent(string target)
+    {
+        using var tmp = new TempDir();
+        WriteDoc(tmp, "a.md", "Note", "A", "From frontmatter.");
+        WriteDoc(tmp, "references/first.md", "Note", "First", "First reference.");
+        WriteDoc(tmp, "references/second.md", "Note", "Second", "Second reference.");
+        var index = tmp.Write("index.md", "# Browse\n\n" +
+            "* [A](a.md) - Old concept description.\n" +
+            $"* [Reference material]({target}) - **Hand-written**   [guide](a.md)\n" +
+            "  with `examples`.\n");
+
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Equal("# Note\n\n* [A](a.md) - From frontmatter.\n\n" +
+            "# Subdirectories\n\n* [references](references/index.md) - **Hand-written** [guide](a.md) with `examples`.\n",
+            File.ReadAllText(index));
+        var firstPass = File.ReadAllBytes(index);
+
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Equal(firstPass, File.ReadAllBytes(index));
+    }
+
+    [Fact]
+    public void Regenerate_refreshes_the_contains_description_after_adding_a_concept()
+    {
+        using var tmp = new TempDir();
+        WriteDoc(tmp, "notes/a.md", "Note", "A", "First.");
+        WriteDoc(tmp, "notes/b.md", "Note", "B", "Second.");
+        var index = Path.Combine(tmp.Path, "index.md");
+
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Contains("(notes/index.md) - Contains 2: A, B.\n", File.ReadAllText(index), StringComparison.Ordinal);
+        WriteDoc(tmp, "notes/c.md", "Note", "C", "Third.");
+
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Contains("(notes/index.md) - Contains 3: A, B, C.\n", File.ReadAllText(index), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Regenerate_keeps_ga4_subdirectory_descriptions_at_both_levels()
+    {
+        using var tmp = new TempDir();
+        var source = Path.Combine(TestPaths.RepoRoot(), "bundles", "ga4");
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var destination = Path.Combine(tmp.Path, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Copy(file, destination);
+        }
+
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        foreach (var relative in new[] { "index.md", "references/index.md" })
+        {
+            var expected = File.ReadLines(Path.Combine(source, relative))
+                .Where(line => line.StartsWith("* [", StringComparison.Ordinal)).ToArray();
+            Assert.NotEmpty(expected);
+            var actual = File.ReadAllLines(Path.Combine(tmp.Path, relative));
+            Assert.All(expected, entry => Assert.Contains(entry, actual));
+        }
+    }
 }

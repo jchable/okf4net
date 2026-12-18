@@ -23,6 +23,9 @@ and this project adheres to
 
 ### Changed
 
+- **Index regeneration (OKF v0.3 §8).** Keeps hand-written subdirectory
+  descriptions from the parent index and refreshes generated `Contains N:`
+  descriptions as the directory's contents change (#261).
 - **Bundles and examples (lot 8).** Acme Retail and GA4 now use the upstream
   v0.3 copies at `527e81a`. Meridian Transit, the container attestation demo,
   and the second-brain sample declare v0.3. Tutorials and website links now
