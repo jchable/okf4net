@@ -17,14 +17,14 @@ internal enum LogOpening
     UnclosedBlock,
 }
 
-/// <summary>A single log bullet. Kind is the leading bold marker (`Update`, `Creation`, …), if present.</summary>
+/// <summary>A log entry. Kind is the optional leading bold marker, and Text may span multiple lines.</summary>
 public sealed record LogEntry(string? Kind, string Text);
 
 /// <summary>All entries recorded under a single date heading.</summary>
 public sealed record LogDay(string Date, IReadOnlyList<LogEntry> Entries);
 
 /// <summary>
-/// Parsing and building `log.md` update histories (§9).
+/// Parsing and building `log.md` update histories (OKF v0.3 §9).
 ///
 /// A log is a flat list of date-grouped entries, newest first:
 /// <code>
@@ -41,11 +41,15 @@ public sealed record LogDay(string Date, IReadOnlyList<LogEntry> Entries);
 /// </summary>
 public sealed class ChangeLog
 {
-    /// <summary>The top-level `# ` heading text, if any.</summary>
+    /// <summary>The first top-level level-one heading before the first day, if any.</summary>
     public string? Title { get; }
 
     /// <summary>Date-grouped entries, in document order (the convention is newest-first).</summary>
     public IReadOnlyList<LogDay> Days { get; }
+
+    internal bool HasFrontmatter { get; private init; }
+
+    internal bool HasEntriesOutsideDays { get; private init; }
 
     /// <summary>
     /// Creates a change log directly from a title and a pre-built day list —
@@ -67,68 +71,73 @@ public sealed class ChangeLog
     }
 
     /// <summary>
-    /// Parses `log.md` text. Never fails — malformed or partial input
-    /// degrades gracefully. A leading frontmatter block is not part of the §9
-    /// log and is skipped (#258): none of its lines is taken for the title, a
-    /// day or an entry. It is one only when the loader would read it as one —
-    /// a <c>---</c> fence at column 0 on the first line, closed by the next
-    /// such fence, around a non-empty YAML mapping; a <c>---</c> thematic
-    /// break around log content is read as the log it is. <see cref="ToMarkdown"/>
-    /// renders the log only, never that block.
+    /// Parses `log.md` text. Top-level level-two Markdown headings delimit days.
+    /// Prose paragraphs and list items under a day retain their continuation lines.
+    /// A leading YAML frontmatter mapping is skipped, including an empty mapping.
+    /// Invalid date headings are retained for <see cref="InvalidDates"/>.
     /// </summary>
-    public static ChangeLog Parse(string text) => ParseFrom(text, FrontmatterBlockLength(text, out _));
+    public static ChangeLog Parse(string text)
+    {
+        var source = text.StartsWith(ByteOrderMark) ? text[1..] : text;
+        return ParseFrom(source, FrontmatterBlockLength(source, out _));
+    }
 
     /// <summary><see cref="Parse(string)"/> over <paramref name="text"/> past its first <paramref name="start"/> characters — the frontmatter block <see cref="FrontmatterBlockLength"/> measured.</summary>
     internal static ChangeLog ParseFrom(string text, int start)
     {
-        string? title = null;
+        var body = text[start..];
+        var outline = LinkScanner.ExtractProseOutline(body);
         var days = new List<LogDay>();
+        string? title = null;
         string? currentDate = null;
-        List<LogEntry>? currentEntries = null;
-
-        // A byte-order mark opening the text is the file's encoding mark, not part of its first
-        // line: kept, it hid a title or a day there, which a re-render then lost (ruling R33).
-        if (start == 0 && text.StartsWith(ByteOrderMark))
+        var entryIndex = 0;
+        var ungrouped = false;
+        void FinishDay(int nextHeadingLine)
         {
-            start = 1;
-        }
-
-        foreach (var line in LfLines.Split(text[start..]))
-        {
-            var t = line.TrimEnd().TrimStart();
-            if (t.StartsWith("## ", StringComparison.Ordinal))
+            var entries = new List<LogEntry>();
+            while (entryIndex < outline.Entries.Count && outline.Entries[entryIndex].Line < nextHeadingLine)
             {
-                if (currentDate != null)
+                var entry = outline.Entries[entryIndex++];
+                var prose = body.AsSpan(entry.Start, entry.End - entry.Start).Trim();
+                if (!prose.IsEmpty)
                 {
-                    days.Add(new LogDay(currentDate, currentEntries!));
-                }
-
-                currentDate = t.Substring(3).Trim();
-                currentEntries = new List<LogEntry>();
-            }
-            else if (t.StartsWith("# ", StringComparison.Ordinal))
-            {
-                if (title == null && currentDate == null)
-                {
-                    title = t.Substring(2).Trim();
+                    if (currentDate is null)
+                    {
+                        ungrouped = true;
+                    }
+                    else
+                    {
+                        entries.Add(ParseEntry(prose.ToString()));
+                    }
                 }
             }
-            else
+
+            if (currentDate is not null)
             {
-                var body = BulletBody(t);
-                if (body != null && currentDate != null)
-                {
-                    currentEntries!.Add(ParseEntry(body));
-                }
+                days.Add(new LogDay(currentDate, entries));
             }
         }
 
-        if (currentDate != null)
+        foreach (var heading in outline.Headings)
         {
-            days.Add(new LogDay(currentDate, currentEntries!));
+            if (heading.ContainerDepth != 0)
+            {
+                continue;
+            }
+
+            if (heading.Level == 2)
+            {
+                FinishDay(heading.Line);
+                currentDate = heading.SourceText;
+            }
+            else if (heading.Level == 1 && currentDate is null)
+            {
+                title ??= heading.SourceText;
+            }
         }
 
-        return new ChangeLog(title, days);
+        FinishDay(int.MaxValue);
+        return new ChangeLog(title, days) { HasFrontmatter = start > 0, HasEntriesOutsideDays = ungrouped };
     }
 
     /// <summary>
@@ -140,12 +149,10 @@ public sealed class ChangeLog
     /// (<see cref="FrontmatterEnvelope.Find"/>: fences that are exactly <c>---</c>, on lines
     /// ended by LF, CRLF or a lone CR), so the two always agree on where it ends; a log
     /// split on LF alone would pass over a fence after a lone CR and close the block at a
-    /// later thematic break, hiding the days between. The region between the fences counts as a
-    /// frontmatter only when <see cref="OkfDocument.Parse"/> reads it as a non-empty
-    /// YAML mapping — what the loader reads as a concept's frontmatter. Anything else is
+    /// later thematic break, hiding the days between. The region between the fences counts as
+    /// frontmatter when <see cref="OkfDocument.Parse"/> reads it as a YAML mapping. Anything else is
     /// log content and gives 0: an opening fence never closed, and a region that is not
-    /// valid YAML 1.2, is not a mapping, or holds no key (empty, or
-    /// comments only). That is what keeps a log opening with a <c>---</c> thematic break
+    /// valid YAML 1.2 or is not a mapping. That is what keeps a log opening with a <c>---</c> thematic break
     /// (§9's own spec uses them) from having the days inside it hidden from the
     /// validator, <c>okf_changes_since</c> and the writer. A region that does parse as a
     /// mapping is a frontmatter even if a markdown reader would have seen a break
@@ -165,7 +172,7 @@ public sealed class ChangeLog
         }
 
         var end = envelope.BodyStart;
-        if (!OkfDocument.TryParse(text[..end], out var doc, out _) || !doc.HasFrontmatterBlock || doc.Frontmatter.IsEmpty)
+        if (!OkfDocument.TryParse(text[..end], out var doc, out _) || !doc.HasFrontmatterBlock)
         {
             return 0;
         }
@@ -188,11 +195,10 @@ public sealed class ChangeLog
     /// when it holds a line the log cannot take (<see cref="IsLogRegion"/>, ruling R25: only
     /// what a re-render keeps, or drops anywhere in a log, is allowed, so any other line, a
     /// YAML key above all, refuses rather than be deleted), or when the fences and the region
-    /// hold a lone CR (<see cref="Parse"/> splits on LF only, so the re-render would drop the
-    /// lines a lone CR joins);</item>
+    /// hold a lone CR (the legacy append guard checks LF-based log syntax);</item>
     /// <item>with no such line, the opening fence is never closed, and the text is
     /// <see cref="LogOpening.UnclosedBlock"/> (ruling R33) when the lines between it and the
-    /// first day <see cref="Parse"/> reads (or the end of the text) fail the same test, or a
+    /// first day line recognized by the legacy guard (or the end of the text) fail the same test, or a
     /// lone CR comes before that day: the re-render keeps nothing before the first day but
     /// the title.</item>
     /// </list>
@@ -213,8 +219,7 @@ public sealed class ChangeLog
             var line = TextLines.Next(text, start);
             if (OkfDocument.IsFenceLine(text[line.Start..line.ContentEnd].TrimEnd(' ', '\t')))
             {
-                // Parse splits the log on LF only: a lone CR in the fences or the region would
-                // join lines the re-render then drops, so the block is not taken for the log.
+                // Keep the legacy writer's refusal for a lone CR in the fences or the region.
                 return HasLoneCr(text, line.TerminatorEnd) || !IsLogRegion(text[regionStart..line.Start])
                     ? LogOpening.UnreadableBlock
                     : LogOpening.None;
@@ -232,7 +237,7 @@ public sealed class ChangeLog
     }
 
     /// <summary>
-    /// Where the first line <see cref="Parse"/> reads as a day starts (a line split on LF, which
+    /// Where the legacy append guard's first day line starts (a line split on LF, which
     /// starts with <c>## </c> once trimmed), or the text's length when there is none.
     /// </summary>
     private static int FirstDayStart(string text)
@@ -255,18 +260,16 @@ public sealed class ChangeLog
     /// <summary>
     /// Ruling R26, 1: whether the frontmatter block <paramref name="text"/> opens with (its first
     /// <paramref name="blockLength"/> characters, <see cref="FrontmatterBlockLength"/>) holds a CR
-    /// not followed by LF. The block is found where YAML ends lines, the log is read on LF alone,
-    /// so lines around such a CR may belong to neither: <see cref="BundleConceptWriter.AppendLog"/>
-    /// refuses rather than lose them.
+    /// not followed by LF. The legacy <see cref="BundleConceptWriter.AppendLog"/> guard refuses
+    /// such a block before rewriting the log.
     /// </summary>
     internal static bool BlockHoldsLoneCr(string text, int blockLength) => HasLoneCr(text, blockLength);
 
     /// <summary>
     /// Ruling R26, 2: whether the frontmatter block <paramref name="text"/> opens with holds a line
-    /// <see cref="Parse"/> would read as a day (split on LF, <c>## </c> and text once trimmed)
+    /// the legacy append guard considers a day (split on LF, <c>## </c> and text once trimmed)
     /// while the text after it has an entry (<c>* </c> or <c>- </c> and text once trimmed) before
-    /// its first day. Read without the block, that entry belongs to the block's day; the
-    /// re-render, which starts after the block, would drop it.
+    /// its first day. The legacy rewrite would drop that entry.
     /// </summary>
     internal static bool BlockDayStrandsEntries(string text, int blockLength)
     {
@@ -327,8 +330,7 @@ public sealed class ChangeLog
                 continue;
             }
 
-            // Trimmed as Parse trims a line: a `## ` with no text after it is no day, a `* ` with
-            // no text no entry, and both would be dropped.
+            // The legacy guard requires text after a date or bullet marker.
             var trimmed = content.Trim();
             if (content[0] == '#')
             {
@@ -392,11 +394,12 @@ public sealed class ChangeLog
         => Days.Select(d => d.Date).Where(d => !IsIsoDate(d)).ToList();
 
     /// <summary>
-    /// Checks that a string is a syntactically valid ISO-8601 calendar date
-    /// (`YYYY-MM-DD`). Validates the month (1-12) and day (1-31) ranges but
-    /// is NOT calendar-aware (e.g. 2026-02-30 passes).
+    /// Checks for a valid ISO-8601 calendar date in exactly the `YYYY-MM-DD` form (OKF v0.3 §9).
     /// </summary>
-    public static bool IsIsoDate(string s)
+    public static bool IsIsoDate(string s) => s.Length == 10 && OkfTimestamp.IsConformant(s);
+
+    // The legacy, public BundleValidator.IsIso8601DateTime predicate checks only shape and ranges.
+    internal static bool HasLegacyDateShape(string s)
     {
         if (s.Length != 10 || s[4] != '-' || s[7] != '-')
         {
@@ -450,7 +453,7 @@ public sealed class ChangeLog
     /// <summary>Parses a bullet body into an optional bold `kind` and the remaining text.</summary>
     private static LogEntry ParseEntry(string body)
     {
-        var b = body.Trim();
+        var b = body;
         if (b.StartsWith("**", StringComparison.Ordinal))
         {
             var rest = b.Substring(2);
