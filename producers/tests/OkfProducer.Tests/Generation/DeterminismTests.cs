@@ -127,7 +127,8 @@ public class DeterminismTests
         {
             var isOverview = concept.Id.ToString() == "overview";
 
-            Assert.Equal(isOverview, concept.Document.Frontmatter.Get("revision") is not null);
+            Assert.Equal(isOverview, concept.Document.Frontmatter.Get("x-okfgen-revision") is not null);
+            Assert.Null(concept.Document.Frontmatter.Get("revision"));
             Assert.Equal(isOverview, concept.Document.Frontmatter.GeneratedAt is not null);
         }
 
@@ -185,7 +186,7 @@ public class DeterminismTests
 
         Assert.NotNull(overview.Document.Frontmatter.GeneratedAt);
         Assert.EndsWith("Z", overview.Document.Frontmatter.GeneratedAt, StringComparison.Ordinal);
-        Assert.Null(overview.Document.Frontmatter.Get("revision"));
+        Assert.Null(overview.Document.Frontmatter.Get("x-okfgen-revision"));
 
         // And no caveat about a field that is not there. The sentence qualifies `revision`; emitting it
         // unconditionally would have every bundle generated outside git warn about a value it does not

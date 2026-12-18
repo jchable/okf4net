@@ -203,10 +203,7 @@ public static class BundleDrift
     /// <summary>The one file the outside-git projection may ever be applied to.</summary>
     private const string OverviewFile = "overview.md";
 
-    /// <summary>The concept-level key removed from <see cref="OverviewFile"/> outside a git repository.</summary>
-    private const string RevisionKey = "revision";
-
-    /// <summary>The <c>generated</c> block, and the key inside it, removed from <see cref="OverviewFile"/> outside a git repository.</summary>
+    /// <summary>The stamp and timestamp keys used by the projection outside a git repository.</summary>
     private const string GeneratedKey = "generated";
     private const string GeneratedAtKey = "at";
 
@@ -221,10 +218,9 @@ public static class BundleDrift
         "Regenerate the bundle over a copy of itself and exit non-zero if anything differs. "
         + "Inside a git repository the comparison is strictly byte for byte and nothing is excluded. "
         + "Outside one, exactly two fields are excluded, both on `overview` alone: `generated.at` and "
-        + "`revision`. There is no HEAD commit to stamp outside a repository, so both fall back to the "
-        + "wall clock and neither can be reproduced by regenerating; the comparison is then byte for "
-        + "byte over a projection with those two fields removed -- a weaker property than the one "
-        + "above. No other FIELD is ever excluded, in either case. One thing is out of reach rather "
+        + "`x-okfgen-revision` (or its legacy spelling `revision`). Without a HEAD commit the timestamp "
+        + "uses the wall clock and the revision is absent. The weaker comparison projects away those "
+        + "two fields and reads the legacy engine key as `generated.x-okfgen-engines`. One thing is out of reach rather "
         + "than excluded: a concept you added to the bundle by hand, at an id this producer never "
         + "generates, is copied forward untouched and so cannot differ -- `generate` reports it as "
         + "unowned instead. Cannot be combined with --reset (which would destroy the bundle it is "
@@ -238,7 +234,7 @@ public static class BundleDrift
         + "that path is reported as drift, in a sentence saying a link is what the bundle holds there; "
         + "where it writes concepts UNDER a linked directory, each of them is reported. Every skipped "
         + "link the differences do not already name is reported as a note. One case a clean result "
-        + "does NOT cover: `revision` names the committed HEAD, never the working tree, so with "
+        + "does NOT cover: `x-okfgen-revision` names the committed HEAD, never the working tree, so with "
         + "uncommitted local edits both sides carry the same revision and the check can report no "
         + "drift for a bundle neither side was generated from.";
 
@@ -419,8 +415,8 @@ public static class BundleDrift
     }
 
     /// <summary>
-    /// <paramref name="content"/> with <c>revision</c> and <c>generated.at</c> removed, re-serialized
-    /// through OKF4net's own writer so both sides of a comparison are normalized identically, or
+    /// <paramref name="content"/> with the revision and <c>generated.at</c> removed and the legacy
+    /// engine key read under its current name. Both sides use OKF4net's own serializer. Returns
     /// <see langword="null"/> when it does not parse as an OKF document at all.
     ///
     /// <para>A <see langword="null"/> is not "equal": the caller treats it as a difference, which is
@@ -437,8 +433,17 @@ public static class BundleDrift
             }
 
             var mapping = document.Frontmatter.AsMapping();
-            mapping.Remove(RevisionKey);
-            mapping.Get(GeneratedKey)?.AsMapping()?.Remove(GeneratedAtKey);
+            mapping.Remove(ConceptGenerator.RevisionKey);
+            mapping.Remove(ConceptGenerator.LegacyRevisionKey);
+            if (mapping.Get(GeneratedKey)?.AsMapping() is { } generated)
+            {
+                generated.Remove(GeneratedAtKey);
+                var legacyEngines = generated.Remove(ConceptGenerator.LegacyEnginesKey);
+                if (legacyEngines is not null && !generated.ContainsKey(ConceptGenerator.EnginesKey))
+                {
+                    generated.Insert(ConceptGenerator.EnginesKey, legacyEngines);
+                }
+            }
 
             return document.Serialize();
         }

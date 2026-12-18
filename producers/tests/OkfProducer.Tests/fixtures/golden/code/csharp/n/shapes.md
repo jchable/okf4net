@@ -5,7 +5,7 @@ description: Shapes, a code container in N.
 tags:
   - csharp
   - container
-description_source: generated
+x-okfgen-description-source: generated
 generated:
   by: okfgen/0.1.0
 ---
