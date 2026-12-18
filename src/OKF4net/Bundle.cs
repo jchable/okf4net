@@ -773,7 +773,8 @@ public sealed class Bundle
             return new ExecutableResource(field, null, ExecutableResourceState.Undeclared, null, null);
         }
 
-        var (key, status) = await ResolveResourceKeyAsync(concept, rawPath, ct).ConfigureAwait(false);
+        var (path, status) = await ResolveResourceAsync(concept, rawPath, ProbeResourceKeyAsync, ct, _declaredComputationKeys).ConfigureAwait(false);
+        var key = path.Key;
         switch (status)
         {
             case ResourceResolutionStatus.Url:
@@ -1123,6 +1124,10 @@ public sealed class Bundle
     public IReadOnlyDictionary<BundleKey, BundleObjectVersion> ObjectVersions { get; }
 
     private readonly Dictionary<ConceptId, ExecutableResourceSurvey> _executableResources = [];
+    private readonly HashSet<BundleKey> _declaredComputationKeys = [];
+
+    /// <summary>Whether a §10.2 declaration names this key, including a candidate with no stored object.</summary>
+    internal bool IsDeclaredComputationResource(BundleKey key) => _declaredComputationKeys.Contains(key);
 
     /// <summary>
     /// The executable resources of every Attested Computation concept of this image — its
@@ -1538,12 +1543,18 @@ public sealed class Bundle
         ProbeResolutionAsync(OkfPathResolver.Resolve(indexKey, rawPath, PathContext.Field), ProbeResourceKeyAsync, ct);
 
     private async ValueTask<(PathResolution Path, ResourceResolutionStatus Status)> ResolveResourceAsync(
-        Concept concept, string rawPath, Func<BundleKey, CancellationToken, ValueTask<ResourceResolutionStatus>> probe, CancellationToken ct)
+        Concept concept, string rawPath, Func<BundleKey, CancellationToken, ValueTask<ResourceResolutionStatus>> probe, CancellationToken ct,
+        HashSet<BundleKey>? declaredKeys = null)
     {
         ArgumentNullException.ThrowIfNull(concept);
         ArgumentNullException.ThrowIfNull(rawPath);
         var fileKey = concept.Key ?? concept.Id.ToKey();
         var primary = OkfPathResolver.Resolve(fileKey, rawPath, PathContext.Field);
+        if (primary is { Kind: PathResolutionKind.Key, Key: { } primaryKey })
+        {
+            declaredKeys?.Add(primaryKey);
+        }
+
         var status = await ProbeResolutionAsync(primary, probe, ct).ConfigureAwait(false);
 
         // §12.1 retries the same URI reference from the root only after a missing file candidate.
@@ -1552,8 +1563,11 @@ public sealed class Bundle
             && OkfPathResolver.Classify(rawPath) == FrontmatterResourceKind.ConceptRelative)
         {
             var fallback = OkfPathResolver.Resolve(fileKey, rawPath, PathContext.LegacyFieldRoot);
-            if (fallback.Kind == PathResolutionKind.Key && !Equals(fallback.Key, primary.Key))
+            if (fallback is { Kind: PathResolutionKind.Key, Key: { } fallbackKey } && !Equals(fallbackKey, primary.Key))
             {
+                // Creating either missing candidate can change what the same
+                // declaration will resolve to on the next load.
+                declaredKeys?.Add(fallbackKey);
                 var fallbackStatus = await ProbeResolutionAsync(fallback, probe, ct).ConfigureAwait(false);
                 if (fallbackStatus != ResourceResolutionStatus.Missing)
                 {
@@ -1820,6 +1834,7 @@ public sealed class Bundle
             if (snapshot is not null)
             {
                 // OKF v0.3 §6.4: body links precede the edges from the uniquely labelled §6.2 fields.
+                var isAttestedComputation = c.Document.Frontmatter.IsAttestedComputation;
                 foreach (var resource in c.Document.FrontmatterResources())
                 {
                     if (resource.Kind == FrontmatterResourceKind.ScopeDescriptor)
@@ -1836,7 +1851,12 @@ public sealed class Bundle
 
                     // This probe completes synchronously against the loaded listing. The same
                     // resolver and §12.1 fallback also serve live provider resource lookups.
-                    var (path, status) = snapshot.ResolveResourceAsync(c, resource.RawPath, probeListed, ct).GetAwaiter().GetResult();
+                    // Retain §10.2 run instructions for the write guard without opening
+                    // or pinning them as part of the executable resource survey.
+                    var declaredKeys = isAttestedComputation && resource.Field == "executor.resource"
+                        ? snapshot._declaredComputationKeys
+                        : null;
+                    var (path, status) = snapshot.ResolveResourceAsync(c, resource.RawPath, probeListed, ct, declaredKeys).GetAwaiter().GetResult();
                     var (kind, targetKey, target) = status is ResourceResolutionStatus.Resolved or ResourceResolutionStatus.Missing
                         ? Classify(path)
                         : (LinkTargetKind.Missing, null, null);

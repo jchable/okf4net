@@ -234,8 +234,10 @@ public static class LinkScanner
     {
         var headings = new List<OutlineHeading>();
         var fences = new List<OutlineFence>();
-        CodeFreeLinePairs(body, outlineHeadings: headings, outlineFences: fences);
-        return new MarkdownOutline(headings, fences);
+        var containerLimitReached = false;
+        CodeFreeLinePairs(body, outlineHeadings: headings, outlineFences: fences,
+            onContainerLimitReached: () => containerLimitReached = true);
+        return new MarkdownOutline(headings, fences, containerLimitReached: containerLimitReached);
     }
 
     /// <summary>Projects headings and prose entries from the CommonMark pass, skipping standalone code and HTML.</summary>
@@ -245,8 +247,33 @@ public static class LinkScanner
     {
         var headings = new List<OutlineHeading>();
         var entries = new List<OutlineEntry>();
-        CodeFreeLinePairs(body, outlineHeadings: headings, outlineEntries: entries, htmlBlankBoundaries: htmlBlankBoundaries);
-        return new MarkdownOutline(headings, [], entries);
+        var containerLimitReached = false;
+        CodeFreeLinePairs(body, outlineHeadings: headings, outlineEntries: entries, htmlBlankBoundaries: htmlBlankBoundaries,
+            onContainerLimitReached: () => containerLimitReached = true);
+        return new MarkdownOutline(headings, [], entries, containerLimitReached);
+    }
+
+    /// <summary>Removes the continuation indentation contributed by a top-level list marker.</summary>
+    internal static string RemoveListIndentation(string text, int indent)
+    {
+        if (indent == 0 || text.AsSpan().IndexOfAny('\r', '\n') < 0)
+        {
+            return text;
+        }
+
+        var first = TextLines.Next(text, 0);
+        var prose = new System.Text.StringBuilder(text.Length);
+        prose.Append(text.AsSpan(0, first.TerminatorEnd));
+        for (var start = first.TerminatorEnd; start < text.Length;)
+        {
+            var span = TextLines.Next(text, start);
+            var line = text[start..span.TerminatorEnd];
+            var cursor = new LineCursor(0, 0, 0);
+            cursor.Consume(line, indent).AppendRemainder(line, prose);
+            start = span.TerminatorEnd;
+        }
+
+        return prose.ToString();
     }
 
     /// <summary>
@@ -524,7 +551,8 @@ public static class LinkScanner
         List<OutlineFence>? outlineFences = null,
         List<OutlineEntry>? outlineEntries = null,
         List<int>? htmlBlankBoundaries = null,
-        List<string>? images = null)
+        List<string>? images = null,
+        Action? onContainerLimitReached = null)
     {
         var result = new List<(string, string)>();
         var containers = new List<BlockContainer>();
@@ -578,7 +606,7 @@ public static class LinkScanner
         // past the container markers.
         var paragraph = new List<(int Index, int Offset)>();
         var paragraphDepth = 0;
-        (int Line, int Start)? rootItem = null;
+        (int Line, int Start, int Indent)? rootItem = null;
 
         // CommonMark ignores a leading BOM. Keep projected source offsets relative to the
         // original body so callers can take slices with the original line endings.
@@ -590,7 +618,7 @@ public static class LinkScanner
         {
             if (rootItem is { } item)
             {
-                outlineEntries!.Add(new OutlineEntry(item.Line, item.Start, sourceOffset + end));
+                outlineEntries!.Add(new OutlineEntry(item.Line, item.Start, sourceOffset + end, item.Indent));
                 rootItem = null;
             }
         }
@@ -767,9 +795,15 @@ public static class LinkScanner
             // 3. Open new containers.
             opened.Clear();
             var inner = cursor;
-            int? rootItemContent = null;
-            while (matched + opened.Count < MaxNesting)
+            (int Offset, int Indent)? rootItemContent = null;
+            while (true)
             {
+                var atContainerLimit = matched + opened.Count == MaxNesting;
+                if (atContainerLimit && onContainerLimitReached is null)
+                {
+                    break;
+                }
+
                 var (indent, start, startColumn) = inner.Indentation(line, 4);
                 if (indent > 3 || start > lastText)
                 {
@@ -778,6 +812,12 @@ public static class LinkScanner
 
                 if (line[start] == '>')
                 {
+                    if (atContainerLimit)
+                    {
+                        onContainerLimitReached?.Invoke();
+                        break;
+                    }
+
                     opened.Add(new BlockContainer(true, 0, false));
                     inner = LineCursor.AfterQuoteMarker(line, start, startColumn);
                     continue;
@@ -789,6 +829,12 @@ public static class LinkScanner
                 if (images is not null && line.AsSpan(start).StartsWith("[^", StringComparison.Ordinal)
                     && FootnoteDefinition.Match(line[start..]) is { Success: true } note)
                 {
+                    if (atContainerLimit)
+                    {
+                        onContainerLimitReached?.Invoke();
+                        break;
+                    }
+
                     var content = start + note.Length;
                     while (content < line.Length && line[content] is ' ' or '\t')
                     {
@@ -817,9 +863,15 @@ public static class LinkScanner
                     break;
                 }
 
+                if (atContainerLimit)
+                {
+                    onContainerLimitReached?.Invoke();
+                    break;
+                }
+
                 if (outlineEntries is not null && matched == 0 && opened.Count == 0)
                 {
-                    rootItemContent = item.Content.Offset;
+                    rootItemContent = (item.Content.Offset, item.ContentColumn);
                 }
 
                 opened.Add(new BlockContainer(false, item.ContentColumn - inner.Column, item.Empty));
@@ -862,7 +914,7 @@ public static class LinkScanner
                 containers.AddRange(opened);
                 if (rootItemContent is { } content)
                 {
-                    rootItem = (result.Count + 1, sourceOffset + span.Start + content);
+                    rootItem = (result.Count + 1, sourceOffset + span.Start + content.Offset, content.Indent);
                 }
             }
 
@@ -1499,9 +1551,9 @@ public static class LinkScanner
             return 6;
         }
 
-        // Kind 7: a complete open tag other than the raw-text ones, or ANY complete closing
-        // tag — `</pre>` alone on its line included — as §4.6 words it.
-        if (!paragraphOpen && name.Length > 0 && (closing || !RawTextTags.Contains(name, StringComparer.OrdinalIgnoreCase))
+        // As in commonmark.js 0.31.2, complete tags that did not match kinds 1–6
+        // can start kind 7. A self-closing raw-text tag such as `<script/>` qualifies.
+        if (!paragraphOpen && name.Length > 0
             && new InlineHtml(leaf).TokenEnd(0) is var end and > 0 && leaf.AsSpan(end).IsWhiteSpace())
         {
             return 7;

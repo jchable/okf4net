@@ -8,6 +8,17 @@ namespace OKF4net.Tests;
 /// </summary>
 public class ChangeLogTests
 {
+    [Fact]
+    public void A_self_closing_script_tag_hides_a_day_until_the_blank_line()
+    {
+        var log = ChangeLog.Parse("<script/>\n## not-a-date\n\n## 2024-02-29\n* A\n");
+
+        var day = Assert.Single(log.Days);
+        Assert.Equal("2024-02-29", day.Date);
+        Assert.Equal("A", Assert.Single(day.Entries).Text);
+        Assert.Empty(log.InvalidDates());
+    }
+
     /// <summary>Ruling R33: a byte-order mark opening the text hides neither the title nor a day on line 1.</summary>
     [Fact]
     public void Parse_reads_the_first_line_after_a_byte_order_mark()
@@ -171,7 +182,9 @@ public class ChangeLogTests
     [Theory]
     [InlineData("2026-02-30", false)]
     [InlineData("2026-13-01", false)]
-    [InlineData("0000-01-01", false)]
+    [InlineData("0000-01-01", true)]
+    [InlineData("0000-02-29", true)]
+    [InlineData("0000-02-30", false)]
     [InlineData("1900-02-29", false)]
     [InlineData("2000-02-29", true)]
     public void IsIsoDate_is_calendar_aware(string date, bool valid)
@@ -221,7 +234,7 @@ public class ChangeLogTests
         var day = Assert.Single(log.Days);
         Assert.Collection(day.Entries,
             entry => Assert.Equal(new LogEntry(null, "A plain entry\nwritten on two lines."), entry),
-            entry => Assert.Equal(new LogEntry("Update", "A wrapped bullet\n  with more detail.\n\n  ```md\n  ## part of the entry\n  ```"), entry),
+            entry => Assert.Equal(new LogEntry("Update", "A wrapped bullet\nwith more detail.\n\n```md\n## part of the entry\n```"), entry),
             entry => Assert.Equal(new LogEntry(null, "Last entry."), entry));
     }
 
@@ -342,15 +355,12 @@ public class ChangeLogTests
     }
 
     [Fact]
-    public void Parse_ignores_a_second_h1_heading_once_a_day_has_started()
+    public void A_second_h1_heading_ends_the_day_without_replacing_the_title()
     {
-        // title is only ever set while the open day is still absent; a "# "
-        // line seen after the first "## " heading is simply dropped (it
-        // matches neither bullet nor "## " prefix).
         var log = ChangeLog.Parse("# Log\n\n## 2026-07-21\n# Not a title\n* Entry.\n");
         Assert.Equal("Log", log.Title);
-        Assert.Single(log.Days[0].Entries);
-        Assert.Equal("Entry.", log.Days[0].Entries[0].Text);
+        Assert.Empty(Assert.Single(log.Days).Entries);
+        Assert.True(log.HasEntriesOutsideDays);
     }
 
     [Fact]
@@ -391,6 +401,34 @@ public class ChangeLogTests
     {
         var log = ChangeLog.Parse("## 2026-07-21\n* a\n\n## 2026-07-20\n* b\n");
         Assert.Empty(log.InvalidDates());
+    }
+
+    [Fact]
+    public void ToMarkdown_keeps_a_multiline_entry_with_a_list_marker_as_one_entry()
+    {
+        var entry = new LogEntry(null, "First line\n2. continues");
+        var log = new ChangeLog(null, [new LogDay("2026-07-21", [entry])]);
+
+        Assert.Equal(entry, Assert.Single(Assert.Single(ChangeLog.Parse(log.ToMarkdown()).Days).Entries));
+    }
+
+    [Theory]
+    [InlineData("First line\n2. continues\n\nLast paragraph.")]
+    [InlineData("* **Update**: First line\n  continuation\n\n  ```md\n  ## code\n  ```\n* Last.")]
+    [InlineData("- First.\n\n  Second paragraph.\n- Last.")]
+    [InlineData("  10. First line\r\n      continuation\r\n  11. Last.")]
+    [InlineData("First line\rsecond line\r* Last.")]
+    public void Rendered_parse_output_round_trips_the_entry_model(string entries)
+    {
+        var original = ChangeLog.Parse("# Log\n\n## 2026-07-21\n" + entries + "\n\n## 2026-07-20\n* Earlier.");
+        var rendered = ChangeLog.Parse(original.ToMarkdown());
+
+        Assert.Equal(original.Title, rendered.Title);
+        Assert.Equal(original.Days.Select(day => day.Date), rendered.Days.Select(day => day.Date));
+        for (var i = 0; i < original.Days.Count; i++)
+        {
+            Assert.Equal(original.Days[i].Entries, rendered.Days[i].Entries);
+        }
     }
 
     [Fact]

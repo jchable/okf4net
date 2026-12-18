@@ -29,8 +29,8 @@ public static class IndexGenerator
     /// Builds the markdown text of an <c>index.md</c> from a set of entries:
     /// entries are grouped by type under <c>#</c>-headings (types sorted
     /// ascending, ordinal), and within each group sorted by title
-    /// (case-insensitive). Titles and descriptions are folded to one line, and
-    /// brackets and backslashes in link labels are escaped (OKF v0.3 §8).
+    /// (case-insensitive). Titles and descriptions are folded to one line and
+    /// escaped to keep links, code spans and HTML out of the generated entry text (OKF v0.3 §8).
     /// </summary>
     public static string BuildIndexText(IReadOnlyList<IndexEntry> entries)
     {
@@ -66,7 +66,7 @@ public static class IndexGenerator
             var lines = new List<string> { $"# {typ}", string.Empty };
             foreach (var item in sorted)
             {
-                var title = EscapeLinkLabel(FoldWhitespace(item.Title), item.TitleIsName);
+                var title = EscapeEntryText(FoldWhitespace(item.Title));
                 var description = FoldWhitespace(item.Description);
                 var suffix = description.Length == 0 ? string.Empty : $" - {description}";
                 lines.Add($"* [{title}]({item.Link}){suffix}");
@@ -374,7 +374,8 @@ public static class IndexGenerator
     /// read, parsed or edited, or whose first non-blank line only looks like a fence, was skipped
     /// (the report does not carry it).
     /// </summary>
-    internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct, Action<string>? onRootLeft = null, string? okfVersionWhenAbsent = null)
+    internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct, Action<string>? onRootLeft = null, string? okfVersionWhenAbsent = null,
+        Action<BundleKey>? guardWrite = null)
     {
         var limits = options.Limits;
         var validator = new BundleKeyValidator(provider.NativeConstraints, options.KeyPolicy, options.ExtraKeyValidators);
@@ -441,6 +442,15 @@ public static class IndexGenerator
             return cmp != 0 ? cmp : PathOrdering.CompareComponentWise(a, b);
         });
 
+        if (guardWrite is not null)
+        {
+            // Check the whole regeneration before it can commit its first index.
+            foreach (var directory in order)
+            {
+                guardWrite(IndexKey(directory));
+            }
+        }
+
         var written = new List<BundleKey>();
         var failed = new List<BundleWriteFailure>();
         var dirDescriptions = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -458,7 +468,7 @@ public static class IndexGenerator
 
                 for (var rest = position; rest < order.Count; rest++)
                 {
-                    var restKey = BundleKey.Parse(order[rest].Length == 0 ? IndexFile : order[rest] + "/" + IndexFile);
+                    var restKey = IndexKey(order[rest]);
                     failed.Add(new BundleWriteFailure(restKey, "not attempted (cancelled)"));
                 }
 
@@ -487,7 +497,7 @@ public static class IndexGenerator
                 else if (child.IsPrefix && (directories.Contains(path) || existingIndexes.Contains(path) || !markdownDirectories.Contains(path)))
                 {
                     var description = dirDescriptions.GetValueOrDefault(path, string.Empty);
-                    entries.Add(new IndexEntry("Subdirectories", name, OkfPathResolver.EncodePath($"{name}/{IndexFile}"), description) { TitleIsName = true });
+                    entries.Add(new IndexEntry("Subdirectories", name, OkfPathResolver.EncodePath($"{name}/{IndexFile}"), description));
                 }
             }
 
@@ -498,7 +508,7 @@ public static class IndexGenerator
 
             BeforeLateReparseCheckForTest?.Invoke(directory.Length == 0 ? provider.Location : BundleDisplayPath.Compose(provider.Location, BundleKey.Parse(directory)));
 
-            var indexKey = BundleKey.Parse(directory.Length == 0 ? IndexFile : directory + "/" + IndexFile);
+            var indexKey = IndexKey(directory);
             var failure = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, BuildIndexText(entries), legacy, synchronous, onRootLeft, okfVersionWhenAbsent, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
             if (failure is not null)
             {
@@ -516,7 +526,7 @@ public static class IndexGenerator
                 continue;
             }
 
-            var pairs = entries.Select(e => (Title: e.TitleIsName ? EscapeLinkLabel(e.Title, titleIsName: true) : e.Title, e.Description)).ToList();
+            var pairs = entries.Select(e => (e.Title, e.Description)).ToList();
             string desc;
             if (pairs.Count == 1 && pairs[0].Description.Length != 0)
             {
@@ -533,6 +543,9 @@ public static class IndexGenerator
 
         return new BundleWriteReport(written, [], failed);
     }
+
+    private static BundleKey IndexKey(string directory) =>
+        BundleKey.Parse(directory.Length == 0 ? IndexFile : directory + "/" + IndexFile);
 
     /// <summary>
     /// Reads and writes one <c>index.md</c>, retrying a conflict (spec §4, decision B5):
@@ -650,12 +663,9 @@ public static class IndexGenerator
     /// when there is none; otherwise its version and, for the root, its text and parsed
     /// document (strict UTF-8, the core's one bounded reader). <c>Unreadable</c> is the reason a root
     /// <c>index.md</c> that exists is left as it is: it cannot be read, decoded or parsed, or
-    /// it has no frontmatter block while its first non-blank line only looks like a fence
-    /// (<see cref="OkfDocument.DemotedRootIndexFrontmatterProblem"/>: line 1 <c>---</c> followed by blanks or
-    /// a comment, indented, or after a byte-order mark; or a later such line, after blank lines,
-    /// opening lines that hold a mapping or a key; OKF v0.3 §4 and §8.1, rulings R20, R33 and R39).
-    /// Regeneration would discard the demoted block. The reason names
-    /// that line and its cause, never the file's content.
+    /// it has no frontmatter block while its first non-blank line starts with <c>---</c>
+    /// (<see cref="OkfDocument.DemotedRootIndexFrontmatterProblem"/>, OKF v0.3 §4 and §8.1).
+    /// The reason names the fence problem without quoting the file.
     /// </summary>
     private static async ValueTask<((BundleObjectVersion Version, (string Text, OkfDocument Document)? Root)? Current, string? Unreadable)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
     {
@@ -716,28 +726,25 @@ public static class IndexGenerator
         }
 
         var stem = key.Name[..^3];
-        var title = doc.Frontmatter.Title;
-        return new IndexEntry(doc.Frontmatter.Type ?? string.Empty, title ?? stem,
-            OkfPathResolver.EncodePath(key.Name), doc.Frontmatter.Description ?? string.Empty)
-        {
-            TitleIsName = title is null,
-        };
+        return new IndexEntry(doc.Frontmatter.Type ?? string.Empty, doc.Frontmatter.Title ?? stem,
+            OkfPathResolver.EncodePath(key.Name), doc.Frontmatter.Description ?? string.Empty);
     }
 
     private static string FoldWhitespace(string text) => Regex.Replace(text.Trim(), @"\s+", " ");
 
-    private static string EscapeLinkLabel(string title, bool titleIsName)
+    /// <summary>
+    /// Escapes a link label so it stays one link: the backslash, the brackets, the backtick and
+    /// the angle bracket (each can start a construct that swallows the closing <c>](…)</c>),
+    /// and an ampersand only where it starts a character reference.
+    /// </summary>
+    private static string EscapeEntryText(string text)
     {
-        var label = title.Replace("\\", "\\\\", StringComparison.Ordinal)
+        var escaped = text.Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("[", "\\[", StringComparison.Ordinal)
-            .Replace("]", "\\]", StringComparison.Ordinal);
-
-        // A storage name is literal text, including characters that could open
-        // a code span, an HTML tag, or an entity inside the label.
-        return titleIsName ? label.Replace("`", "\\`", StringComparison.Ordinal)
-            .Replace("<", "\\<", StringComparison.Ordinal)
-            .Replace(">", "\\>", StringComparison.Ordinal)
-            .Replace("&", "\\&", StringComparison.Ordinal) : label;
+            .Replace("]", "\\]", StringComparison.Ordinal)
+            .Replace("`", "\\`", StringComparison.Ordinal)
+            .Replace("<", "\\<", StringComparison.Ordinal);
+        return Regex.Replace(escaped, "&(?=#?[A-Za-z0-9]+;)", "\\&");
     }
 
     /// <summary>The number of segments of a key prefix (0 for the root).</summary>
@@ -766,7 +773,4 @@ public sealed class IndexOptions
 /// <param name="Title">Display title before link-label escaping.</param>
 /// <param name="Link">Relative link target.</param>
 /// <param name="Description">Description (may be empty), folded for display.</param>
-public sealed record IndexEntry(string Type, string Title, string Link, string Description)
-{
-    internal bool TitleIsName { get; init; }
-}
+public sealed record IndexEntry(string Type, string Title, string Link, string Description);

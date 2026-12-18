@@ -4,9 +4,17 @@ namespace OKF4net.Internal;
 /// <summary>Locates inline sanctioned code by its Markdown section (OKF v0.3 §10.3).</summary>
 internal static class ComputationExtractor
 {
-    internal static string? ExtractInline(string body)
+    internal static string? ExtractInline(string body) => ExtractInline(body, out _);
+
+    internal static string? ExtractInline(string body, out bool containerLimitReached)
     {
         var outline = LinkScanner.ExtractOutline(body);
+        containerLimitReached = outline.ContainerLimitReached;
+        if (containerLimitReached)
+        {
+            return null;
+        }
+
         OutlineHeading? section = null;
         var end = int.MaxValue;
         foreach (var heading in outline.Headings)

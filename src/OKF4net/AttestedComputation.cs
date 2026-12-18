@@ -41,7 +41,7 @@ public readonly record struct AttestedComputationContract(
     /// <summary>Whether a non-empty parameter entry was ignored because it was not a mapping or lacked <c>name</c> or <c>type</c> (v0.3 §11.2). Such a contract must not be executed.</summary>
     public bool HasIgnoredParameters { get; init; }
 
-    /// <summary>Whether a present non-scalar <c>computation</c> value cannot name a file (v0.3 §10.3, §11.2). Such a contract must not be executed.</summary>
+    /// <summary>Whether a present <c>computation</c> value is something other than a YAML string (v0.3 §10.3, §11.2). Such a contract must not be executed.</summary>
     public bool HasMalformedComputation { get; init; }
 }
 
@@ -61,7 +61,7 @@ public static class AttestedComputation
         var runtime = Frontmatter.Present(map.Get("runtime"))?.AsDisplayString();
         var parameters = ParseParameters(Frontmatter.Present(map.Get("parameters")), out var hasIgnoredParameters);
         var computation = Frontmatter.Present(map.Get("computation"));
-        var computationPath = computation?.AsDisplayString();
+        var computationPath = computation is YamlString { Tag: null } path ? path.Value : null;
         var executor = ParseExecutor(Frontmatter.Present(map.Get("executor")));
         var attester = ParseAttester(Frontmatter.Present(map.Get("attester")));
         return new AttestedComputationContract(runtime, parameters, computationPath, executor, attester)
@@ -110,10 +110,12 @@ public static class AttestedComputation
 
         var resource = Frontmatter.Present(m.Get("resource"))?.AsDisplayString();
         var receipt = new List<string>();
-        var hasIgnoredReceiptItems = false;
+        var rawReceipt = m.Get("receipt");
+        var hasIgnoredReceiptItems = rawReceipt is YamlSequence sequence
+            && sequence.Items.Any(item => item is YamlSequence or YamlMapping);
         // §10.2 lists the evidence a run must return; retain the fact that any
         // present item was unreadable so execution cannot drop that requirement.
-        foreach (var item in YamlValue.AsList(m.Get("receipt")))
+        foreach (var item in YamlValue.AsList(rawReceipt))
         {
             if (item.AsDisplayString() is { } field)
             {

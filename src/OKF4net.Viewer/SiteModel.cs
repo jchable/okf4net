@@ -91,10 +91,7 @@ public static class SiteModel
                 Type: concept.Document.Frontmatter.Type ?? string.Empty,
                 Title: page.Title,
                 Link: OkfPathResolver.EncodePath(page.RelativeHtmlPath),
-                Description: concept.Document.Frontmatter.Description ?? string.Empty)
-            {
-                TitleIsName = string.IsNullOrWhiteSpace(concept.Document.Frontmatter.Title),
-            });
+                Description: concept.Document.Frontmatter.Description ?? string.Empty));
         }
 
         // The location and the §8 display path of each problem (spec §9, Viewer row): the

@@ -208,51 +208,12 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     }
 
     /// <summary>
-    /// For the root <c>index.md</c> of <see cref="IndexGenerator"/>: when this document, which
-    /// <see cref="Parse"/> read as having no frontmatter block, holds metadata a regeneration
-    /// would drop (v0.3 §8.1), what is wrong, as <see cref="DemotedFrontmatterProblem"/> words it.
-    /// A lookalike on line 1 is always refused (ruling R20). After blank lines, a lookalike
-    /// must open a mapping or contain a key-shaped line before the next fence or end of file.
+    /// Protects the root <c>index.md</c> during regeneration (OKF v0.3 §8.1).
+    /// A fence-like first non-blank line is enough to preserve a root without parsed frontmatter.
     /// </summary>
     internal string? DemotedRootIndexFrontmatterProblem()
     {
-        if (HasFrontmatterBlock || FindFenceLikeLine(Body) is not { Problem: { } problem } line)
-        {
-            return null;
-        }
-
-        if (line.Number == 1)
-        {
-            return problem;
-        }
-
-        var start = line.Line.TerminatorEnd;
-        var end = FindNextFenceLikeLine(Body, start);
-        if (HoldsKeyShapedLine(Body, start, end) || ReadsAsMapping(Body, start, end))
-        {
-            return problem;
-        }
-
-        // A lookalike inside valid YAML (for example `--- # document` after a directive)
-        // can precede the real closing fence. Use the same closing rule as Parse.
-        return end < Body.Length
-            && FrontmatterEnvelope.FindAfterOpeningLine(Body, line.Line, out var envelope, out _) == FrontmatterEnvelopeKind.Found
-            && envelope.BlockEnd > end
-            && ReadsAsMapping(Body, start, envelope.BlockEnd)
-            ? problem
-            : null;
-    }
-
-    private static bool ReadsAsMapping(string text, int start, int end)
-    {
-        try
-        {
-            return YamlReader.ReadSingle(text, start, end).Value is YamlMapping;
-        }
-        catch (YamlParseException)
-        {
-            return false;
-        }
+        return !HasFrontmatterBlock ? FindFenceLikeLine(Body, allowTrailingText: true)?.Problem : null;
     }
 
     private static int FindNextFenceLikeLine(string text, int start)
@@ -272,10 +233,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     }
 
     /// <summary>
-    /// The one predicate for "the first non-blank line looks like a fence" (rulings R20, R33,
-    /// R34, R39): <c>okf fmt</c> (<see cref="DemotedFrontmatterProblem"/>), the root <c>index.md</c>
-    /// of <see cref="IndexGenerator"/> (<see cref="DemotedRootIndexFrontmatterProblem"/>) and the leading
-    /// block of a <c>log.md</c> (<see cref="ChangeLog"/>) all ask it. Lines end at LF, CRLF or a
+    /// Finds the first non-blank line if it looks like a fence (rulings R20 and R39).
+    /// Lines end at LF, CRLF or a
     /// lone CR (<see cref="TextLines"/>). A line is blank when nothing is left of it once every
     /// U+FEFF and every white-space character (<see cref="char.IsWhiteSpace(char)"/>, a no-break
     /// space included) is removed: a line holding only a byte-order mark is blank. The first line
@@ -288,7 +247,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// tabs after `---`</c>; <see langword="null"/> for a line exactly <c>---</c>.</para>
     /// </summary>
     /// <param name="text">The whole text.</param>
-    internal static FenceLikeLine? FindFenceLikeLine(string text)
+    /// <param name="allowTrailingText">For root-index regeneration, accept any text after <c>---</c>.</param>
+    internal static FenceLikeLine? FindFenceLikeLine(string text, bool allowTrailingText = false)
     {
         var number = 1;
         for (var start = 0; start < text.Length; number++)
@@ -301,7 +261,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
                 continue;
             }
 
-            if (!IsFenceLike(content, out var bom, out var indented, out var comment))
+            if (!IsFenceLike(content, out var bom, out var indented, out var comment, allowTrailingText))
             {
                 return null;
             }
@@ -316,6 +276,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
                 _ when comment => "has a comment after `---`",
                 _ when trailing.IsEmpty => null,
                 _ when trailing.TrimStart(" \t").IsEmpty => "has spaces or tabs after `---`",
+                _ when !trailing.Trim().IsEmpty => "has trailing text after `---`",
                 _ => "has blank characters other than spaces or tabs after `---`",
             };
 
@@ -343,7 +304,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// and leading and trailing white space are removed, it is <c>---</c>, or <c>---</c> then white
     /// space and a YAML comment.
     /// </summary>
-    private static bool IsFenceLike(ReadOnlySpan<char> content, out bool bom, out bool indented, out bool comment)
+    private static bool IsFenceLike(ReadOnlySpan<char> content, out bool bom, out bool indented, out bool comment, bool allowTrailingText = false)
     {
         bom = content.Length > 0 && content[0] == ByteOrderMark;
         var rest = bom ? content[1..] : content;
@@ -357,7 +318,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
         var after = core[FrontmatterDelim.Length..];
         comment = after.Length > 0 && char.IsWhiteSpace(after[0]) && after.TrimStart().StartsWith('#');
-        return after.IsEmpty || comment;
+        return after.IsEmpty || comment || allowTrailingText;
     }
 
     /// <summary>
@@ -645,8 +606,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// when <c>computation</c> is absent. The section starts at a top-level ATX
     /// heading of any level and ends at the next top-level heading of the same
     /// or higher level. A malformed <c>computation</c> yields neither a path nor
-    /// inline code, and without a computation the returned value has no inline
-    /// code or path.
+    /// inline code. An inline computation is unavailable if the Markdown container
+    /// nesting limit was exceeded.
     /// </summary>
     public SanctionedComputation Computation()
     {

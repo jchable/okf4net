@@ -62,6 +62,10 @@ public class RootIndexMetadataTests
     [InlineData("\r\n\uFEFF---\r\n{future: keep}\r\n---\r\n")]
     [InlineData("\n---\n? [a, b]\n: keep\n---\n")]
     [InlineData("\n---\n%YAML 1.2\n--- # YAML document start\n{future: keep}\n---\n")]
+    [InlineData("\n---\n  x: \"hello\n    ---\n    world\"\n--- # closing\n")]
+    [InlineData("\n---\ngarbage\n")]
+    [InlineData("\n--- trailing text\n")]
+    [InlineData("\uFEFF\r\n\r--- trailing text\r")]
     public void A_demoted_frontmatter_block_with_any_key_is_not_turned_into_body(string block)
     {
         using var tmp = new TempDir();
@@ -71,8 +75,28 @@ public class RootIndexMetadataTests
 
         var result = TestPaths.Run(["index", tmp.Path]);
 
-        Assert.Contains("the existing index.md was left as it is: line 2", result.Out);
+        Assert.Contains("the existing index.md was left as it is: line ", result.Out);
         Assert.Equal(bytes, File.ReadAllBytes(root));
+    }
+
+    [Theory]
+    [InlineData("tick `here", "`later", "`later")]
+    [InlineData("<a title='", "'>", "'>")]
+    [InlineData("A &amp; B", "<!-- comment &amp; [Extra](elsewhere.md)", "<!-- comment &amp; [Extra](elsewhere.md)")]
+    public void Generated_index_entries_treat_titles_and_descriptions_as_literal_text(string title, string description, string escapedDescription)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", $"---\ntype: Note\ntitle: '{title.Replace("'", "''", StringComparison.Ordinal)}'\ndescription: '{description.Replace("'", "''", StringComparison.Ordinal)}'\n---\n");
+
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        var index = File.ReadAllText(Path.Combine(tmp.Path, "index.md"));
+        var link = LinkScanner.ExtractLinks(index).First();
+        Assert.Equal("a.md", link.Target);
+        Assert.Equal(title, Internal.MarkdownHeadingText.Unescape(link.Text));
+        Assert.EndsWith($" - {escapedDescription}\n", index);
+        Assert.DoesNotContain(BundleValidator.Validate(Bundle.Load(tmp.Path)).Diagnostics,
+            diagnostic => diagnostic.Code == DiagnosticCode.IndexEntryNotALink);
     }
 
     [Fact]

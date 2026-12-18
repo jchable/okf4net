@@ -1612,7 +1612,8 @@ public sealed class BundleConceptWriter
     /// existing file, if any, is read as strict UTF-8. The entry is inserted at the end of
     /// its day's section, or in a new section placed newest-first (OKF v0.3 §9).
     /// The insertion follows the file's line endings and preserves the existing text, including
-    /// any leading frontmatter block or byte-order mark. Never throws for expected errors
+    /// any leading frontmatter block or byte-order mark. It checks that the new entry and
+    /// all previous history read back before writing. Never throws for expected errors
     /// (a <paramref name="kind"/> or
     /// <paramref name="text"/> that <see cref="GuardLogField"/> refuses — empty,
     /// or carrying a line break, a control character or a bidirectional control
@@ -1641,7 +1642,11 @@ public sealed class BundleConceptWriter
     public ValueTask<string> AppendLogAsync(string kind, string text, DateOnly? date = null, CancellationToken ct = default) =>
         AppendLogCoreAsync(kind, text, date, WriteRun.Async(ct));
 
-    private async ValueTask<string> AppendLogCoreAsync(string kind, string text, DateOnly? date, WriteRun run)
+    internal ValueTask<string> AppendLogGuardedAsync(string kind, string text, Func<BundleKey, CancellationToken, ValueTask<string?>> refuseWrite, CancellationToken ct) =>
+        AppendLogCoreAsync(kind, text, null, WriteRun.Async(ct), refuseWrite);
+
+    private async ValueTask<string> AppendLogCoreAsync(string kind, string text, DateOnly? date, WriteRun run,
+        Func<BundleKey, CancellationToken, ValueTask<string?>>? refuseWrite = null)
     {
         GuardWritable(run);
         if (GuardLogField(kind, "kind") is { } kindError)
@@ -1673,34 +1678,48 @@ public sealed class BundleConceptWriter
                 // silently clobber the first (a lost update). A writer outside
                 // the lock in this process is met by the version condition; another
                 // process only up to the provider's last check (issue #178).
-                return await WriteThenNotifyAsync(committed => WithRetriesAsync(LogKey, async () =>
+                return await WriteThenNotifyAsync(async committed =>
                 {
-                    // Strict UTF-8, matching ChangesSince: a non-UTF-8
-                    // log.md throws DecoderFallbackException (caught by
-                    // RunTool) instead of being silently re-decoded with
-                    // U+FFFD replacement characters and rewritten that way.
-                    var current = await ReadCurrentAsync(key, run).ConfigureAwait(false);
-
-                    if (current is null && await BundleTreeCheck.CheckCreationAsync(_provider, _validator, key, _limits, run.Ct).ConfigureAwait(false) is { } conflict)
+                    if (refuseWrite is not null && await refuseWrite(key, run.Ct).ConfigureAwait(false) is { } refusal)
                     {
-                        return $"Error: {conflict}.";
+                        return refusal;
                     }
 
-                    // Not WriteValidatedContentLocked, the primitive of concept
-                    // writes and verification stamps: log.md is written by this
-                    // conditioned Write of its own. Its commit is reported to
-                    // WriteThenNotify, as AppendToConceptAtomic's is, so the
-                    // notification runs once, after the retries (decision B48).
-                    var updated = ChangeLog.InsertEntry(current?.Text ?? string.Empty, day, foldedKind, foldedText);
-                    await _provider.WriteAsync(key, OkfEncodings.NoBom.GetBytes(updated), ConditionFor(current), run.Ct).ConfigureAwait(false);
-                    committed();
+                    return await WithRetriesAsync(LogKey, async () =>
+                    {
+                        // Strict UTF-8, matching ChangesSince: a non-UTF-8
+                        // log.md throws DecoderFallbackException (caught by
+                        // RunTool) instead of being silently re-decoded with
+                        // U+FFFD replacement characters and rewritten that way.
+                        var current = await ReadCurrentAsync(key, run).ConfigureAwait(false);
 
-                    // The FOLDED kind, not the raw argument: this message is
-                    // itself a line-structured result, and echoing the
-                    // argument verbatim would put back the separator the
-                    // write just removed.
-                    return $"Appended a '{foldedKind}' entry under {day} in log.md.";
-                }, run), run).ConfigureAwait(false);
+                        if (current is null && await BundleTreeCheck.CheckCreationAsync(_provider, _validator, key, _limits, run.Ct).ConfigureAwait(false) is { } conflict)
+                        {
+                            return $"Error: {conflict}.";
+                        }
+
+                        // Not WriteValidatedContentLocked, the primitive of concept
+                        // writes and verification stamps: log.md is written by this
+                        // conditioned Write of its own. Its commit is reported to
+                        // WriteThenNotify, as AppendToConceptAtomic's is, so the
+                        // notification runs once, after the retries (decision B48).
+                        var original = current?.Text ?? string.Empty;
+                        var updated = ChangeLog.InsertEntry(original, day, foldedKind, foldedText);
+                        if (!ChangeLog.IsEntryAppended(ChangeLog.Parse(original), ChangeLog.Parse(updated), day, new LogEntry(foldedKind, foldedText)))
+                        {
+                            return $"Error: could not append under {DebugQuote.Quote(day)} in log.md and read back the entry with the existing history.";
+                        }
+
+                        await _provider.WriteAsync(key, OkfEncodings.NoBom.GetBytes(updated), ConditionFor(current), run.Ct).ConfigureAwait(false);
+                        committed();
+
+                        // The FOLDED kind, not the raw argument: this message is
+                        // itself a line-structured result, and echoing the
+                        // argument verbatim would put back the separator the
+                        // write just removed.
+                        return $"Appended a '{foldedKind}' entry under {day} in log.md.";
+                    }, run).ConfigureAwait(false);
+                }, run).ConfigureAwait(false);
             },
             () => LogKey).ConfigureAwait(false);
     }
@@ -1718,7 +1737,7 @@ public sealed class BundleConceptWriter
     ///
     /// <list type="bullet">
     /// <item><c>\n</c> and <c>\r</c> — <b>REJECTED</b>. They split
-    /// <c>log.md</c> on re-read: a newline lets an entry forge a fabricated
+    /// CommonMark lines on re-read: a newline lets an entry forge a fabricated
     /// <c>## &lt;date&gt;</c> heading or <c>* entry</c> bullet that a later
     /// <c>ChangeLog.Parse</c> reads back as genuine audit-trail history (§9).
     /// Rejected rather than stripped, so the caller learns the write did not
@@ -1746,8 +1765,7 @@ public sealed class BundleConceptWriter
     /// The one control character a log message may legitimately carry. Not
     /// folded to a space the way the four soft separators are: this guard
     /// rewrites a caller's words only when the character would otherwise
-    /// break structure, and an interior tab cannot — <c>ChangeLog.Parse</c>
-    /// splits on LF, a tab is not a terminator, and it can never reach the
+    /// break structure. A tab is not a CommonMark line terminator and it cannot reach the
     /// START of a line (the renderer always emits <c>* </c> first), the only
     /// position where markdown would read it as an indented code block. A
     /// LEADING or TRAILING tab does not survive, though: <see cref="FoldLogField"/>
@@ -1860,8 +1878,8 @@ public sealed class BundleConceptWriter
     /// item on <see cref="GuardLogField"/>).
     ///
     /// <para><b>Why the asymmetry.</b> <c>\n</c> and <c>\r</c> are REFUSED
-    /// (<see cref="GuardLogField"/>): <c>ChangeLog.Parse</c> is LF-line-based,
-    /// so those two are the characters that would make a later read back a
+    /// (<see cref="GuardLogField"/>): CommonMark treats both as line breaks,
+    /// so those characters could make a later read back a
     /// forged <c>## date</c> heading or <c>* entry</c> bullet as genuine
     /// audit-trail history (§9), and a caller who sent one needs to learn the
     /// write did not happen. U+000C, U+0085, U+2028 and U+2029 cannot do that —

@@ -1352,25 +1352,65 @@ public class AttestationOrchestratorTests
             clock: new FixedClock(new DateOnly(2026, 1, 1)));
 
     [Theory]
-    [InlineData("{path: /refs/query.sql}")]
-    [InlineData("[/refs/query.sql]")]
-    public void Capture_refuses_a_malformed_computation_value(string value)
+    [InlineData("{path: /refs/query.sql}", null)]
+    [InlineData("[/refs/query.sql]", null)]
+    [InlineData("42", "42")]
+    [InlineData("true", "true")]
+    [InlineData("!!timestamp 2026-01-01", "2026-01-01")]
+    public void Capture_refuses_a_malformed_computation_value(string value, string? fileName)
     {
         using var tmp = new TempDir();
         tmp.Write("c/rev.md", AttestedConcept(value, "att.py"));
         tmp.Write("att.py", PinnedAttester);
-        var bundle = Bundle.Load(tmp.Path);
+        if (fileName is not null)
+        {
+            tmp.Write($"c/{fileName}", "FILE");
+        }
 
-        var capture = AttestationOrchestrator.Capture(bundle, bundle.Get(ConceptId.Parse("c/rev"))!);
+        var bundle = Bundle.Load(tmp.Path);
+        var concept = bundle.Get(ConceptId.Parse("c/rev"))!;
+
+        Assert.True(concept.Document.Frontmatter.ComputationContract.HasMalformedComputation);
+        Assert.Contains(BundleValidator.Validate(bundle).Diagnostics,
+            d => d.Code == DiagnosticCode.ComputationMalformed && d.Severity == Severity.Warning);
+        var capture = AttestationOrchestrator.Capture(bundle, concept);
 
         Assert.Null(capture.Capture);
         Assert.Contains("'computation'", Assert.Single(capture.Failure!.Reasons));
         Assert.False(capture.ImageOutdated);
     }
 
+    [Fact]
+    public async Task An_outline_container_limit_refuses_the_computation_before_binding()
+    {
+        using var tmp = new TempDir();
+        var quotes = string.Concat(Enumerable.Repeat("> ", 101));
+        tmp.Write("c/rev.md", AttestedConcept(null, "att.py", inlineFence: false)
+            + $"# Computation\n\n{quotes}~~~\n{quotes}~~~\n\n~~~sql\nLATER\n~~~\n");
+        tmp.Write("att.py", PinnedAttester);
+        var bundle = Bundle.Load(tmp.Path);
+        var id = ConceptId.Parse("c/rev");
+        var runtime = FakeRuntime.Passing(new Receipt(new Dictionary<string, object?> { ["job_id"] = "j1" }));
+        var binderCalled = false;
+        runtime.BindFunc = (_, computation, values, _) =>
+        {
+            binderCalled = true;
+            return ValueTask.FromResult(new BoundComputation("bigquery", computation.InlineCode, null, values));
+        };
+
+        var outcome = await OrchestratorWith(runtime).RunAsync(bundle, id, new Dictionary<string, object?>());
+
+        Assert.False(binderCalled);
+        Assert.False(outcome.Displayable);
+        Assert.Null(bundle.Get(id)!.Document.Computation().InlineCode);
+        Assert.Contains(BundleValidator.Validate(bundle).Diagnostics,
+            d => d.Code == DiagnosticCode.ComputationOutlineLimitReached && d.Severity == Severity.Warning);
+    }
+
     [Theory]
     [InlineData("[job_id, {field: result}]")]
     [InlineData("[job_id, [result]]")]
+    [InlineData("[job_id, []]")]
     [InlineData("[job_id, {}]")]
     [InlineData("{field: result}")]
     public async Task A_receipt_list_with_a_non_scalar_item_is_refused_not_ignored(string receipt)
@@ -1392,6 +1432,9 @@ public class AttestationOrchestratorTests
         Assert.False(outcome.Displayable);
         Assert.Contains("executor.receipt", Assert.Single(outcome.Reasons));
         Assert.False(binderCalled);
+        Assert.True(bundle.Get(ConceptId.Parse("c/rev"))!.Document.Frontmatter.ComputationContract.Executor!.Value.HasIgnoredReceiptItems);
+        var code = receipt.StartsWith('[') ? DiagnosticCode.ExecutorReceiptItemIgnored : DiagnosticCode.ExecutorReceiptInvalid;
+        Assert.Contains(BundleValidator.Validate(bundle).Diagnostics, d => d.Code == code && d.Severity == Severity.Warning);
     }
 
     [Fact]

@@ -45,7 +45,7 @@ public class IndexTests
         var body = File.ReadAllText(Path.Combine(tmp.Path, "index.md"));
         var expectedEntry = explicitTitle
             ? "* [Revenue \\] \\\\\\[net\\]\\\\](my%20concept%20%281%29.md) - A note.\n"
-            : "* [my \\[concept\\] (1)\\`\\&](my%20%5Bconcept%5D%20%281%29%60%26.md) - A note.\n";
+            : "* [my \\[concept\\] (1)\\`&](my%20%5Bconcept%5D%20%281%29%60%26.md) - A note.\n";
         Assert.Equal("# Note\n\n" + expectedEntry, body);
         var link = Assert.Single(LinkScanner.ExtractIndexEntries(body)).Link;
         Assert.Equal(Assert.Single(Bundle.Load(tmp.Path).Concepts).Id, link.Resolve(ConceptId.Parse("index")));
