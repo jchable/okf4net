@@ -660,10 +660,12 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     public bool UsesLegacyCitations() => Frontmatter.Sources.Count == 0 && Citations().Count > 0;
 
     /// <summary>
-    /// Resolves the §10.3 sanctioned computation: the frontmatter
+    /// Resolves the OKF v0.3 §10.3 sanctioned computation: the frontmatter
     /// <c>computation</c> path (§10.2) when present, otherwise the first
-    /// fenced code block under a <c># Computation</c> heading in
-    /// <see cref="Body"/> (or <c>null</c> if neither is present).
+    /// fenced code block in the <c>Computation</c> section in <see cref="Body"/>.
+    /// The section starts at a top-level ATX heading of any level and ends at the
+    /// next top-level heading of the same or higher level. Without a computation,
+    /// the returned value has no inline code or path.
     /// </summary>
     public SanctionedComputation Computation()
     {
