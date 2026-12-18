@@ -1,0 +1,8 @@
+[warning] tests/fixtures/okf_v03/notes.md: skipping non-concept Markdown file: no frontmatter
+[warning] tests/fixtures/okf_v03/metrics/legacy.md: frontmatter path 'sources[0].resource' → 'sample.txt' not found
+[warning] tests/fixtures/okf_v03/metrics/old.md: concept is stale (stale_after 2026-09-25)
+[warning] tests/fixtures/okf_v03/pending.md: unknown status "retired"; excluded from current knowledge filters (§5.4)
+[warning] tests/fixtures/okf_v03/pending.md: stale_after "next-week" is not an RFC 3339 date-time with an offset or a full date (§5)
+
+4 concept(s); 0 error(s), 5 warning(s), 0 info.
+✓ conformant with OKF v0.3

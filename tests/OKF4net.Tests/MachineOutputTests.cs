@@ -19,6 +19,7 @@ public class MachineOutputTests
     private static readonly string AppendixA = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "appendix_a");
     private static readonly string OkfV02 = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "okf_v02");
     private static readonly string OkfV02Reserved = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "okf_v02_reserved");
+    private static readonly string OkfV03 = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "okf_v03");
 
     /// <summary>The date every pinned invocation here evaluates at; before any fixture's <c>stale_after</c>.</summary>
     private const string AsOf = "2026-09-25";
@@ -158,6 +159,134 @@ public class MachineOutputTests
     {
         using var doc = JsonDocument.Parse(rawJson);
         Assert.Equal(expectedArgument, doc.RootElement.GetProperty("bundle").GetString());
+    }
+
+    [Fact]
+    public void Validate_json_projects_v03_corpus_diagnostics()
+    {
+        var r = Run("validate", OkfV03, "--as-of", AsOf, "--json");
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+        using var json = JsonDocument.Parse(r.Out);
+        var result = json.RootElement;
+        Assert.Equal(OkfV03, result.GetProperty("bundle").GetString());
+        Assert.Equal("2026-09-25T00:00:00Z", result.GetProperty("evaluatedAt").GetString());
+        Assert.True(result.GetProperty("conformant").GetBoolean());
+        Assert.Equal(4, result.GetProperty("conceptCount").GetInt32());
+        Assert.Equal(0, result.GetProperty("errorCount").GetInt32());
+        Assert.Equal(5, result.GetProperty("warningCount").GetInt32());
+        Assert.Equal(0, result.GetProperty("infoCount").GetInt32());
+
+        var diagnostics = result.GetProperty("diagnostics").EnumerateArray().Select(d =>
+        {
+            Assert.Equal("warning", d.GetProperty("severity").GetString());
+            return (d.GetProperty("code").GetString(), Fwd(Path.GetRelativePath(OkfV03, d.GetProperty("path").GetString()!)),
+                d.GetProperty("conceptId").GetString(), d.GetProperty("field").GetString());
+        }).ToArray();
+        Assert.Equal(5, diagnostics.Length);
+        Assert.Contains(("MissingType", "notes.md", null, "type"), diagnostics);
+        Assert.Contains(("FrontmatterPathMissing", "metrics/legacy.md", "metrics/legacy", "sources[0].resource"), diagnostics);
+        Assert.Contains(("ConceptStale", "metrics/old.md", "metrics/old", "stale_after"), diagnostics);
+        Assert.Contains(("StatusUnknown", "pending.md", "pending", "status"), diagnostics);
+        Assert.Contains(("StaleAfterInvalid", "pending.md", "pending", "stale_after"), diagnostics);
+    }
+
+    [Fact]
+    public void Info_json_projects_v03_corpus_membership_links_and_metadata()
+    {
+        var r = Run("info", OkfV03, "--json");
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+        AssertRawBundle(OkfV03, r.Out);
+
+        // §3 and §6.4: four concept files, four body links and three field edges.
+        // §8.1: version and metadata come from the root index.
+        var expected = $$"""
+        {
+          "bundle": "{{Fwd(OkfV03)}}",
+          "okfVersion": "0.3",
+          "conceptCount": 4,
+          "indexFileCount": 1,
+          "logFileCount": 1,
+          "types": { "Attested Computation": 1, "Metric": 2, "Note": 1 },
+          "linkCount": 7,
+          "brokenLinkCount": 0,
+          "parseErrors": [],
+          "nonConceptFileCount": 1,
+          "title": "Café Sales Bundle",
+          "description": "Sales definitions and a sample computation.",
+          "license": "CC-BY-4.0",
+          "extensions": "x-owner: retail\n"
+        }
+        """;
+        JsonShape.AssertEquivalent(expected, NormalizeJsonPaths(r.Out));
+    }
+
+    [Fact]
+    public void Audit_json_projects_v03_corpus_verification_and_freshness()
+    {
+        var r = Run("audit", OkfV03, "--as-of", AsOf, "--json");
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+        AssertRawBundle(OkfV03, r.Out);
+
+        // §5.2–§5.5: the latest check on old predates the edit. The absent
+        // and future deadlines stay off the worklist; the malformed one is selected.
+        var b = Fwd(OkfV03);
+        var expected = $$"""
+        {
+          "bundle": "{{b}}",
+          "asOf": "2026-09-25",
+          "evaluatedAt": "2026-09-25T00:00:00Z",
+          "conceptCount": 4,
+          "query": { "stale": true, "trust": null, "status": null, "type": null, "reviewOutdated": false },
+          "trust": { "unverified": 2, "machine-confirmed": 1, "human-reviewed": 1 },
+          "status": { "draft": 0, "stable": 1, "deprecated": 2, "unknown": 1 },
+          "staleCount": 1,
+          "nonConceptFileCount": 1,
+          "unreadableStaleAfter": 1,
+          "findings": [
+            { "conceptId": "metrics/old", "path": "{{b}}/metrics/old.md", "type": "Metric", "title": "Old Sales", "trust": "unverified", "status": "deprecated", "staleAfter": "2026-09-25", "stale": true, "lastVerifiedAt": "2026-09-23T00:00:00Z", "lastChangedAt": "2026-09-24T00:00:00Z", "reviewOutdated": true },
+            { "conceptId": "pending", "path": "{{b}}/pending.md", "type": "Note", "title": "Pending Review", "trust": "unverified", "status": "unknown", "statusRaw": "retired", "staleAfter": "next-week", "stale": null, "lastVerifiedAt": null, "lastChangedAt": null, "reviewOutdated": false }
+          ]
+        }
+        """;
+        JsonShape.AssertEquivalent(expected, NormalizeJsonPaths(r.Out));
+    }
+
+    [Fact]
+    public void Graph_dot_projects_v03_corpus_edges()
+    {
+        var r = Run("graph", OkfV03, "--dot");
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+        var edges = r.Out.Split('\n')[2..^2];
+        Assert.Equal(5, edges.Length);
+        Assert.Equal(
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "  \"metrics/Café Sales\" -> \"pending\";",
+                "  \"metrics/Café Sales\" -> \"metrics/old\";",
+                "  \"metrics/legacy\" -> \"metrics/Café Sales\";",
+                "  \"metrics/legacy\" -> \"metrics/old\";",
+                "  \"metrics/old\" -> \"metrics/Café Sales\";",
+            },
+            edges.ToHashSet(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void V03_corpus_resolves_replacements_computation_and_log_days()
+    {
+        var bundle = Bundle.Load(OkfV03);
+        var cafe = ConceptId.Parse("metrics/Café Sales");
+        Assert.Equal(new ReplacementResult(cafe, ReplacementReason.Followed), bundle.ReplacementOf(ConceptId.Parse("metrics/legacy")));
+        var computation = Assert.IsType<Concept>(bundle.Get(cafe));
+        Assert.Equal(new SanctionedComputation(ComputationSource.Inline, "SELECT 2 AS sales;", null), computation.Document.Computation());
+        Assert.Equal(Freshness.Fresh, computation.Document.Frontmatter.Lifecycle.FreshnessAt(new FixedClock(new DateOnly(2026, 9, 25)).Now));
+
+        var log = ChangeLog.Parse(File.ReadAllText(Path.Combine(OkfV03, "log.md")));
+        Assert.Equal(["2026-09-24", "2026-09-01"], log.Days.Select(day => day.Date));
+        Assert.All(log.Days, day => Assert.Single(day.Entries));
     }
 
     [Fact]
