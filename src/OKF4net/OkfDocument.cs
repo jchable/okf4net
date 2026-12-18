@@ -661,16 +661,23 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     /// <summary>
     /// Resolves the OKF v0.3 §10.3 sanctioned computation: the frontmatter
-    /// <c>computation</c> path (§10.2) when present, otherwise the first
-    /// fenced code block in the <c>Computation</c> section in <see cref="Body"/>.
-    /// The section starts at a top-level ATX heading of any level and ends at the
-    /// next top-level heading of the same or higher level. Without a computation,
-    /// the returned value has no inline code or path.
+    /// <c>computation</c> path (§10.2) when readable, otherwise the first
+    /// fenced code block in the <c>Computation</c> section in <see cref="Body"/>
+    /// when <c>computation</c> is absent. The section starts at a top-level ATX
+    /// heading of any level and ends at the next top-level heading of the same
+    /// or higher level. A malformed <c>computation</c> yields neither a path nor
+    /// inline code, and without a computation the returned value has no inline
+    /// code or path.
     /// </summary>
     public SanctionedComputation Computation()
     {
-        var path = Frontmatter.ComputationContract.ComputationPath;
-        if (!string.IsNullOrEmpty(path))
+        var contract = Frontmatter.ComputationContract;
+        if (contract.HasMalformedComputation)
+        {
+            return default;
+        }
+
+        if (contract.ComputationPath is { } path)
         {
             return new SanctionedComputation(ComputationSource.File, null, path);
         }

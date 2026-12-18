@@ -1055,6 +1055,23 @@ public class ValidateTests
     }
 
     [Fact]
+    public void The_validator_warns_for_a_malformed_computation_and_an_ignored_receipt_item()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/comp.md", "---\ntype: Attested Computation\nruntime: bigquery\n" +
+            "computation: [/refs/query.sql]\nexecutor: {receipt: [job_id, {field: result}]}\n" +
+            "---\n# Computation\n\n```sql\nSELECT 1\n```\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning
+            && d.Code == DiagnosticCode.ComputationMalformed && d.Field == "computation");
+        Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning
+            && d.Code == DiagnosticCode.ExecutorReceiptItemIgnored && d.Field == "executor.receipt");
+        Assert.True(report.IsConformant);
+    }
+
+    [Fact]
     public void Executor_receipt_scalar_is_one_field_without_warning()
     {
         using var tmp = new TempDir();

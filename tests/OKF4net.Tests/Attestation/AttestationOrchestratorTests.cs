@@ -1351,6 +1351,103 @@ public class AttestationOrchestratorTests
         new(new AttestationRuntimeRegistry(new Dictionary<string, IAttestationRuntime> { ["bigquery"] = runtime }),
             clock: new FixedClock(new DateOnly(2026, 1, 1)));
 
+    [Theory]
+    [InlineData("{path: /refs/query.sql}")]
+    [InlineData("[/refs/query.sql]")]
+    public void Capture_refuses_a_malformed_computation_value(string value)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/rev.md", AttestedConcept(value, "att.py"));
+        tmp.Write("att.py", PinnedAttester);
+        var bundle = Bundle.Load(tmp.Path);
+
+        var capture = AttestationOrchestrator.Capture(bundle, bundle.Get(ConceptId.Parse("c/rev"))!);
+
+        Assert.Null(capture.Capture);
+        Assert.Contains("'computation'", Assert.Single(capture.Failure!.Reasons));
+        Assert.False(capture.ImageOutdated);
+    }
+
+    [Theory]
+    [InlineData("[job_id, {field: result}]")]
+    [InlineData("[job_id, [result]]")]
+    [InlineData("[job_id, {}]")]
+    [InlineData("{field: result}")]
+    public async Task A_receipt_list_with_a_non_scalar_item_is_refused_not_ignored(string receipt)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/rev.md", AttestedConcept(null, "att.py").Replace("[job_id]", receipt));
+        tmp.Write("att.py", PinnedAttester);
+        var bundle = Bundle.Load(tmp.Path);
+        var runtime = FakeRuntime.Passing(new Receipt(new Dictionary<string, object?> { ["job_id"] = "j1" }));
+        var binderCalled = false;
+        runtime.BindFunc = (_, computation, values, _) =>
+        {
+            binderCalled = true;
+            return ValueTask.FromResult(new BoundComputation("bigquery", computation.InlineCode, null, values));
+        };
+
+        var outcome = await OrchestratorWith(runtime).RunAsync(bundle, ConceptId.Parse("c/rev"), new Dictionary<string, object?>());
+
+        Assert.False(outcome.Displayable);
+        Assert.Contains("executor.receipt", Assert.Single(outcome.Reasons));
+        Assert.False(binderCalled);
+    }
+
+    [Fact]
+    public async Task RunCaptured_refuses_a_contract_that_became_malformed()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/rev.md", AttestedConcept(null, "att.py"));
+        tmp.Write("att.py", PinnedAttester);
+        var bundle = Bundle.Load(tmp.Path);
+        var id = ConceptId.Parse("c/rev");
+        var concept = bundle.Get(id)!;
+        var capture = AttestationOrchestrator.Capture(bundle, concept).Capture!;
+        concept.Document.Frontmatter.Set("executor", OKF4net.Yaml.YamlValue.Parse("{receipt: [job_id, {}]}"));
+        var runtime = FakeRuntime.Passing(new Receipt(new Dictionary<string, object?> { ["job_id"] = "j1" }));
+
+        var outcome = await OrchestratorWith(runtime).RunCapturedAsync(bundle, id, new Dictionary<string, object?>(), capture);
+
+        Assert.False(outcome.Displayable);
+        Assert.Contains("executor.receipt", Assert.Single(outcome.Reasons));
+        Assert.Null(outcome.Receipt);
+    }
+
+    [Fact]
+    public async Task The_binder_receives_declared_values_only()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/rev.md", "---\ntype: Attested Computation\nruntime: bigquery\n" +
+            "parameters: [{name: year, type: integer, required: true}, {name: label, type: string}, {name: region, type: string}]\n" +
+            "attester: {resource: att.py}\n---\n# Computation\n\n```sql\nSELECT @year\n```\n");
+        tmp.Write("att.py", PinnedAttester);
+        var bundle = Bundle.Load(tmp.Path);
+        var runtime = FakeRuntime.Passing();
+        IReadOnlyDictionary<string, object?>? supplied = null;
+        runtime.BindFunc = (_, computation, values, _) =>
+        {
+            supplied = values;
+            return ValueTask.FromResult(new BoundComputation("bigquery", computation.InlineCode, null, values));
+        };
+
+        var outcome = await OrchestratorWith(runtime).RunAsync(bundle, ConceptId.Parse("c/rev"),
+            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["year"] = 2026L,
+                ["label"] = null,
+                ["REGION"] = "undeclared spelling",
+                ["computation"] = "SELECT 'replacement'",
+            });
+
+        Assert.True(outcome.Displayable);
+        Assert.NotNull(supplied);
+        Assert.Equal(2, supplied.Count);
+        Assert.Equal(2026L, supplied["year"]);
+        Assert.True(supplied.TryGetValue("label", out var label));
+        Assert.Null(label);
+    }
+
     /// <summary>
     /// Sanctioned code is pinned to the image (spec §5.1, §5.4): a <c>computation:</c> file replaced
     /// after the load, same length and timestamp, is refused and never reaches the runtime, exactly

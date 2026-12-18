@@ -1231,6 +1231,7 @@ public class ModelFacingBoundaryTests
                 "---\ntype: Attested Computation\ntitle: File\ndescription: File.\n"
                 + "runtime: " + YamlQuoted(HostileRuntime) + "\n"
                 + "computation: q.sql\n"
+                + "parameters: [{name: boom, type: boolean}]\n"
                 + "executor:\n  resource: r.md\n  receipt:\n    - job_id\n"
                 + "attester:\n  resource: att.py\n"
                 + "---\nA file computation.\n");

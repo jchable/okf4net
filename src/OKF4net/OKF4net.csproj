@@ -45,6 +45,8 @@
          ParamName-suffix strip into a second hand-rolled copy. -->
     <InternalsVisibleTo Include="okf-render" />
     <InternalsVisibleTo Include="OKF4net.Agents" />
+    <!-- The container binder checks temporal parameter strings with the shared RFC 3339 reader. -->
+    <InternalsVisibleTo Include="OKF4net.Attestation.Containers" />
     <!-- Lets OKF4net.Catalog reuse the internal ReparsePoints helper instead
          of duplicating a platform-specific implementation. -->
     <InternalsVisibleTo Include="OKF4net.Catalog" />

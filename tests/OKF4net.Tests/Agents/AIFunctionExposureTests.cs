@@ -250,7 +250,7 @@ public class AIFunctionExposureTests
     /// bind it from a JSON object at all -- and, more importantly, that the
     /// *keys and values* survive the trip: the contract declares one required
     /// parameter (<c>threshold</c>), so the orchestrator's own
-    /// required-parameter gate (<c>parameterValues.ContainsKey(p.Name)</c>)
+    /// required-parameter gate
     /// only passes if the bound dictionary actually carries that key; each
     /// value's fidelity is checked directly below rather than assumed.
     /// Arguments are parsed generically from a JSON string via
@@ -267,7 +267,8 @@ public class AIFunctionExposureTests
         using var tmp = new TempDir();
         tmp.Write(
             "c/rev.md",
-            "---\ntype: Attested Computation\nruntime: bigquery\nparameters:\n  - name: threshold\n    type: integer\n    required: true\nexecutor: { resource: r.md, receipt: [job_id] }\nattester: { resource: att.py }\n---\n# Computation\n\n```\nX\n```\n");
+            "---\ntype: Attested Computation\nruntime: bigquery\nparameters:\n  - name: threshold\n    type: integer\n    required: true\n" +
+            "  - name: label\n    type: string\nexecutor: { resource: r.md, receipt: [job_id] }\nattester: { resource: att.py }\n---\n# Computation\n\n```\nX\n```\n");
         tmp.Write("att.py", "def attest(**_):\n    return {}\n");
 
         IReadOnlyDictionary<string, object?>? captured = null;
@@ -283,7 +284,7 @@ public class AIFunctionExposureTests
         tools.GetComputationTool("c/rev").Sync(); // shown first (spec §5.4): okf_run_computation runs only what the session was shown
         var function = GetFunction(tools, "okf_run_computation");
 
-        var argsJson = """{"conceptId": "c/rev", "parameterValues": {"threshold": 42, "label": "q3"}}""";
+        var argsJson = """{"conceptId": "c/rev", "parameterValues": {"threshold": 42, "label": "q3", "extra": true}}""";
         using var argsDoc = JsonDocument.Parse(argsJson);
         var arguments = new AIFunctionArguments(
             new Dictionary<string, object?>
@@ -308,6 +309,7 @@ public class AIFunctionExposureTests
         // where the caller sent one.
         Assert.Equal(42L, captured!["threshold"]);
         Assert.Equal("q3", captured!["label"]);
+        Assert.False(captured.ContainsKey("extra"));
     }
 
     /// <summary>
@@ -418,7 +420,8 @@ public class AIFunctionExposureTests
     {
         tmp.Write(
             "c/rev.md",
-            "---\ntype: Attested Computation\nruntime: bigquery\nparameters:\n  - name: n\n    type: integer\n    required: true\nexecutor: { resource: r.md, receipt: [job_id] }\nattester: { resource: att.py }\n---\n# Computation\n\n```\nX\n```\n");
+            "---\ntype: Attested Computation\nruntime: bigquery\nparameters:\n  - name: n\n    type: integer\n    required: true\n" +
+            "  - name: m\n    type: integer\nexecutor: { resource: r.md, receipt: [job_id] }\nattester: { resource: att.py }\n---\n# Computation\n\n```\nX\n```\n");
         tmp.Write("att.py", "def attest(**_):\n    return {}\n");
         var runtime = FakeRuntime.Passing(receipt: new Receipt(new Dictionary<string, object?> { ["job_id"] = "j1" }));
         runtime.BindFunc = (contract, computation, values, _) =>
