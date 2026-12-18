@@ -1052,17 +1052,22 @@ public static class BundleValidator
     {
         var headings = new List<OutlineHeading>();
         var items = LinkScanner.ExtractIndexListItems(body, headings);
-        if (items.Count != 0 && !headings.Any(heading => heading.ContainerDepth == 0))
+        var firstSection = headings.FirstOrDefault(heading => heading.ContainerDepth == 0);
+        if (firstSection is null
+            ? items.Count != 0
+            : items.Any(item => item.ContainsLink && item.Line < firstSection.Line))
         {
             diagnostics.Add(new Diagnostic(
                 Severity.Warning,
                 indexPath,
                 null,
-                "index body has entries but no section heading (§8)",
+                firstSection is null
+                    ? "index body has entries but no section heading (§8)"
+                    : "index body has entries before its first section heading (§8)",
                 DiagnosticCode.IndexMissingSectionHeading));
         }
 
-        foreach (var (link, text, containsLink) in items)
+        foreach (var (link, text, containsLink, _) in items)
         {
             if (link is not null || containsLink)
             {

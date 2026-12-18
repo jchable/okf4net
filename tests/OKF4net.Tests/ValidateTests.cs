@@ -43,6 +43,21 @@ public class ValidateTests
         Assert.True(report.IsConformant);
     }
 
+    [Fact]
+    public void An_index_entry_before_the_first_section_heading_warns()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "* [A](a.md) - First.\n\n# Later section\n\n* [A](a.md) - Grouped.\n");
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: First.\n---\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.IndexMissingSectionHeading);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.Equal(Path.Combine(tmp.Path, "index.md"), diagnostic.Path);
+        Assert.True(report.IsConformant);
+    }
+
     [Theory]
     [InlineData("bob")]
     [InlineData(":x")]

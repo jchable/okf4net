@@ -314,7 +314,7 @@ public static class LinkScanner
     internal static IReadOnlyList<(ConceptLink Link, string Description)> ExtractIndexEntries(string body)
     {
         var entries = new List<(ConceptLink, string)>();
-        foreach (var (link, text, _) in ExtractIndexListItems(body))
+        foreach (var (link, text, _, _) in ExtractIndexListItems(body))
         {
             if (link is not null)
             {
@@ -332,12 +332,12 @@ public static class LinkScanner
     /// <c>null</c> link and its first line's text as written, and says whether a link
     /// appears anywhere in it — a bold link, a link after an icon, a link on a
     /// continuation line. Thematic breaks (<c>* * *</c>, <c>- - -</c>) are not items, and
-    /// code is skipped.
+    /// code is skipped. Each item carries its one-based starting line.
     /// </summary>
-    internal static IReadOnlyList<(ConceptLink? Link, string Text, bool ContainsLink)> ExtractIndexListItems(
+    internal static IReadOnlyList<(ConceptLink? Link, string Text, bool ContainsLink, int Line)> ExtractIndexListItems(
         string body, List<OutlineHeading>? headings = null)
     {
-        var items = new List<(ConceptLink?, string, bool)>();
+        var items = new List<(ConceptLink?, string, bool, int)>();
         var located = new List<LocatedLink>();
         var lines = CodeFreeLinePairs(body, links: located, outlineHeadings: headings);
 
@@ -353,17 +353,17 @@ public static class LinkScanner
             }
 
             var first = raw[i] == '[' ? startingOn[n].FirstOrDefault(l => l.Column == i) : null;
+            var start = n;
             if (first is null)
             {
                 var containsLink = startingOn[n].Any(l => l.Column >= i);
-                var start = n;
                 while (n + 1 < lines.Count && IsParagraphContinuation(lines[n + 1]))
                 {
                     n++;
                     containsLink |= startingOn[n].Any();
                 }
 
-                items.Add((null, lines[start].Raw[i..].Trim(), containsLink));
+                items.Add((null, lines[start].Raw[i..].Trim(), containsLink, start + 1));
                 continue;
             }
 
@@ -380,7 +380,7 @@ public static class LinkScanner
                 description = lines[n].Raw.Trim().TrimStart('-', '–', '—', ':').Trim();
             }
 
-            items.Add((link, description, true));
+            items.Add((link, description, true, start + 1));
         }
 
         return items;

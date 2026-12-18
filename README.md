@@ -60,9 +60,16 @@ validate a bundle through the provider API ·
   starts at the bundle root, while `other.md` and `./other.md` start beside
   the file containing the link. Include `.md` for a concept and percent-encode
   spaces and reserved characters, as in `my%20concept.md`.
-- `index.md` files provide directory listings for *progressive disclosure*;
-  `log.md` files record date-grouped change history. Both are **reserved**
-  filenames.
+- The reserved `index.md` and `log.md` files provide directory listings and
+  change history, respectively (v0.3 §8–§9). Index headings group linked entries.
+  Only the root index can have frontmatter, with optional `okf_version`,
+  `title`, `description`, `license` and extension keys. A license can name
+  an in-bundle file or use SPDX expression syntax. `Bundle.Metadata` exposes
+  those fields on `BundleMetadata` as `OkfVersion`, `Title`, `Description`,
+  `License` and `Extensions`. The metadata applies to the bundle.
+- Logs group prose or list entries under calendar-valid `YYYY-MM-DD` level-two
+  headings, newest first. A leading bold kind is optional. Frontmatter in a
+  log is an error.
 - **Conformance** requires frontmatter blocks to parse as YAML mappings and
   reserved files to follow their structure. Other `.md` files without a non-empty
   `type` are skipped with a warning (v0.3 §3.2, §11.1); unknown types and keys,
@@ -313,9 +320,9 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   a closing line it does not close the block, and the error names its file
   line. An indented `---` inside the block is YAML content, valid or not by the
   grammar. A file whose line breaks are all lone CRs has a frontmatter, and its
-  `Body` has LF line breaks like any other. `log.md` finds its leading block
-  with the same rule; the days of a `log.md` whose line breaks are lone CRs are
-  not read yet (its content is still split on LF).
+  `Body` has LF line breaks like any other. `log.md` uses the same fence rule
+  to recognize a leading YAML mapping. Its Markdown outline also recognizes
+  day headings across LF, CRLF and lone CR.
 
   *Warnings* (`okf validate`; none changes the verdict): a value the library
   reads as text written so that YAML reads a number or a boolean
@@ -407,6 +414,14 @@ var text = doc.Serialize();
 ```
 
 Reading and appending to a bundle's `log.md` change history (§9):
+
+`ChangeLog.Parse` reads top-level ATX and setext headings of level two as days
+in source order, skips a leading frontmatter mapping, and keeps multiline
+entry text. `ChangeLog.IsIsoDate` checks the calendar. `AppendLog` adds text
+after a matching day's last line or inserts a new day in date order among
+existing sections. It uses the file's line endings and preserves existing text,
+including comments and any forbidden frontmatter. An unclosed code fence at
+the end of the log can absorb an entry inserted there.
 
 ```csharp
 using OKF4net;
@@ -647,22 +662,16 @@ including dot directories' contents, so erasure also works through a host's deco
 S3, embedded-resource listings and a host's own filesystem decorator still count
 dot objects against `MaxEntries`; the core skips their depth and key-length bounds.
 Memory-scope erasure still removes
-dot objects and temporaries. A root `index.md` that declares `okf_version` is
-edited, not written again: the
-`okf_version` entry keeps its bytes (number spelling, quotes, its comment),
-the root mapping keeps its tag, the listing takes the file's line breaks, and
-every other key is removed; a comment on a removed key's lines goes with it,
-a comment line before or after it stays. Where the other keys cannot be
-removed alone (a root mapping written in flow, a key written with `? `, a
-removed entry holding an anchor that an alias uses) the whole frontmatter is
-emitted again, `okf_version`'s value kept. A root whose frontmatter cannot be
-edited that way (a whole re-emission under a tag the emitter cannot write, on
-the root or on `okf_version`) is left as it is: the report names `index.md` with the exception type,
-and `okf index` says why even when other indexes were written. It also names a root
-that could not be read or parsed, including empty or comment-only frontmatter.
-`okf_regenerate_indexes` says why when it wrote nothing. Every other `index.md`,
-and a readable root without `okf_version`, is the
-listing alone.
+dot objects and temporaries. Regeneration keeps the whole root frontmatter
+byte for byte, including extensions, comments, tags and value spelling. The
+listing takes the file's line breaks. Subdirectory indexes and a root with
+no frontmatter contain the listing alone. Generated entries fold titles and
+descriptions onto one line and escape brackets and backslashes in link text.
+An unreadable, unparseable or uneditable root index is left in place and the
+report gives the reason. This includes empty or comment-only frontmatter and
+a mapping demoted to body text by a line that only looks like a fence.
+`okf index` reports a skipped root even when it wrote other indexes.
+`okf_regenerate_indexes` gives the reason when it wrote nothing.
 `IndexGenerator.RegenerateIndexes(path)` and `okf index`
 go through a `FileSystemBundleProvider` and keep their return values and
 output, except for the directories the rule above no longer references and the
@@ -806,7 +815,7 @@ On any OS, you can also build from source — see
 okf validate <bundle>    Check a bundle against OKF v0.2 conformance (§11)
 okf audit    <bundle>    Report trust, freshness and lifecycle across the bundle
 okf verify   <bundle> <id>…   Record a review of one or more concepts (--by <actor>)
-okf info     <bundle>    Summarize a bundle (concepts, types, links, version)
+okf info     <bundle>    Summarize a bundle (metadata, concepts, types, links)
 okf index    <bundle>    (Re)generate every index.md in the bundle
 okf graph    <bundle>    Print the cross-link graph (--dot for Graphviz DOT)
 okf parse    <file>      Parse one concept document and print its structure
@@ -820,8 +829,20 @@ validated per verb: an option that verb does not define, or a surplus
 positional, is an error rather than silently ignored — so a typo'd flag never
 runs the command with different behaviour than you asked for.
 
-`okf validate` exits non-zero when a bundle is not conformant, so it drops
-straight into CI. No bundle of your own yet? The repository ships sample
+`okf validate` exits non-zero on errors. Reserved-file checks include
+
+- **Errors** for unreadable reserved files, unparseable index frontmatter,
+  any frontmatter in a subdirectory index or a leading YAML mapping in
+  `log.md`, and invalid calendar dates in log day headings.
+- **Warnings** for index entries outside a section, malformed bundle metadata
+  or license, and log days out of order or duplicated or entries before the
+  first day. Warnings leave the verdict unchanged.
+
+`okf info` displays present root-index metadata. In `--json`, the version
+appears as `okfVersion` and `extensions` contains emitted YAML text when
+extension keys can be rendered.
+
+No bundle of your own yet? The repository ships sample
 bundles under [`bundles/`](bundles/README.md) — `ga4` validates with no
 warnings, so it is a good first target:
 
@@ -1119,9 +1140,9 @@ verify → append → regenerate → validate → changes-since → get-computat
 | `okf_graph`              | Inspect the cross-link graph. With a concept id: its outgoing links, backlinks and broken links. Without: bundle-wide stats.                                                                                  |
 | `okf_search`             | Full-text search across concept titles, descriptions, tags and bodies. Returns the best-matching concept id first, then spreads the remaining results across top-level id families, so the list is not in descending score order. |
 | `okf_audit`              | Audit the bundle's trust, freshness and lifecycle signals (§5.3–§5.5): counts by trust tier and status, plus the concepts needing attention. Read-only.                                                       |
-| `okf_write_concept`      | Create or update a concept, refreshing `generated.at`. The frontmatter must contain non-empty type, title and description. |
+| `okf_write_concept`      | Create or update a concept, refreshing `generated.at`. Requires non-empty type, title and description. Attested computations and their referenced computation or attester files are protected by default. |
 | `okf_verify`             | Appends the caller's `{by, at}` review event to each concept's `verified` list (§5.2). Never infer a review from a PR approval. |
-| `okf_append_log`         | Append an entry to the bundle root log.md under today's date (ISO). Note: log.md is re-rendered through the strict §9 model, so non-conforming prose or comments in a hand-authored log.md are not preserved; a leading frontmatter block is kept as it was. |
+| `okf_append_log`         | Insert an entry in the root log under today's ISO date and preserve the existing text. |
 | `okf_regenerate_indexes` | Regenerate every index.md in the bundle (progressive-disclosure listings). Run after adding or changing concepts.                                                                                             |
 | `okf_validate_bundle`    | Validate the bundle against OKF v0.2 conformance (§11). Returns the diagnostics report.                                                                                                                        |
 | `okf_changes_since`      | Summarize bundle changes since a given ISO date, aggregated from every log.md in the bundle.                                                                                                                  |
@@ -1159,7 +1180,11 @@ historical ungated meaning so existing hosts are not changed under them.
 
 `okf_write_concept` rewrites an existing concept only after `okf_read_concept`
 showed this session that concept whole, at the version the image holds; it
-creates one only after a read showed it absent. A read records nothing when
+creates one only after a read showed it absent. The tool refuses writes when
+the current or proposed type is `Attested Computation`, or the bundle image
+lists the target as a computation or attester file. A host can opt into tool
+writes with `OkfBundleTools.AllowComputationWrites`. The observation gate
+still applies. A read records nothing when
 it could not show the frontmatter (`(frontmatter not shown: …)`: past the
 display limit, or holding a tag only a `%TAG` directive can write), and says
 the concept cannot be rewritten through the tool. A file that exists but is
@@ -1326,12 +1351,15 @@ A few known v1 caveats:
 
 ### Attested computation (OKF4net.Attestation)
 
-`src/OKF4net.Attestation/` orchestrates [§10 Attested
-Computations](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md):
-a concept can declare a runtime/parameters/computation/executor/attester
-contract (`Frontmatter.ComputationContract`) and a sanctioned computation —
-an inline fenced `# Computation` block or a `computation:` file resolved via
-§6.2 path-safe resolution (`OkfDocument.Computation()`). The host plugs in
+`src/OKF4net.Attestation/` orchestrates the sanctioned computation defined
+by the concept's `Frontmatter.ComputationContract` (v0.3 §10).
+`OkfDocument.Computation()` gives a present `computation:` file path
+precedence, resolved under §6.2. Otherwise it locates the first fenced
+block in the section opened by a top-level ATX heading of any level with
+visible text `Computation`. The next top-level heading of equal or higher
+level, including a setext heading, ends the section. A fence nested inside a
+list or quote can count. Code and HTML blocks and comments cannot supply a
+heading. The host plugs in
 `IParameterBinder`, `IComputationExecutor` and `IAttester` per runtime name
 through an `IAttestationRuntimeRegistry`; `AttestationOrchestrator.RunAsync`
 drives one run end to end — resolve → bind → execute → receipt-shape check →
@@ -1346,7 +1374,15 @@ non-mapping entries, set `ComputationContract.HasIgnoredParameters`;
 `Capture` refuses to run until those entries are repaired. A non-boolean
 `required` value (even `"false"`) warns and means required; an absent or empty
 flag defaults to false. A scalar `executor.receipt: job_id` requires that
-field in the returned receipt just as `[job_id]` does.
+field in the returned receipt just as `[job_id]` does. A present non-scalar
+`computation` sets `AttestedComputationContract.HasMalformedComputation`
+and prevents inline fallback. Non-scalar receipt items set
+`Executor.HasIgnoredReceiptItems`. Capture refuses both cases. The
+orchestrator gives `IParameterBinder` only values named by the contract, using
+exact names. The container binder checks `date` and `timestamp` values
+against their declared types. Its SQL receipt echoes the submitted SQL.
+Comparison with that echo cannot establish what expanded artifact the engine
+actually ran. [Container host and sample receipts](bundles/README.md)
 
 ```csharp
 using OKF4net;
@@ -1488,7 +1524,7 @@ This table is also published as the
 | §3 Bundle structure                   | `OKF4net.Bundle`, `Bundle.ReservedFilenames`                   |
 | §3.2 Concepts, assets and other files | `Bundle.Concepts`, `Bundle.NonConceptFiles`, `ResolvedLink.TargetKind`, bounded image copying in `okf-render` |
 | §4 Concept documents                  | `OKF4net.OkfDocument`, `OKF4net.Frontmatter`                   |
-| §4.2 Body                            | `OkfDocument.Computation()` (fenced `# Computation` heading), tables and footnotes in `okf-render` |
+| §4.2 Body                            | `OkfDocument.Computation()` (fence within an ATX `Computation` section), tables and footnotes in `okf-render` |
 | §5 Provenance, trust, and lifecycle   | `Frontmatter.Sources`/`Generated`/`Verified`/`TrustTier`/`Status`/`StaleAfter`, `Actor`/`Trust`/`Provenance`/`Lifecycle` |
 | §5.2 Generation and verification stamps | `Frontmatter.Generated`/`Verified`, `BundleConceptWriter.RecordVerifications` for history and `ContentChange` for generation timestamps |
 | §5.3 Trust tiers | `Trust.CurrentEvents` and `Trust.DeriveTier`, exposed as `Frontmatter.CurrentVerified` and `Frontmatter.TrustTier` |

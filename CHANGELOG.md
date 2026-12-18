@@ -68,6 +68,82 @@ and this project adheres to
 
 ### Changed (breaking)
 
+- **Root-index diagnostics (OKF v0.3 §4.1, §8.1, §11.2, lot 7).**
+  `DiagnosticCode.RootIndexExtraFrontmatter` is obsolete and the validator
+  no longer emits it. Root metadata and extension keys are allowed.
+  **Migration:** remove the obsolete case from diagnostic handlers and keep bundle metadata in the root index.
+- **Root-index regeneration (OKF v0.3 §4.1, §8.1, lot 7).**
+  Regeneration keeps the whole root frontmatter, including roots without
+  `okf_version`. A demoted mapping with any key can now skip regeneration.
+  For a BOM the CLI reports “the existing index.md was left as it is: line 1
+  starts with a byte-order mark, so it opens no frontmatter; fix line 1 first”.
+  **Migration:** fix the opening fence before regenerating and remove obsolete keys explicitly.
+- **Bundle metadata (OKF v0.3 §8.1, lot 7).** `Bundle.Metadata` returns
+  `BundleMetadata` with `OkfVersion`, `Title`, `Description`, `License`
+  and `Extensions`. `okf info` and `okf info --json` show available
+  metadata, with the JSON `extensions` field rendered as YAML text.
+  **Migration:** read `Bundle.Metadata` in hosts and allow the new optional fields in consumers of `okf info`.
+- **Diagnostic codes (OKF v0.3 §8–§10, lot 7).** Appended
+  `ComputationMalformed`, `ExecutorReceiptItemIgnored`,
+  `BundleMetadataNotText`, `InvalidBundleLicense`, `LogHasFrontmatter`,
+  `LogDayOutOfOrder`, `LogDateDuplicate`, `LogEntryOutsideDay` and
+  `IndexMissingSectionHeading`.
+  **Migration:** extend enum switches and JSON diagnostic allowlists with these names.
+- **Log parsing (OKF v0.3 §9, lot 7).** `ChangeLog.Parse` gets days from
+  top-level level-two Markdown headings, including setext headings, and reads
+  prose paragraphs and list items. `LogEntry.Text` can span multiple lines.
+  `ChangeLog.IsIsoDate` checks the Gregorian calendar as well as the shape.
+  **Migration:** handle multiline entry text and use real calendar dates in all day headings.
+- **Log frontmatter (OKF v0.3 §9, §11.1, lot 7).** A leading YAML mapping
+  in `log.md` is a `LogHasFrontmatter` error. It is skipped on read and
+  preserved on append. The mappings in `bundles/acme_retail/log.md` and
+  `bundles/meridian_transit/log.md` were removed by hand. The upstream
+  v0.3 copy replaces `acme_retail` in lot 8.
+  **Migration:** remove the frontmatter fences and mapping from each log, keeping its Markdown history.
+- **Log insertion (OKF v0.3 §9, lot 7).** `BundleConceptWriter.AppendLog`
+  inserts text in a matching day or adds a day at its date position, keeping
+  the existing text and using its line endings. It no longer refuses a
+  leading unreadable block (R25), a frontmatter mapping with lone CR or
+  with a day heading before ungrouped entries (R26), or an unclosed
+  opening `---` fence (R33). `ChangeLog.ToMarkdown` still renders the parsed model.
+  **Migration:** use `AppendLog` for edits and repair unwanted log text separately.
+- **Inline computation location (OKF v0.3 §10.3, lot 7).**
+  `OkfDocument.Computation()` finds the first fenced block under a
+  top-level ATX heading with visible text `Computation` at any level.
+  Prose and deeper headings can precede the fence. A top-level heading
+  at the same or a higher level ends the section, including setext.
+  Hidden headings and fences are ignored.
+  **Migration:** review which block is first under the visible heading and keep a single sanctioned fence there.
+- **Malformed computation contracts (OKF v0.3 §10.2–§10.3, lot 7).**
+  `AttestedComputationContract.HasMalformedComputation` reports a present
+  non-scalar `computation`, which blocks fallback to inline code.
+  `Executor.HasIgnoredReceiptItems` reports malformed receipt entries.
+  `AttestationOrchestrator.Capture` refuses both contracts.
+  **Migration:** supply a scalar computation path or omit it, and give receipt requirements as field names.
+- **Host binder input (OKF v0.3 §10.3, lot 7).** The orchestrator passes
+  only values for declared parameters to `IParameterBinder`, matched
+  by exact name.
+  **Migration:** put host settings in host configuration and declare every parameter the binder consumes.
+- **Container temporal parameters (OKF v0.3 §10.2, lot 7).**
+  `AllowlistParameterBinder` checks `date` and `timestamp`. Strings
+  must be calendar-valid RFC 3339 full dates or date-times with offsets,
+  respectively. A date accepts `DateOnly`, `DateTime` or `DateTimeOffset`.
+  A timestamp accepts `DateTime` or `DateTimeOffset`.
+  **Migration:** send a full date for `date` and an offset-bearing date-time for `timestamp` when passing strings.
+- **Agent computation writes (OKF v0.3 §10.3, lot 7).** The model-facing
+  `okf_write_concept` tool refuses writes to existing or proposed
+  Attested Computation concepts and to computation or attester files listed
+  by the loaded bundle.
+  **Migration:** set `OkfBundleTools.AllowComputationWrites = true` for a host that explicitly permits these tool writes.
+- **Generated index entries (OKF v0.3 §8, lot 7).** `IndexGenerator`
+  folds titles and descriptions to one line and escapes brackets and
+  backslashes in link text. The validator warns on entries before the first
+  top-level heading or with no section heading.
+  **Migration:** regenerate indexes and put hand-written entries under a heading.
+- **Known limit (lot 7).** When `AppendLog` inserts an entry at the end
+  of an unclosed code fence in `log.md`, it reports success and the entry
+  lands inside the fence, where `ChangeLog.Parse` cannot see it.
+
 - **Concept names (OKF v0.3 §2, §3.2, lot 6).** `ConceptId` now accepts the
   bundle's permitted names, including spaces, accents and punctuation. IDs keep
   their spelling and `ConceptId.Slugify` still produces ASCII slugs. Catalog,
