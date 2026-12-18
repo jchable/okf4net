@@ -1870,7 +1870,7 @@ public sealed class Bundle
             }
 
             var (kind, _, _) = Classify(new(PathResolutionKind.Key, candidate));
-            return ValueTask.FromResult(kind == LinkTargetKind.Missing ? ResourceResolutionStatus.Missing : ResourceResolutionStatus.Resolved);
+            return ValueTask.FromResult(kind is LinkTargetKind.Missing or LinkTargetKind.Directory ? ResourceResolutionStatus.Missing : ResourceResolutionStatus.Resolved);
         }
     }
 

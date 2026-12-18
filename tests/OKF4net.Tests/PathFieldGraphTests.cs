@@ -36,6 +36,16 @@ public class PathFieldGraphTests
     }
 
     [Fact]
+    public void A_directory_named_like_the_target_does_not_hide_the_root_fallback()
+    {
+        // nested/target.md/ is a directory, so the folder candidate is absent and §12.1 looks at the root.
+        var bundle = Bundle.Load(Store("resource: target.md\n").Add("target.md", Note()).Add("nested/target.md/inner.md", Note()));
+        var edge = Assert.Single(bundle.LinksFrom(Source), link => link.Field == "resource");
+        Assert.Equal(Target, edge.Target);
+        Assert.Equal("target.md", edge.Key?.ToString());
+    }
+
+    [Fact]
     public void Field_edges_resolve_all_six_fields_in_their_declared_order()
     {
         var bundle = Bundle.Load(Store("""
