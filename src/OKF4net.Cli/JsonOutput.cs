@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OKF4net.Internal;
+using OKF4net.Yaml;
 
 namespace OKF4net.Cli;
 
@@ -45,6 +46,19 @@ internal sealed record InfoJsonResult(
     /// <summary>Skipped non-reserved Markdown files; omitted from JSON when zero.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int NonConceptFileCount { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Title { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Description { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? License { get; init; }
+
+    /// <summary>Extension keys as YAML, which supports typed keys and values beyond JSON's types.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Extensions { get; init; }
 }
 
 /// <summary>The query <c>okf audit</c> applied, replayed for <c>--json</c> consumers.</summary>
@@ -211,10 +225,33 @@ internal static class JsonOutput
             parseErrors)
         {
             NonConceptFileCount = bundle.NonConceptFiles.Count,
+            Title = bundle.Metadata.Title,
+            Description = bundle.Metadata.Description,
+            License = bundle.Metadata.License,
+            Extensions = FormatExtensions(bundle.Metadata),
         };
 
         stdout.Write(JsonSerializer.Serialize(result, CliJsonContext.Default.InfoJsonResult));
         stdout.Write("\n");
+    }
+
+    /// <summary>Formats the same extension mapping for both forms of <c>info</c>.</summary>
+    internal static string? FormatExtensions(BundleMetadata metadata)
+    {
+        if (metadata.Extensions.IsEmpty)
+        {
+            return null;
+        }
+
+        try
+        {
+            return YamlEmitter.EmitEscapingInvisible(metadata.Extensions);
+        }
+        catch (YamlEmitException)
+        {
+            // Some YAML depends on source directives, and the emitter also bounds display size.
+            return "# Extension metadata could not be displayed; see the root index.md.\n";
+        }
     }
 
     /// <summary>Writes <c>okf audit --json</c>'s result to <paramref name="stdout"/> as a single line-terminated JSON document.</summary>

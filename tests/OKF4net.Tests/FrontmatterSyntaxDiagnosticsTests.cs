@@ -327,16 +327,16 @@ public class FrontmatterSyntaxDiagnosticsTests
         Assert.Single(Of(report, DiagnosticCode.YamlVersionDirective));
         Assert.Single(Of(report, DiagnosticCode.CustomYamlTag));
         Assert.Single(Of(report, DiagnosticCode.MergeKey));
-        Assert.Single(Of(report, DiagnosticCode.RootIndexExtraFrontmatter));
+        Assert.True(report.IsConformant);
     }
 
     [Fact]
     public void A_tagged_key_in_the_root_index_is_another_key_and_warns()
     {
-        // `!x okf_version` is not the key `okf_version` (§12): the existing error, and the tag.
+        // `!x okf_version` is an extension key (v0.3 §8.1) and still carries a custom tag.
         var report = ValidateRootIndex("---\n!x okf_version: '0.2'\n---\n\n# Listing\n");
 
-        Assert.Single(Of(report, DiagnosticCode.RootIndexExtraFrontmatter));
+        Assert.True(report.IsConformant);
         Assert.Single(Of(report, DiagnosticCode.CustomYamlTag));
         Assert.Empty(Of(report, DiagnosticCode.UnsupportedOkfVersion));
     }

@@ -126,7 +126,7 @@ public class IndexGeneratorProviderTests
 
         Assert.True(IndexGenerator.RegenerateIndexes(storage).Succeeded);
 
-        Assert.Equal("---\n!acme\nokf_version: \"0.2\"\n---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
+        Assert.Equal("---\n!acme\nokf_version: \"0.2\"\ntitle: x\n---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
     }
 
     /// <summary>
@@ -143,7 +143,7 @@ public class IndexGeneratorProviderTests
 
         var text = RawText(storage, "index.md");
         Assert.True(text.Length < entry.Length + 100, $"{text.Length} characters written");
-        Assert.True(string.Equals($"---\n{entry}---\n\n# Note\n\n* [A](a.md) - a.\n", text, StringComparison.Ordinal), "the entry's bytes changed");
+        Assert.True(string.Equals($"---\n{entry}title: x\n---\n\n# Note\n\n* [A](a.md) - a.\n", text, StringComparison.Ordinal), "the entry's bytes changed");
     }
 
     /// <summary>A tag only a <c>%TAG</c> directive can write is one the emitter refuses: the entry is kept, so nothing refuses.</summary>
@@ -155,57 +155,22 @@ public class IndexGeneratorProviderTests
 
         Assert.True(IndexGenerator.RegenerateIndexes(storage).Succeeded);
 
-        Assert.Equal($"---\n{Block}---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
+        Assert.Equal($"---\n{Block}title: x\n---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
     }
 
-    /// <summary>
-    /// Final review (M1): a root that must be emitted again whole (written in flow) under a tag the
-    /// emitter refuses cannot be edited. The root is left as it is, reported by name, never by
-    /// content, and the other directories are written; the string overloads skip it and hand
-    /// the reason to their callback, as for a root that only looks like a fence.
-    /// </summary>
-    [Fact]
-    public void A_root_index_the_edit_refuses_is_left_as_it_is_and_reported()
-    {
-        const string Root = "---\n%TAG !e! foo\n--- !e!bar\n{okf_version: \"0.3\", extra: 1}\n---\n";
-        const string Reason = "the existing index.md was left as it is: its frontmatter could not be edited to keep okf_version alone (YamlEmitException)";
-        var storage = Storage(("index.md", Root), ("a/x.md", Doc("Note", "X", "x.")));
-
-        var report = IndexGenerator.RegenerateIndexes(storage);
-
-        var failure = Assert.Single(report.Failed);
-        Assert.Equal(K("index.md"), failure.Key);
-        Assert.Equal(Reason, failure.Reason);
-        Assert.Equal([K("a/index.md")], report.Written);
-        Assert.Equal(Root, RawText(storage, "index.md"));
-
-        var legacyStorage = Storage(("index.md", Root), ("a/x.md", Doc("Note", "X", "x.")));
-        string? left = null;
-        var legacy = IndexGenerator.Regenerate(legacyStorage, IndexGenerator.DefaultSynthesize, BundleLoadOptions.Default, legacy: true, reason => left = reason);
-        Assert.Equal([K("a/index.md")], legacy.Written);
-        Assert.Empty(legacy.Failed);
-        Assert.Equal(Reason, left);
-        Assert.Equal(Root, RawText(legacyStorage, "index.md"));
-    }
-
-    /// <summary>
-    /// Where the other keys cannot be removed alone (a root written in flow, a key written with
-    /// <c>?</c>, an <c>okf_version</c> that is an alias into a removed key), the whole frontmatter
-    /// is emitted again (design §6.5, point 4): the value stays, its spelling does not.
-    /// </summary>
+    /// <summary>Root metadata keeps its source representation (v0.3 §4 and §8.1).</summary>
     [Theory]
-    [InlineData("{okf_version: 0.30, title: x}\n", "okf_version: 0.3\n")]
-    [InlineData("okf_version: '0.2'\n? title\n: x\n", "okf_version: \"0.2\"\n")]
-    [InlineData("a: &v '0.2'\nokf_version: *v\n", "okf_version: \"0.2\"\n")]
-    // A flow root with nothing to remove is not touched.
-    [InlineData("{okf_version: 0.30}\n", "{okf_version: 0.30}\n")]
-    public void A_root_frontmatter_that_cannot_be_edited_in_place_is_emitted_again_with_the_same_value(string before, string after)
+    [InlineData("{okf_version: 0.30, title: x}\n")]
+    [InlineData("okf_version: '0.2'\n? title\n: x\n")]
+    [InlineData("a: &v '0.2'\nokf_version: *v\n")]
+    [InlineData("%TAG !e! foo\n--- !e!bar\n{okf_version: '0.2', extra: 1}\n")]
+    public void A_root_frontmatter_keeps_its_flow_keys_aliases_and_tags(string yaml)
     {
-        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", $"---\n{before}---\n\n# stale\n"));
+        var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", $"---\n{yaml}---\n\n# stale\n"));
 
         Assert.True(IndexGenerator.RegenerateIndexes(storage).Succeeded);
 
-        Assert.Equal($"---\n{after}---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
+        Assert.Equal($"---\n{yaml}---\n\n# Note\n\n* [A](a.md) - a.\n", RawText(storage, "index.md"));
     }
 
     /// <summary>The regenerated body takes the root's line breaks, and a regeneration of its own output changes nothing.</summary>
@@ -218,7 +183,7 @@ public class IndexGeneratorProviderTests
         string Lines(params string[] lines) => string.Concat(lines.Select(l => l + eol));
         const string Entry = "okf_version: \"0.2\"  # pinned";
         var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", Lines("---", Entry, "title: x", "---", "", "# stale")));
-        var expected = Lines("---", Entry, "---", "", "# Note", "", "* [A](a.md) - a.");
+        var expected = Lines("---", Entry, "title: x", "---", "", "# Note", "", "* [A](a.md) - a.");
 
         IndexGenerator.RegenerateIndexes(storage);
         Assert.Equal(expected, RawText(storage, "index.md"));
@@ -424,12 +389,11 @@ public class IndexGeneratorProviderTests
     /// Ruling R33, the other side: a root without frontmatter whose first non-blank line looks like
     /// no fence keeps today's behaviour, blank lines before it or not, and so does a <c>---</c>
     /// glued to text (no YAML comment). Ruling R39: so does a <c>---</c> after blank lines whose
-    /// lines, up to the next fence-like line or the end, hold no <c>okf_version</c> key (a
-    /// thematic break before text, a block of other keys, an <c>okf_version</c> past the next rule).
+    /// lines, up to the next fence-like line or the end, hold no metadata (a thematic
+    /// break before text, or an <c>okf_version</c> past the next rule).
     /// </summary>
     [Theory]
     [InlineData("\n---\n\nSome text\n")]
-    [InlineData("\n---\ntitle: x\n---\n# Knowledge\n")]
     [InlineData("\n---\n# Knowledge\n---\nokf_version: 1\n")]
     [InlineData("\n# Knowledge\n---\n")]
     [InlineData("\uFEFF# Knowledge\n")]

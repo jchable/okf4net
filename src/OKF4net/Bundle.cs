@@ -187,7 +187,6 @@ public sealed class Bundle
     private readonly Dictionary<ConceptId, int> _index;
     private readonly Dictionary<ConceptId, List<ResolvedLink>> _outbound;
     private readonly Dictionary<ConceptId, List<ConceptId>> _backlinks;
-    private readonly string? _okfVersion;
     private readonly bool _allowsLegacyPathFallback;
 
     private Bundle(
@@ -195,7 +194,7 @@ public sealed class Bundle
         BundleLoadOptions options,
         BundleKeyValidator validator,
         BundleVersion version,
-        (string? Display, bool AllowsLegacyPathFallback) okfVersion,
+        (BundleMetadata Metadata, bool AllowsLegacyPathFallback) metadata,
         List<Concept> concepts,
         List<NonConceptFile> nonConceptFiles,
         Dictionary<ConceptId, int> index,
@@ -213,7 +212,7 @@ public sealed class Bundle
         Options = options;
         _validator = validator;
         Version = version;
-        (_okfVersion, _allowsLegacyPathFallback) = okfVersion;
+        (Metadata, _allowsLegacyPathFallback) = metadata;
         Concepts = concepts;
         NonConceptFiles = nonConceptFiles.AsReadOnly();
         _index = index;
@@ -579,7 +578,12 @@ public sealed class Bundle
         }
 
         var (outbound, backlinks) = BuildGraph(concepts, index, scannedLinks, tree.Accepted);
-        var okfVersion = await ComputeOkfVersionAsync(provider, limits, indexKeys, chunk, ct).ConfigureAwait(false);
+        var (metadata, allowsLegacyPathFallback, metadataEstimate) = await ReadMetadataAsync(provider, limits, indexKeys, chunk, ct).ConfigureAwait(false);
+        estimate += metadataEstimate;
+        if (ceiling is { } withMetadata && estimate > withMetadata)
+        {
+            throw Translate(new BundleMemoryCeilingExceededException(withMetadata, estimate), null);
+        }
 
         // One path order for every problem, whatever stage found it (a bound, the tree
         // validation, the read, the parse): the order the loader before the seam reported its
@@ -588,7 +592,7 @@ public sealed class Bundle
         // names that compare equal (`a\b.md` and `a/b.md`) keep the order they were found in.
         parseProblems = [.. parseProblems.OrderBy(p => p.RawName, Comparer<string>.Create(PathOrdering.CompareComponentWise))];
 
-        var bundle = new Bundle(provider, options, validator, version, okfVersion, concepts, nonConceptFiles, index, indexKeys, logKeys, parseProblems, rejectedKeys, tree.RejectedPrefixes.ToList(), portabilityIssues, objectVersions, outbound, backlinks)
+        var bundle = new Bundle(provider, options, validator, version, (metadata, allowsLegacyPathFallback), concepts, nonConceptFiles, index, indexKeys, logKeys, parseProblems, rejectedKeys, tree.RejectedPrefixes.ToList(), portabilityIssues, objectVersions, outbound, backlinks)
         {
             EstimatedMemoryBytes = estimate,
         };
@@ -1066,8 +1070,9 @@ public sealed class Bundle
     /// every tag that uses it) — approximate, not a measurement of the managed heap (a calibration test pins it
     /// against retained bytes on reference bundles, and holds that no frontmatter shape it measures is counted below
     /// its tolerance, some being counted well above). The figure
-    /// <see cref="BundleLoadOptions.MemoryCeilingBytes"/> is enforced against. Index files, <c>log.md</c> and the
-    /// executable resources surveyed at the load are not held by the image and are not counted.
+    /// <see cref="BundleLoadOptions.MemoryCeilingBytes"/> is enforced against. The root index's retained
+    /// metadata is charged for its YAML block and parsed values. Index bodies, <c>log.md</c> and the
+    /// executable resources surveyed at the load are discarded, so their contents are not counted.
     /// Non-concepts are charged only for their text (or byte count when not UTF-8) and name;
     /// their documents are discarded, so that part of the estimate is deliberately conservative.
     /// </summary>
@@ -1241,19 +1246,19 @@ public sealed class Bundle
     /// root <c>index.md</c> that is gone, over the byte bound, unreadable or not valid
     /// UTF-8 when it is read) is a stored value like any other. Any other provider failure
     /// while reading it — a refusal by the provider's STRICT guards, for instance — is not a
-    /// <c>null</c>: the load throws <see cref="BundleLoadException"/>. The backing field is <c>readonly</c> and
-    /// set in the constructor before the instance is published, so
-    /// <see cref="Bundle"/> instances shared and read concurrently (e.g. across
-    /// tool invocations in <c>OkfBundleTools</c>) need no lock.
+    /// <c>null</c>: the load throws <see cref="BundleLoadException"/>.
     /// </summary>
-    public string? OkfVersion => _okfVersion;
+    public string? OkfVersion => Metadata.OkfVersion;
 
-    private static async ValueTask<(string? Display, bool AllowsLegacyPathFallback)> ComputeOkfVersionAsync(IBundleProvider provider, BundleLimits limits, List<BundleKey> indexKeys, byte[] chunk, CancellationToken ct)
+    /// <summary>Bundle-level metadata captured at load time from the root <c>index.md</c> (v0.3 §8.1).</summary>
+    public BundleMetadata Metadata { get; }
+
+    private static async ValueTask<(BundleMetadata Metadata, bool AllowsLegacyPathFallback, long Estimate)> ReadMetadataAsync(IBundleProvider provider, BundleLimits limits, List<BundleKey> indexKeys, byte[] chunk, CancellationToken ct)
     {
         var key = BundleKey.Parse(IndexFilename);
         if (!indexKeys.Contains(key))
         {
-            return (null, true);
+            return (new BundleMetadata(), true, 0);
         }
 
         string text;
@@ -1263,12 +1268,12 @@ public sealed class Bundle
         }
         catch (BundleObjectNotFoundException)
         {
-            return (null, true);
+            return (new BundleMetadata(), true, 0);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
         {
             // An unreadable version keeps the display value absent and disables the §12.1 fallback.
-            return (null, false);
+            return (new BundleMetadata(), false, 0);
         }
         catch (BundleProviderException e)
         {
@@ -1283,7 +1288,7 @@ public sealed class Bundle
         }
         catch (DocumentParseException)
         {
-            return (null, false);
+            return (new BundleMetadata(), false, 0);
         }
 
         var declared = Frontmatter.Present(doc.Frontmatter.Get("okf_version"));
@@ -1291,7 +1296,15 @@ public sealed class Bundle
         var allowsFallback = declared is null || declared is YamlString { Value: var version }
             && version.AsSpan().IndexOfAnyExcept("0123456789.") < 0
             && System.Version.TryParse(version, out var parsed) && parsed is { Major: 0, Minor: <= 2, Build: -1 };
-        return (declared?.AsDisplayString(), allowsFallback);
+
+        var estimate = 0L;
+        if (!doc.Frontmatter.IsEmpty && FrontmatterEnvelope.Find(text, out var envelope, out _) == FrontmatterEnvelopeKind.Found)
+        {
+            var bytes = OkfEncodings.NoBom.GetByteCount(text.AsSpan(envelope.BlockStart, envelope.BlockEnd - envelope.BlockStart));
+            estimate = SnapshotMemory.OfObject(bytes) + SnapshotMemory.OfFrontmatter(doc);
+        }
+
+        return (new BundleMetadata(doc.Frontmatter.AsMapping()), allowsFallback, estimate);
     }
 
     /// <summary>
@@ -1433,6 +1446,10 @@ public sealed class Bundle
         var (key, status) = await ResolveResourceAsync(concept, rawPath, ProbeResourceKeyAsync, ct).ConfigureAwait(false);
         return (status == ResourceResolutionStatus.Resolved ? key : null, status);
     }
+
+    /// <summary>Resolves a path field declared by the root index (v0.3 §8.1).</summary>
+    internal ValueTask<ResourceResolutionStatus> ResolveRootIndexResourceAsync(BundleKey indexKey, string rawPath, CancellationToken ct) =>
+        ProbeResolutionAsync(OkfPathResolver.Resolve(indexKey, rawPath, PathContext.Field), ProbeResourceKeyAsync, ct);
 
     private async ValueTask<(BundleKey? Key, ResourceResolutionStatus Status)> ResolveResourceAsync(
         Concept concept, string rawPath, Func<BundleKey, CancellationToken, ValueTask<ResourceResolutionStatus>> probe, CancellationToken ct)

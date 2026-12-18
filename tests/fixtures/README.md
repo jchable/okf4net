@@ -168,6 +168,15 @@ the same two regimes as every other snapshot.
 
 ## Revision log
 
+## v0.3 lot 7: root index metadata (2026-12-18)
+
+**Semantic change, listed for review.** Under the maintainer's directive to run
+the lots without intermediate arbitration, the orchestrator ruled that
+`golden/validate-reserved.out` should reflect OKF v0.3 §8.1. The root index may
+declare bundle metadata and extension keys. The root-index error line was
+removed by hand and the footer now reports 3 errors instead of 4. The verdict
+and exit code 1 are unchanged. No input bundle changed.
+
 ## v0.3 lot 5: verification history (2026-12-16)
 
 Semantic change: a document a verb writes. The maintainer approved

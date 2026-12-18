@@ -531,7 +531,7 @@ public static class IndexGenerator
                     // another process, malformed YAML, bad encoding), or whose first non-blank
                     // line only looks like a fence, is left untouched rather than silently overwritten
                     // frontmatter-free, so a transient read failure or a stray blank can never
-                    // drop the okf_version marker okf-mcp's discovery relies on.
+                    // drop bundle metadata, including the marker okf-mcp's discovery relies on.
                     if (legacy)
                     {
                         onRootLeft?.Invoke(unreadable);
@@ -542,22 +542,13 @@ public static class IndexGenerator
 
                 var content = body;
 
-                // The bundle-root index.md is the only place frontmatter is spec-sanctioned
-                // at all (§12: the okf_version marker, see Bundle.OkfVersion), and even there
-                // ONLY the okf_version key is sanctioned (§8) -- every other index.md must
-                // have none. So only the root's existing okf_version entry (never the rest
-                // of its frontmatter) is carried forward; a non-root index.md is body only.
-                // Both self-heal every §8 violation regeneration can reach.
-                if (current?.Root is { } root && root.Document.Frontmatter.Get("okf_version") is { } okfVersion)
+                // OKF v0.3 §8.1 keeps the whole root frontmatter, including unknown keys and
+                // comments. The targeted edit changes only the body (§4, §4.1).
+                if (current?.Root is { Document.HasFrontmatterBlock: true } root)
                 {
-                    // The file's own text, edited (design §6.5): the entry keeps its bytes (§4,
-                    // a value not changed is not re-serialized) and the mapping its tag.
-                    var wanted = new YamlMapping { Tag = root.Document.Frontmatter.AsMapping().Tag };
-                    wanted.Insert("okf_version", okfVersion);
-                    BundleConceptWriter.ApplyContentChange(wanted, ContentChange.Trivial);
                     try
                     {
-                        content = FrontmatterEdit.Apply(root.Text, wanted, body).Text;
+                        content = FrontmatterEdit.Apply(root.Text, root.Document.Frontmatter.AsMapping(), body).Text;
                     }
                     catch (Exception e) when (e is YamlEmitException or DocumentValidationException)
                     {
@@ -565,7 +556,7 @@ public static class IndexGenerator
                         // emitter refuses, a candidate that never reads back) is left as it is,
                         // like an unreadable one: the reason names index.md and the exception
                         // type, never the emitter's message, which can quote the file's tag.
-                        var left = $"the existing index.md was left as it is: its frontmatter could not be edited to keep okf_version alone ({e.GetType().Name})";
+                        var left = $"the existing index.md was left as it is: its frontmatter could not be preserved ({e.GetType().Name})";
                         if (legacy)
                         {
                             onRootLeft?.Invoke(left);
@@ -615,10 +606,10 @@ public static class IndexGenerator
     /// document (strict UTF-8, the core's one bounded reader). <c>Unreadable</c> is the reason a root
     /// <c>index.md</c> that exists is left as it is: it cannot be read, decoded or parsed, or
     /// it has no frontmatter block while its first non-blank line only looks like a fence
-    /// (<see cref="OkfDocument.DemotedOkfVersionProblem"/>: line 1 <c>---</c> followed by blanks or
+    /// (<see cref="OkfDocument.DemotedRootIndexFrontmatterProblem"/>: line 1 <c>---</c> followed by blanks or
     /// a comment, indented, or after a byte-order mark; or a later such line, after blank lines,
-    /// opening lines that hold an <c>okf_version</c> key; OKF v0.3 §4, rulings R20, R33 and R39),
-    /// which a rewrite would turn into body text, <c>okf_version</c> included. The reason names
+    /// opening lines that hold a mapping or a key; OKF v0.3 §4 and §8.1, rulings R20, R33 and R39).
+    /// Regeneration would discard the demoted block. The reason names
     /// that line and its cause, never the file's content.
     /// </summary>
     private static async ValueTask<((BundleObjectVersion Version, (string Text, OkfDocument Document)? Root)? Current, string? Unreadable)> ReadCurrentIndexAsync(IBundleProvider provider, BundleKey key, bool isRoot, BundleLimits limits, CancellationToken ct)
@@ -640,7 +631,7 @@ public static class IndexGenerator
 
             var read = await Bundle.ReadTextAtAsync(provider, key, limits, new byte[Bundle.ReadChunkBytes], null, ct).ConfigureAwait(false);
             var document = OkfDocument.Parse(read.Text);
-            if (document.DemotedOkfVersionProblem() is { } lookalike)
+            if (document.DemotedRootIndexFrontmatterProblem() is { } lookalike)
             {
                 return (null, "the existing index.md was left as it is: " + lookalike);
             }

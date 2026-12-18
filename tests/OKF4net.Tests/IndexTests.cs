@@ -103,57 +103,6 @@ public class IndexTests
     }
 
     [Fact]
-    public void Regenerate_strips_extra_keys_from_root_index_keeping_only_okf_version()
-    {
-        // §8 sanctions ONLY the okf_version key on the bundle-root
-        // index.md; regeneration must self-heal a RootIndexExtraFrontmatter
-        // violation (now Severity.Error, see BundleValidator) instead of
-        // carrying an extra key forward indefinitely, the same way it
-        // already self-heals a non-root index.md's frontmatter (see
-        // Regenerate_still_strips_stray_frontmatter_from_non_root_index).
-        using var tmp = new TempDir();
-        tmp.Write(
-            "index.md",
-            "---\n" +
-            "okf_version: \"0.2\"\n" +
-            "title: extra\n" +
-            "---\n\n" +
-            "# Knowledge\n");
-        WriteDoc(tmp, "projects/project-x.md", "Project", "Project X", "Uses PostgreSQL.");
-
-        var written = IndexGenerator.RegenerateIndexes(tmp.Path);
-        Assert.Contains(Path.Combine(tmp.Path, "index.md"), written);
-
-        var rootIndex = File.ReadAllText(Path.Combine(tmp.Path, "index.md"));
-        var doc = OkfDocument.Parse(rootIndex);
-        Assert.Equal("0.2", doc.Frontmatter.Get("okf_version")?.AsDisplayString());
-        Assert.Null(doc.Frontmatter.Get("title"));
-    }
-
-    [Fact]
-    public void Regenerate_drops_all_root_index_frontmatter_when_okf_version_absent()
-    {
-        // A root index.md with stray frontmatter but no okf_version key at
-        // all has nothing §8 sanctions preserving -- regeneration drops it
-        // entirely, same as a non-root index.md.
-        using var tmp = new TempDir();
-        tmp.Write(
-            "index.md",
-            "---\n" +
-            "title: stray\n" +
-            "---\n\n" +
-            "# Knowledge\n");
-        WriteDoc(tmp, "projects/project-x.md", "Project", "Project X", "Uses PostgreSQL.");
-
-        var written = IndexGenerator.RegenerateIndexes(tmp.Path);
-        Assert.Contains(Path.Combine(tmp.Path, "index.md"), written);
-
-        var rootIndex = File.ReadAllText(Path.Combine(tmp.Path, "index.md"));
-        Assert.DoesNotContain("stray", rootIndex);
-        Assert.False(rootIndex.StartsWith("---\n", StringComparison.Ordinal));
-    }
-
-    [Fact]
     public void Regenerate_root_index_marker_survives_repeated_regenerations()
     {
         // The preserved frontmatter is written by the targeted edit
@@ -185,7 +134,7 @@ public class IndexTests
 
     /// <summary>
     /// OKF v0.3 §4: a producer that modifies a file does not re-serialize a value it did not
-    /// change. <c>okf index</c> rebuilds the root's body and removes its other keys, and the
+    /// change. <c>okf index</c> rebuilds the root's body, and the
     /// <c>okf_version</c> entry keeps its number spelling, its quotes and its comment.
     /// </summary>
     [Theory]
@@ -201,38 +150,7 @@ public class IndexTests
         var r = TestPaths.Run(["index", tmp.Path]);
 
         Assert.Equal(0, r.Code);
-        Assert.Equal($"---\n{entry}\n---\n\n# Note\n\n* [A](a.md) - a.\n", File.ReadAllText(rootPath));
-    }
-
-    /// <summary>
-    /// The other root keys are removed with their own lines (a comment at the end of one of
-    /// them, or between the lines of its value, goes with it). A comment line before or after
-    /// such a key belongs to no entry and stays (design §6.5, point 3).
-    /// </summary>
-    [Theory]
-    [InlineData(
-        "# about the version\nokf_version: \"0.2\"\n# about the title\ntitle: extra  # goes\n# between\nowner:\n  - a  # goes\n  # goes too\n  - b\n# last\n",
-        "# about the version\nokf_version: \"0.2\"\n# about the title\n# between\n# last\n")]
-    [InlineData(
-        "title: extra\n# kept\nokf_version: 0.30\n",
-        "# kept\nokf_version: 0.30\n")]
-    // After a block scalar, a comment indented deeper than the removed key would be read as the
-    // value's content once that key is gone: it is written at the removed key's column.
-    [InlineData(
-        "okf_version: |-\n  0.2\ntitle: x\n    # indented\n",
-        "okf_version: |-\n  0.2\n# indented\n")]
-    public void Regeneration_removes_the_other_root_keys_and_keeps_the_comment_lines_around_them(string before, string after)
-    {
-        using var tmp = new TempDir();
-        var rootPath = tmp.Write("index.md", $"---\n{before}---\n\n# stale\n");
-        WriteDoc(tmp, "a.md", "Note", "A", "a.");
-        var version = OkfDocument.Parse(File.ReadAllText(rootPath)).Frontmatter.Get("okf_version");
-
-        IndexGenerator.RegenerateIndexes(tmp.Path);
-
-        var text = File.ReadAllText(rootPath);
-        Assert.Equal($"---\n{after}---\n\n# Note\n\n* [A](a.md) - a.\n", text);
-        Assert.Equal(version, OkfDocument.Parse(text).Frontmatter.Get("okf_version"));
+        Assert.Equal($"---\n{entry}\ntitle: extra\n---\n\n# Note\n\n* [A](a.md) - a.\n", File.ReadAllText(rootPath));
     }
 
     [Fact]

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // pins the obsolete path-based projections (lot D): the strings they always were, until their removal
-using OKF4net.Yaml;
 
 namespace OKF4net.Tests;
 
@@ -377,73 +376,25 @@ public class ValidateTests
         Assert.DoesNotContain(report.Diagnostics, d => d.Message.Contains("index.md"));
     }
 
-    [Fact]
-    public void Root_index_frontmatter_with_extra_keys_is_an_error()
-    {
-        using var tmp = new TempDir();
-        tmp.Write("a.md", "---\ntype: Note\ntitle: T\ndescription: D\ntimestamp: 2026-05-28\n---\nbody\n");
-        tmp.Write("index.md", "---\nokf_version: \"0.2\"\ntitle: extra\n---\n\n# Listing\n");
-        var bundle = Bundle.Load(tmp.Path);
-        var report = BundleValidator.Validate(bundle);
-
-        Assert.Contains(report.Of(Severity.Error), d => d.Message == "root index.md frontmatter must declare only `okf_version` (§12)" && d.Code == DiagnosticCode.RootIndexExtraFrontmatter && d.Field == "okf_version");
-        Assert.False(report.IsConformant);
-    }
-
-    // A key carrying a tag is not `okf_version`, whatever its text (§12). The
-    // mapping is built in code and the predicate asked directly; the test below
-    // reads the same keys from an index.md on disk, now that the reader keeps tags.
-    [Theory]
-    [InlineData("other", true)]
-    [InlineData("other", false)]
-    [InlineData("okf_version", true)]
-    [InlineData("okf_version", false)]
-    public void Root_index_frontmatter_with_a_tagged_key_declares_more_than_okf_version(string taggedKey, bool besideOkfVersion)
-    {
-        var frontmatter = new YamlMapping();
-        if (besideOkfVersion)
-        {
-            frontmatter.Insert("okf_version", new YamlString("0.2"));
-        }
-
-        frontmatter.PushRaw(new YamlString(taggedKey) { Tag = "!x" }, new YamlString("0.2"));
-
-        Assert.False(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
-    }
-
     /// <summary>
     /// End to end: the YAML 1.2 reader keeps a tag outside the core schema on the
     /// key (design §6.1), so a tagged key on disk is another key than
-    /// <c>okf_version</c>, beside it or alone: still extra frontmatter (§12).
+    /// <c>okf_version</c>, beside it or alone: a bundle extension (v0.3 §8.1).
     /// </summary>
     [Theory]
     [InlineData("---\nokf_version: \"0.2\"\n!x other: 1\n---\n\n# Listing\n")]
     [InlineData("---\n!x okf_version: \"0.2\"\n---\n\n# Listing\n")]
     [InlineData("---\nokf_version: \"0.2\"\n!x okf_version: \"0.2\"\n---\n\n# Listing\n")]
-    public void Root_index_frontmatter_with_a_tagged_key_on_disk_is_an_error(string index)
+    public void Root_index_frontmatter_with_a_tagged_key_is_conformant(string index)
     {
         using var tmp = new TempDir();
-        tmp.Write("a.md", "---\ntype: Note\n---\nbody\n");
         tmp.Write("index.md", index);
-        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+        var bundle = Bundle.Load(tmp.Path);
+        var report = BundleValidator.Validate(bundle);
 
-        Assert.Contains(report.Of(Severity.Error), d => d.Code == DiagnosticCode.RootIndexExtraFrontmatter && d.Field == "okf_version");
-        Assert.False(report.IsConformant);
-    }
-
-    [Fact]
-    public void Root_index_frontmatter_check_is_unchanged_for_untagged_and_non_string_keys()
-    {
-        var frontmatter = new YamlMapping();
-        frontmatter.Insert("okf_version", new YamlString("0.2"));
-        Assert.True(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
-
-        // A non-string key was never looked at, and still is not.
-        frontmatter.PushRaw(new YamlInt(1), new YamlInt(2));
-        Assert.True(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
-
-        frontmatter.Insert("other", new YamlInt(1));
-        Assert.False(BundleValidator.DeclaresOnlyOkfVersion(frontmatter));
+        Assert.True(report.IsConformant);
+        Assert.Equal(DiagnosticCode.CustomYamlTag, Assert.Single(report.Diagnostics).Code);
+        Assert.Equal("!x", Assert.Single(bundle.Metadata.Extensions.Entries).Key.Tag);
     }
 
     [Fact]

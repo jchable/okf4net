@@ -873,10 +873,26 @@ public static class OkfCli
         }
 
         stdout.Write($"bundle:     {bundle.Location}\n");
-        var okfVersion = bundle.OkfVersion;
-        if (okfVersion is not null)
+        var metadata = bundle.Metadata;
+        WriteMetadataField("okf_version", metadata.OkfVersion);
+        WriteMetadataField("title", metadata.Title);
+        WriteMetadataField("description", metadata.Description);
+        WriteMetadataField("license", metadata.License);
+        if (JsonOutput.FormatExtensions(metadata) is { } extensions)
         {
-            stdout.Write($"okf_version: {okfVersion}\n");
+            stdout.Write("extensions:\n");
+            foreach (var line in LfLines.Split(extensions))
+            {
+                stdout.Write($"  {line}\n");
+            }
+        }
+
+        void WriteMetadataField(string name, string? value)
+        {
+            if (value is not null)
+            {
+                stdout.Write($"{name}: {(LineSafeText.ContainsControlCharacter(value) ? DebugQuote.Quote(value) : value)}\n");
+            }
         }
 
         stdout.Write($"concepts:   {bundle.Count}\n");

@@ -176,7 +176,8 @@ public enum DiagnosticCode
     /// <summary>A non-root <c>index.md</c> declares frontmatter, which §8 reserves for the bundle-root index only.</summary>
     IndexHasFrontmatter,
 
-    /// <summary>The bundle-root <c>index.md</c>'s frontmatter declares keys other than <c>okf_version</c> (§12).</summary>
+    /// <summary>Former diagnostic for extra frontmatter in the root index. OKF v0.3 §8.1 permits it.</summary>
+    [Obsolete("Root index metadata and extension keys are permitted in OKF v0.3 §8.1.")]
     RootIndexExtraFrontmatter,
 
     /// <summary>The bundle-root <c>index.md</c> declares an <c>okf_version</c> this build does not recognize.</summary>
@@ -313,6 +314,12 @@ public enum DiagnosticCode
 
     /// <summary>A present non-scalar entry in the <c>executor.receipt</c> list was ignored (v0.3 §10.2, §11.2).</summary>
     ExecutorReceiptItemIgnored,
+
+    /// <summary>A bundle metadata field is a nonempty sequence or a mapping where text is expected (v0.3 §8.1).</summary>
+    BundleMetadataNotText,
+
+    /// <summary>The bundle license resolves neither to a file in the bundle nor to SPDX expression syntax (v0.3 §8.1).</summary>
+    InvalidBundleLicense,
 }
 
 /// <summary>
@@ -1085,31 +1092,15 @@ public static class BundleValidator
             return;
         }
 
-        // Entries are checked for EVERY index, before the frontmatter early-return
-        // below. That early-return used to be the first thing after parsing, and a
-        // well-formed index has no frontmatter at all -- so the body of every
-        // conformant index was skipped, and an entry could omit its description
-        // with nothing to say so.
+        // Check the entries even when the index has no frontmatter (§8).
         CheckIndexEntryDescriptions(bundle, key, path, doc.Body, diagnostics);
         CheckIndexEntriesAreLinks(path, doc.Body, diagnostics);
 
-        // The bundle-root index.md is the one index that may have frontmatter, so the one
-        // whose frontmatter syntax is checked. Before the early return below: a `---` line
-        // followed by blanks, and a `%YAML` directive, can leave the frontmatter empty.
-        var isRoot = key.Segments.Count == 1;
-        if (isRoot)
+        if (key.Segments.Count == 1)
         {
-            CheckFrontmatterSyntax(doc, path, null, TextFields.NonTextRootIndexScalars(doc.Frontmatter.AsMapping()), diagnostics);
+            await CheckRootIndexMetadataAsync(bundle, key, path, doc, diagnostics, ct).ConfigureAwait(false);
         }
-
-        if (doc.Frontmatter.IsEmpty)
-        {
-            return;
-        }
-
-        // Frontmatter is only permitted in the bundle-root index.md, and only
-        // to declare `okf_version` (§12).
-        if (!isRoot)
+        else if (doc.HasFrontmatterBlock)
         {
             diagnostics.Add(new Diagnostic(
                 Severity.Error,
@@ -1118,30 +1109,50 @@ public static class BundleValidator
                 "index.md must not contain frontmatter (§8)",
                 DiagnosticCode.IndexHasFrontmatter));
         }
-        else
-        {
-            if (!DeclaresOnlyOkfVersion(doc.Frontmatter.AsMapping()))
-            {
-                diagnostics.Add(new Diagnostic(
-                    Severity.Error,
-                    path,
-                    null,
-                    "root index.md frontmatter must declare only `okf_version` (§12)",
-                    DiagnosticCode.RootIndexExtraFrontmatter,
-                    "okf_version"));
-            }
+    }
 
-            var declaredVersion = Frontmatter.Present(doc.Frontmatter.Get("okf_version"))?.AsDisplayString();
-            if (declaredVersion is not null && !string.Equals(declaredVersion, OkfSpec.Version, StringComparison.Ordinal))
+    /// <summary>Checks the shape of the known metadata keys and the two forms of license (v0.3 §8.1, §11.2).</summary>
+    private static async ValueTask CheckRootIndexMetadataAsync(Bundle bundle, BundleKey key, string path, OkfDocument doc, List<Diagnostic> diagnostics, CancellationToken ct)
+    {
+        var frontmatter = doc.Frontmatter.AsMapping();
+        CheckFrontmatterSyntax(doc, path, null, TextFields.NonTextRootIndexScalars(frontmatter), diagnostics);
+        foreach (var (field, value) in TextFields.RootIndex(frontmatter))
+        {
+            if (Frontmatter.Present(value) is YamlSequence or YamlMapping)
             {
                 diagnostics.Add(new Diagnostic(
                     Severity.Warning,
                     path,
                     null,
-                    $"declared okf_version {DebugQuote.Quote(declaredVersion)} is not supported; consuming best-effort as v{OkfSpec.Version}",
-                    DiagnosticCode.UnsupportedOkfVersion,
-                    "okf_version"));
+                    $"`{field}` in root index.md should be text (v0.3 §8.1)",
+                    DiagnosticCode.BundleMetadataNotText,
+                    field));
             }
+        }
+
+        var declaredVersion = BundleMetadata.ReadText(frontmatter, "okf_version");
+        if (declaredVersion is not null && !string.Equals(declaredVersion, OkfSpec.Version, StringComparison.Ordinal))
+        {
+            diagnostics.Add(new Diagnostic(
+                Severity.Warning,
+                path,
+                null,
+                $"declared okf_version {DebugQuote.Quote(declaredVersion)} is not supported; consuming best-effort as v{OkfSpec.Version}",
+                DiagnosticCode.UnsupportedOkfVersion,
+                "okf_version"));
+        }
+
+        if (Frontmatter.Present(frontmatter.Get("license")) is YamlString { Value: var license }
+            && await bundle.ResolveRootIndexResourceAsync(key, license, ct).ConfigureAwait(false) != ResourceResolutionStatus.Resolved
+            && !SpdxExpression.HasValidSyntax(license))
+        {
+            diagnostics.Add(new Diagnostic(
+                Severity.Warning,
+                path,
+                null,
+                "`license` should name a file in the bundle or be an SPDX expression (v0.3 §8.1)",
+                DiagnosticCode.InvalidBundleLicense,
+                "license"));
         }
     }
 
@@ -1242,17 +1253,6 @@ public static class BundleValidator
 
         return (tags, hasMergeKey);
     }
-
-    /// <summary>
-    /// Whether a root <c>index.md</c> frontmatter declares nothing but
-    /// <c>okf_version</c> (§12), as far as its string keys go: a non-string key
-    /// is not looked at. A tagged string key is another key than
-    /// <c>okf_version</c> whatever its text, and <see cref="YamlMapping.Keys"/>
-    /// does not list it, so it is looked for in the entries.
-    /// </summary>
-    internal static bool DeclaresOnlyOkfVersion(YamlMapping frontmatter) =>
-        frontmatter.Keys.All(k => k == "okf_version")
-        && !frontmatter.Entries.Any(e => e.Key is YamlString { Tag: not null });
 
     /// <summary>Checks one <c>log.md</c> (§9).</summary>
     private static async ValueTask ValidateLogAsync(Bundle bundle, BundleKey key, List<Diagnostic> diagnostics, CancellationToken ct)

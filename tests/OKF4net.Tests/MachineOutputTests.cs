@@ -200,9 +200,8 @@ public class MachineOutputTests
     {
         // The opposite case for every verdict-bearing field: conformant false,
         // errorCount non-zero, warningCount zero, diagnostics without a
-        // conceptId (reserved files are not concepts), and one diagnostic with
-        // a `field` (RootIndexExtraFrontmatter names okf_version) next to
-        // three without. The broken index's message is the YAML 1.2 reader's:
+        // conceptId or field (these findings apply to the reserved files as a whole).
+        // The broken index's message is the YAML 1.2 reader's:
         // `title: [unterminated` leaves a flow sequence open, found at the end of
         // the block, line 2 of the frontmatter (the old parser said line 1).
         var r = Run("validate", OkfV02Reserved, "--as-of", AsOf, "--json");
@@ -218,12 +217,11 @@ public class MachineOutputTests
           "evaluatedAt": "2026-09-25T00:00:00Z",
           "conformant": false,
           "conceptCount": 1,
-          "errorCount": 4,
+          "errorCount": 3,
           "warningCount": 0,
           "infoCount": 0,
           "diagnostics": [
             { "severity": "error", "code": "UnparseableIndex", "path": "{{b}}/broken/index.md", "conceptId": null, "field": null, "message": "unparseable index.md: Invalid YAML in frontmatter: YAML error at line 2: a flow collection is not closed: its ']' or '}' is missing" },
-            { "severity": "error", "code": "RootIndexExtraFrontmatter", "path": "{{b}}/index.md", "conceptId": null, "field": "okf_version", "message": "root index.md frontmatter must declare only `okf_version` (§12)" },
             { "severity": "error", "code": "IndexHasFrontmatter", "path": "{{b}}/sub/index.md", "conceptId": null, "field": null, "message": "index.md must not contain frontmatter (§8)" },
             { "severity": "error", "code": "LogDateInvalid", "path": "{{b}}/log.md", "conceptId": null, "field": null, "message": "log date heading is not ISO-8601 `YYYY-MM-DD`: \"not-a-date\"" }
           ]

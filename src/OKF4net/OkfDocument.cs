@@ -202,30 +202,19 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             return problem;
         }
 
-        for (var start = line.Line.TerminatorEnd; start < Body.Length;)
-        {
-            var next = TextLines.Next(Body, start);
-            var content = Body.AsSpan(next.Start, next.ContentEnd - next.Start);
-            if (IsFenceLike(content, out _, out _, out _))
-            {
-                return HoldsKeyShapedLine(Body, line.Line.TerminatorEnd, next.Start) ? problem : null;
-            }
-
-            start = next.TerminatorEnd;
-        }
-
-        return null;
+        var start = line.Line.TerminatorEnd;
+        var end = FindNextFenceLikeLine(Body, start);
+        return end < Body.Length && HoldsKeyShapedLine(Body, start, end) ? problem : null;
     }
 
     /// <summary>
     /// For the root <c>index.md</c> of <see cref="IndexGenerator"/>: when this document, which
-    /// <see cref="Parse"/> read as having no frontmatter block, holds an <c>okf_version</c> a
-    /// regeneration would drop, what is wrong, as <see cref="DemotedFrontmatterProblem"/> words it;
-    /// <see langword="null"/> otherwise. That is its first non-blank line when it is line 1 and only
-    /// looks like a fence (ruling R20); or, when it is a later line, only when the lines it opens, up
-    /// to the next fence-like line or the end, hold an <c>okf_version</c> key (ruling R39).
+    /// <see cref="Parse"/> read as having no frontmatter block, holds metadata a regeneration
+    /// would drop (v0.3 §8.1), what is wrong, as <see cref="DemotedFrontmatterProblem"/> words it.
+    /// A lookalike on line 1 is always refused (ruling R20). After blank lines, a lookalike
+    /// must open a mapping or contain a key-shaped line before the next fence or end of file.
     /// </summary>
-    internal string? DemotedOkfVersionProblem()
+    internal string? DemotedRootIndexFrontmatterProblem()
     {
         if (HasFrontmatterBlock || FindFenceLikeLine(Body) is not { Problem: { } problem } line)
         {
@@ -237,30 +226,55 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             return problem;
         }
 
-        for (var start = line.Line.TerminatorEnd; start < Body.Length;)
+        var start = line.Line.TerminatorEnd;
+        var end = FindNextFenceLikeLine(Body, start);
+        if (HoldsKeyShapedLine(Body, start, end) || ReadsAsMapping(Body, start, end))
         {
-            var next = TextLines.Next(Body, start);
-            var content = Body.AsSpan(next.Start, next.ContentEnd - next.Start);
-            if (IsFenceLike(content, out _, out _, out _))
-            {
-                return null;
-            }
-
-            if (IsOkfVersionKey(content))
-            {
-                return problem;
-            }
-
-            start = next.TerminatorEnd;
+            return problem;
         }
 
-        return null;
+        // A lookalike inside valid YAML (for example `--- # document` after a directive)
+        // can precede the real closing fence. Use the same closing rule as Parse.
+        return end < Body.Length
+            && FrontmatterEnvelope.FindAfterOpeningLine(Body, line.Line, out var envelope, out _) == FrontmatterEnvelopeKind.Found
+            && envelope.BlockEnd > end
+            && ReadsAsMapping(Body, start, envelope.BlockEnd)
+            ? problem
+            : null;
+    }
+
+    private static bool ReadsAsMapping(string text, int start, int end)
+    {
+        try
+        {
+            return YamlReader.ReadSingle(text, start, end).Value is YamlMapping;
+        }
+        catch (YamlParseException)
+        {
+            return false;
+        }
+    }
+
+    private static int FindNextFenceLikeLine(string text, int start)
+    {
+        while (start < text.Length)
+        {
+            var line = TextLines.Next(text, start);
+            if (IsFenceLike(text.AsSpan(line.Start, line.ContentEnd - line.Start), out _, out _, out _))
+            {
+                return start;
+            }
+
+            start = line.TerminatorEnd;
+        }
+
+        return text.Length;
     }
 
     /// <summary>
     /// The one predicate for "the first non-blank line looks like a fence" (rulings R20, R33,
     /// R34, R39): <c>okf fmt</c> (<see cref="DemotedFrontmatterProblem"/>), the root <c>index.md</c>
-    /// of <see cref="IndexGenerator"/> (<see cref="DemotedOkfVersionProblem"/>) and the leading
+    /// of <see cref="IndexGenerator"/> (<see cref="DemotedRootIndexFrontmatterProblem"/>) and the leading
     /// block of a <c>log.md</c> (<see cref="ChangeLog"/>) all ask it. Lines end at LF, CRLF or a
     /// lone CR (<see cref="TextLines"/>). A line is blank when nothing is left of it once every
     /// U+FEFF and every white-space character (<see cref="char.IsWhiteSpace(char)"/>, a no-break
@@ -376,41 +390,6 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         }
 
         return false;
-    }
-
-    /// <summary>
-    /// Whether the line <paramref name="content"/> is an <c>okf_version</c> key: after optional
-    /// blanks, <c>okf_version</c>, bare or in single or double quotes, then optional blanks and a
-    /// <c>:</c>.
-    /// </summary>
-    private static bool IsOkfVersionKey(ReadOnlySpan<char> content)
-    {
-        var s = content.TrimStart();
-        var quote = s.Length > 0 && s[0] is '"' or '\'' ? s[0] : '\0';
-        if (quote != '\0')
-        {
-            s = s[1..];
-        }
-
-        const string Key = "okf_version";
-        if (!s.StartsWith(Key, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        s = s[Key.Length..];
-        if (quote != '\0')
-        {
-            if (s.IsEmpty || s[0] != quote)
-            {
-                return false;
-            }
-
-            s = s[1..];
-        }
-
-        s = s.TrimStart(" \t");
-        return !s.IsEmpty && s[0] == ':';
     }
 
     /// <summary>U+FEFF, which a UTF-8 file may open with.</summary>
