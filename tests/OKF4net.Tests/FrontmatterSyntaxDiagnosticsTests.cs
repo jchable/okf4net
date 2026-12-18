@@ -58,7 +58,8 @@ public class FrontmatterSyntaxDiagnosticsTests
         Assert.Equal((int)DiagnosticCode.ComputationParameterMissingType + 1, (int)DiagnosticCode.ComputationParameterRequiredNotBoolean);
         Assert.Equal((int)DiagnosticCode.ComputationParameterRequiredNotBoolean + 1, (int)DiagnosticCode.SourceInvalidAuthor);
         Assert.Equal((int)DiagnosticCode.SourceInvalidAuthor + 1, (int)DiagnosticCode.ActorSchemeCaseVariant);
-        Assert.Equal(DiagnosticCode.ActorSchemeCaseVariant, Enum.GetValues<DiagnosticCode>().Max());
+        Assert.True(DiagnosticCode.ComputationMalformed > DiagnosticCode.ActorSchemeCaseVariant);
+        Assert.Equal((int)DiagnosticCode.ComputationMalformed + 1, (int)DiagnosticCode.ExecutorReceiptItemIgnored);
     }
 
     [Fact]

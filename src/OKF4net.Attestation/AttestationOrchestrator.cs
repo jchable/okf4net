@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using OKF4net.Attestation.Internal;
 using OKF4net.Providers;
 
 namespace OKF4net.Attestation;
@@ -224,11 +225,9 @@ public sealed class AttestationOrchestrator
             return Refused($"concept '{concept.Id}' is not part of the bundle image it was given with", imageOutdated: false);
         }
 
-        // v0.3 §11.2 rule 3; lot 4 design §6: running the remaining parameters
-        // could omit a required input. Refuse before reading code or entering a runtime.
-        if (concept.Document.Frontmatter.ComputationContract.HasIgnoredParameters)
+        if (MalformedContractReason(concept.Document.Frontmatter.ComputationContract) is { } reason)
         {
-            return Refused("computation has ignored parameter entries; repair their name and type before running", imageOutdated: false);
+            return Refused(reason, imageOutdated: false);
         }
 
         SanctionedComputation resolved;
@@ -338,6 +337,16 @@ public sealed class AttestationOrchestrator
         return new AttestationCaptureResult(new AttestationCapture(concept.Id, bundle, resolved, attesterSourceText), null, false);
     }
 
+    // v0.3 §10.2, §10.3 and §11.2: an unreadable declaration cannot select
+    // different code or silently reduce the required inputs or evidence.
+    private static string? MalformedContractReason(AttestedComputationContract contract) => contract switch
+    {
+        { HasIgnoredParameters: true } => "computation has ignored parameter entries; repair their name and type before running",
+        { HasMalformedComputation: true } => "malformed 'computation' declaration; supply a file path before running",
+        { Executor.HasIgnoredReceiptItems: true } => "executor.receipt has ignored entries; supply receipt field names before running",
+        _ => null,
+    };
+
     private static AttestationCaptureResult Refused(string reason, bool imageOutdated) => new(null, Fail(reason), imageOutdated);
 
     /// <summary>
@@ -390,6 +399,11 @@ public sealed class AttestationOrchestrator
 
         var frontmatter = concept.Document.Frontmatter;
         var contract = frontmatter.ComputationContract;
+        if (MalformedContractReason(contract) is { } reason)
+        {
+            return Fail(reason);
+        }
+
         var resolved = capture.Computation;
         var attesterSourceText = capture.AttesterSourceText;
 
@@ -429,8 +443,9 @@ public sealed class AttestationOrchestrator
         }
 
         // Step 4: every required parameter must be supplied; extra values are ignored (§10.3).
+        var declaredValues = DeclaredParameterValues.Filter(parameterValues, contract.Parameters);
         var missingParameters = contract.Parameters
-            .Where(p => p.Required && !parameterValues.ContainsKey(p.Name))
+            .Where(p => p.Required && !declaredValues.ContainsKey(p.Name))
             .Select(p => $"missing required parameter '{p.Name}'")
             .ToArray();
         if (missingParameters.Length > 0)
@@ -459,7 +474,7 @@ public sealed class AttestationOrchestrator
         // wrong visible as a displayable success.
         var (bindOk, bound, bindReason, bindError) = await RunStageAsync(
             "binder",
-            ct => runtime.Binder.BindAsync(contract, resolved, parameterValues, ct),
+            ct => runtime.Binder.BindAsync(contract, resolved, declaredValues, ct),
             cancellationToken).ConfigureAwait(false);
         if (!bindOk)
         {

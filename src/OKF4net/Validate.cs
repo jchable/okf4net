@@ -307,6 +307,12 @@ public enum DiagnosticCode
 
     /// <summary>A well-formed actor uses a case variant of a defined scheme, which is a different, non-human scheme (v0.3 §7).</summary>
     ActorSchemeCaseVariant,
+
+    /// <summary>A present non-scalar <c>computation</c> cannot name the computation file (v0.3 §10.3).</summary>
+    ComputationMalformed,
+
+    /// <summary>A present non-scalar entry in the <c>executor.receipt</c> list was ignored (v0.3 §10.2, §11.2).</summary>
+    ExecutorReceiptItemIgnored,
 }
 
 /// <summary>
@@ -794,25 +800,30 @@ public static class BundleValidator
                     }
                 }
 
-                var inlineCode = ComputationExtractor.ExtractInline(concept.Document.Body);
-                if (string.IsNullOrEmpty(contract.ComputationPath) && inlineCode is null)
+                if (contract.HasMalformedComputation)
                 {
-                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation has no computation (inline '# Computation' or 'computation:' path)", DiagnosticCode.ComputationMissingBody));
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "'computation' must name a file when present", DiagnosticCode.ComputationMalformed, "computation"));
                 }
-                else if (!string.IsNullOrEmpty(contract.ComputationPath) && inlineCode is not null)
+                else
                 {
-                    // Computation() itself prioritizes the `computation:` path
-                    // over an inline `# Computation` block (§10.3), so the
-                    // inline presence has to be checked independently here to
-                    // flag the ambiguity rather than silently picking one.
-                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "computation specified both inline and via 'computation:'", DiagnosticCode.ComputationAmbiguous, "computation"));
+                    // v0.3 §10.3: inspect the body independently to warn about both forms being present.
+                    var inlineCode = ComputationExtractor.ExtractInline(concept.Document.Body);
+                    if (contract.ComputationPath is null && inlineCode is null)
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation has no computation (inline '# Computation' or 'computation:' path)", DiagnosticCode.ComputationMissingBody));
+                    }
+                    else if (contract.ComputationPath is not null && inlineCode is not null)
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "computation specified both inline and via 'computation:'", DiagnosticCode.ComputationAmbiguous, "computation"));
+                    }
                 }
 
-                if (Frontmatter.Present(fm.Get("executor")) is YamlMapping executorMap
-                    && Frontmatter.Present(executorMap.Get("receipt")) is { } receiptRaw and not YamlSequence
-                    && receiptRaw.AsDisplayString() is null)
+                if (contract.Executor is { HasIgnoredReceiptItems: true }
+                    && fm.Get("executor") is YamlMapping executorMap)
                 {
-                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt is not a list of receipt field names or a single field name", DiagnosticCode.ExecutorReceiptInvalid, "executor.receipt"));
+                    diagnostics.Add(executorMap.Get("receipt") is YamlSequence
+                        ? new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt has an ignored non-scalar item", DiagnosticCode.ExecutorReceiptItemIgnored, "executor.receipt")
+                        : new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt is not a list of receipt field names or a single field name", DiagnosticCode.ExecutorReceiptInvalid, "executor.receipt"));
                 }
 
                 if (contract.Attester is { } attester && string.IsNullOrEmpty(attester.Resource))

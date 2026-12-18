@@ -10,6 +10,29 @@ public class AttestedComputationTests
     private static Frontmatter Parse(string yaml) =>
         Frontmatter.FromMapping((YamlMapping)YamlValue.Parse(yaml));
 
+    [Theory]
+    [InlineData("[/refs/query.sql]")]
+    [InlineData("{path: /refs/query.sql}")]
+    [InlineData("{}")]
+    public void A_non_text_computation_value_never_falls_back_to_the_inline_block(string value)
+    {
+        var doc = OkfDocument.Parse($"---\ntype: Attested Computation\ncomputation: {value}\n---\n# Computation\n\n```sql\nSELECT 1\n```\n");
+
+        Assert.Null(doc.Computation().InlineCode);
+        Assert.Null(doc.Computation().Path);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("''")]
+    [InlineData("[]")]
+    public void An_absent_computation_value_still_allows_the_inline_block(string value)
+    {
+        var doc = OkfDocument.Parse($"---\ntype: Attested Computation\ncomputation: {value}\n---\n# Computation\n\n```sql\nSELECT 1\n```\n");
+
+        Assert.Equal("SELECT 1", doc.Computation().InlineCode);
+    }
+
     [Fact]
     public void Projects_full_contract_from_frontmatter()
     {

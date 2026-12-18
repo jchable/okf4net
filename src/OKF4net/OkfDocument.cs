@@ -661,14 +661,20 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     /// <summary>
     /// Resolves the §10.3 sanctioned computation: the frontmatter
-    /// <c>computation</c> path (§10.2) when present, otherwise the first
+    /// <c>computation</c> path (§10.2) when readable, otherwise the first
     /// fenced code block under a <c># Computation</c> heading in
-    /// <see cref="Body"/> (or <c>null</c> if neither is present).
+    /// <see cref="Body"/> when <c>computation</c> is absent. A malformed
+    /// <c>computation</c> yields neither a path nor inline code (v0.3 §10.3).
     /// </summary>
     public SanctionedComputation Computation()
     {
-        var path = Frontmatter.ComputationContract.ComputationPath;
-        if (!string.IsNullOrEmpty(path))
+        var contract = Frontmatter.ComputationContract;
+        if (contract.HasMalformedComputation)
+        {
+            return default;
+        }
+
+        if (contract.ComputationPath is { } path)
         {
             return new SanctionedComputation(ComputationSource.File, null, path);
         }
