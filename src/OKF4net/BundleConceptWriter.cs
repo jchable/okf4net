@@ -1609,34 +1609,11 @@ public sealed class BundleConceptWriter
     /// version read (<see cref="BundleWriteCondition.IfMatch"/>, or
     /// <see cref="BundleWriteCondition.MustNotExist"/> for a new log), and is
     /// retried on a conflict like <see cref="AppendToConceptAtomic"/>. The
-    /// existing file, if any, is read as strict UTF-8, then re-rendered through
-    /// <see cref="ChangeLog.ToMarkdown"/> — the strict §9 model — so any
-    /// non-conforming prose or comments in a hand-authored <c>log.md</c> are not
-    /// preserved. A frontmatter block the file opens with is the exception (#258):
-    /// a <c>---</c> fence at column 0 on the first line, closed by the next one,
-    /// around what <see cref="OkfDocument.Parse"/> reads as a non-empty YAML
-    /// mapping. It is not part of the §9 log, is parsed only to recognise it, and
-    /// is written back byte for byte, its fences and line ends included, followed
-    /// by a blank line in its closing fence's line end and the re-rendered log, in
-    /// LF (so a CRLF block is followed by LF lines). Such a block is refused instead
-    /// (ruling R26: an <c>Error:</c> text, nothing written) when it holds a CR not followed
-    /// by LF (<see cref="ChangeLog.BlockHoldsLoneCr"/>), or a line the log would read as a
-    /// day while the text after it has an entry before its first day
-    /// (<see cref="ChangeLog.BlockDayStrandsEntries"/>): kept as bytes, it would strand log
-    /// lines a reader without the block read. Any other leading fenced region
-    /// (one the reader does not take for a frontmatter: invalid YAML 1.2, no mapping, or
-    /// a first non-blank line that only looks like a fence, such as <c>---</c> followed by
-    /// blanks or a comment, or after blank lines) is read and rewritten as the log, its
-    /// fences dropped, only when every line of it is
-    /// blank, starts with <c>#</c> at column 0, or is a <c>* </c> or <c>- </c> entry with
-    /// text at column 0 after a <c>## </c> day with text, and no lone CR is in the fences
-    /// or the region. Otherwise it is refused (<see cref="ChangeLog.OpensWithUnreadableBlock"/>,
-    /// ruling R25): the append returns an <c>Error:</c> text and writes nothing, since
-    /// re-rendering the log would delete the region. An opening fence never closed is held to
-    /// the same test for the lines between it and the first day (ruling R33). A leading
-    /// byte-order mark is not written back, and no longer hides the title or day on the
-    /// first line. A log without a
-    /// block, or created by this call, is written with none. Never throws for expected errors (a <paramref name="kind"/> or
+    /// existing file, if any, is read as strict UTF-8. The entry is inserted at the end of
+    /// its day's section, or in a new section placed newest-first (OKF v0.3 §9).
+    /// The insertion follows the file's line endings and preserves the existing text, including
+    /// any leading frontmatter block or byte-order mark. Never throws for expected errors
+    /// (a <paramref name="kind"/> or
     /// <paramref name="text"/> that <see cref="GuardLogField"/> refuses — empty,
     /// or carrying a line break, a control character or a bidirectional control
     /// character — a <c>log.md</c> that fails strict UTF-8 decoding, a path the
@@ -1664,35 +1641,6 @@ public sealed class BundleConceptWriter
     public ValueTask<string> AppendLogAsync(string kind, string text, DateOnly? date = null, CancellationToken ct = default) =>
         AppendLogCoreAsync(kind, text, date, WriteRun.Async(ct));
 
-    /// <summary>
-    /// The result of an append to a <c>log.md</c> that opens with a fenced block the reader does
-    /// not take for a frontmatter (<see cref="ChangeLog.OpensWithUnreadableBlock"/>): nothing is
-    /// written. It names no content of the file.
-    /// </summary>
-    private const string UnreadableLogBlockRefusal =
-        "Error: log.md opens with a fenced block that cannot be read as frontmatter, so nothing was written; "
-        + "fix the block so that it reads as a YAML mapping, or remove it, then append again.";
-
-    /// <summary>
-    /// The result of an append to a <c>log.md</c> that opens with a <c>---</c> line (or one that only
-    /// looks like it) never closed, while a line before the first day is one the re-render would
-    /// delete (<see cref="LogOpening.UnclosedBlock"/>, ruling R33): nothing is written. It names no
-    /// content of the file.
-    /// </summary>
-    private const string UnclosedLogBlockRefusal =
-        "Error: log.md opens with a `---` line that is never closed, and lines between it and the first day would be lost, so nothing was written; "
-        + "close the block with a `---` line, or remove those lines, then append again.";
-
-    /// <summary>The result of an append to a <c>log.md</c> whose frontmatter block holds a lone CR (<see cref="ChangeLog.BlockHoldsLoneCr"/>): nothing is written. It names no content of the file.</summary>
-    private const string LoneCrLogBlockRefusal =
-        "Error: the frontmatter block log.md opens with has a line break that is a lone CR, so nothing was written; "
-        + "use LF or CRLF line breaks in the block, then append again.";
-
-    /// <summary>The result of an append to a <c>log.md</c> whose frontmatter block holds a day line while entries come before the first day after it (<see cref="ChangeLog.BlockDayStrandsEntries"/>): nothing is written. It names no content of the file.</summary>
-    private const string DayInLogBlockRefusal =
-        "Error: the frontmatter block log.md opens with has a line that reads as a log day, and entries come before the first day after the block, so nothing was written; "
-        + "put those entries under a day heading, or remove the day line from the block, then append again.";
-
     private async ValueTask<string> AppendLogCoreAsync(string kind, string text, DateOnly? date, WriteRun run)
     {
         GuardWritable(run);
@@ -1708,7 +1656,7 @@ public sealed class BundleConceptWriter
 
         var day = (date ?? DateOnly.FromDateTime(UtcNow())).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var foldedKind = FoldLogField(kind);
-        var entry = new LogEntry(foldedKind, FoldLogField(text));
+        var foldedText = FoldLogField(text);
         var key = BundleKey.Parse(LogKey);
         return await RunToolAsync(
             async () =>
@@ -1733,48 +1681,6 @@ public sealed class BundleConceptWriter
                     // U+FFFD replacement characters and rewritten that way.
                     var current = await ReadCurrentAsync(key, run).ConfigureAwait(false);
 
-                    // ChangeLog.Parse is permissive (never throws); used here
-                    // only to locate the day (if any) among the existing entries.
-                    // It skips a leading frontmatter block, which is carried
-                    // over below as the bytes it was (#258).
-                    var currentText = current?.Text ?? string.Empty;
-                    var blockLength = ChangeLog.FrontmatterBlockLength(currentText, out var blockLineEnd);
-                    var opening = blockLength == 0 ? ChangeLog.OpensWithUnreadableBlock(currentText) : LogOpening.None;
-                    if (opening != LogOpening.None)
-                    {
-                        // Re-rendered from its days, the log would lose the block's lines
-                        // while the append reported success (final review, I-2; ruling R33
-                        // for a fence never closed).
-                        return opening == LogOpening.UnclosedBlock ? UnclosedLogBlockRefusal : UnreadableLogBlockRefusal;
-                    }
-
-                    // A block kept as its bytes, with the log re-rendered after it, must not
-                    // strand log lines a reader without the block read (ruling R26).
-                    if (blockLength > 0 && ChangeLog.BlockHoldsLoneCr(currentText, blockLength))
-                    {
-                        return LoneCrLogBlockRefusal;
-                    }
-
-                    if (blockLength > 0 && ChangeLog.BlockDayStrandsEntries(currentText, blockLength))
-                    {
-                        return DayInLogBlockRefusal;
-                    }
-
-                    var frontmatter = currentText[..blockLength];
-                    var changeLog = ChangeLog.ParseFrom(currentText, blockLength);
-                    var days = changeLog.Days.ToList();
-                    var dayIndex = days.FindIndex(d => string.Equals(d.Date, day, StringComparison.Ordinal));
-                    if (dayIndex >= 0)
-                    {
-                        var existing = days[dayIndex];
-                        days[dayIndex] = existing with { Entries = [.. existing.Entries, entry] };
-                    }
-                    else
-                    {
-                        // New LogDay at the head: days are newest-first (§9).
-                        days.Insert(0, new LogDay(day, [entry]));
-                    }
-
                     if (current is null && await BundleTreeCheck.CheckCreationAsync(_provider, _validator, key, _limits, run.Ct).ConfigureAwait(false) is { } conflict)
                     {
                         return $"Error: {conflict}.";
@@ -1785,18 +1691,8 @@ public sealed class BundleConceptWriter
                     // conditioned Write of its own. Its commit is reported to
                     // WriteThenNotify, as AppendToConceptAtomic's is, so the
                     // notification runs once, after the retries (decision B48).
-                    var rendered = new ChangeLog(changeLog.Title, days).ToMarkdown();
-                    if (frontmatter.Length > 0)
-                    {
-                        // The block verbatim, then one blank line before the log, in
-                        // the closing fence's line end (a fence that ended the file
-                        // gets its line end first, the opening fence's). A lone CR is
-                        // a line end too (FrontmatterEnvelope).
-                        var endsWithLineEnd = frontmatter.EndsWith('\n') || frontmatter.EndsWith('\r');
-                        rendered = frontmatter + (endsWithLineEnd ? blockLineEnd : blockLineEnd + blockLineEnd) + rendered;
-                    }
-
-                    await _provider.WriteAsync(key, OkfEncodings.NoBom.GetBytes(rendered), ConditionFor(current), run.Ct).ConfigureAwait(false);
+                    var updated = ChangeLog.InsertEntry(current?.Text ?? string.Empty, day, foldedKind, foldedText);
+                    await _provider.WriteAsync(key, OkfEncodings.NoBom.GetBytes(updated), ConditionFor(current), run.Ct).ConfigureAwait(false);
                     committed();
 
                     // The FOLDED kind, not the raw argument: this message is
