@@ -117,6 +117,15 @@ public class NoResidualFileIoTests
         });
         Add(t, "IndexGenerator.RegenerateIndexesWithAsync(IBundleProvider,Synthesize,BundleLoadOptions,CancellationToken)", async c =>
             Assert.NotNull(await IndexGenerator.RegenerateIndexesWithAsync(c.Mem, IndexGenerator.DefaultSynthesize)));
+        var indexOptions = new IndexOptions { OkfVersionWhenAbsent = "0.3" };
+        Add(t, "IndexGenerator.RegenerateIndexes(IBundleProvider,BundleLoadOptions,IndexOptions)", c =>
+            Assert.True(IndexGenerator.RegenerateIndexes(c.Mem, null, indexOptions).Succeeded));
+        Add(t, "IndexGenerator.RegenerateIndexesWith(IBundleProvider,Synthesize,BundleLoadOptions,IndexOptions)", c =>
+            Assert.True(IndexGenerator.RegenerateIndexesWith(c.Mem, IndexGenerator.DefaultSynthesize, null, indexOptions).Succeeded));
+        Add(t, "IndexGenerator.RegenerateIndexesAsync(IBundleProvider,BundleLoadOptions,CancellationToken,IndexOptions)", async c =>
+            Assert.True((await IndexGenerator.RegenerateIndexesAsync(c.Mem, null, default, indexOptions)).Succeeded));
+        Add(t, "IndexGenerator.RegenerateIndexesWithAsync(IBundleProvider,Synthesize,BundleLoadOptions,CancellationToken,IndexOptions)", async c =>
+            Assert.True((await IndexGenerator.RegenerateIndexesWithAsync(c.Mem, IndexGenerator.DefaultSynthesize, null, default, indexOptions)).Succeeded));
 
         // ----- the writer -----
         Add(t, "BundleConceptWriter..ctor(BundleHandle,Action)", c => Written(c, new BundleConceptWriter(c.Handle).WriteConcept("p/h", Fm, "b\n"), "p/h"));
