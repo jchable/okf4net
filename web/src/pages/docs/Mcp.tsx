@@ -98,12 +98,20 @@ export default function Mcp() {
                   concepts needing attention
                 </>,
               ],
-              ['okf_write_concept', 'Create or update a concept — producer validation first (§11)'],
+              [
+                'okf_write_concept',
+                <>
+                  Create or update a concept with producer validation (§11). Resend every frontmatter key shown by{' '}
+                  <code>okf_read_concept</code>, including <code>x-...</code> extension keys, because omitted keys are removed.
+                </>,
+              ],
               [
                 'okf_verify',
                 <>
                   Record a review (§5.2) — adds or replaces a <code>{'{by, at}'}</code> entry in a concept's{' '}
-                  <code>verified</code> list
+                  <code>verified</code> list. If the whole trimmed input matches an existing concept ID, verify that
+                  concept alone. Otherwise split on commas and newlines and trim each ID. Pass an ID containing a comma
+                  by itself.
                 </>,
               ],
               [

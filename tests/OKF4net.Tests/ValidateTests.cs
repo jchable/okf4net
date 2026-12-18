@@ -221,6 +221,26 @@ public class ValidateTests
         Assert.Contains(report.Diagnostics, d => d.Code == DiagnosticCode.MissingType);
     }
 
+    [Theory]
+    [InlineData("index.md", "\uFEFF---", "starts with a byte-order mark")]
+    [InlineData("nested/index.md", "\uFEFF\t---", "starts with a byte-order mark and is not at column 0")]
+    public void An_index_fence_preceded_by_a_bom_gets_the_same_hint_as_a_concept(string path, string opening, string cause)
+    {
+        using var tmp = new TempDir();
+        tmp.Write(path, opening + "\r\ntitle: Hidden title\r\n---\r\n\r\n# Contents\r\n");
+        var bundle = Bundle.Load(tmp.Path);
+        var report = BundleValidator.Validate(bundle);
+
+        var hint = Assert.Single(report.Diagnostics);
+        Assert.Equal(DiagnosticCode.FrontmatterFenceNotAtColumn0, hint.Code);
+        Assert.Equal(Severity.Warning, hint.Severity);
+        Assert.Equal(BundleKey.Parse(path), hint.Key);
+        Assert.Null(hint.Field);
+        Assert.Equal($"line 1 looks like a frontmatter fence but {cause}, so the file has no frontmatter (§4)", hint.Message);
+        Assert.Null(bundle.Metadata.Title);
+        Assert.True(report.IsConformant);
+    }
+
     /// <summary>
     /// No hint where line 1 is not a displaced fence: ordinary text, a real fence, an
     /// empty frontmatter block whose BODY starts with an indented <c>---</c> (line 1 is
@@ -1000,7 +1020,9 @@ public class ValidateTests
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
         Assert.True(report.IsConformant);                                   // Errors are reserved for §11.1 violations.
         Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("runtime") && d.Code == DiagnosticCode.ComputationMissingRuntime && d.Field == "runtime");
-        Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("no computation") && d.Code == DiagnosticCode.ComputationMissingBody);
+        var missing = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.ComputationMissingBody);
+        Assert.Equal(Severity.Warning, missing.Severity);
+        Assert.Equal("attested computation has no computation (inline Computation section or 'computation:' path)", missing.Message);
     }
 
     [Fact]

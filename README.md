@@ -141,6 +141,9 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   (`non-concepts` in text) only when nonzero; filtered CLI audit lists are unchanged.
 - **Two levels of validation.** `OkfDocument.ValidateConformance()` checks
   concept eligibility (a non-empty `type`, v0.3 §3.2), not bundle conformance.
+  The §11.2 absence rule covers missing or null `type`, empty text, and empty lists.
+  The §3.2 membership test also excludes empty mappings. Zero, `false`, and
+  non-empty mappings qualify as present values.
   `OkfDocument.Validate()` is the stricter producer-side check: `type`, `title` and `description`
   (`Frontmatter.RequiredKeys`). `timestamp` is a legacy Appendix B.1 field since the
   v0.2 bump and is not required.
@@ -1146,8 +1149,8 @@ verify → append → regenerate → validate → changes-since → get-computat
 | `okf_graph`              | Inspect the cross-link graph. With a concept id: its outgoing links, backlinks and broken links. Without: bundle-wide stats.                                                                                  |
 | `okf_search`             | Full-text search across concept titles, descriptions, tags and bodies. Returns the best-matching concept id first, then spreads the remaining results across top-level id families, so the list is not in descending score order. |
 | `okf_audit`              | Audit the bundle's trust, freshness and lifecycle signals (§5.3–§5.5): counts by trust tier and status, plus the concepts needing attention. Read-only.                                                       |
-| `okf_write_concept`      | Create or update a concept, refreshing `generated.at`. Requires non-empty type, title and description. Attested computations and their declared resources are protected by default. |
-| `okf_verify`             | Appends the caller's `{by, at}` review event to each concept's `verified` list (§5.2). Never infer a review from a PR approval. |
+| `okf_write_concept`      | Create or update a concept, refreshing `generated.at`. Requires non-empty type, title and description. Resend every frontmatter key shown by `okf_read_concept`, including `x-...` extension keys, because omitted keys are removed. Attested computations and their declared resources are protected by default. |
+| `okf_verify`             | Appends the caller's `{by, at}` review event to each concept's `verified` list (§5.2). The whole trimmed input takes precedence if it matches an existing concept ID. Otherwise the tool splits on commas and newlines and trims each ID. Pass an ID containing a comma by itself. Never infer a review from a PR approval. |
 | `okf_append_log`         | Insert an entry in the root log under today's ISO date and preserve the existing text. |
 | `okf_regenerate_indexes` | Regenerate every index.md in the bundle (progressive-disclosure listings). Run after adding or changing concepts.                                                                                             |
 | `okf_validate_bundle`    | Validate the bundle against OKF v0.3 conformance (§11). Returns the diagnostics report.                                                                                                                        |

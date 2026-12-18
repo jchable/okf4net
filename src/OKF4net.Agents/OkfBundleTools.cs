@@ -40,7 +40,7 @@ public sealed class OkfBundleTools
         + "and type (exact frontmatter type). Example: okf_audit(stale: true, trust: \"unverified\").";
 
     private const string VerifyUsageMessage =
-        "Usage: okf_verify records a review — comma-separated concept ids, plus a well-formed "
+        "Usage: okf_verify records a review — one existing concept id or a list separated by commas and newlines, plus a well-formed "
         + "§7 actor — <scheme>:<id> (human:, team:, process:, or any other scheme) or "
         + "<producer>/<version>. Only human: gives human-reviewed trust. Example: "
         + "okf_verify(\"metrics/dau, metrics/revenue\", \"human:ada\").";
@@ -130,7 +130,7 @@ public sealed class OkfBundleTools
 
     private const string ReadConceptDescription = "Read one concept from the OKF bundle: its frontmatter (a yaml block accepted by okf_write_concept), body, outgoing links and backlinks. For an existing non-concept, show why and its stored text; only a complete read permits rewriting it. Non-UTF-8 files cannot be rewritten through this tool.";
     private const string ConceptIdDescription = "The concept id, e.g. 'tables/orders'.";
-    private const string WriteConceptDescription = "Create or update a concept document. First read the target with okf_read_concept, including an existing non-concept; a file whose text cannot be shown cannot be rewritten through this tool. The frontmatter must contain non-empty type, title and description (producer-grade validation is enforced before writing). When the document changes, the writer refreshes generated.at, keeps an existing generated.by and can make earlier reviews no longer current. An identical write preserves the generation stamp.";
+    private const string WriteConceptDescription = "Create or update a concept document. First read the target with okf_read_concept, including an existing non-concept; a file whose text cannot be shown cannot be rewritten through this tool. Resend every frontmatter key shown by okf_read_concept, including extension keys (x-...), because omitted keys are removed. The frontmatter must contain non-empty type, title and description (producer-grade validation is enforced before writing). When the document changes, the writer refreshes generated.at, keeps an existing generated.by and can make earlier reviews no longer current. An identical write preserves the generation stamp.";
     private const string WriteConceptIdDescription = "The concept id (path without .md), e.g. 'tables/refunds'.";
     private const string FrontmatterYamlDescription = "Frontmatter as YAML 1.2, without the '---' delimiters; nested maps and lists keep their structure (e.g. the frontmatter block okf_read_concept shows). A changed document refreshes generated.at even if the old stamp is resent.";
     private const string BodyDescription = "The markdown body.";
@@ -1198,7 +1198,7 @@ public sealed class OkfBundleTools
     /// A stamp is a dated declaration, not a proof: this tool cannot check that
     /// the caller is who <paramref name="by"/> names, exactly like the CLI verb.
     /// </summary>
-    /// <param name="conceptIds">Comma-separated concept ids; each must already exist.</param>
+    /// <param name="conceptIds">One existing concept id, or a list of existing ids separated by commas and newlines. The whole trimmed input takes precedence.</param>
     /// <param name="by">The §7 actor recording the review.</param>
     /// <param name="at">
     /// UTC timestamp in the exact form <c>yyyy-MM-ddTHH:mm:ssZ</c> (the writer's
@@ -1209,13 +1209,13 @@ public sealed class OkfBundleTools
     public string Verify(string conceptIds, string by, string? at = null) => RunSync(() => VerifyAsync(conceptIds, by, at));
 
     /// <summary>The asynchronous <see cref="Verify"/> (#152).</summary>
-    /// <param name="conceptIds">Comma-separated concept ids (paths without .md).</param>
+    /// <param name="conceptIds">One existing concept id, or a list of existing ids separated by commas and newlines. The whole trimmed input takes precedence.</param>
     /// <param name="by">The §7 actor recording the review.</param>
     /// <param name="at">UTC timestamp in the exact form yyyy-MM-ddTHH:mm:ssZ; omit for now.</param>
     /// <param name="ct">Cancels the batch before its first commit; after it, the batch stops between two objects and says what landed.</param>
     [Description("Record a review of one or more concepts: appends the caller's { by, at } entry in each concept's `verified` list. The stamp is a dated declaration, not a proof — the same rules as the okf verify CLI verb.")]
     public async Task<string> VerifyAsync(
-        [Description("Comma-separated concept ids (paths without .md). Explicit ids only — there is no whole-bundle form.")] string conceptIds,
+        [Description("Concept ids are paths without .md. If the whole trimmed input is an existing concept id, verify only that concept. Otherwise split on commas and newlines and trim each id. Pass an id containing a comma by itself. Explicit ids only.")] string conceptIds,
         [Description("The §7 actor recording the review: <scheme>:<id> (e.g. human:ada, team:finance-fpa, process:nightly; other schemes accepted) or <producer>/<version> (e.g. assistant/1.0). A colon before any slash selects the scheme form; the id is opaque. Only the exact human: scheme gives human-reviewed trust. Must not contain control, bidirectional or invisible format characters.")] string by,
         [Description("UTC timestamp in the exact form yyyy-MM-ddTHH:mm:ssZ, e.g. 2026-08-28T09:14:00Z — no fractional seconds, no offset, no bare date. Omit for now.")] string? at = null,
         CancellationToken ct = default)
@@ -1228,9 +1228,8 @@ public sealed class OkfBundleTools
             throw new BundleReadOnlyException(_handle.Provider.Id);
         }
 
-        var ids = (conceptIds ?? string.Empty)
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToList();
+        var input = (conceptIds ?? string.Empty).Trim();
+        var ids = input.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         // Refused ahead of the usage message so a control-bearing actor gets a
         // message that names the actual problem — an agent handed the generic
@@ -1243,7 +1242,7 @@ public sealed class OkfBundleTools
             return VerifyControlCharacterMessage;
         }
 
-        if (ids.Count == 0 || by is null || !VerificationActor.IsValid(by))
+        if (input.Length == 0 || by is null || !VerificationActor.IsValid(by))
         {
             return VerifyUsageMessage;
         }
@@ -1260,7 +1259,20 @@ public sealed class OkfBundleTools
             // message shape, and it reads the k named files directly rather
             // than going through the tool's cached bundle (unaffected by
             // whether that cache is stale).
-            var targetProblem = await _writer.CheckVerificationTargetsAsync(ids, ct).ConfigureAwait(false);
+            VerificationTargetProblem? targetProblem = null;
+            if ((ids.Length == 0 || ids[0] != input)
+                && await _writer.CheckVerificationTargetsAsync([input], ct).ConfigureAwait(false) is null)
+            {
+                ids = [input];
+            }
+            else if (ids.Length == 0)
+            {
+                return VerifyUsageMessage;
+            }
+            else
+            {
+                targetProblem = await _writer.CheckVerificationTargetsAsync(ids, ct).ConfigureAwait(false);
+            }
             if (targetProblem is { } problem)
             {
                 return problem.Kind switch
@@ -1725,7 +1737,7 @@ public sealed class OkfBundleTools
 
     /// <summary>
     /// Reads one §10 Attested Computation's contract and sanctioned
-    /// computation source (§10.3: an inline <c># Computation</c> fence, or the
+    /// computation source (§10.3: an inline <c>Computation</c> section, or the
     /// text of a file resolved through <see cref="Bundle.TryResolveResourceKey"/>
     /// and read with <see cref="Bundle.ReadResourceText(BundleKey)"/>),
     /// rendered as agent-friendly markdown. Always available — it is

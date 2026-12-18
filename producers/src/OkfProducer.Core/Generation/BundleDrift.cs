@@ -185,8 +185,8 @@ public sealed record DriftReport(IReadOnlyList<string> Differences, bool FieldsE
 /// <para><b>The excluded fields are a closed list, and it is stated in
 /// <see cref="CheckDescription"/>, not left to this implementation.</b> Inside a git repository
 /// nothing is excluded at all. Outside one, <c>generated.at</c> and <c>revision</c> on
-/// <c>overview</c> alone are removed from both sides, because the stamp falls back to the wall clock
-/// there (see <see cref="GitRevision"/>) and a wall-clock value cannot be reproduced by regenerating.
+/// <c>overview</c> alone are removed from both sides for compatibility with older bundles, whose
+/// overview could contain a wall-clock stamp.
 /// Outside git the property is therefore not "byte for byte" but "byte for byte over a projection
 /// with two fields removed", which is weaker, and the help text says so.</para>
 ///
@@ -218,8 +218,8 @@ public static class BundleDrift
         "Regenerate the bundle over a copy of itself and exit non-zero if anything differs. "
         + "Inside a git repository the comparison is strictly byte for byte and nothing is excluded. "
         + "Outside one, exactly two fields are excluded, both on `overview` alone: `generated.at` and "
-        + "`x-okfgen-revision` (or its legacy spelling `revision`). Without a HEAD commit the timestamp "
-        + "uses the wall clock and the revision is absent. The weaker comparison projects away those "
+        + "`x-okfgen-revision` (or its legacy spelling `revision`). These fields are omitted from new "
+        + "output without a HEAD commit. The weaker comparison projects away those "
         + "two fields and reads the legacy engine key as `generated.x-okfgen-engines`. One thing is out of reach rather "
         + "than excluded: a concept you added to the bundle by hand, at an id this producer never "
         + "generates, is copied forward untouched and so cannot differ -- `generate` reports it as "

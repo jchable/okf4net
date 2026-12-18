@@ -158,7 +158,7 @@ public sealed class AttestationOrchestrator
 
     /// <summary>
     /// Captures, once and before any runtime is called, everything a run executes (spec §5.4):
-    /// the sanctioned computation — the inline <c># Computation</c> fence, or the
+    /// the sanctioned computation — the fence in the inline <c>Computation</c> section, or the
     /// <c>computation:</c> file read through the provider (the key the load surveyed,
     /// <see cref="Bundle.ReadResourceText(BundleKey, BundleObjectVersion?, out BundleObjectVersion)"/>),
     /// pinned to the version the image was loaded with (<see cref="Bundle.ExecutableResources"/>)
@@ -294,7 +294,7 @@ public sealed class AttestationOrchestrator
                 break;
 
             default:
-                return Refused("attested computation has no computation (neither an inline `# Computation` fence nor a `computation:` path)", imageOutdated: false);
+                return Refused("attested computation has no computation (neither an inline Computation section nor a `computation:` path)", imageOutdated: false);
         }
 
         // A positive check: anything that is not a fully pinned resource refuses, so that a

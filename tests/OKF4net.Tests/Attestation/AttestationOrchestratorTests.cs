@@ -1603,7 +1603,8 @@ public class AttestationOrchestratorTests
 
         Assert.Null(captured.Capture);
         Assert.False(captured.ImageOutdated);
-        Assert.StartsWith("attested computation has no computation", Assert.Single(captured.Failure!.Reasons), StringComparison.Ordinal);
+        Assert.Equal("attested computation has no computation (neither an inline Computation section nor a `computation:` path)",
+            Assert.Single(captured.Failure!.Reasons));
     }
 
     /// <summary>A concept object that is not the one this image holds (a namesake from another image) is not captured.</summary>

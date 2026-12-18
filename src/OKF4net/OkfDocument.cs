@@ -538,8 +538,11 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         }
     }
 
-    /// <summary>Whether the document carries a non-empty <c>type</c> (OKF v0.3 §3.2).</summary>
-    internal bool HasConformantType => Frontmatter.Get("type") is { IsEmptyValue: false };
+    /// <summary>
+    /// Whether the document carries a non-empty <c>type</c> (OKF v0.3 §3.2).
+    /// In addition to the §11.2 absence rule, an empty mapping has no value for membership.
+    /// </summary>
+    internal bool HasConformantType => Frontmatter.Present(Frontmatter.Get("type")) is not (null or YamlMapping { IsEmpty: true });
 
     /// <summary>
     /// Extracts all inline markdown links from <see cref="Body"/>, skipping

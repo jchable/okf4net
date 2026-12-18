@@ -286,6 +286,33 @@ public class CheckTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void An_update_without_HEAD_removes_stale_generation_times_and_keeps_extensions()
+    {
+        using var workspace = ProducerFixture.CopyRepoOutsideGit();
+        var bundlePath = Path.Combine(workspace.Path, "bundle");
+        var ids = new[] { "overview", "code/csharp/n/scanner/scan" };
+        ProducerFixture.Run(RepoIn(workspace), bundlePath);
+        foreach (var id in ids)
+        {
+            Edit(bundlePath, id, fm =>
+            {
+                var stamp = fm.Get("generated")!.AsMapping()!;
+                stamp.Insert("at", new OKF4net.Yaml.YamlString("2026-06-30T12:00:00Z"));
+                stamp.Insert("x-editor", new OKF4net.Yaml.YamlString("keep"));
+            });
+        }
+
+        ProducerFixture.Run(RepoIn(workspace), bundlePath);
+
+        foreach (var id in ids)
+        {
+            var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(bundlePath, id + ".md"))).Frontmatter;
+            Assert.Null(fm.GeneratedAt);
+            Assert.Equal("keep", fm.Get("generated")!.AsMapping()!.Get("x-editor")!.AsString());
+        }
+    }
+
+    [Fact]
     public void Check_compares_the_generation_manifest_too()
     {
         // The manifest is written output like any other file, and it is the licence the NEXT run

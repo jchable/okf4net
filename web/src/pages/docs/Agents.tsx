@@ -125,6 +125,8 @@ export default function Agents() {
                   Validate and write a concept atomically, under a per-bundle lock, auto-stamping{' '}
                   <code>generated</code> (§5.2) when the caller didn't supply one. Refused unless this session read the
                   concept in full, or was shown it absent.
+                  Resend every frontmatter key shown by <code>okf_read_concept</code>, including <code>x-...</code>{' '}
+                  extension keys, because omitted keys are removed.
                 </>,
               ],
               [
@@ -133,6 +135,8 @@ export default function Agents() {
                   Record a review (§5.2): adds — or, from the same actor, replaces — a{' '}
                   <code>{'{by, at}'}</code> entry in each named concept's <code>verified</code> list. A dated
                   declaration, not a proof — never inferred from a PR approval.
+                  If the whole trimmed input matches an existing concept ID, verify that concept alone. Otherwise
+                  split on commas and newlines and trim each ID. Pass an ID containing a comma by itself.
                 </>,
               ],
               [

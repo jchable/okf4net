@@ -108,32 +108,41 @@ public class DeterminismTests
 
         Assert.Equal("2026-06-30T12:00:00Z", GitRevision.HeadCommitInstant(repo.Path));
         Assert.Equal(expectedSha, GitRevision.HeadSha(repo.Path));
+
+        var snapshot = new RepositorySnapshot(repo.Path, "my-repo", [], []);
+        var concepts = new ConceptGenerator().Generate(snapshot, Graph(), Options());
+        Assert.All(concepts, concept =>
+            Assert.Equal("2026-06-30T12:00:00Z", concept.Document.Frontmatter.GeneratedAt));
+
+        using var output = new TempDir();
+        Write(concepts, output.Path);
+        var verification = new BundleConceptWriter(output.Path).RecordVerifications(
+            ["code/csharp/n/scanner/scan"], "human:ada", "2026-06-30T12:00:00Z");
+        Assert.True(verification.Recorded, verification.Message);
+        var frontmatter = Bundle.Load(output.Path).Get(ConceptId.Parse("code/csharp/n/scanner/scan"))!.Document.Frontmatter;
+        Assert.Single(frontmatter.CurrentVerified);
     }
 
     [Fact]
-    public void Only_overview_carries_at_and_revision()
+    public void Overview_and_code_carry_the_commit_time_and_only_overview_carries_revision()
     {
         RequireGitCheckout();
 
-        // All ~480 code concepts are generated in one pass; storing `at` on each of them would repeat
-        // the same fact hundreds of times and rewrite every file's timestamp on every regeneration,
-        // regardless of what in the code actually changed. Looped over EVERY concept, not one sampled
-        // member, so a regression in a DIFFERENT builder (BuildContainerConcept, BuildPackageConcept,
-        // BuildDocConcept) that started emitting `at` cannot pass unnoticed.
         var concepts = Generate();
         Assert.NotEmpty(concepts);
+        var expectedAt = GitRevision.HeadCommitInstant(RepoRoot);
 
         foreach (var concept in concepts)
         {
-            var isOverview = concept.Id.ToString() == "overview";
+            var id = concept.Id.ToString();
+            var isOverview = id == "overview";
 
             Assert.Equal(isOverview, concept.Document.Frontmatter.Get("x-okfgen-revision") is not null);
             Assert.Null(concept.Document.Frontmatter.Get("revision"));
-            Assert.Equal(isOverview, concept.Document.Frontmatter.GeneratedAt is not null);
+            Assert.Equal(isOverview || id.StartsWith("code/", StringComparison.Ordinal) ? expectedAt : null,
+                concept.Document.Frontmatter.GeneratedAt);
         }
 
-        // `by` alone survives on a code concept -- but not on every family: packages/* and docs/*
-        // carry no `generated` block at all, only code and container concepts do.
         Assert.NotNull(Single(concepts, "code/csharp/n/scanner/scan").Document.Frontmatter.Get("generated")?.AsMapping()?.Get("by"));
 
         // And the caveat that qualifies `revision` travels with it, in the body where a reader of the
@@ -171,21 +180,14 @@ public class DeterminismTests
     }
 
     [Fact]
-    public void Outside_a_git_repository_the_wall_clock_stands_in_and_no_revision_is_written()
+    public void Without_a_readable_HEAD_generation_omits_at_and_revision()
     {
-        // §6.1's documented fallback. A real, existing directory that is simply not a git checkout --
-        // not a bare nonexistent path like "/repo" (which every other test file in this project already
-        // fixtures with, and which exercises GitRevision's EARLIER `Directory.Exists` guard instead):
-        // this one reaches `git`, gets a non-zero exit, and takes the "git ran and failed" path rather
-        // than the "no such directory" one. There is no sha to report, so `revision` is omitted rather
-        // than fabricated.
         using var outsideGit = new TempDir();
         var snapshot = new RepositorySnapshot(outsideGit.Path, "my-repo", [], []);
+        var concepts = new ConceptGenerator().Generate(snapshot, Graph(), Options());
+        var overview = Single(concepts, "overview");
 
-        var overview = new ConceptGenerator().Generate(snapshot).Single(c => c.Id.ToString() == "overview");
-
-        Assert.NotNull(overview.Document.Frontmatter.GeneratedAt);
-        Assert.EndsWith("Z", overview.Document.Frontmatter.GeneratedAt, StringComparison.Ordinal);
+        Assert.All(concepts, concept => Assert.Null(concept.Document.Frontmatter.GeneratedAt));
         Assert.Null(overview.Document.Frontmatter.Get("x-okfgen-revision"));
 
         // And no caveat about a field that is not there. The sentence qualifies `revision`; emitting it

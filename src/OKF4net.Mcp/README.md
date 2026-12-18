@@ -201,7 +201,10 @@ That's eight tools by default (the read-only ones above), or twelve when
 sanctioned computation source — read-only, no attestation runtime needed.
 `okf_audit` reads the bundle's trust/freshness/lifecycle signals — also
 read-only. `okf_verify` records a `{by, at}` review stamp (§5.2) in a named
-concept's `verified` list — a dated declaration, not a proof; see the project
+concept's `verified` list. If the whole trimmed input matches an existing
+concept ID, the tool verifies that concept alone. Otherwise it splits on commas
+and newlines and trims each ID. Pass an ID containing a comma by itself.
+The review is a dated declaration. See the project
 README's `okf verify` section for what it does and doesn't guarantee. The
 thirteenth `OkfBundleTools` tool, `okf_run_computation`, is **not** exposed
 by this server: it only appears in `GetTools()` when the tool set is

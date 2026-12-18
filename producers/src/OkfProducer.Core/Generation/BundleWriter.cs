@@ -1880,6 +1880,10 @@ public sealed class BundleWriter : IBundleWriter
             var value = wanted.Get(key)!;
             if (key == "generated" && value.AsMapping() is { } stamp && merged.Get(key)?.AsMapping() is { } oldStamp)
             {
+                if (!stamp.ContainsKey("at"))
+                {
+                    oldStamp.Remove("at");
+                }
                 if (overview)
                 {
                     oldStamp.Remove(ConceptGenerator.LegacyEnginesKey);

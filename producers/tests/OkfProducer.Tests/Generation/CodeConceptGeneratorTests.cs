@@ -28,7 +28,7 @@ public class CodeConceptGeneratorTests
         Assert.Equal("Scanner.Scan", fm.Title);
         Assert.Equal("doc-comment", fm.Get("x-okfgen-description-source")?.AsDisplayString());
         Assert.Contains("csharp", fm.Tags);
-        Assert.Null(fm.Get("generated")?.AsMapping()?.Get("at"));   // §4.4: `at` is on overview only
+        Assert.Null(fm.Get("generated")?.AsMapping()?.Get("at"));   // This synthetic repository path has no HEAD.
     }
 
     [Fact]
@@ -1000,7 +1000,7 @@ public class CodeConceptGeneratorTests
     [Fact]
     public void A_code_concept_does_not_repeat_the_engine_versions()
     {
-        // On `overview` alone, like `at` and for the same reason (6.1): the engines are a fact about the
+        // On `overview` alone: the engines are a fact about the
         // RUN, and repeating them on hundreds of `code/` concepts would rewrite every file on a version
         // bump that changed nothing else in them.
         var options = Options() with { EngineVersions = ["tree-sitter/1.3.0", "roslyn/5.3.0"] };

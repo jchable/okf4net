@@ -152,10 +152,10 @@ public enum DiagnosticCode
     /// <summary>A §10 <c>parameters</c> entry is missing its required <c>name</c>.</summary>
     ComputationParameterMissingName,
 
-    /// <summary>A §10 Attested Computation declares neither an inline <c># Computation</c> fence nor a <c>computation:</c> path.</summary>
+    /// <summary>A §10 Attested Computation declares neither an inline <c>Computation</c> section nor a <c>computation:</c> path.</summary>
     ComputationMissingBody,
 
-    /// <summary>A §10 Attested Computation declares both an inline <c># Computation</c> fence and a <c>computation:</c> path.</summary>
+    /// <summary>A §10 Attested Computation declares both an inline <c>Computation</c> section and a <c>computation:</c> path.</summary>
     ComputationAmbiguous,
 
     /// <summary>§10 <c>executor.receipt</c> is present but neither a list of field names nor a single scalar.</summary>
@@ -567,10 +567,7 @@ public static class BundleValidator
             { Key = file.Key });
             if (file.DisplacedFenceCause is { } fenceCause)
             {
-                diagnostics.Add(new Diagnostic(Severity.Warning, path, null,
-                    $"line 1 looks like a frontmatter fence but {fenceCause}, so the file has no frontmatter (§4)",
-                    DiagnosticCode.FrontmatterFenceNotAtColumn0)
-                { Key = file.Key });
+                diagnostics.Add(DisplacedFenceWarning(path, file.Key, fenceCause));
             }
 
             if (file.FenceHasTrailingBlanks)
@@ -866,7 +863,7 @@ public static class BundleValidator
                     }
                     else if (contract.ComputationPath is null && inlineCode is null)
                     {
-                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation has no computation (inline '# Computation' or 'computation:' path)", DiagnosticCode.ComputationMissingBody));
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation has no computation (inline Computation section or 'computation:' path)", DiagnosticCode.ComputationMissingBody));
                     }
                     else if (contract.ComputationPath is not null && inlineCode is not null)
                     {
@@ -1203,6 +1200,11 @@ public static class BundleValidator
             return;
         }
 
+        if (text.StartsWith('\uFEFF') && doc.DisplacedFirstLineFenceCause() is { } fenceCause)
+        {
+            diagnostics.Add(DisplacedFenceWarning(path, key, fenceCause));
+        }
+
         // Check the entries even when the index has no frontmatter (§8).
         CheckIndexEntryDescriptions(bundle, key, path, doc.Body, diagnostics);
         CheckIndexEntryStructure(path, doc.Body, diagnostics);
@@ -1221,6 +1223,12 @@ public static class BundleValidator
                 DiagnosticCode.IndexHasFrontmatter));
         }
     }
+
+    private static Diagnostic DisplacedFenceWarning(string path, BundleKey key, string cause) =>
+        new(Severity.Warning, path, null,
+            $"line 1 looks like a frontmatter fence but {cause}, so the file has no frontmatter (§4)",
+            DiagnosticCode.FrontmatterFenceNotAtColumn0)
+        { Key = key };
 
     /// <summary>Checks the shape of the known metadata keys and the two forms of license (v0.3 §8.1, §11.2).</summary>
     private static async ValueTask CheckRootIndexMetadataAsync(Bundle bundle, BundleKey key, string path, OkfDocument doc, List<Diagnostic> diagnostics, CancellationToken ct)

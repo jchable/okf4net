@@ -133,9 +133,9 @@ Two placement rules the tests depend on, so keep them if you edit the fixture:
 `fixture-repo/` is a plain directory, not a git repository, and the tests copy it to a temporary
 directory **outside** every git checkout before generating. So:
 
-- `overview`'s `generated.at` falls back to the wall clock and `x-okfgen-revision` is absent.
-  The `generated.at` you see in `golden/overview.md` is a frozen capture-time value and means
-  nothing; it is one of the two fields `--check` excludes outside a git repository.
+- Generation omits `generated.at` and `x-okfgen-revision`. Keep the frozen capture-time
+  `generated.at` line in `golden/overview.md` after an update. It exercises compatibility with
+  older bundles because `--check` excludes the two overview fields outside a Git repository.
 - **The golden therefore does not exercise the HEAD-commit stamp of §6.1 at all.**
   `DeterminismTests` covers that path against this repository's own history and against a throwaway
   git repository whose commit dates it controls, and

@@ -387,6 +387,38 @@ public class OkfVerifyToolTests
         Assert.Contains("recorded b  human:ada", text);
     }
 
+    [Fact]
+    public async Task Verify_prefers_the_whole_concept_id_including_a_comma()
+    {
+        using var tmp = new TempDir();
+        const string note = "---\ntype: Note\n---\n";
+        tmp.Write("docs/Quarter, West.md", note);
+        var quarter = tmp.Write("docs/Quarter.md", note);
+        var west = tmp.Write("West.md", note);
+        var function = ToolsOver(tmp).GetTools().OfType<AIFunction>().Single(f => f.Name == "okf_verify");
+        var result = await function.InvokeAsync(new AIFunctionArguments { ["conceptIds"] = "  docs/Quarter, West  ", ["by"] = "human:ada" });
+
+        Assert.Equal("recorded docs/Quarter, West  human:ada  2026-08-28T09:14:00Z\n", result!.ToString());
+        Assert.Equal(note, File.ReadAllText(quarter));
+        Assert.Equal(note, File.ReadAllText(west));
+        Assert.Contains("whole trimmed", function.JsonSchema.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Verify_accepts_mixed_comma_and_newline_separators()
+    {
+        using var tmp = new TempDir();
+        foreach (var id in new[] { "a", "b", "c", "d" })
+        {
+            tmp.Write(id + ".md", "---\ntype: Note\n---\n");
+        }
+
+        var result = ToolsOver(tmp).Verify(" a, b\r\n\n c, ,d ", "human:ada");
+
+        Assert.Equal("recorded a  human:ada  2026-08-28T09:14:00Z\nrecorded b  human:ada  2026-08-28T09:14:00Z\n"
+            + "recorded c  human:ada  2026-08-28T09:14:00Z\nrecorded d  human:ada  2026-08-28T09:14:00Z\n", result);
+    }
+
     /// <summary>
     /// The write phase cannot be atomic across several files: "a" lands on
     /// disk first, THEN the write to "b" fails (made unwritable below), so

@@ -37,9 +37,9 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// carry: <see cref="RecommendedFields"/>, minus <c>resource</c> for an
     /// Attested Computation whose <c>resource</c> is absent under §11.2.
     ///
-    /// §4.1 recommends <c>resource</c> but qualifies it in the same breath:
-    /// "Absent for concepts that describe abstract ideas rather than physical
-    /// resources." A §10 Attested Computation is the one concept the spec both
+    /// In v0.3 §4.1, a concept describing a physical resource can use <c>resource</c> as
+    /// the URI that uniquely identifies that asset. Abstract concepts have no <c>resource</c>.
+    /// A §10 Attested Computation is the one concept the spec both
     /// names normatively (§10.1) and shows without a <c>resource</c> in every
     /// example it gives (§10.2, Appendix A), so warning there would call a
     /// well-formed concept deficient. Keyed on that type alone: §4.1 leaves the

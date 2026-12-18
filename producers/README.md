@@ -154,34 +154,33 @@ no MSBuild logic from the scanned tree is evaluated**, and calls are resolved by
 name-matching baseline — which refuses an ambiguous name rather than guessing it, so the call
 links you lose are edges, not correctness. The run says so in a note.
 
-Two things it is **not**. It does not make the run process-free: `okfgen` runs `git` in the
-scanned tree, with the repository as the working directory, reading its `.git/config`. How
-many times depends on the flags, so here is the whole of it rather than a number. `git show
--s` and `git rev-parse` run on *every* generate — they stamp `overview`'s `generated.at`
-and `x-okfgen-revision`. `git symbolic-ref` runs as well, **unless `--rev` already named the ref**, in
-which case the branch is never read — and where it succeeds it is followed by a second
-`git rev-parse --verify HEAD`, because an *unborn* branch (`git init` with no commit yet) is a
-branch name that names no commit, and permalinks built against it point at nothing. And
-`--check` runs one further `git rev-parse` in the scanned tree before the regeneration it
-compares against, on top of that regeneration's own. Two to five invocations, then. Far less exposure than MSBuild — none of them triggers a hook,
-an fsmonitor, or a pager with stdout redirected — but it is not nothing, and this section
-used to say "no process is spawned". And it is not free of structural cost: the source-ownership
-map comes out of the same MSBuild query, so with the flag on there is **no `packages` →
-namespace containment link at all**, and under `--update` those links are overwritten.
+`okfgen` runs `git` with the scanned repository as its working directory. Every
+generation runs `git rev-parse` to resolve HEAD, then `git show -s` to read the
+resolved commit's timestamp. When `--rev` is omitted, `git symbolic-ref` looks
+up the branch and `git rev-parse --verify HEAD` checks that the branch has a
+commit before it is used for permalinks. `--check` reads HEAD once more before
+regeneration. These commands read the repository's `.git/config` and run with
+stdout redirected, without invoking hooks, fsmonitor, or a pager.
+
+Source ownership comes from the same MSBuild query. With `--no-msbuild`, package
+concepts omit their namespace containment links. `--update` also removes the
+links from previously generated package concepts.
 
 It is **off by default on purpose**. Turning it on by default would silently degrade the
 resolution quality of every run that exists today, which is a worse trade than a documented
 hazard with a lever next to it.
 
-### Source provenance on `overview`
+### Source provenance and generation timestamps
 
 `x-okfgen-revision` records the checked-out HEAD SHA. For content derived from a
-source commit, okfgen uses that commit's committer timestamp in UTC for
-`generated.at`. This is okfgen's reading of the last meaningful content change
-in OKF v0.3 §5.2. A run with uncommitted edits still records HEAD and scans those
-edits, so reproducing the bundle from the recorded SHA requires a clean source
-tree. With no available HEAD, `generated.at` uses the run time and the revision
-field is absent. Outside Git, `--check` excludes these two fields.
+source commit, okfgen uses that commit's UTC committer time as `generated.at`
+on both `overview` and every `code/` concept, including containers. This is
+okfgen's reading of the last meaningful content change in OKF v0.3 §5.2.
+Generation scans the working tree, so uncommitted edits can affect the output.
+The timestamp and verification currency only see those edits after they are committed.
+Reproducing the bundle from the recorded SHA requires a clean source tree. With
+no readable HEAD, generation omits the timestamp and revision and `--check`
+excludes the two overview fields for compatibility with older bundles.
 
 `generated.x-okfgen-engines` records the versions of the engines that ran.
 These producer keys and `x-okfgen-description-source` use the namespace from

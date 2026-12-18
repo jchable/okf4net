@@ -40,6 +40,8 @@ public class OkfWriteToolsTests
         Assert.Equal(TrustTier.Unverified, fm.TrustTier);
         Assert.DoesNotContain("as is", functions["okf_write_concept"].JsonSchema.ToString(), StringComparison.Ordinal);
         Assert.Contains("generated.at", functions["okf_write_concept"].Description, StringComparison.Ordinal);
+        Assert.Contains("Resend every frontmatter key shown by okf_read_concept, including extension keys (x-...), because omitted keys are removed.",
+            functions["okf_write_concept"].Description, StringComparison.Ordinal);
     }
 
     // v0.3 §11.2 rule 1, through the actual model-facing write tool.

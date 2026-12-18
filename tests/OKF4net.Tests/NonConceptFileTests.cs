@@ -35,10 +35,9 @@ public class NonConceptFileTests
     [Theory]
     [InlineData("null")]
     [InlineData("\"\"")]
+    [InlineData("''")]
     [InlineData("[]")]
     [InlineData("{}")]
-    [InlineData("false")]
-    [InlineData("0")]
     public void Each_empty_type_value_is_no_type(string value)
     {
         using var tmp = new TempDir();
@@ -46,6 +45,25 @@ public class NonConceptFileTests
         var bundle = Bundle.Load(tmp.Path);
         Assert.True(bundle.IsEmpty);
         Assert.Equal(NonConceptReason.NoType, Assert.Single(bundle.NonConceptFiles).Reason);
+    }
+
+    [Theory]
+    [InlineData("0", true)]
+    [InlineData("false", true)]
+    [InlineData("0.0", true)]
+    [InlineData("{a: b}", false)]
+    public void A_nonempty_type_qualifies_even_when_it_is_not_text(string value, bool scalar)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", $"---\ntype: {value}\n---\n");
+        var bundle = Bundle.Load(tmp.Path);
+
+        Assert.Empty(bundle.NonConceptFiles);
+        var concept = Assert.Single(bundle.Concepts);
+        concept.Document.ValidateConformance();
+        var report = BundleValidator.Validate(bundle);
+        Assert.True(report.IsConformant);
+        Assert.Equal(scalar, report.Diagnostics.Any(d => d.Code == DiagnosticCode.ScalarNotText && d.Field == "type"));
     }
 
     [Theory]

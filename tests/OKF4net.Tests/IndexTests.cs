@@ -726,8 +726,6 @@ public class IndexTests
     [InlineData("type: ''")]
     [InlineData("type: []")]
     [InlineData("type: {}")]
-    [InlineData("type: false")]
-    [InlineData("type: 0")]
     public void An_index_lists_neither_non_concepts_nor_log(string frontmatter)
     {
         using var tmp = new TempDir();

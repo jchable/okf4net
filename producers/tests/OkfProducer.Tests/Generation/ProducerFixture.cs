@@ -138,10 +138,8 @@ internal static class ProducerFixture
     /// <para><b>Why a copy at all, when the fixture is right there on disk.</b> The committed fixture
     /// sits inside <i>this</i> repository's working tree, and `git rev-parse HEAD` run in a plain
     /// subdirectory of a git checkout answers for the enclosing repository -- so generating in place
-    /// would stamp <c>overview</c> with OKF4net's own HEAD, and the golden would go stale on the very
-    /// next commit to this repo, whatever the producer did. Outside git the stamp falls back to the
-    /// wall clock and §6.2's two-field exclusion applies, which is the case the golden is captured
-    /// under (ruling R5).</para>
+    /// would stamp the generated concepts with OKF4net's own HEAD. Outside Git generation omits the
+    /// timestamp and revision, and §6.2's two-field overview exclusion applies (ruling R5).</para>
     /// </summary>
     public static TempDir CopyRepoOutsideGit()
     {
@@ -163,7 +161,7 @@ internal static class ProducerFixture
     /// <see cref="RepoDirectoryName"/> and with everything committed -- the case where §6.2 excludes
     /// nothing, because <c>generated.at</c> and <c>revision</c> come from a HEAD that exists.
     /// </summary>
-    public static TempDir CopyRepoIntoGit()
+    public static TempDir CopyRepoIntoGit(string? committerDate = null)
     {
         var temp = new TempDir();
         var repo = Path.Combine(temp.Path, RepoDirectoryName);
@@ -174,7 +172,7 @@ internal static class ProducerFixture
         Git(repo, "config", "user.name", "Producer Fixture");
         Git(repo, "config", "commit.gpgsign", "false");
         Git(repo, "add", "-A");
-        Git(repo, "commit", "-q", "-m", "fixture");
+        Git(repo, ["commit", "-q", "-m", "fixture"], committerDate);
 
         Assert.True(IsInsideGitRepository(repo), $"'{repo}' was initialised as a git repository but has no resolvable HEAD.");
 
@@ -421,7 +419,10 @@ internal static class ProducerFixture
                 StringComparer.Ordinal);
 
     /// <summary>Runs <c>git</c> in <paramref name="cwd"/>, throwing with the tool's own stderr on a non-zero exit.</summary>
-    public static void Git(string cwd, params string[] arguments)
+    public static void Git(string cwd, params string[] arguments) => Git(cwd, arguments, committerDate: null);
+
+    /// <summary>Runs <c>git</c> with an optional fixed committer time for the test commit.</summary>
+    public static void Git(string cwd, string[] arguments, string? committerDate)
     {
         var startInfo = new ProcessStartInfo("git")
         {
@@ -434,6 +435,11 @@ internal static class ProducerFixture
         foreach (var argument in arguments)
         {
             startInfo.ArgumentList.Add(argument);
+        }
+
+        if (committerDate is not null)
+        {
+            startInfo.Environment["GIT_COMMITTER_DATE"] = committerDate;
         }
 
         using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("could not start git for test setup.");

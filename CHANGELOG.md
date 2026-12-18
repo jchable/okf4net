@@ -461,6 +461,8 @@ and this project adheres to
   contribute neither broken links nor graph edges (v0.3 §6.1); `ResolvedLink.TargetIsNonConceptFile`
   distinguishes them while `Exists` still means a concept exists. **Migration:** add frontmatter with a
   non-empty `type` to documents meant as knowledge; use `NonConceptFiles` for the rest.
+  Membership treats null, empty text, and empty lists as absent (§11.2), and also
+  excludes empty mappings under §3.2. Zero, `false`, and non-empty mappings qualify.
 - **`DiagnosticCode.MissingType` is a warning, not an error (v0.3 §3.2, §11.1).**
   A non-concept receives no concept-level checks; opening-fence and key-portability warnings
   remain. A bundle of only non-concepts validates with exit 0. **Migration:** check warnings
@@ -809,6 +811,17 @@ and this project adheres to
 
 ### Fixed
 
+- okfgen records the source commit's UTC committer time as `generated.at` on overview
+  and code concepts, including containers, so a verification can be current (OKF v0.3 §5.2–§5.3).
+  Without a readable source commit time, generation omits the timestamp.
+- `okf_verify` recognizes an existing concept ID containing a comma when passed by
+  itself. Otherwise it accepts a mix of comma and newline separators and trims each ID.
+- `okf_write_concept` tells callers to resend every key shown by `okf_read_concept`,
+  including extension keys, because omitted keys are removed (§4.1).
+- Root and nested `index.md` files warn when a UTF-8 BOM displaces the opening
+  frontmatter fence (§4, §8.1).
+- Computation validation and run refusals refer to the inline `Computation` section,
+  which accepts any ATX heading level (§10.3).
 - Verification writes through `RecordVerifications`, `okf verify` and `okf_verify` reject actors whose id, producer or version has no visible character (OKF v0.3 §7); existing files retain their parsing and trust grading.
 - `okf index` names a root `index.md` left unchanged because its frontmatter could not be
   read, parsed or edited, including an empty or comment-only block (OKF v0.3 §4), even

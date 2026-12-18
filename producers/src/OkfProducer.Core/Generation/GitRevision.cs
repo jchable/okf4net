@@ -5,7 +5,7 @@ using System.Globalization;
 namespace OkfProducer.Core.Generation;
 
 /// <summary>
-/// Reads the HEAD commit's identity straight out of <c>git</c>, so <c>overview</c>'s
+/// Reads the HEAD commit's identity and committer time straight out of <c>git</c>, so
 /// <c>generated.at</c> and <c>revision</c> (§6.1) stamp <b>which state of the code a bundle
 /// reflects</b> rather than when the command happened to run.
 ///
@@ -16,11 +16,8 @@ namespace OkfProducer.Core.Generation;
 /// <i>more</i> informative -- it stops saying "what time the command ran" (which git already records
 /// at the bundle's own commit) and starts saying which commit this bundle was generated from.</para>
 ///
-/// <para><b>Outside a git repository</b> -- <paramref name="repoRoot"/> is not one, or <c>git</c> could
-/// not be run at all -- <see cref="HeadCommitInstant"/> falls back to the current wall-clock instant
-/// and <see cref="HeadSha"/> returns <see langword="null"/>: there is no commit to report, so nothing
-/// is fabricated. A later task's <c>--check</c> excludes both fields from its byte-for-byte comparison
-/// in exactly that case, since a wall-clock value cannot be reproduced by regenerating.</para>
+/// <para>Without a readable HEAD, generation omits the commit timestamp and revision.
+/// The public <see cref="HeadCommitInstant"/> helper retains its wall-clock fallback.</para>
 ///
 /// <para><b>A dirty working tree is read as HEAD, not as its own state.</b> Both values name the commit
 /// currently checked out, regardless of any uncommitted change to the source this run actually scanned
@@ -159,9 +156,13 @@ public static class GitRevision
     /// git repository or <c>git</c> itself could not be run.
     /// </summary>
     /// <param name="repoRoot">The repository root to run <c>git</c> in.</param>
-    public static string HeadCommitInstant(string repoRoot)
+    public static string HeadCommitInstant(string repoRoot) =>
+        CommitInstant(repoRoot, "HEAD") ?? FormatUtc(DateTimeOffset.UtcNow);
+
+    /// <summary>Reads the UTC committer time of the resolved source commit, if available.</summary>
+    internal static string? CommitInstant(string repoRoot, string revision)
     {
-        var raw = RunGit(repoRoot, "show", "-s", "--format=%cI", "HEAD");
+        var raw = RunGit(repoRoot, "show", "-s", "--format=%cI", revision);
 
         // `%cI` is git's own strict ISO-8601 committer date, e.g. `2026-08-31T14:32:10+02:00` -- always
         // carrying an explicit offset already, so nothing here can silently produce the non-conformant
@@ -172,7 +173,7 @@ public static class GitRevision
             return FormatUtc(committed.ToUniversalTime());
         }
 
-        return FormatUtc(DateTimeOffset.UtcNow);
+        return null;
     }
 
     /// <summary>
