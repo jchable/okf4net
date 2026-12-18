@@ -18,8 +18,10 @@ install only the executable. The GitHub Release ZIPs contain the licence files.
 
 ## Refreshing the runtime texts
 
-The release workflow uses the floating .NET `10.0.x` SDK. Whenever publish
-resolves a different runtime pack, replace both files in [`licenses/`](licenses/)
+The release and CI publish jobs use the floating .NET `10.0.x` SDK.
+A servicing SDK bump that resolves a different runtime pack intentionally
+fails those jobs until the two files and version constant are refreshed.
+Replace both files in [`licenses/`](licenses/)
 with `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` from that pack, using LF line
 endings. Name them with the resolved version and update `$RuntimePackVersion`
 in [`New-ReleaseArchive.ps1`](New-ReleaseArchive.ps1) to match.

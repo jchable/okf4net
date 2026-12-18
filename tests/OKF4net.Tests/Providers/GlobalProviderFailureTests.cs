@@ -211,6 +211,39 @@ public class GlobalProviderFailureTests
     }
 
     [Fact]
+    public async Task Append_log_keeps_the_host_path_out_of_a_filesystem_lookup_error()
+    {
+        const string hostPath = "C:/host-private/volume";
+        using var temp = new TempDir();
+        temp.Write("index.md", "# Bundle\n");
+        temp.Write("log.md", "# Log\n\n## 2026-07-22\n\n* **Creation**: Bootstrapped.\n");
+        var storage = new FileSystemBundleProvider(temp.Path);
+        var bundle = Bundle.Load(storage);
+        var writer = new BundleConceptWriter(storage);
+        var cause = new IOException(hostPath, OperatingSystem.IsWindows() ? unchecked((int)0x80070015) : 5);
+        storage.ExactListingForTest = (directory, pattern) => pattern switch
+        {
+            "log.md" => throw cause,
+            "*" => MatchThenFail(Path.Combine(directory, "index.md"), cause),
+            _ => Directory.EnumerateFileSystemEntries(directory, pattern),
+        };
+
+        var result = await writer.AppendLogAsync("Update", "Entry.");
+
+        Assert.DoesNotContain(hostPath, result, StringComparison.Ordinal);
+        Assert.StartsWith("Error: ", result);
+        Assert.Contains("'log.md'", result, StringComparison.Ordinal);
+        var failure = await Assert.ThrowsAsync<BundleLoadException>(
+            async () => await BundleValidator.ValidateAsync(bundle));
+        Assert.DoesNotContain(hostPath, failure.Message, StringComparison.Ordinal);
+        Assert.Contains("'log.md'", failure.Message, StringComparison.Ordinal);
+        var lookupFailure = Assert.IsType<IOException>(failure.InnerException);
+        Assert.DoesNotContain(hostPath, lookupFailure.Message, StringComparison.Ordinal);
+        Assert.Equal(cause.HResult, lookupFailure.HResult);
+        Assert.Same(cause, lookupFailure.InnerException);
+    }
+
+    [Fact]
     public async Task A_storage_failure_during_a_filesystem_lookup_fails_the_loaded_bundle_read()
     {
         using var temp = new TempDir();
@@ -222,7 +255,10 @@ public class GlobalProviderFailureTests
 
         var failure = await Assert.ThrowsAsync<BundleLoadException>(
             async () => await bundle.ReadResourceTextAsync(BundleKey.Parse("index.md")));
-        AssertNamesTypeOnly(failure, "index.md", cause);
+        var lookupFailure = Assert.IsType<IOException>(failure.InnerException);
+        AssertNamesTypeOnly(failure, "index.md", lookupFailure);
+        Assert.Equal(cause.HResult, lookupFailure.HResult);
+        Assert.Same(cause, lookupFailure.InnerException);
     }
 
     [Fact]
@@ -237,7 +273,10 @@ public class GlobalProviderFailureTests
 
         var failure = await Assert.ThrowsAsync<BundleLoadException>(
             async () => await BundleValidator.ValidateAsync(bundle, new FixedClock(new DateOnly(2026, 8, 1))));
-        AssertNamesTypeOnly(failure, "index.md", cause);
+        var lookupFailure = Assert.IsType<IOException>(failure.InnerException);
+        AssertNamesTypeOnly(failure, "index.md", lookupFailure);
+        Assert.Equal(cause.HResult, lookupFailure.HResult);
+        Assert.Same(cause, lookupFailure.InnerException);
     }
 
     [Theory]

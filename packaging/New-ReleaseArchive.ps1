@@ -47,6 +47,10 @@
 .PARAMETER OutDir
     Where the archive and its .sha256 sidecar are written.
 
+.PARAMETER ResolvedRuntimePackVersion
+    The runtime pack versions resolved by publish. Stand-in archives may omit
+    this parameter.
+
 .OUTPUTS
     The archive's SHA-256, upper-case hex.
 #>
@@ -58,7 +62,8 @@ param(
     [ValidateSet('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64')]
     [string]$Rid,
     [Parameter(Mandatory)][string]$Version,
-    [Parameter(Mandatory)][string]$OutDir
+    [Parameter(Mandatory)][string]$OutDir,
+    [string[]]$ResolvedRuntimePackVersion
 )
 $ErrorActionPreference = 'Stop'
 
@@ -68,6 +73,11 @@ $licensesDir = 'src/OKF4net.Viewer/Assets/licenses'
 # runtime pack, refresh both texts in packaging/licenses from that pack and
 # update this version to match (see packaging/README.md).
 $RuntimePackVersion = '10.0.16'
+foreach ($resolved in $ResolvedRuntimePackVersion) {
+    if ($resolved -ne $RuntimePackVersion) {
+        throw "Publish resolved runtime pack $resolved, but the archived runtime texts are for $RuntimePackVersion. Refresh both texts from the resolved pack and update the version constant as described in packaging/README.md."
+    }
+}
 $runtimeLicense = "dotnet-runtime-$RuntimePackVersion-LICENSE.txt"
 $runtimeNotices = "dotnet-runtime-$RuntimePackVersion-THIRD-PARTY-NOTICES.txt"
 

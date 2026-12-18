@@ -2562,7 +2562,7 @@ public sealed class BundleConceptWriter
         var bytes = OkfEncodings.NoBom.GetBytes(content);
         var version = await _provider.WriteAsync(target.Key, bytes, condition, run.Ct).ConfigureAwait(false);
         committed();
-        return WriteOperationResult.Committed(target.Key, version, bytes.Length, existed);
+        return WriteOperationResult.Committed(target.Key, version, bytes.Length, existed, condition.Kind);
     }
 
     /// <summary>

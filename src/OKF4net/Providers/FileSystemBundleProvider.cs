@@ -1629,9 +1629,19 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
                 return null;
             }
 
-            var match = memo is null
-                ? FindEntry(current, segment, reportStorageFailure)
-                : FindEntryMemoised(memo, current, segment, reportStorageFailure);
+            string? match;
+            try
+            {
+                match = memo is null
+                    ? FindEntry(current, segment, reportStorageFailure)
+                    : FindEntryMemoised(memo, current, segment, reportStorageFailure);
+            }
+            catch (IOException e) when (reportStorageFailure && StorageFailure.IsStorageFailure(e))
+            {
+                // OKF v0.3 §7: only the host's exception chain carries the filesystem path.
+                throw new IOException($"the storage failed while looking up '{key}'", e) { HResult = e.HResult };
+            }
+
             if (match is null)
             {
                 return null;

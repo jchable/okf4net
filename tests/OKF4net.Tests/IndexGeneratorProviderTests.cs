@@ -27,6 +27,21 @@ public class IndexGeneratorProviderTests
         return new StreamReader(obj.Content, Encoding.UTF8).ReadToEnd();
     }
 
+    [Fact]
+    public void Regenerate_replaces_an_oversized_non_root_index_with_subdirectories()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true)
+            .Add("parent/index.md", new string('x', 1_000))
+            .Add("parent/child/topic.md", Doc("Note", "Topic", "Small topic."));
+        var options = new BundleLoadOptions { Limits = new BundleLimits { MaxObjectBytes = 256 } };
+
+        var report = IndexGenerator.RegenerateIndexes(storage, options);
+
+        Assert.True(report.Succeeded);
+        Assert.Equal([K("parent/child/index.md"), K("parent/index.md"), K("index.md")], report.Written);
+        Assert.Equal("# Subdirectories\n\n* [child](child/index.md) - Small topic.\n", Text(storage, "parent/index.md"));
+    }
+
     /// <summary>The stored bytes as UTF-8 text, a leading byte-order mark kept (which <see cref="Text"/> drops).</summary>
     private static string RawText(IBundleProvider p, string key)
     {

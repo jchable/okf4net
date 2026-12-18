@@ -67,6 +67,51 @@ public class BundleConceptWriterResultTests
     }
 
     [Fact]
+    public async Task A_conditional_creation_reports_created_when_the_observed_file_disappears()
+    {
+        var key = BundleKey.Parse("race.md");
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("race.md", "old content");
+        var writer = new BundleConceptWriter(new DeletesOnFirstProbe(storage, key));
+
+        var result = await writer.TryWriteConceptAsync("race", Yaml, Body, BundleWriteCondition.MustNotExist);
+
+        AssertCommitted(storage, key, result, ConceptWriteOutcome.Created);
+
+        var legacyWriter = new BundleConceptWriter(new DeletesOnFirstProbe(storage, key));
+        Assert.Equal($"Written race (updated, {result.ByteCount} bytes). {IndexReminder}",
+            await legacyWriter.WriteConceptAsync("race", Yaml, Body, BundleWriteCondition.MustNotExist));
+    }
+
+    private sealed class DeletesOnFirstProbe(InMemoryBundleProvider inner, BundleKey target) : SyncTestProvider
+    {
+        private bool _deleted;
+
+        public override string Id => inner.Id;
+        public override string Location => inner.Location;
+        public override BundleProviderCapabilities Capabilities => inner.Capabilities;
+        public override BundleKeyConstraints NativeConstraints => inner.NativeConstraints;
+
+        protected override BundleVersion GetVersionSync(BundleLimits limits) => inner.GetVersion(limits);
+        protected override IEnumerable<BundleListing> EnumerateSync(BundleKey? prefix, BundleLimits limits) => inner.Enumerate(prefix, limits);
+        protected override BundleObject ReadSync(BundleKey key, BundleObjectVersion? expected) => inner.Read(key, expected);
+        protected override BundleObjectVersion WriteSync(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition) =>
+            inner.Write(key, content, condition);
+        protected override void DeleteSync(BundleKey key, BundleWriteCondition condition) => inner.Delete(key, condition);
+
+        protected override bool ExistsSync(BundleKey key)
+        {
+            var exists = inner.Exists(key);
+            if (!_deleted && exists && key.Equals(target))
+            {
+                inner.Delete(key, BundleWriteCondition.None);
+                _deleted = true;
+            }
+
+            return exists;
+        }
+    }
+
+    [Fact]
     public void An_io_failure_keeps_its_legacy_text_out_of_the_public_result()
     {
         const string Detail = "Cannot write /private/host/secret.md";

@@ -23,9 +23,12 @@ and this project adheres to
 
 ### Changed
 
-- **Index regeneration (OKF v0.3 §8).** Keeps hand-written subdirectory
-  descriptions from the parent index and refreshes generated `Contains N:`
-  descriptions as the directory's contents change (#261).
+- **Index regeneration (OKF v0.3 §8).** Keeps a non-empty subdirectory description
+  from the parent index only when the newly computed description starts with
+  `Contains N: ` (`N` is one or more digits) and the existing description falls
+  outside that pattern. Otherwise, the computed description replaces the existing
+  text, including hand-written text. This also applies to descriptions inherited
+  from a single child or returned by a custom synthesizer (#261).
 - **Bundles and examples (lot 8).** Acme Retail and GA4 now use the upstream
   v0.3 copies at `527e81a`. Meridian Transit, the container attestation demo,
   and the second-brain sample declare v0.3. Tutorials and website links now
@@ -38,7 +41,8 @@ and this project adheres to
   and asynchronous typed methods for writing concepts, updating concept bodies
   atomically, and appending log entries. Callers get the outcome, target key,
   committed version and byte count, and a reason code for failures. The
-  existing string-returning methods keep their agent-facing text.
+  existing string-returning methods keep their agent-facing text. A successful
+  `MustNotExist` write reports `Created` even if an earlier probe found the file.
 - **v0.3 conformance fixtures (lot 8).** A repository-only corpus exercises
   validation, metadata, audit, graph and index outputs. It is excluded from
   the published packages and binaries.
@@ -763,6 +767,7 @@ and this project adheres to
 ### Fixed
 
 - The `okf` and `okf-render` release archives now include the linked .NET runtime's MIT licence and third-party notices. The `okf` archive also includes the project's notice and licence texts, which `install.sh` installs alongside the runtime notices (#325).
+  Release packaging checks that the notices match the runtime pack resolved during publish.
 - The `okf-mcp` tool package redistributes its dependencies, as a .NET tool package does, and did not say so nor carry their licences: `NOTICE`, which it ships, stated that nothing this project builds includes third-party code. The package now holds `THIRD-PARTY-NOTICES.md` and `third-party-licenses/`, and `NOTICE` and the README say what is redistributed, the .NET runtime compiled into the Native AOT binaries included (#312).
 - `provider.AsReadOnly()` over a provider that signals changes (`IBundleChangeNotifier`) keeps signalling them: in 0.8.0 the read-only view lost that, so a `BundleHandle` refused the `Notify` policy over it. `ReadOnlyBundleProvider` stays `sealed`, as published (#313).
 - Security: `okf-mcp` now ships `System.Text.Json` 11.0.1 (through `Microsoft.Extensions.Hosting` 11.0.1).
@@ -773,7 +778,10 @@ and this project adheres to
   reports the outage as an error while checking `index.md` and `log.md`
   (OKF v0.3 §11.1, #278). `ExistsAsync` still reports an absent object if the
   listing fails before a match. Both operations accept a name found in a partial
-  listing.
+  listing. Lookup errors shown when appending to `log.md` name only the bundle-relative key.
+- Index regeneration can replace an oversized subdirectory index, and folds
+  wrapped descriptions across Markdown hard breaks. A separator-only index
+  entry is reported as missing its description (OKF v0.3 §8, #261).
 - `okf verify` and `okf_verify` report which verification stamps were recorded,
   which write the provider cancelled, and how many were skipped (OKF v0.3 §5.2, #332).
 - `okf verify --dry-run` prepares verification stamps and reports the same

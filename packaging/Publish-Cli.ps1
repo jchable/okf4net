@@ -58,6 +58,37 @@ Write-Host "Publishing $BinName for $Rid (version $Version)..."
 dotnet publish $proj -c Release -r $Rid -p:Version=$Version
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for $Rid" }
 
+$assetsPath = Join-Path $proj 'obj/project.assets.json'
+if (-not (Test-Path -LiteralPath $assetsPath -PathType Leaf)) {
+    throw "Cannot verify the runtime pack for $BinName ($Rid): $assetsPath is missing."
+}
+$assets = Get-Content -Raw -LiteralPath $assetsPath | ConvertFrom-Json -AsHashtable
+$packName = 'runtime\.[^/]+\.microsoft\.dotnet\.ilcompiler|microsoft\.netcore\.app\.runtime\.nativeaot\.[^/]+'
+$resolvedVersions = @(
+    foreach ($library in $assets.libraries.Keys) {
+        if ($library -match "^(?:$packName)/([^/]+)$") {
+            $Matches[1]
+        }
+    }
+)
+if ($resolvedVersions.Count -eq 0) {
+    throw "Cannot verify the runtime pack for $BinName ($Rid): no Native AOT runtime or ILCompiler library in $assetsPath."
+}
+
+# NuGet can record the runtime pack as a download with an exact version range.
+$resolvedVersions += @(
+    foreach ($framework in $assets.project.frameworks.Values) {
+        foreach ($download in $framework.downloadDependencies) {
+            if ($download.name -match "^(?:$packName)$") {
+                if ($download.version -notmatch '^\[([^,\s]+),\s*\1\]$') {
+                    throw "Cannot verify the version of $($download.name) in $assetsPath."
+                }
+                $Matches[1]
+            }
+        }
+    }
+)
+
 $bin = Join-Path $proj "bin/Release/net10.0/$Rid/publish/$publishedName"
 if (-not (Test-Path $bin)) { throw "published $publishedName not found at $bin" }
 
@@ -75,4 +106,4 @@ if (-not $isWindowsRid) {
 # New-ReleaseArchive.ps1 puts the binary at the archive root alongside its
 # licence files. Its layout can be checked without a publish. It writes the
 # .sha256 sidecar and returns the hash.
-& (Join-Path $PSScriptRoot 'New-ReleaseArchive.ps1') -Bin $bin -BinName $BinName -Rid $Rid -Version $Version -OutDir $OutDir
+& (Join-Path $PSScriptRoot 'New-ReleaseArchive.ps1') -Bin $bin -BinName $BinName -Rid $Rid -Version $Version -OutDir $OutDir -ResolvedRuntimePackVersion $resolvedVersions

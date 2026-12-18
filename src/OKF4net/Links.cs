@@ -403,6 +403,18 @@ public static class LinkScanner
             // wrapped there is still the entry's.
             while (n + 1 < lines.Count && IsParagraphContinuation(lines[n + 1]))
             {
+                // OKF v0.3 §8 descriptions can wrap. Keep a final literal backslash
+                // and drop a Markdown hard-break marker only before a continuation.
+                var previous = lines[n].Raw.AsSpan();
+                if (description.Length > 0 && (previous.Length - previous.TrimEnd('\\').Length) % 2 == 1)
+                {
+                    description.Length--;
+                    while (description.Length > 0 && char.IsWhiteSpace(description[^1]))
+                    {
+                        description.Length--;
+                    }
+                }
+
                 n++;
                 var continuation = lines[n].Raw;
                 if (description.Length == 0)
@@ -411,7 +423,7 @@ public static class LinkScanner
                 }
                 else
                 {
-                    description.Append('\n').Append(continuation.Trim());
+                    description.Append(' ').Append(continuation.Trim());
                 }
             }
 
@@ -421,13 +433,8 @@ public static class LinkScanner
         return items;
     }
 
-    private static string WithoutDescriptionSeparator(string text)
-    {
-        var trimmed = text.Trim();
-        return trimmed.Length > 0 && trimmed[0] is '-' or '–' or '—' or ':'
-            ? trimmed[1..].TrimStart()
-            : trimmed;
-    }
+    private static string WithoutDescriptionSeparator(string text) =>
+        text.Trim().TrimStart('-', '–', '—', ':').TrimStart();
 
     /// <summary>A link and where it stands: the line and column of its <c>[</c> and of the offset just past it.</summary>
     private sealed record LocatedLink(int Line, int Column, int EndLine, int EndColumn, ConceptLink Link);

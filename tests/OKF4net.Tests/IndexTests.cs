@@ -945,6 +945,57 @@ public class IndexTests
     }
 
     [Fact]
+    public void Regenerate_refreshes_an_inherited_single_child_description()
+    {
+        using var tmp = new TempDir();
+        WriteDoc(tmp, "s/x.md", "Note", "X", "old child description");
+        var index = Path.Combine(tmp.Path, "index.md");
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+        Assert.Contains("(s/index.md) - old child description\n", File.ReadAllText(index), StringComparison.Ordinal);
+
+        WriteDoc(tmp, "s/x.md", "Note", "X", "NEW child description");
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Contains("(s/index.md) - NEW child description\n", File.ReadAllText(index), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Regenerate_refreshes_custom_synthesis_after_adding_a_concept()
+    {
+        using var tmp = new TempDir();
+        WriteDoc(tmp, "notes/a.md", "Note", "A", "First.");
+        WriteDoc(tmp, "notes/b.md", "Note", "B", "Second.");
+        var index = Path.Combine(tmp.Path, "index.md");
+        static string Synthesize(string _, IReadOnlyList<(string Title, string Description)> children) =>
+            $"Holds {children.Count} notes";
+        IndexGenerator.RegenerateIndexesWith(tmp.Path, Synthesize);
+        Assert.Contains("(notes/index.md) - Holds 2 notes\n", File.ReadAllText(index), StringComparison.Ordinal);
+
+        WriteDoc(tmp, "notes/c.md", "Note", "C", "Third.");
+        IndexGenerator.RegenerateIndexesWith(tmp.Path, Synthesize);
+
+        Assert.Contains("(notes/index.md) - Holds 3 notes\n", File.ReadAllText(index), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("- Contains carefully curated teaching material.", "Contains carefully curated teaching material.")]
+    [InlineData("-- double dash", "double dash")]
+    [InlineData("--literal flag", "literal flag")]
+    [InlineData("- First \\\n  Second", "First Second")]
+    [InlineData("- First  \n  Second\\", "First Second\\")]
+    public void Regenerate_keeps_and_folds_hand_written_subdirectory_descriptions(string stored, string expected)
+    {
+        using var tmp = new TempDir();
+        WriteDoc(tmp, "d/a.md", "Note", "A", "First.");
+        WriteDoc(tmp, "d/b.md", "Note", "B", "Second.");
+        var index = tmp.Write("index.md", $"* [d](d/index.md) {stored}\n");
+
+        IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Contains($"(d/index.md) - {expected}\n", File.ReadAllText(index), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Regenerate_refreshes_the_contains_description_after_adding_a_concept()
     {
         using var tmp = new TempDir();

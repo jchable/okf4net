@@ -9,8 +9,11 @@ namespace OKF4net;
 /// <summary>
 /// Generation of <c>index.md</c> directory listings (OKF v0.3 §8). Regeneration keeps
 /// a subdirectory's non-empty description from an existing parent entry whose link
-/// resolves to the directory or its <c>index.md</c>. Descriptions starting with
-/// <c>Contains </c> are recomputed. Concept descriptions come from frontmatter.
+/// resolves to the directory or its <c>index.md</c> only when the newly computed
+/// description has the default fallback prefix <c>Contains N: </c> (one or more
+/// digits, then a colon and space) and the existing description falls outside that
+/// pattern. Otherwise, the computed description replaces the existing text,
+/// including hand-written text. Concept descriptions come from frontmatter.
 ///
 /// Some producers synthesize subdirectory descriptions with an LLM; since
 /// OKF tooling must not require any particular model or network access, the
@@ -673,7 +676,7 @@ public static class IndexGenerator
         var directory = indexKey.Parent;
         foreach (var (link, description) in LinkScanner.ExtractIndexEntries(body))
         {
-            if (description.Length == 0 || FoldWhitespace(description).StartsWith("Contains ", StringComparison.Ordinal))
+            if (description.Length == 0 || HasDefaultDescriptionPrefix(description))
             {
                 continue;
             }
@@ -689,10 +692,14 @@ public static class IndexGenerator
         }
 
         return descriptions.Count == 0 ? entries :
-            [.. entries.Select(entry => descriptions.TryGetValue(entry.Link, out var description)
+            [.. entries.Select(entry => descriptions.TryGetValue(entry.Link, out var description) &&
+                HasDefaultDescriptionPrefix(entry.Description)
                 ? entry with { Description = description }
                 : entry)];
     }
+
+    private static bool HasDefaultDescriptionPrefix(string description) =>
+        Regex.IsMatch(description, @"\AContains [0-9]+: ");
 
     /// <summary>
     /// The <c>index.md</c> under <paramref name="key"/> as it is now: <see langword="null"/>
@@ -707,32 +714,35 @@ public static class IndexGenerator
     {
         try
         {
-            if (!isRoot && !hasSubdirectories)
+            if (isRoot || hasSubdirectories)
             {
-                var obj = await provider.ReadAsync(key, null, ct).ConfigureAwait(false);
                 try
                 {
-                    return ((obj.Version, null, null), null);
+                    var read = await Bundle.ReadTextAtAsync(provider, key, limits, new byte[Bundle.ReadChunkBytes], null, ct, classifyMarkdownEncoding: !isRoot).ConfigureAwait(false);
+                    if (!isRoot)
+                    {
+                        return ((read.Version, read.Text, null), null);
+                    }
+
+                    var document = OkfDocument.Parse(read.Text);
+                    if (document.DemotedRootIndexFrontmatterProblem() is { } lookalike)
+                    {
+                        return (null, "the existing index.md was left as it is: " + lookalike);
+                    }
+
+                    return ((read.Version, read.Text, document), null);
                 }
-                finally
+                catch (BundleObjectTooLargeException) when (!isRoot)
                 {
-                    await obj.DisposeAsync().ConfigureAwait(false);
+                    // OKF v0.3 §8.1: only the root needs its existing text to regenerate.
                 }
             }
 
-            var read = await Bundle.ReadTextAtAsync(provider, key, limits, new byte[Bundle.ReadChunkBytes], null, ct, classifyMarkdownEncoding: !isRoot).ConfigureAwait(false);
-            if (!isRoot)
+            var obj = await provider.ReadAsync(key, null, ct).ConfigureAwait(false);
+            await using (obj.ConfigureAwait(false))
             {
-                return ((read.Version, read.Text, null), null);
+                return ((obj.Version, null, null), null);
             }
-
-            var document = OkfDocument.Parse(read.Text);
-            if (document.DemotedRootIndexFrontmatterProblem() is { } lookalike)
-            {
-                return (null, "the existing index.md was left as it is: " + lookalike);
-            }
-
-            return ((read.Version, read.Text, document), null);
         }
         catch (Bundle.MarkdownEncodingException e)
         {

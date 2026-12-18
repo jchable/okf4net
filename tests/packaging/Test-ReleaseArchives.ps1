@@ -61,7 +61,15 @@ try {
             if (-not $isWindowsRid) {
                 [System.IO.File]::SetUnixFileMode($binary, [System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
             }
-            & $archiveScript -Bin $binary -BinName $bin -Rid $Rid -Version $Version -OutDir $ArchiveDir | Out-Null
+            $archiveArgs = @{ Bin = $binary; BinName = $bin; Rid = $Rid; Version = $Version; OutDir = $ArchiveDir }
+            $wrongVersion = '0.0.0'
+            try {
+                & $archiveScript @archiveArgs -ResolvedRuntimePackVersion @($runtimePackVersion, $wrongVersion) | Out-Null
+                throw 'Archiving accepted a mismatching resolved runtime pack version.'
+            } catch {
+                if ($_.Exception.Message -notlike "*$wrongVersion*$runtimePackVersion*packaging/README.md*") { throw }
+            }
+            & $archiveScript @archiveArgs -ResolvedRuntimePackVersion $runtimePackVersion | Out-Null
         }
 
         $archive = Join-Path $ArchiveDir "$bin-$Version-$Rid.$extension"

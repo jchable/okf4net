@@ -682,8 +682,12 @@ titles and descriptions onto one line. Titles escape backslashes, brackets,
 backticks, `<`, and `&` before a character reference. Descriptions keep their
 Markdown syntax, including links.
 Under OKF v0.3 §8, regeneration keeps a non-empty subdirectory description from
-the existing parent index when its entry links to the directory or its `index.md`.
-Descriptions starting with `Contains ` are recomputed from the current contents.
+an existing parent entry that links to the directory or its `index.md` only when
+the newly computed description starts with the default fallback prefix
+`Contains N: ` (`N` is one or more digits) and the existing description falls
+outside that pattern. In all other cases, the computed description replaces the
+existing text, including hand-written text. The same prefix check applies to
+descriptions inherited from a single child or returned by a custom synthesizer.
 Concept entries take their descriptions from concept frontmatter.
 An unreadable, unparseable or uneditable root index is left in place and the
 report gives the reason. This includes a root without parsed frontmatter whose

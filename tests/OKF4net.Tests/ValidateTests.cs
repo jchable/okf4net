@@ -2035,6 +2035,18 @@ public class ValidateTests
         Assert.Equal(missingDescription, report.Diagnostics.Any(d => d.Code == DiagnosticCode.IndexEntryMissingDescription));
     }
 
+    [Fact]
+    public void Index_entry_with_only_separators_has_no_description()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("x.md", DescribedConcept);
+        tmp.Write("index.md", "* [X](x.md) --\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.IndexEntryMissingDescription);
+    }
+
     /// <summary>
     /// Found by review of #105: a link may cross a line ending, in an index item as
     /// anywhere else, so an entry whose link text or destination wraps is still an entry

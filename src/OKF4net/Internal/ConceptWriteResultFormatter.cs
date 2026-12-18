@@ -5,11 +5,20 @@ namespace OKF4net.Internal;
 
 // Keep compatibility text (including exception details tracked by #211) out of the public record.
 internal readonly record struct WriteOperationResult(ConceptWriteResult Result, string? FailureDetail = null,
-    string? LogKind = null, string? LogDay = null, string? LegacyText = null)
+    string? LogKind = null, string? LogDay = null, string? LegacyText = null, bool ExistedBeforeWrite = false)
 {
-    internal static WriteOperationResult Committed(BundleKey key, BundleObjectVersion version, int byteCount, bool existed) =>
-        new(new ConceptWriteResult(existed ? ConceptWriteOutcome.Written : ConceptWriteOutcome.Created,
-            key, version, byteCount, ConceptWriteReason.None, null));
+    internal static WriteOperationResult Committed(BundleKey key, BundleObjectVersion version, int byteCount, bool existed,
+        BundleWriteConditionKind condition = BundleWriteConditionKind.None)
+    {
+        var created = condition switch
+        {
+            BundleWriteConditionKind.MustNotExist => true,
+            BundleWriteConditionKind.IfMatch => false,
+            _ => !existed,
+        };
+        return new(new ConceptWriteResult(created ? ConceptWriteOutcome.Created : ConceptWriteOutcome.Written,
+            key, version, byteCount, ConceptWriteReason.None, null), ExistedBeforeWrite: existed);
+    }
 
     internal static WriteOperationResult Rejected(ConceptWriteOutcome outcome, ConceptWriteReason reason, string? detail,
         BundleKey? key = null) =>
@@ -60,7 +69,7 @@ internal static class ConceptWriteResultFormatter
 
         var result = operation.Result;
         var id = ConceptId.FromKey(result.Key!);
-        var status = result.IsNew ? "new" : "updated";
+        var status = operation.ExistedBeforeWrite ? "updated" : "new";
         return $"Written {id} ({status}, {result.ByteCount} bytes). Remember to run okf_regenerate_indexes.";
     }
 
