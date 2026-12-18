@@ -62,7 +62,7 @@ internal static class FrontmatterResourceClassifier
 
     internal static FrontmatterResourceKind SourceKindOf(string rawPath)
     {
-        var trimmed = rawPath.AsSpan().Trim();
+        var trimmed = rawPath.AsSpan().Trim(OkfPathResolver.EdgeWhitespace);
         return trimmed.Contains(' ') && !OkfPathResolver.HasUriScheme(trimmed)
             ? FrontmatterResourceKind.ScopeDescriptor
             : OkfPathResolver.Classify(trimmed);

@@ -72,11 +72,11 @@ public class ResourceKeyResolverTests
     }
 
     [Theory]
-    [InlineData(".", ResourceKeyOutcome.Candidate)]
-    [InlineData("./", ResourceKeyOutcome.Prefix)]
-    public void A_bare_dot_names_the_concepts_own_prefix(string raw, ResourceKeyOutcome expected)
+    [InlineData(".")]
+    [InlineData("./")]
+    public void A_bare_dot_names_the_concepts_own_prefix(string raw)
     {
-        Assert.Equal(expected, ResourceKeyResolver.Resolve(Concept, raw, out var key));
+        Assert.Equal(ResourceKeyOutcome.Prefix, ResourceKeyResolver.Resolve(Concept, raw, out var key));
         Assert.Equal(BundleKey.Parse("computations"), key);
         Assert.Equal(ResourceKeyOutcome.Root, ResourceKeyResolver.Resolve(TopLevel, raw, out var rootKey));
         Assert.Null(rootKey);

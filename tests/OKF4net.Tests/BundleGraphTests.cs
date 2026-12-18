@@ -128,6 +128,39 @@ public class BundleGraphTests
         Assert.Equal(["nested/x.md", "x.md"], bundle.LinksFrom(Source).Select(link => link.Key?.ToString()));
     }
 
+    [Theory]
+    [InlineData("/x.md/.")]
+    [InlineData("/x.md/placeholder/..")]
+    [InlineData("/x.md/%2e?rev=1#heading")]
+    [InlineData("/x.md/placeholder/..#heading?ignored")]
+    public void A_terminal_dot_segment_is_a_directory_even_when_the_file_exists(string path)
+    {
+        var bundle = Bundle.Load(Store($"[directory]({path})").Add("x.md", Header));
+        var link = Assert.Single(bundle.LinksFrom(Source));
+        Assert.Equal(LinkTargetKind.Directory, link.TargetKind);
+        Assert.Equal("x.md", link.Key?.ToString());
+        Assert.Null(link.Target);
+        Assert.Empty(bundle.BrokenLinks());
+        Assert.Empty(SiteIndex.Build(bundle).Edges);
+    }
+
+    [Fact]
+    public void CommonMark_destinations_decode_escapes_and_character_references_once()
+    {
+        var bundle = Bundle.Load(Store("""
+            [numeric](</target&#46;md>) [named](/plus&amp;name.md)
+            [escape](/target\.md) [reference][ref] [escaped amp](</target\&#46;md>)
+
+            [ref]: </target&#x2e;md>
+            """)
+            .Add("target.md", Header)
+            .Add("plus&name.md", Header));
+
+        var links = bundle.LinksFrom(Source).Where(link => link.TargetKind == LinkTargetKind.Concept);
+        Assert.Equal(["target.md", "plus&name.md", "target.md", "target.md"],
+            links.Select(link => link.Key?.ToString()));
+    }
+
     private static IReadOnlyList<string> StoreWithNoLinkCalls()
     {
         var store = Store("").Add("x.md", Header);

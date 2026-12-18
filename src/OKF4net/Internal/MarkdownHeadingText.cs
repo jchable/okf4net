@@ -189,6 +189,11 @@ internal sealed class MarkdownHeadingText(string raw)
 
     internal static string Unescape(string value)
     {
+        if (value.AsSpan().IndexOfAny('&', '\\') < 0)
+        {
+            return value;
+        }
+
         var result = new StringBuilder(value.Length);
         for (var i = 0; i < value.Length;)
         {

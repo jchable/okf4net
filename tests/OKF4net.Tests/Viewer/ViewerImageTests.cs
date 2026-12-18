@@ -140,6 +140,35 @@ public class ViewerImageTests
         }
     }
 
+    [Fact]
+    public async Task Writing_a_site_does_not_wait_on_a_gated_image_provider()
+    {
+        using var output = new TempDir();
+        var provider = new GatedProvider(new InMemoryBundleProvider()
+            .Add("page.md", Frontmatter + "![image](plot.png)")
+            .Add("plot.png", "image bytes"));
+        provider.Gate.SetResult();
+        var site = SiteModel.Build(await Bundle.LoadAsync(provider));
+        provider.Close();
+        var calls = provider.Calls;
+        var write = Task.Run(() => HtmlWriter.Write(site, output.Path));
+        try
+        {
+            var written = await write.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(calls, provider.Calls);
+            Assert.DoesNotContain(written, path => path.StartsWith("~okf-images/", StringComparison.Ordinal));
+            using var payload = ReadPayload(output, "page.html");
+            var image = payload.RootElement.GetProperty("images").GetProperty("plot.png");
+            Assert.False(image.TryGetProperty("src", out _));
+            Assert.False(string.IsNullOrEmpty(image.GetProperty("note").GetString()));
+        }
+        finally
+        {
+            provider.Gate.TrySetResult();
+            await write;
+        }
+    }
+
     private static JsonDocument ReadPayload(TempDir output, string page)
     {
         const string marker = "id=\"okf-payload\">";

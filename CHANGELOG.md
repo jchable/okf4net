@@ -70,13 +70,16 @@ and this project adheres to
 
 - **Concept names (OKF v0.3 §2, §3.2, lot 6).** `ConceptId` now accepts the
   bundle's permitted names, including spaces, accents and punctuation. IDs keep
-  their spelling and `ConceptId.Slugify` still produces ASCII slugs. Catalog,
-  scope and memory identifiers keep their ASCII rules through `CatalogIdentifier`.
+  their spelling. `ConceptId.Slugify` produces ASCII slugs, truncating oversized
+  results to the segment limit and trimming trailing dots and dashes from the cut.
+  Catalog, scope and memory identifiers keep their ASCII rules through `CatalogIdentifier`.
+  `OkfProducer.Core` shares `CatalogIdentifier.IsValidSegment` to validate ASCII manifest IDs at the prune boundary.
   **Migration:** use `ConceptId` for bundle paths and retain ASCII validation for host identifiers.
 - **Markdown destinations (OKF v0.3 §6, §6.1, lot 6).** `ConceptLink.Classify`
   treats every URI scheme and `//` as external. `ConceptLink.Resolve` strips
   query and fragment suffixes, decodes path segments, requires an explicit `.md`
-  for concept targets and rejects climbs above the bundle root.
+  for concept targets and rejects climbs above the bundle root. Under §4.2,
+  the scanner decodes CommonMark escapes and character references before URI resolution.
   **Migration:** write explicit `.md` destinations with percent-encoded segments and use a leading `/` for the bundle root.
 - **Image syntax (OKF v0.3 §3.2, §6.1, lot 6).** `LinkScanner.ExtractLinks`
   omits image destinations and still returns the outer link of a linked image.
@@ -86,6 +89,10 @@ and this project adheres to
   Invalid or empty paths can return `ResourceKeyOutcome.Unresolvable`.
   `Bundle.ResolveResourceKeyAsync` can retry a missing local object from the
   root for path fields in bundles declaring 0.2 or earlier or no version.
+  The fallback accepts finite unquoted YAML numbers at or below 0.2, so numeric
+  `0.20` equals `0.2`. Quoted versions still use version components.
+  Terminal dot segments denote directories, and trimming preserves Unicode edge
+  spaces in file names.
   **Migration:** prefix intended root paths with `/` and handle `Unresolvable` in resolver switches.
 - **Graph projections (OKF v0.3 §6.4, lot 6).** `Bundle.LinksFrom` and
   `Bundle.Backlinks` include concept edges from path fields. Body occurrences
@@ -118,13 +125,19 @@ and this project adheres to
   in-bundle images under `~okf-images/`. The internal
   `SiteModel.MaxCopiedAssetFileBytes` and `SiteModel.MaxCopiedAssetBytes` bounds
   are 8 MiB per file and 32 MiB per site. Unavailable images keep their alt text.
+  For asynchronous providers, the synchronous writer skips local image reads and adds a tooltip.
   **Migration:** use encoded bundle paths for local images and resize or remove images to stay within the copy budgets.
 - **Viewer filenames (OKF v0.3 §2, §3.2, §6, lot 6).** `okf-render` uses bounded
   `~`-prefixed aliases for output components that need them and percent-encodes
-  each component in generated hrefs.
+  each component in generated hrefs. Directories that could occupy generated file
+  paths receive aliases, and the writer rejects conflicting output paths before writing.
   **Migration:** link to the generated index or use `SiteModel.RelativeHref` for concept-to-concept links.
+- **Viewer anchors (OKF v0.3 §6, §6.1, lot 6).** Body anchors navigate only to
+  generated targets, pure fragments or allowed external URLs. Rewiring handles
+  percent-encoded colons before checking the authored URL scheme.
 - **Producer friend assembly (lot 6).** The core grants `InternalsVisibleTo`
-  to `OkfProducer.Core` for the shared dot-name rule at the prune boundary.
+  to `OkfProducer.Core` for `CatalogIdentifier.IsValidSegment`, the shared ASCII
+  manifest ID rule at the prune boundary.
   **Migration:** rebuild `OkfProducer.Core` with the matching core assembly.
 
 - **`Frontmatter.TrustTier` counts only current events (OKF v0.3 §5.3, lot 5).**
@@ -708,6 +721,20 @@ and this project adheres to
 - `okf_write_concept`'s model-facing description of its `frontmatter` parameter says YAML 1.2
   instead of a YAML subset (#324); a host that caches tool schemas sees the new text.
 - Index regeneration (`okf index`, every `IndexGenerator` method, `okf_regenerate_indexes`) no longer enters files and directories whose names start with a dot. On a git working tree it wrote `index.md` files inside `.git/`, and one beside a branch whose name ends in `.md` made `git fsck` fail; it also wrote `.github/index.md` and listed `.github` in the root index. Such names below the bundle root are now neither listed, read nor indexed, and a bundle whose own root is a dot directory is indexed as before. Loading and `okf validate` are unchanged and still read the `.md` files there. An `index.md` an earlier version wrote under such a name is left in place: delete it by hand (under `.git/refs`, until you do, `git fsck` keeps failing). A subdirectory's index also stops listing its dot entries at the next regeneration. `okfgen` relied on the old listing: it wrote the empty `index.md` of a directory kept only for a writer's `.okf-write-*.tmp` files after regenerating the indexes, so the parent's index no longer listed that directory and the next `okf index` changed its output. This regression, caught by `okfgen`'s own test suite before any release, is fixed in `okfgen`, which now writes that index before the regeneration.
+
+### Known limits
+
+- The graph's listing-based fallback can skip past a refused junction or symlink
+  directory that is absent from the listing. Live validation still reports `FrontmatterPathUnsafe`.
+- Empty directories are absent from the listing, so the graph reports a link such
+  as `[x](empty.md)` as broken when `empty.md` is an empty directory.
+- The obsolete `Bundle.TryResolveResource` still uses the OS `File.Exists` probe,
+  which is case-insensitive on ordinary NTFS directories.
+- Concept IDs can contain bidirectional or invisible characters such as U+202E,
+  and `okf` prints them raw.
+- For non-filesystem providers, `BundleTreeCheck` lists the bundle on each concept creation.
+- Lot 6 changed 16 hand-derived golden files under `producers/tests` to reflect
+  `okfgen` emitting explicit `.md` links.
 
 ## [0.8.1] - 2026-12-15
 

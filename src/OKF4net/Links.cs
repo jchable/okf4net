@@ -36,7 +36,7 @@ public sealed record ConceptLink(string Text, string Target, LinkKind Kind)
     /// </summary>
     public static LinkKind Classify(string target)
     {
-        var path = target.AsSpan().Trim();
+        var path = target.AsSpan().Trim(OkfPathResolver.EdgeWhitespace);
         if (path.IsEmpty)
         {
             return LinkKind.Other;
@@ -1137,7 +1137,7 @@ public static class LinkScanner
             }
 
             destEnd = k + 1;
-            destination = UnescapePunctuation(s.AsSpan((dest + 1)..k));
+            destination = DecodeDestination(s[(dest + 1)..k]);
         }
         else
         {
@@ -1169,7 +1169,7 @@ public static class LinkScanner
             }
 
             destEnd = k;
-            destination = UnescapePunctuation(s.AsSpan(dest..k));
+            destination = DecodeDestination(s[dest..k]);
         }
 
         // A title, when one parses and ends its line; otherwise the destination must.
@@ -1905,27 +1905,9 @@ public static class LinkScanner
         return (runs, escaped, closer);
     }
 
-    /// <summary>The text with each backslash escape of ASCII punctuation resolved to the character (§2.4), as a link destination is.</summary>
-    private static string UnescapePunctuation(ReadOnlySpan<char> text)
-    {
-        if (text.IndexOf('\\') < 0)
-        {
-            return text.ToString();
-        }
-
-        var sb = new StringBuilder(text.Length);
-        for (var k = 0; k < text.Length; k++)
-        {
-            if (text[k] == '\\' && k + 1 < text.Length && IsAsciiPunctuation(text[k + 1]))
-            {
-                k++;
-            }
-
-            sb.Append(text[k]);
-        }
-
-        return sb.ToString();
-    }
+    // Both inline and reference destinations interpret escapes and entities in one
+    // CommonMark pass before URI resolution (OKF v0.3 §4.2, §6.1).
+    private static string DecodeDestination(string text) => MarkdownHeadingText.Unescape(text);
 
     // The characters a backslash escapes in CommonMark (§2.4).
     private static bool IsAsciiPunctuation(char c) =>
@@ -2192,7 +2174,7 @@ public static class LinkScanner
                     return null;
                 }
 
-                target = Unescape(dest + 1, gt);
+                target = DecodeDestination(raw[(dest + 1)..gt]);
                 after = gt + 1;
             }
             else
@@ -2203,7 +2185,7 @@ public static class LinkScanner
                     return null;
                 }
 
-                target = Unescape(dest, end);
+                target = DecodeDestination(raw[dest..end]);
                 after = end;
             }
 
@@ -2355,7 +2337,6 @@ public static class LinkScanner
             return from >= raw.Length ? -1 : nextLineEnd[from];
         }
 
-        private string Unescape(int from, int to) => UnescapePunctuation(raw.AsSpan(from, to - from));
     }
 
     /// <summary>

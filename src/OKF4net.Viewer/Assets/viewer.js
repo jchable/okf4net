@@ -87,11 +87,9 @@
     INPUT: { type: 1, disabled: 1, checked: 1 },
   };
 
-  // Attributes in this set additionally have their value validated as a
-  // URL once the tag/attribute allowlists above have already let them
-  // through.
-  var URL_ATTRS = { href: 1, src: 1 };
+  // Schemes allowed in authored external destinations.
   var SAFE_SCHEMES = { "http:": 1, "https:": 1, "mailto:": 1 };
+  var URI_SCHEME = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
 
   // Tags whose element content is source, not prose, plus tags whose content
   // must never be exposed as page text at all. SCRIPT, STYLE, IFRAME,
@@ -158,7 +156,8 @@
     return stripped;
   }
 
-  function isSafeUrl(raw) {
+  function isSafeUrl(raw, externalOnly) {
+    if (externalOnly && !URI_SCHEME.test(raw)) { return false; }
     // A missing or empty value is inert: no navigation, no fetch.
     if (!raw) { return true; }
     var value = String(raw);
@@ -184,10 +183,8 @@
       if (decoded === value) { break; }
       value = decoded;
     }
-    var scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(value);
-    // No scheme at all: a relative path, a fragment, or a query string,
-    // safe, and exactly what the link-rewiring step below expects to see
-    // for in-bundle links.
+    var scheme = URI_SCHEME.exec(value);
+    // A caller separately restricts where a scheme-less URL may point.
     if (!scheme) { return true; }
     // Own-property lookup, for the same reason as every other allowlist
     // table in this file: a URL literally beginning "constructor:" or
@@ -227,7 +224,7 @@
     for (var i = 0; i < el.attributes.length; i++) { names.push(el.attributes[i].name); }
     for (var j = 0; j < names.length; j++) {
       var name = names[j].toLowerCase();
-      // Own-property lookups, not bare `allowed[name]`/`URL_ATTRS[name]`:
+      // Own-property lookups, not bare `allowed[name]`:
       // a bracket lookup on a plain object also resolves inherited
       // Object.prototype members, so an attribute literally named
       // "constructor", "__proto__", "hasOwnProperty", etc. would otherwise
@@ -239,11 +236,6 @@
       }
       if (el.tagName === "IMG" && name === "src") {
         sanitizeImageSource(el, images);
-      } else if (
-        Object.prototype.hasOwnProperty.call(URL_ATTRS, name) &&
-        !isSafeUrl(el.getAttribute(names[j]))
-      ) {
-        el.removeAttribute(names[j]);
       }
     }
   }
@@ -587,6 +579,50 @@
   var clean = sanitize(parsed.body, images);
   bindNotes();
 
+  // Apply the generated rewiring table in the inert document before publishing
+  // anchors. A percent-encoded colon can be part of an in-bundle filename (§6).
+  // For unlisted destinations, allow only fragments and approved external schemes.
+  var map = payload.links || {};
+  var decodedMap;
+  function decodedTarget(value) {
+    try { return decodeURI(value); } catch (e) { return value; }
+  }
+
+  var anchors = clean.getElementsByTagName("a");
+  for (var i = 0; i < anchors.length; i++) {
+    var raw = anchors[i].getAttribute("href");
+    if (raw === null) { continue; }
+    var entry;
+    if (Object.prototype.hasOwnProperty.call(map, raw)) {
+      entry = map[raw];
+    } else {
+      // Marked encodes raw spaces and accents but preserves existing escapes.
+      // Decode both spellings once, keeping escaped URI delimiters intact.
+      if (!decodedMap) {
+        decodedMap = new Map(Object.keys(map).map(function (key) {
+          return [decodedTarget(key), map[key]];
+        }));
+      }
+      entry = decodedMap.get(decodedTarget(raw));
+    }
+    if (!entry) {
+      if (raw.charAt(0) === "#" || isSafeUrl(raw, true)) {
+        continue;
+      }
+      anchors[i].removeAttribute("href");
+      anchors[i].setAttribute("title", "not a concept: " + raw);
+    } else if (entry.exists) {
+      anchors[i].setAttribute("href", entry.href);
+    } else if (entry.nonConcept) {
+      anchors[i].removeAttribute("href");
+      anchors[i].setAttribute("title", "not a concept: " + raw);
+    } else {
+      anchors[i].removeAttribute("href");
+      anchors[i].className = "broken";
+      anchors[i].setAttribute("title", "broken link: " + raw);
+    }
+  }
+
   // Load-bearing: the sanitized tree is moved into the live page with
   // appendChild (live DOM nodes) and is NEVER serialized back to an HTML
   // string and re-parsed anywhere in this file. That matters because
@@ -606,57 +642,4 @@
   target.innerHTML = "";
   while (clean.firstChild) { target.appendChild(clean.firstChild); }
 
-  // Rewire internal links from the generation-time table. Anything absent
-  // from the table (external URLs, anchors) is left exactly as authored.
-  //
-  // Reference-style links (`[x][ref]` with a `[ref]: ../glossary/term.md`
-  // definition) and angle-bracket destinations (`[x](<../glossary/term.md>)`)
-  // are in the table: `LinkScanner` (src/OKF4net/Links.cs) resolves the first
-  // to its definition's destination and strips the brackets from the second,
-  // which is exactly the href marked emits for each. Both used to be missing,
-  // leaving a dead link to a `.md` file that does not exist in the site.
-  //
-  // What the table can still miss is a link `LinkScanner` does not extract --
-  // a raw HTML `<a href="../glossary/term.md">`, for instance, or a case where
-  // marked's reading departs from CommonMark's. It fails open, as those did: a
-  // dead link, not a broken page. A cheap general safety
-  // net, not implemented here: after this loop runs, any anchor whose href
-  // still ends in `.md` is by construction a link the table missed (every href
-  // this loop rewires becomes `.html`), so a follow-up pass could flag or
-  // neutralize those without needing to know *why* each one was missed.
-  var map = payload.links || {};
-  var decodedMap;
-  function decodedTarget(value) {
-    try { return decodeURI(value); } catch (e) { return value; }
-  }
-
-  var anchors = target.getElementsByTagName("a");
-  for (var i = 0; i < anchors.length; i++) {
-    var raw = anchors[i].getAttribute("href");
-    if (!raw) { continue; }
-    var entry;
-    if (Object.prototype.hasOwnProperty.call(map, raw)) {
-      entry = map[raw];
-    } else {
-      // Marked encodes raw spaces and accents but preserves existing escapes.
-      // Decode both spellings once, keeping escaped URI delimiters intact.
-      if (!decodedMap) {
-        decodedMap = new Map(Object.keys(map).map(function (key) {
-          return [decodedTarget(key), map[key]];
-        }));
-      }
-      entry = decodedMap.get(decodedTarget(raw));
-    }
-    if (!entry) { continue; }
-    if (entry.exists) {
-      anchors[i].setAttribute("href", entry.href);
-    } else if (entry.nonConcept) {
-      anchors[i].removeAttribute("href");
-      anchors[i].setAttribute("title", "not a concept: " + raw);
-    } else {
-      anchors[i].removeAttribute("href");
-      anchors[i].className = "broken";
-      anchors[i].setAttribute("title", "broken link: " + raw);
-    }
-  }
 })();
