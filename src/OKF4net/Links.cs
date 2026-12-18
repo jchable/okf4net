@@ -253,6 +253,29 @@ public static class LinkScanner
         return new MarkdownOutline(headings, [], entries, containerLimitReached);
     }
 
+    /// <summary>Removes the continuation indentation contributed by a top-level list marker.</summary>
+    internal static string RemoveListIndentation(string text, int indent)
+    {
+        if (indent == 0 || text.AsSpan().IndexOfAny('\r', '\n') < 0)
+        {
+            return text;
+        }
+
+        var first = TextLines.Next(text, 0);
+        var prose = new System.Text.StringBuilder(text.Length);
+        prose.Append(text.AsSpan(0, first.TerminatorEnd));
+        for (var start = first.TerminatorEnd; start < text.Length;)
+        {
+            var span = TextLines.Next(text, start);
+            var line = text[start..span.TerminatorEnd];
+            var cursor = new LineCursor(0, 0, 0);
+            cursor.Consume(line, indent).AppendRemainder(line, prose);
+            start = span.TerminatorEnd;
+        }
+
+        return prose.ToString();
+    }
+
     /// <summary>
     /// Parses an ATX heading: up to three spaces, one to six <c>#</c>, then the end of the
     /// line or a space or tab and the text, less any closing run of <c>#</c> that follows
@@ -583,7 +606,7 @@ public static class LinkScanner
         // past the container markers.
         var paragraph = new List<(int Index, int Offset)>();
         var paragraphDepth = 0;
-        (int Line, int Start)? rootItem = null;
+        (int Line, int Start, int Indent)? rootItem = null;
 
         // CommonMark ignores a leading BOM. Keep projected source offsets relative to the
         // original body so callers can take slices with the original line endings.
@@ -595,7 +618,7 @@ public static class LinkScanner
         {
             if (rootItem is { } item)
             {
-                outlineEntries!.Add(new OutlineEntry(item.Line, item.Start, sourceOffset + end));
+                outlineEntries!.Add(new OutlineEntry(item.Line, item.Start, sourceOffset + end, item.Indent));
                 rootItem = null;
             }
         }
@@ -772,7 +795,7 @@ public static class LinkScanner
             // 3. Open new containers.
             opened.Clear();
             var inner = cursor;
-            int? rootItemContent = null;
+            (int Offset, int Indent)? rootItemContent = null;
             while (true)
             {
                 var atContainerLimit = matched + opened.Count == MaxNesting;
@@ -848,7 +871,7 @@ public static class LinkScanner
 
                 if (outlineEntries is not null && matched == 0 && opened.Count == 0)
                 {
-                    rootItemContent = item.Content.Offset;
+                    rootItemContent = (item.Content.Offset, item.ContentColumn);
                 }
 
                 opened.Add(new BlockContainer(false, item.ContentColumn - inner.Column, item.Empty));
@@ -891,7 +914,7 @@ public static class LinkScanner
                 containers.AddRange(opened);
                 if (rootItemContent is { } content)
                 {
-                    rootItem = (result.Count + 1, sourceOffset + span.Start + content);
+                    rootItem = (result.Count + 1, sourceOffset + span.Start + content.Offset, content.Indent);
                 }
             }
 

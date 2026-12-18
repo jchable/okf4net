@@ -415,13 +415,16 @@ var text = doc.Serialize();
 
 Reading and appending to a bundle's `log.md` change history (§9):
 
-`ChangeLog.Parse` reads top-level ATX and setext headings of level two as days
-in source order, skips a leading frontmatter mapping, and keeps multiline
-entry text. `ChangeLog.IsIsoDate` checks the calendar. `AppendLog` adds text
-after a matching day's last line or inserts a new day in date order among
-existing sections. It uses the file's line endings and preserves existing text,
-including comments and any forbidden frontmatter. An unclosed code fence at
-the end of the log can absorb an entry inserted there.
+`ChangeLog.Parse` reads days from top-level ATX and setext headings of level two
+and ends each day at the next top-level heading. It skips a leading YAML mapping
+and keeps multiline entry text without the list marker indentation.
+`ChangeLog.ToMarkdown` indents continuation lines for round trips.
+`ChangeLog.IsIsoDate` checks the Gregorian calendar, including year `0000`.
+Validation reports any leading block delimited by exact `---` lines as
+`LogHasFrontmatter`. `AppendLog` inserts text at the end of a matching day or
+adds a new day in date order. It uses the file's line endings and writes only
+if the new entry and all previous days and entries read back. An insertion
+hidden by an unclosed code fence, HTML comment or preformatted block returns an error.
 
 ```csharp
 using OKF4net;
@@ -666,10 +669,11 @@ dot objects and temporaries. Regeneration keeps the whole root frontmatter
 byte for byte, including extensions, comments, tags and value spelling. The
 listing takes the file's line breaks. Subdirectory indexes and a root with
 no frontmatter contain the listing alone. Generated entries fold titles and
-descriptions onto one line and escape brackets and backslashes in link text.
+descriptions onto one line and escape brackets, backslashes, backticks,
+angle brackets and ampersands.
 An unreadable, unparseable or uneditable root index is left in place and the
-report gives the reason. This includes empty or comment-only frontmatter and
-a mapping demoted to body text by a line that only looks like a fence.
+report gives the reason. This includes a root without parsed frontmatter whose
+first non-blank line begins with `---`.
 `okf index` reports a skipped root even when it wrote other indexes.
 `okf_regenerate_indexes` gives the reason when it wrote nothing.
 `IndexGenerator.RegenerateIndexes(path)` and `okf index`

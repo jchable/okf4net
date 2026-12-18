@@ -50,6 +50,75 @@ public class BundleConceptWriterLogTests
     }
 
     [Fact]
+    public void An_entry_before_a_setext_day_keeps_the_heading_and_its_entry()
+    {
+        const string Before = "## 2026-07-22\n";
+        const string After = "2026-07-21\n----------\n* Old.\n";
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", Before + After);
+
+        Assert.StartsWith("Appended", WriterOver(storage).Writer.AppendLog("Update", "New."));
+
+        Assert.Equal(Before + "* **Update**: New.\n\n" + After, Text(storage, "log.md"));
+    }
+
+    [Theory]
+    [InlineData("# Archive\n* Archived.\n")]
+    [InlineData("### Archive\n* Archived.\n")]
+    [InlineData("\nArchive\n=======\n* Archived.\n")]
+    public void A_top_level_heading_ends_the_day_before_the_next_section(string section)
+    {
+        const string Before = "## 2026-07-22\n- First.\n";
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", Before + section);
+
+        Assert.StartsWith("Appended", WriterOver(storage).Writer.AppendLog("Update", "New."));
+
+        var result = Text(storage, "log.md");
+        Assert.Equal(Before + "* **Update**: New.\n" + section, result);
+        Assert.Equal(["First.", "New."], Assert.Single(ChangeLog.Parse(result).Days).Entries.Select(entry => entry.Text));
+    }
+
+    [Theory]
+    [InlineData("```markdown", true)]
+    [InlineData("<!--", true)]
+    [InlineData("<pre>", true)]
+    [InlineData("<pre>", false)]
+    public async Task Append_rejects_an_entry_hidden_in_an_unclosed_block(string block, bool hasDay)
+    {
+        var original = (hasDay ? "## 2026-07-22\n* First.\n" : "") + block + "\nHidden.\n";
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", original);
+        var writer = new BundleConceptWriter(storage, onWriteCommitted: () => Assert.Fail("Unexpected commit")) { UtcNow = () => Noon };
+
+        Assert.StartsWith("Error:", await writer.AppendLogAsync("Update", "New."));
+        Assert.DoesNotContain(storage.Calls, call => call.StartsWith("write ", StringComparison.Ordinal));
+        Assert.Equal(original, Text(storage, "log.md"));
+    }
+
+    [Fact]
+    public void An_indented_top_level_heading_stays_outside_the_appended_list_item()
+    {
+        const string Before = "## 2026-07-22\n";
+        const string Archive = "   ### Archive\n* Archived.\n";
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", Before + Archive);
+
+        Assert.StartsWith("Appended", WriterOver(storage).Writer.AppendLog("Update", "New."));
+
+        var result = Text(storage, "log.md");
+        Assert.EndsWith(Archive, result);
+        Assert.Equal("New.", Assert.Single(Assert.Single(ChangeLog.Parse(result).Days).Entries).Text);
+    }
+
+    [Fact]
+    public void Append_rejects_a_candidate_that_does_not_read_back_the_requested_kind()
+    {
+        const string Original = "## 2026-07-22\n* First.\n\n## 2026-07-20\n* Older.\n";
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", Original);
+
+        Assert.StartsWith("Error:", WriterOver(storage).Writer.AppendLog("Update **open", "New.", new DateOnly(2026, 7, 21)));
+        Assert.DoesNotContain(storage.Calls, call => call.StartsWith("write ", StringComparison.Ordinal));
+        Assert.Equal(Original, Text(storage, "log.md"));
+    }
+
+    [Fact]
     public void Append_log_preserves_intro_prose_wrapped_bullets_frontmatter_and_code()
     {
         const string Before = "\uFEFF---\n# retain this YAML comment\nnotes: |\n  ## 2026-07-22\n---\n"
@@ -82,14 +151,14 @@ public class BundleConceptWriterLogTests
     [Fact]
     public void A_same_day_entry_is_added_after_the_last_line_of_that_day()
     {
-        const string Before = "2026-07-22\n----------\n\n- Before.\n\n### Detail\n\nClosing prose.";
-        const string After = " \t\n\n## 2026-07-22\n- Duplicate.\n";
-        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", Before + "\n" + After);
+        const string Before = "2026-07-22\n----------\n\n- Before.\n";
+        const string After = "\n### Detail\n\nClosing prose.\n \t\n\n## 2026-07-22\n- Duplicate.\n";
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("log.md", Before + After);
 
         WriterOver(storage).Writer.AppendLog("Update", "Mine.");
 
         var result = Text(storage, "log.md");
-        Assert.Equal(Before + "\n* **Update**: Mine.\n" + After, result);
+        Assert.Equal(Before + "* **Update**: Mine.\n" + After, result);
         var days = ChangeLog.Parse(result).Days;
         Assert.Equal("Mine.", days[0].Entries.Last().Text);
         Assert.Equal("Duplicate.", Assert.Single(days[1].Entries).Text);

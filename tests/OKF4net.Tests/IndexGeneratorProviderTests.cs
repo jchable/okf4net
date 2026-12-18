@@ -368,14 +368,17 @@ public class IndexGeneratorProviderTests
     }
 
     /// <summary>
-    /// Ruling R39: after blank lines, a <c>---</c> never closed whose lines to the end hold an
-    /// <c>okf_version</c> key, quoted or not, is left as it is too.
+    /// Root regeneration preserves a fence-like first non-blank line even without a YAML mapping (v0.3 §8.1).
     /// </summary>
     [Theory]
     [InlineData("\n---\n# meta\n'okf_version' : 1\n# Knowledge\n")]
     [InlineData("\n\n---\n\"okf_version\": 1\n")]
     [InlineData("\n---\nokf_version:\n  0.2\n")]
-    public void A_root_index_with_an_okf_version_after_a_rule_after_blank_lines_is_left_as_it_is(string root)
+    [InlineData("\n---\n\nSome text\n")]
+    [InlineData("\n---\n# Knowledge\n---\nokf_version: 1\n")]
+    [InlineData("---#c\n# Knowledge\n")]
+    [InlineData("----\n# Knowledge\n")]
+    public void A_root_index_with_a_fence_prefix_and_no_parsed_frontmatter_is_left_as_it_is(string root)
     {
         var storage = Storage(("index.md", root), ("a/x.md", Doc("Note", "X", "x.")));
 
@@ -386,19 +389,12 @@ public class IndexGeneratorProviderTests
     }
 
     /// <summary>
-    /// Ruling R33, the other side: a root without frontmatter whose first non-blank line looks like
-    /// no fence keeps today's behaviour, blank lines before it or not, and so does a <c>---</c>
-    /// glued to text (no YAML comment). Ruling R39: so does a <c>---</c> after blank lines whose
-    /// lines, up to the next fence-like line or the end, hold no metadata (a thematic
-    /// break before text, or an <c>okf_version</c> past the next rule).
+    /// A root without frontmatter can be regenerated when its first non-blank line has no fence prefix.
     /// </summary>
     [Theory]
-    [InlineData("\n---\n\nSome text\n")]
-    [InlineData("\n---\n# Knowledge\n---\nokf_version: 1\n")]
     [InlineData("\n# Knowledge\n---\n")]
     [InlineData("\uFEFF# Knowledge\n")]
-    [InlineData("---#c\n# Knowledge\n")]
-    [InlineData("----\n# Knowledge\n")]
+    [InlineData("-- text\n# Knowledge\n")]
     public void A_root_index_whose_first_non_blank_line_is_no_fence_lookalike_is_regenerated_as_before(string root)
     {
         var storage = Storage(("index.md", root), ("a.md", Doc("Note", "A", "a.")));
