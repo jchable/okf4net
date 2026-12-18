@@ -1639,21 +1639,14 @@ public sealed class Bundle
     /// (<see cref="BundleObjectTooLargeException"/> and <see cref="FileNotFoundException"/>
     /// included) and <see cref="System.Text.DecoderFallbackException"/> are problems of THIS
     /// object, which a caller may report as a finding about it; a failure of the provider itself
-    /// — a typed provider failure, or a raw storage error raised while reading the object — is a
+    /// — a typed provider failure, or a raw storage error raised while looking up or reading the object — is a
     /// <see cref="BundleLoadException"/>, which is none of those, so a caller that absorbs the
     /// local ones lets it through (#247).
-    /// </para>
-    /// <para>
-    /// Known limit: a provider can only be classified by what it raises. The filesystem
-    /// provider resolves the exact name by listing directories and still reads a listing that
-    /// fails — a share lost after the load, before the read — as an absent object, so that case
-    /// is a <see cref="FileNotFoundException"/>, not a <see cref="BundleLoadException"/>; it is
-    /// tracked separately.
     /// </para>
     /// </summary>
     /// <exception cref="UnauthorizedAccessException">The key is not allowed, or the provider refused the access.</exception>
     /// <exception cref="IOException">The object is missing, too large, or cannot be read (a failure of that object, never of the storage).</exception>
-    /// <exception cref="BundleLoadException">The provider failed rather than the object (#247): a typed provider failure other than a refusal, a missing object, an oversized object or a version mismatch — a bound, a network, a credential, a timeout — or a raw storage error raised while reading the object (a device not ready, a network path or host unreachable, a timeout, <c>EIO</c>). Global, like a load failure: the message names the key and the exception type only; the cause is the inner exception. A provider reports only what it raises: the filesystem provider still reports a share lost BEFORE the read (while it matches the object's name) as a missing object, <see cref="FileNotFoundException"/>.</exception>
+    /// <exception cref="BundleLoadException">The provider failed rather than the object (#247): a typed provider failure other than a refusal, a missing object, an oversized object or a version mismatch — a bound, a network, a credential, a timeout — or a raw storage error raised while looking up or reading the object (a device not ready, a network path or host unreachable, a timeout, <c>EIO</c>). The message names the key and exception type. The original cause is the inner exception.</exception>
     /// <exception cref="System.Text.DecoderFallbackException">The content is not valid UTF-8.</exception>
     public string ReadResourceText(BundleKey key) => ReadResourceText(key, null, out _);
 
@@ -1669,7 +1662,7 @@ public sealed class Bundle
     /// <exception cref="BundleVersionMismatchException">The object's version is not <paramref name="expected"/>; nothing is returned.</exception>
     /// <exception cref="UnauthorizedAccessException">The key is not allowed, or the provider refused the access.</exception>
     /// <exception cref="IOException">The object is missing, too large, or cannot be read (a failure of that object, never of the storage).</exception>
-    /// <exception cref="BundleLoadException">The provider failed rather than the object (#247): a typed provider failure other than a refusal, a missing object, an oversized object or a version mismatch — a bound, a network, a credential, a timeout — or a raw storage error raised while reading the object (a device not ready, a network path or host unreachable, a timeout, <c>EIO</c>). Global, like a load failure: the message names the key and the exception type only; the cause is the inner exception. A provider reports only what it raises: the filesystem provider still reports a share lost BEFORE the read (while it matches the object's name) as a missing object, <see cref="FileNotFoundException"/>.</exception>
+    /// <exception cref="BundleLoadException">The provider failed rather than the object (#247): a typed provider failure other than a refusal, a missing object, an oversized object or a version mismatch — a bound, a network, a credential, a timeout — or a raw storage error raised while looking up or reading the object (a device not ready, a network path or host unreachable, a timeout, <c>EIO</c>). The message names the key and exception type. The original cause is the inner exception.</exception>
     /// <exception cref="System.Text.DecoderFallbackException">The content is not valid UTF-8.</exception>
     /// <exception cref="InvalidOperationException">The provider answers later (it does not complete synchronously): this synchronous spelling never waits, so it throws; use <see cref="ReadResourceTextAsync"/>.</exception>
     public string ReadResourceText(BundleKey key, BundleObjectVersion? expected, out BundleObjectVersion version)
@@ -1687,7 +1680,7 @@ public sealed class Bundle
     /// <exception cref="BundleVersionMismatchException">The object's version is not <paramref name="expected"/>; nothing is returned.</exception>
     /// <exception cref="UnauthorizedAccessException">The key is not allowed, or the provider refused the access.</exception>
     /// <exception cref="IOException">The object is missing, too large, or cannot be read (a failure of that object, never of the storage).</exception>
-    /// <exception cref="BundleLoadException">The provider failed rather than the object (#247): a typed provider failure other than a refusal, a missing object, an oversized object or a version mismatch — a bound, a network, a credential, a timeout — or a raw storage error raised while reading the object (a device not ready, a network path or host unreachable, a timeout, <c>EIO</c>). Global, like a load failure: the message names the key and the exception type only; the cause is the inner exception. A provider reports only what it raises: the filesystem provider still reports a share lost BEFORE the read (while it matches the object's name) as a missing object, <see cref="FileNotFoundException"/>.</exception>
+    /// <exception cref="BundleLoadException">The provider failed rather than the object (#247): a typed provider failure other than a refusal, a missing object, an oversized object or a version mismatch — a bound, a network, a credential, a timeout — or a raw storage error raised while looking up or reading the object (a device not ready, a network path or host unreachable, a timeout, <c>EIO</c>). The message names the key and exception type. The original cause is the inner exception.</exception>
     /// <exception cref="System.Text.DecoderFallbackException">The content is not valid UTF-8.</exception>
     public ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextAsync(BundleKey key, BundleObjectVersion? expected = null, CancellationToken ct = default) =>
         ReadResourceTextBoundedAsync(key, expected, Options.Limits.MaxObjectBytes, ct);

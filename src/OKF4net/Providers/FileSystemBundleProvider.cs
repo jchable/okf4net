@@ -111,6 +111,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// </summary>
     internal Action<string>? BeforeWalkEntersDirectory { get; set; }
 
+    /// <summary>Test hook: replaces an exact-name lookup's listing of a directory and search pattern.</summary>
+    internal Func<string, string, IEnumerable<string>>? ExactListingForTest { get; set; }
+
     /// <summary>
     /// Opens a listing scope on the calling flow (<see cref="IProviderScope"/>): until the handle
     /// is disposed, each directory this flow lists — by a walk (<see cref="GetVersionAsync"/>,
@@ -363,7 +366,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
         for (var attempt = 1; ; attempt++)
         {
             CheckBoundary();
-            var path = ResolveExact(key) ?? throw new BundleObjectNotFoundException(key);
+            var path = ResolveExact(key, reportStorageFailure: true) ?? throw new BundleObjectNotFoundException(key);
             // The leaf's own inspection says whether it is a directory; only when it did not find
             // a plain entry (it vanished since its name was matched) is the OS asked, as before.
             if (InspectResolved(key, path) ?? (!File.Exists(path) && Directory.Exists(path)))
@@ -419,11 +422,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// <remarks>
     /// Refuses, like <see cref="ReadAsync"/>, rather than answering <see langword="false"/>, when the
     /// key or its path is refused: outside the confinement boundary, through a reparse point, or
-    /// through an entry that cannot be inspected. A directory on the path that cannot be
-    /// listed — the listing is denied (an execute-only directory on Unix), or fails with any
-    /// other I/O error — answers <see langword="false"/> on every OS, as an absent entry does,
-    /// since exact matching must list it: no object is read and nothing outside the root is
-    /// reached.
+    /// through an entry that cannot be inspected. If a directory listing is denied or fails
+    /// with an I/O error, a name already found in the listing can still be matched. If the
+    /// listing fails before finding the name, the probe answers <see langword="false"/>.
     /// </remarks>
     /// <exception cref="BundleAccessRefusedException">The key or its path is refused.</exception>
     public ValueTask<bool> ExistsAsync(BundleKey key, CancellationToken ct)
@@ -1604,7 +1605,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// call, before the names are used, and the leaf check and the open still follow, so nothing
     /// outside the root and no reparse point is reached that an unmemoised lookup would refuse.</para>
     /// </summary>
-    private string? ResolveExact(BundleKey key)
+    private string? ResolveExact(BundleKey key, bool reportStorageFailure = false)
     {
         var memo = ActiveMemo;
         var current = _fullRoot;
@@ -1628,7 +1629,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
                 return null;
             }
 
-            var match = memo is null ? FindEntry(current, segment) : FindEntryMemoised(memo, current, segment);
+            var match = memo is null
+                ? FindEntry(current, segment, reportStorageFailure)
+                : FindEntryMemoised(memo, current, segment, reportStorageFailure);
             if (match is null)
             {
                 return null;
@@ -1644,27 +1647,32 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// Outside a scope: lists <paramref name="directory"/> for one entry named
     /// <paramref name="segment"/> exactly (ordinal), stopping at the first match; its full path,
     /// or <see langword="null"/> when there is none or the listing is denied or fails.
+    /// A read propagates a storage failure if the listing failed before a match.
     /// </summary>
-    private string? FindEntry(string directory, string segment)
+    private string? FindEntry(string directory, string segment, bool reportStorageFailure)
     {
         var pattern = NeedsFullListing(segment) ? "*" : segment;
-        Interlocked.Increment(ref _directoryListings);
+        string? match = null;
         try
         {
-            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos(pattern, SearchOption.TopDirectoryOnly))
+            foreach (var full in ListExactEntries(directory, pattern))
             {
-                if (string.Equals(entry.Name, segment, StringComparison.Ordinal))
+                if (string.Equals(Path.GetFileName(full), segment, StringComparison.Ordinal))
                 {
-                    return entry.FullName;
+                    match = full;
+                    break;
                 }
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return null;
+            if (match is null && reportStorageFailure && e is IOException io && StorageFailure.IsStorageFailure(io))
+            {
+                throw;
+            }
         }
 
-        return null;
+        return match;
     }
 
     /// <summary>
@@ -1672,8 +1680,8 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// <paramref name="directory"/>'s names, listing it in full (and keeping the names, sorted
     /// ordinally) only the first time the scope needs it. A listing that fails, at once or after
     /// returning some entries, is not kept: this lookup answers from the entries read before the
-    /// failure — none, or those <see cref="FindEntry"/>, which reads the same entries in the same
-    /// order and stops at its first match, would have reached — and the next lookup lists again.
+    /// failure and the next lookup lists again. A match takes precedence over the failure.
+    /// A read with no match propagates a storage failure, as in <see cref="FindEntry"/>.
     /// A listing is copied only while the memo could still keep it: past that, the memo is stopped
     /// and the lookup streams, so one lookup never holds more names than the budget (lookups of flows
     /// forked inside the scope each hold their own). Once the memo has
@@ -1681,7 +1689,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// looked up by <see cref="FindEntry"/>, which streams the listing instead of copying and
     /// sorting names the memo would drop.
     /// </summary>
-    private string? FindEntryMemoised(ListingMemo memo, string directory, string segment)
+    private string? FindEntryMemoised(ListingMemo memo, string directory, string segment, bool reportStorageFailure)
     {
         if (memo.TryGet(directory, out var known))
         {
@@ -1692,22 +1700,23 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
 
         if (memo.IsStopped)
         {
-            return FindEntry(directory, segment);
+            return FindEntry(directory, segment, reportStorageFailure);
         }
 
-        Interlocked.Increment(ref _directoryListings);
         var listed = new List<string>();
         var room = memo.Room;
+        var overBudget = false;
         try
         {
-            foreach (var full in Directory.EnumerateFileSystemEntries(directory))
+            foreach (var full in ListExactEntries(directory, "*"))
             {
                 // The memo drops a listing past its budget, so never copy more names than it
                 // could keep: stop it and stream this lookup instead (PR #343 review).
                 if (listed.Count >= room)
                 {
                     memo.Stop();
-                    return FindEntry(directory, segment);
+                    overBudget = true;
+                    break;
                 }
 
                 listed.Add(Path.GetFileName(full));
@@ -1715,17 +1724,39 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return listed.Contains(segment, StringComparer.Ordinal) ? Path.Join(directory, segment) : null;
+            if (listed.Contains(segment, StringComparer.Ordinal))
+            {
+                return Path.Join(directory, segment);
+            }
+
+            if (reportStorageFailure && e is IOException io && StorageFailure.IsStorageFailure(io))
+            {
+                throw;
+            }
+
+            return null;
         }
         finally
         {
             NoteMaterialized(listed.Count);
         }
 
+        if (overBudget)
+        {
+            return FindEntry(directory, segment, reportStorageFailure);
+        }
+
         var names = listed.ToArray();
         Array.Sort(names, StringComparer.Ordinal);
         memo.Add(directory, names);
         return Array.BinarySearch(names, segment, StringComparer.Ordinal) >= 0 ? Path.Join(directory, segment) : null;
+    }
+
+    private IEnumerable<string> ListExactEntries(string directory, string pattern)
+    {
+        Interlocked.Increment(ref _directoryListings);
+        return ExactListingForTest?.Invoke(directory, pattern)
+            ?? Directory.EnumerateFileSystemEntries(directory, pattern, SearchOption.TopDirectoryOnly);
     }
 
     /// <summary>

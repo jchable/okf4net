@@ -754,6 +754,12 @@ and this project adheres to
 
 ### Fixed
 
+- Filesystem reads from a loaded bundle now throw `BundleLoadException` when a
+  storage outage interrupts an exact-name lookup before a match. `okf validate`
+  reports the outage as an error while checking `index.md` and `log.md`
+  (OKF v0.3 §11.1, #278). `ExistsAsync` still reports an absent object if the
+  listing fails before a match. Both operations accept a name found in a partial
+  listing.
 - okfgen records the source commit's UTC committer time as `generated.at` on overview
   and code concepts, including containers, so a verification can be current (OKF v0.3 §5.2–§5.3).
   Without a readable source commit time, generation omits the timestamp.
@@ -1027,9 +1033,6 @@ caller; what a 0.7.0 caller sees is listed below.
 
 ### Known limits
 
-- The filesystem provider still reports a share lost after the load as a missing
-  object, so that case is a `FileNotFoundException` and an `UnparseableIndex`
-  finding in a validation instead of a `BundleLoadException` (#278).
 - A write's condition is atomic with the replacement within one process only:
   there is no cross-process lock, and two processes writing the same objects of
   one bundle can lose a write that was reported committed (#178).
@@ -1420,12 +1423,7 @@ The detail of every entry is in the sections after this digest.
 
   The load itself is unchanged: its survey of executable resources and its read
   of the root `index.md` still treat every raw `IOException` as the resource's
-  state, since one bad file must not make the bundle unloadable. **Known
-  limit:** a provider is judged by what it raises, and the filesystem provider
-  still reports a share lost after the load as a missing object (its exact-name
-  lookup reads a failed directory listing as an absence). So that case is still
-  `FileNotFoundException`, and an `UnparseableIndex` finding in a validation.
-  It is tracked separately. No fixture provider fails, so no snapshot moves.
+  state, since one bad file must not make the bundle unloadable.
 
 - **The provider contract is asynchronous, before its first publication** (#152). The
   provider seam of #139 was never published (0.7.0 has no `OKF4net.Providers`), so
