@@ -597,7 +597,13 @@ public sealed class BundleConceptWriter
     public ValueTask<string> WriteConceptAsync(string conceptId, string frontmatterYaml, string body, BundleWriteCondition condition, CancellationToken ct = default, ContentChange change = ContentChange.Meaningful) =>
         WriteConceptCoreAsync(conceptId, frontmatterYaml, body, condition, change, WriteRun.Async(ct));
 
-    private async ValueTask<string> WriteConceptCoreAsync(string conceptId, string frontmatterYaml, string body, BundleWriteCondition condition, ContentChange change, WriteRun run)
+    /// <summary>Applies a caller's policy to validated frontmatter under the write lease, before the conditioned write.</summary>
+    internal ValueTask<string> WriteConceptAsync(string conceptId, string frontmatterYaml, string body, BundleWriteCondition condition,
+        Func<Frontmatter, CancellationToken, ValueTask<string?>>? refuseWrite, CancellationToken ct, ContentChange change) =>
+        WriteConceptCoreAsync(conceptId, frontmatterYaml, body, condition, change, WriteRun.Async(ct), refuseWrite);
+
+    private async ValueTask<string> WriteConceptCoreAsync(string conceptId, string frontmatterYaml, string body, BundleWriteCondition condition, ContentChange change, WriteRun run,
+        Func<Frontmatter, CancellationToken, ValueTask<string?>>? refuseWrite = null)
     {
         GuardWritable(run);
         if (string.IsNullOrWhiteSpace(conceptId))
@@ -655,7 +661,15 @@ public sealed class BundleConceptWriter
                 // concurrent writers can't interleave the read of the current
                 // file with another writer's write. The committed
                 // callback runs after the lock is released (#152).
-                return await WriteThenNotifyAsync(committed => WriteConceptLockedAsync(target, wanted!, change, condition, committed, run), run).ConfigureAwait(false);
+                return await WriteThenNotifyAsync(async committed =>
+                {
+                    if (refuseWrite is not null && await refuseWrite(wanted!.Frontmatter, run.Ct).ConfigureAwait(false) is { } refusal)
+                    {
+                        return refusal;
+                    }
+
+                    return await WriteConceptLockedAsync(target, wanted!, change, condition, committed, run).ConfigureAwait(false);
+                }, run).ConfigureAwait(false);
             },
             () => subject).ConfigureAwait(false);
     }
@@ -2767,9 +2781,12 @@ public sealed class BundleConceptWriter
         {
             return condition.Kind == BundleWriteConditionKind.MustNotExist
                 ? $"Error: '{target.Id}' already exists; the write was refused. Read it before writing it."
-                : $"Error: '{target.Id}' changed since it was read, or no longer exists; the write was refused. Read it again before writing it.";
+                : WriteObservationConflict(target.Id);
         }
     }
+
+    internal static string WriteObservationConflict(ConceptId id) =>
+        $"Error: '{id}' changed since it was read, or no longer exists; the write was refused. Read it again before writing it.";
 
     /// <summary>How many times a read-modify-write is attempted before a conflict is returned (spec §4, decision B5).</summary>
     internal const int MaxAttempts = 3;

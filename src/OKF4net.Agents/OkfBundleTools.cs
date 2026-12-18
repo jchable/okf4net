@@ -242,6 +242,12 @@ public sealed class OkfBundleTools
     public TimeSpan ComputationTimeout { get; init; } = TimeSpan.FromMinutes(2);
 
     /// <summary>
+    /// Allows <c>okf_write_concept</c> to write attested computations and their executable
+    /// resources. Defaults to <see langword="false"/> (OKF v0.3 §10.3).
+    /// </summary>
+    public bool AllowComputationWrites { get; set; }
+
+    /// <summary>
     /// The current UTC time, consulted by <see cref="AppendLog"/> to compute
     /// "today"'s ISO date heading. Defaults to <see cref="DateTime.UtcNow"/>;
     /// overridable so tests can pin the date deterministically. Internal: an
@@ -1141,15 +1147,41 @@ public sealed class OkfBundleTools
             return ModelTextBuilder.Message($"Error: '{id}' has not been read by this session; read it first with okf_read_concept (a context block injected for you, or okf_get_computation, does not count), then write it.");
         }
 
+        Func<Frontmatter, CancellationToken, ValueTask<string?>>? refuseWrite = AllowComputationWrites
+            ? null
+            : (wanted, token) => RefuseComputationWriteAsync(id, key, condition, wanted, token);
+
         // The writer's text, folded whole: a refusal or failure can carry an exception's own
         // message, and that can name a path carrying a line terminator (#122, defect 4).
-        var result = ModelTextBuilder.Message(await DropBundleOnErrorAsync(await _writer.WriteConceptAsync(conceptId, frontmatterYaml, body, condition, ct, change: ContentChange.Meaningful).ConfigureAwait(false), ct).ConfigureAwait(false));
+        var result = ModelTextBuilder.Message(await DropBundleOnErrorAsync(await _writer.WriteConceptAsync(conceptId, frontmatterYaml, body, condition, refuseWrite, ct, change: ContentChange.Meaningful).ConfigureAwait(false), ct).ConfigureAwait(false));
         if (!result.StartsWith("Error:", StringComparison.Ordinal))
         {
             _observations.Forget(key);
         }
 
         return result;
+    }
+
+    // Called with the writer's lease already held (OKF v0.3 §10.3).
+    private async ValueTask<string?> RefuseComputationWriteAsync(ConceptId id, BundleKey key, BundleWriteCondition condition, Frontmatter wanted, CancellationToken ct)
+    {
+        var bundle = await _handle.GetCurrentAsync(ct).ConfigureAwait(false);
+        if (wanted.IsAttestedComputation
+            || bundle.Get(id)?.Document.Frontmatter.IsAttestedComputation == true
+            || bundle.ExecutableResources.Values.Any(survey => key.Equals(survey.Computation.Key) || key.Equals(survey.Attester.Key)))
+        {
+            return ModelTextBuilder.Message("Error: computation writes are disabled for attested computations and their executable resources.");
+        }
+
+        // Check the type of the same version the atomic write can replace, even if a refresh
+        // occurred between the model's read and this write.
+        if (condition.Kind == BundleWriteConditionKind.IfMatch
+            && (!bundle.ObjectVersions.TryGetValue(key, out var current) || current != condition.Expected))
+        {
+            return BundleConceptWriter.WriteObservationConflict(id);
+        }
+
+        return null;
     }
 
     /// <summary>
