@@ -67,7 +67,7 @@ public static class IndexGenerator
             foreach (var item in sorted)
             {
                 var title = EscapeEntryText(FoldWhitespace(item.Title));
-                var description = EscapeEntryText(FoldWhitespace(item.Description));
+                var description = FoldWhitespace(item.Description);
                 var suffix = description.Length == 0 ? string.Empty : $" - {description}";
                 lines.Add($"* [{title}]({item.Link}){suffix}");
             }
@@ -691,14 +691,20 @@ public static class IndexGenerator
 
     private static string FoldWhitespace(string text) => Regex.Replace(text.Trim(), @"\s+", " ");
 
-    private static string EscapeEntryText(string text) =>
-        text.Replace("\\", "\\\\", StringComparison.Ordinal)
+    /// <summary>
+    /// Escapes a link label so it stays one link: the backslash, the brackets, the backtick and
+    /// the angle bracket (each can start a construct that swallows the closing <c>](…)</c>),
+    /// and an ampersand only where it starts a character reference.
+    /// </summary>
+    private static string EscapeEntryText(string text)
+    {
+        var escaped = text.Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("[", "\\[", StringComparison.Ordinal)
             .Replace("]", "\\]", StringComparison.Ordinal)
             .Replace("`", "\\`", StringComparison.Ordinal)
-            .Replace("<", "\\<", StringComparison.Ordinal)
-            .Replace(">", "\\>", StringComparison.Ordinal)
-            .Replace("&", "\\&", StringComparison.Ordinal);
+            .Replace("<", "\\<", StringComparison.Ordinal);
+        return Regex.Replace(escaped, "&(?=#?[A-Za-z0-9]+;)", "\\&");
+    }
 
     /// <summary>The number of segments of a key prefix (0 for the root).</summary>
     private static int Depth(string prefix) => prefix.Length == 0 ? 0 : prefix.Count(c => c == '/') + 1;
