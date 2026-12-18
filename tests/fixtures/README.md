@@ -30,6 +30,8 @@ Design and rationale: `docs/superpowers/specs/2026-09-22-golden-fixtures-authori
     the bundle stays conformant, exit code 0).
 - `okf_v02/`, `okf_v02_computation/`, `okf_v02_reserved/` — hand-authored
   v0.2 input bundles; see the revision log below for what each isolates.
+- `okf_v03/` — hand-authored v0.3 corpus covering metadata, graph edges,
+  replacement, verification history, freshness, reserved files and inline computation.
 - `golden/` — one group of snapshot files per test in `GoldenParityTests`.
   Exit codes are asserted in the tests, not stored as files. The `validate`
   invocations run from the repository root with the relative path shown,
@@ -48,6 +50,11 @@ Design and rationale: `docs/superpowers/specs/2026-09-22-golden-fixtures-authori
 | `Fmt_output_matches_golden` | `fmt/users.md` | `okf fmt <appendix_a>/tables/users.md` | nothing beyond the envelope | the envelope, idempotence, the stdout branch (`DocumentTests`, `CliTests`) |
 | `Index_generation_matches_golden` | `index-input/index.md`, `index-input/datasets/index.md`, `index-input/tables/index.md` | `IndexGenerator.RegenerateIndexes` on a copy of `appendix_a` | the order of sections and entries for this bundle | §8 structure and no frontmatter, `# Other`, no description suffix, self-listing, the default synthesizer's text (`IndexTests`) |
 | `Verify_output_matches_golden` | `verify.out`, `verify-dau.md` | `okf verify <copy of okf_v02> metrics/dau metrics/legacy --by human:ada --at 2026-08-28T09:14:00Z` | the two stdout lines' wording | the written `verified` block (§5.2) and that nothing else moved (`RecordVerificationTests`) |
+| `Validate_v03_fixture_matches_golden` | `validate-v03.out` | `okf validate tests/fixtures/okf_v03 --as-of 2026-09-25` | line wording and order | verdict, counts and diagnostic codes, locations and fields (`MachineOutputTests`) |
+| `Info_v03_fixture_matches_golden` | `info-v03.out` | `okf info tests/fixtures/okf_v03` | column alignment and field order | metadata, file and link counts (`MachineOutputTests`) |
+| `Audit_report_v03_fixture_matches_golden`, `Audit_json_v03_fixture_matches_golden` | `audit-v03.out`, `audit-v03.json` | `okf audit tests/fixtures/okf_v03 --as-of 2026-09-25`, with and without `--json` | column layout and JSON property order | counts, findings, trust, review dates, status and freshness (`MachineOutputTests`) |
+| `Graph_dot_v03_fixture_matches_golden` | `graph-v03.dot` | `okf graph tests/fixtures/okf_v03 --dot` | edge order | five edges and their targets (`MachineOutputTests`) |
+| `Index_generation_v03_fixture_matches_golden` | `index-v03/index.md`, `index-v03/metrics/index.md` | `IndexGenerator.RegenerateIndexes` on a copy of `okf_v03` | section and entry order | files written and preservation of the seven other files (parity test), root metadata and URI encoding rules (`RootIndexMetadataTests`, `Lot6NameTests`) |
 
 ## Two regimes for a change to a snapshot
 
@@ -136,7 +143,7 @@ So the procedure is two runs, not one:
 ## Comparison contract
 
 Snapshots are committed with LF endings, UTF-8 without BOM, and compared after
-being read as text: the four `validate` outputs and `audit-v02.json` are
+being read as text: the `validate` outputs and both audit JSON snapshots are
 compared **after** the OUTPUT's native path separators are normalised to `/`
 (the snapshots were captured on Linux and embed paths); every other file is
 compared as read. The update mode writes the normalised text, UTF-8 without
@@ -167,6 +174,54 @@ existed and was abandoned by decision on 2026-09-30. These four groups follow
 the same two regimes as every other snapshot.
 
 ## Revision log
+
+## OKF v0.3 snapshot corpus (2026-12-18, lot 8)
+
+**New input bundle and snapshots, semantic by definition and listed for review.**
+Under the maintainer's directive to run the lots without intermediate
+arbitration, the orchestrator ruled in lot 8 closure design D5 and §3 that
+`okf_v03/` and its seven snapshots should be added. The expectations below
+were derived by hand before executing the fixture, using midnight UTC on
+2026-09-25 for validation and audit. All five CLI invocations should exit 0.
+
+- **`validate-v03.out`** has four concepts and five warnings, with zero errors
+  and zero infos. `notes.md` has no frontmatter (§3.2). The bare source path
+  `sample.txt` in `metrics/legacy.md` is missing from its containing directory
+  and has no root retry (§6.2, §12.1). `metrics/old.md` becomes stale exactly
+  at the pinned instant (§5.5). `pending.md` has both an unknown status
+  and an unreadable deadline (§5.4–§5.5). The root metadata and two descending
+  log days satisfy §8–§9, and the H2 computation satisfies §10.3. The bundle
+  is conformant under §11.1.
+- **`info-v03.out`** shows version 0.3, the root title, description, license,
+  and `x-owner: retail` (§8.1), with one index, one log, one non-concept
+  Markdown file and four concepts (one Attested Computation, two Metrics and
+  one Note). Seven internal link records consist of four body links and three
+  path-field edges. The body links to the non-concept and asset are valid
+  (§6.1), so the broken count is zero.
+- **`audit-v03.out` and `audit-v03.json`** show one human-reviewed concept
+  (Café Sales), one machine-confirmed concept (Legacy Sales), and two
+  unverified concepts. The status totals are zero draft, one stable, two
+  deprecated and one unknown. The default worklist has two findings.
+  `metrics/old` is stale, deprecated and unverified because its latest check
+  (September 23) predates its last change (September 24). JSON records both
+  instants at midnight UTC and `reviewOutdated: true`. `pending` is
+  unverified and unknown (`retired`), with `staleAfter: "next-week"`,
+  `stale: null`, null review dates and `reviewOutdated: false`. One parsed
+  deadline has passed and one is unreadable. Café Sales is fresh until
+  September 26, and Legacy Sales has no deadline (§5.2–§5.5).
+- **`graph-v03.dot`** has five solid edges (§6.1, §6.4). The body links
+  are `metrics/Café Sales → pending` and `metrics/legacy → metrics/Café Sales`.
+  The executor field points from Café Sales to `metrics/old`. The two
+  replacement fields form `metrics/legacy → metrics/old → metrics/Café Sales`
+  (§5.4). Links to the non-concept Markdown file and the asset make no DOT
+  edges. The encoded destination resolves to the stored spelling.
+- **`index-v03/`** contains two indexes (§8–§8.1). The root keeps the metadata
+  block verbatim, including its comment, and lists Pending Review under Note
+  and the metrics index under Subdirectories. The metrics index has no
+  frontmatter. It lists Café Sales under Attested Computation with
+  `Caf%C3%A9%20Sales.md` as its destination, then Legacy Sales and Old Sales
+  under Metric. The seven other input files, including the log, non-concept
+  and asset, stay byte for byte.
 
 ## OKF v0.3 validation verdicts (2026-12-18, lot 8)
 

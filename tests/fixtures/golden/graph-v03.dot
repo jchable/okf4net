@@ -1,0 +1,8 @@
+digraph okf {
+  rankdir=LR; node [shape=box, fontsize=10];
+  "metrics/Café Sales" -> "pending";
+  "metrics/Café Sales" -> "metrics/old";
+  "metrics/legacy" -> "metrics/Café Sales";
+  "metrics/legacy" -> "metrics/old";
+  "metrics/old" -> "metrics/Café Sales";
+}

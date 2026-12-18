@@ -55,6 +55,12 @@ public static class GoldenUpdate
         ["Fmt_output_matches_golden"] = ["fmt/users.md"],
         ["Index_generation_matches_golden"] = ["index-input/index.md", "index-input/datasets/index.md", "index-input/tables/index.md"],
         ["Verify_output_matches_golden"] = ["verify.out", "verify-dau.md"],
+        [nameof(GoldenParityTests.Validate_v03_fixture_matches_golden)] = ["validate-v03.out"],
+        [nameof(GoldenParityTests.Info_v03_fixture_matches_golden)] = ["info-v03.out"],
+        [nameof(GoldenParityTests.Audit_report_v03_fixture_matches_golden)] = ["audit-v03.out"],
+        [nameof(GoldenParityTests.Audit_json_v03_fixture_matches_golden)] = ["audit-v03.json"],
+        [nameof(GoldenParityTests.Graph_dot_v03_fixture_matches_golden)] = ["graph-v03.dot"],
+        [nameof(GoldenParityTests.Index_generation_v03_fixture_matches_golden)] = ["index-v03/index.md", "index-v03/metrics/index.md"],
     };
 
     private static string DefaultGoldenRoot => Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "golden");
