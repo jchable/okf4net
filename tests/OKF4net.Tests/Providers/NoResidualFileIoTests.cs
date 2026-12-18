@@ -172,6 +172,32 @@ public class NoResidualFileIoTests
             Assert.Contains(c.Mem.Calls, call => call.StartsWith("write log.md", StringComparison.Ordinal));
         });
 
+        // ----- the writer, typed results (#262) -----
+        Add(t, "BundleConceptWriter.TryWriteConcept(String,String,String,ContentChange)", c =>
+            Written(c, Writer(c).TryWriteConcept("p/typed", Fm, "b\n"), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryWriteConcept(String,String,String,BundleWriteCondition,ContentChange)", c =>
+            Written(c, Writer(c).TryWriteConcept("p/typed", Fm, "b\n", BundleWriteCondition.MustNotExist), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryWriteConcept(String,Frontmatter,String,ContentChange)", c =>
+            Written(c, Writer(c).TryWriteConcept("p/typed", Doc().Frontmatter, "b\n"), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryWriteConcept(String,Frontmatter,String,BundleWriteCondition,ContentChange)", c =>
+            Written(c, Writer(c).TryWriteConcept("p/typed", Doc().Frontmatter, "b\n", BundleWriteCondition.MustNotExist), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryAppendToConceptAtomic(String,String,Func`2,ContentChange)", c =>
+            Written(c, Writer(c).TryAppendToConceptAtomic("p/typed", Fm, _ => "line\n"), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryAppendLog(String,String,Nullable`1)", c =>
+            Written(c, Writer(c).TryAppendLog("Update", "probe"), "log.md"));
+        Add(t, "BundleConceptWriter.TryWriteConceptAsync(String,String,String,CancellationToken,ContentChange)", async c =>
+            Written(c, await Writer(c).TryWriteConceptAsync("p/typed", Fm, "b\n"), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryWriteConceptAsync(String,String,String,BundleWriteCondition,CancellationToken,ContentChange)", async c =>
+            Written(c, await Writer(c).TryWriteConceptAsync("p/typed", Fm, "b\n", BundleWriteCondition.MustNotExist), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryWriteConceptAsync(String,Frontmatter,String,CancellationToken,ContentChange)", async c =>
+            Written(c, await Writer(c).TryWriteConceptAsync("p/typed", Doc().Frontmatter, "b\n"), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryWriteConceptAsync(String,Frontmatter,String,BundleWriteCondition,CancellationToken,ContentChange)", async c =>
+            Written(c, await Writer(c).TryWriteConceptAsync("p/typed", Doc().Frontmatter, "b\n", BundleWriteCondition.MustNotExist), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryAppendToConceptAtomicAsync(String,String,Func`2,CancellationToken,ContentChange)", async c =>
+            Written(c, await Writer(c).TryAppendToConceptAtomicAsync("p/typed", Fm, _ => "line\n"), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryAppendLogAsync(String,String,Nullable`1,CancellationToken)", async c =>
+            Written(c, await Writer(c).TryAppendLogAsync("Update", "probe"), "log.md"));
+
         // ----- the tool set (public methods) -----
         Add(t, "OkfBundleTools..ctor(BundleHandle,AttestationOrchestrator)", c => Assert.NotNull(new OkfBundleTools(c.Handle).Handle));
         Add(t, "OkfBundleTools.ReadConcept(String)", c => Assert.Contains("Revenue", Tools(c).ReadConcept("computations/revenue"), StringComparison.Ordinal));
@@ -282,6 +308,14 @@ public class NoResidualFileIoTests
     {
         Assert.StartsWith("Written", result, StringComparison.Ordinal);
         Assert.Contains(c.Mem.Calls, call => call.StartsWith($"write {id}.md", StringComparison.Ordinal));
+    }
+
+    private static void Written(Ctx c, ConceptWriteResult result, string key)
+    {
+        Assert.Equal(ConceptWriteReason.None, result.Reason);
+        Assert.Equal(BundleKey.Parse(key), result.Key);
+        Assert.NotNull(result.Version);
+        Assert.Contains(c.Mem.Calls, call => call.StartsWith($"write {key} ", StringComparison.Ordinal));
     }
 
     /// <summary>A run that succeeded: a rendered outcome starts with its header even when it is not displayable, so the displayable line is what proves the run went through.</summary>

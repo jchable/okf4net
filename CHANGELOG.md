@@ -34,6 +34,11 @@ and this project adheres to
 
 ### Added
 
+- **Typed bundle write results (#262).** `BundleConceptWriter` now offers synchronous
+  and asynchronous typed methods for writing concepts, updating concept bodies
+  atomically, and appending log entries. Callers get the outcome, target key,
+  committed version and byte count, and a reason code for failures. The
+  existing string-returning methods keep their agent-facing text.
 - **v0.3 conformance fixtures (lot 8).** A repository-only corpus exercises
   validation, metadata, audit, graph and index outputs. It is excluded from
   the published packages and binaries.
