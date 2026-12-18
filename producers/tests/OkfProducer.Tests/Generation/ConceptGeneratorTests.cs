@@ -399,7 +399,7 @@ public class ConceptGeneratorTests
 
         // The label is written back out, or the next run would find no `description_source` and re-derive
         // over the text it just preserved -- preservation that lasts exactly one run is not preservation.
-        Assert.Equal("manual", concept.Document.Frontmatter.Get(DescriptionResolver.DescriptionSourceKey)?.AsDisplayString());
+        Assert.Equal("manual", concept.Document.Frontmatter.Get(DescriptionResolver.NamespacedDescriptionSourceKey)?.AsDisplayString());
     }
 
     [Fact]
@@ -410,7 +410,7 @@ public class ConceptGeneratorTests
         var concept = Generate(snapshot, "docs/readme", Preserved("Hand written."));
 
         Assert.Equal("Hand written.", concept.Document.Frontmatter.Description);
-        Assert.Equal("manual", concept.Document.Frontmatter.Get(DescriptionResolver.DescriptionSourceKey)?.AsDisplayString());
+        Assert.Equal("manual", concept.Document.Frontmatter.Get(DescriptionResolver.NamespacedDescriptionSourceKey)?.AsDisplayString());
     }
 
     [Fact]
@@ -441,7 +441,7 @@ public class ConceptGeneratorTests
         var concept = Generate(snapshot, "overview", Preserved("What this repository is for."));
 
         Assert.Equal("What this repository is for.", concept.Document.Frontmatter.Description);
-        Assert.Equal("manual", concept.Document.Frontmatter.Get(DescriptionResolver.DescriptionSourceKey)?.AsDisplayString());
+        Assert.Equal("manual", concept.Document.Frontmatter.Get(DescriptionResolver.NamespacedDescriptionSourceKey)?.AsDisplayString());
 
         // And the one level of containment below it is still there: `overview` is the way in.
         Assert.Contains(LinkScanner.ExtractLinks(concept.Document.Body), link => link.Target == "/packages/foo.md");
@@ -472,7 +472,7 @@ public class ConceptGeneratorTests
 
         Assert.Equal("Hand written.", first.Document.Frontmatter.Description);
         Assert.Equal("Hand written.", second.Document.Frontmatter.Description);
-        Assert.Equal(label, second.Document.Frontmatter.Get(DescriptionResolver.DescriptionSourceKey)?.AsDisplayString());
+        Assert.Equal(label, second.Document.Frontmatter.Get(DescriptionResolver.NamespacedDescriptionSourceKey)?.AsDisplayString());
     }
 
     [Fact]
@@ -489,7 +489,7 @@ public class ConceptGeneratorTests
 
         foreach (var concept in new ConceptGenerator().Generate(snapshot))
         {
-            Assert.Null(concept.Document.Frontmatter.Get(DescriptionResolver.DescriptionSourceKey));
+            Assert.Null(concept.Document.Frontmatter.Get(DescriptionResolver.NamespacedDescriptionSourceKey));
         }
     }
 
@@ -579,7 +579,7 @@ public class ConceptGeneratorTests
     private static Frontmatter Preserved(string description, string source = DescriptionResolver.ManualLabel) =>
         OkfDocumentBuilder.ForType("Package")
             .Description(description)
-            .Extension(DescriptionResolver.DescriptionSourceKey, new OKF4net.Yaml.YamlString(source))
+            .Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new OKF4net.Yaml.YamlString(source))
             .Body("body\n")
             .Build()
             .Frontmatter;

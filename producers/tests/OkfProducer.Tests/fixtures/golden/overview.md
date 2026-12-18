@@ -7,7 +7,7 @@ tags:
 generated:
   by: okfgen/0.1.0
   at: 2026-09-15T07:09:58Z
-  engines:
+  x-okfgen-engines:
     - tree-sitter/1.3.0
 ---
 

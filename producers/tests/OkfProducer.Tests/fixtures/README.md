@@ -51,7 +51,7 @@ actually check it, and commit the diff with the change that caused it.
 
 - **A version bump.** `generated.by` is derived from `OkfProducer.Core`'s assembly version
   (`okfgen/0.1.0`), so bumping it rewrites the `generated` block of every concept. The engine
-  versions sit beside it in `generated.engines`, on `overview` alone, and a package bump rewrites
+  versions sit beside it in `generated.x-okfgen-engines`, on `overview` alone, and a package bump rewrites
   that line the same way. Regenerate, read the diff, commit it as part of the bump.
 - **A tool-version bump.** Determinism is guaranteed *at a fixed extractor version*, not in the
   absolute: a tree-sitter grammar or Roslyn upgrade can move symbols, spans or descriptions over
@@ -91,8 +91,8 @@ next reader accepts a diff against a description of a bundle that no longer exis
 | a merged overload pair (§3.2) | `Registry.Register` ×2 | `code/csharp/n/registry/register` |
 | a resolved call (§4.5) | `Register` → `Scanner.Normalize` | `## Calls` on `register` |
 | an unresolved call | `Count` → `int.Parse(raw)`, rendered `` `Parse` `` | `## Calls (unresolved)` on `count` |
-| a description from a doc comment | most members | `description_source: doc-comment` |
-| a description from a signature | `Registry.Count` | `description_source: generated` |
+| a description from a doc comment | most members | `x-okfgen-description-source: doc-comment` |
+| a description from a signature | `Registry.Count` | `x-okfgen-description-source: generated` |
 | a private member, which gets no concept (§5.4) | `Scanner.Cache` | — none, deliberately |
 | a symbol a mutation deletes (§6.3) | `Scanner.Gone` | `code/csharp/n/scanner/gone` |
 
@@ -133,7 +133,7 @@ Two placement rules the tests depend on, so keep them if you edit the fixture:
 `fixture-repo/` is a plain directory, not a git repository, and the tests copy it to a temporary
 directory **outside** every git checkout before generating. So:
 
-- `overview`'s `generated.at` falls back to the wall clock and no `revision` is written at all.
+- `overview`'s `generated.at` falls back to the wall clock and `x-okfgen-revision` is absent.
   The `generated.at` you see in `golden/overview.md` is a frozen capture-time value and means
   nothing; it is one of the two fields `--check` excludes outside a git repository.
 - **The golden therefore does not exercise the HEAD-commit stamp of §6.1 at all.**
@@ -145,3 +145,10 @@ directory **outside** every git checkout before generating. So:
 This is deliberate (ruling R5): nesting a real git repository inside this one to serve a fixture is a
 heavier mechanism than the property under test needs. `BlastRadiusTests` builds one in a temporary
 directory when it needs a HEAD, which is where that cost belongs.
+
+## OKF v0.3 migration (2026-12-18, lot 8)
+
+The lot 8 D4 ruling authorizes the producer golden changes for review. The
+captures use `x-okfgen-description-source` on code concepts,
+`generated.x-okfgen-engines` on `overview.md`, and `okf_version: "0.3"`
+on the root `index.md`. The `overview.md` timestamp keeps its frozen capture value.

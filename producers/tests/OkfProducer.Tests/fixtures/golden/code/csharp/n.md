@@ -5,7 +5,7 @@ description: N, a top-level code container.
 tags:
   - csharp
   - container
-description_source: generated
+x-okfgen-description-source: generated
 generated:
   by: okfgen/0.1.0
 ---

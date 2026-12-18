@@ -37,6 +37,11 @@ namespace OkfProducer.Core.Generation;
 /// </summary>
 public sealed class ConceptGenerator : IConceptGenerator
 {
+    internal const string RevisionKey = "x-okfgen-revision";
+    internal const string LegacyRevisionKey = "revision";
+    internal const string EnginesKey = "x-okfgen-engines";
+    internal const string LegacyEnginesKey = "engines";
+
     /// <summary>
     /// The §7 actor this producer writes into <c>generated.by</c>. Derived from the assembly version
     /// rather than hard-coded so it cannot drift from the version the tool actually ships as; the
@@ -280,7 +285,7 @@ public sealed class ConceptGenerator : IConceptGenerator
         // warn about.
         if (revision is { Length: > 0 })
         {
-            body.Append("\nThe `revision` above names the committed HEAD, not the working tree: if the repository had "
+            body.Append("\nThe `").Append(RevisionKey).Append("` above names the committed HEAD, not the working tree: if the repository had "
                 + "uncommitted changes when this bundle was generated, that commit is not what it was generated from.\n");
         }
 
@@ -324,7 +329,7 @@ public sealed class ConceptGenerator : IConceptGenerator
         generated.Insert("at", new YamlString(generatedAt));
         if (engineVersions.Count > 0)
         {
-            generated.Insert("engines", new YamlSequence([.. engineVersions.Select(v => new YamlString(v))]));
+            generated.Insert(EnginesKey, new YamlSequence([.. engineVersions.Select(v => new YamlString(v))]));
         }
 
         builder = builder.Extension("generated", generated);
@@ -336,7 +341,7 @@ public sealed class ConceptGenerator : IConceptGenerator
         // nothing.
         if (revision is { Length: > 0 })
         {
-            builder = builder.Extension("revision", new YamlString(revision));
+            builder = builder.Extension(RevisionKey, new YamlString(revision));
         }
 
         return builder.Build();
@@ -439,7 +444,7 @@ public sealed class ConceptGenerator : IConceptGenerator
     private static OkfDocumentBuilder WithPreservedSource(OkfDocumentBuilder builder, string? preservedSource) =>
         preservedSource is null
             ? builder
-            : builder.Extension(DescriptionResolver.DescriptionSourceKey, new YamlString(preservedSource));
+            : builder.Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new YamlString(preservedSource));
 
     /// <summary>
     /// The description source for a family whose text is a projection of repository metadata: it always
@@ -1224,7 +1229,7 @@ public sealed class ConceptGenerator : IConceptGenerator
         // No family emits one any more: `packages/` and `docs/` used to write a single entry whose
         // `resource` was the same string as the field above it, which is this rule's own case and cost
         // a second warning per concept for one fact.
-        builder = builder.Extension(DescriptionResolver.DescriptionSourceKey, new YamlString(descriptionSource));
+        builder = builder.Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new YamlString(descriptionSource));
 
         // §4.4: `by` and never `at`. All ~470 concepts are generated in one pass, so a per-concept
         // timestamp would store a single fact 470 times AND rewrite all 470 files on every
@@ -1351,7 +1356,7 @@ public sealed class ConceptGenerator : IConceptGenerator
             .Description(description)
             .Tags(tags)
             .Body(body.ToString())
-            .Extension(DescriptionResolver.DescriptionSourceKey, new YamlString(descriptionSource));
+            .Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new YamlString(descriptionSource));
 
         // §4.4, exactly as for a symbol concept: `by` and never `at`.
         var generated = new YamlMapping();

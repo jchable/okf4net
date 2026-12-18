@@ -1,3 +1,7 @@
+---
+okf_version: "0.3"
+---
+
 # Repository
 
 * [fixture-repo](overview.md) - Repository fixture-repo, containing 1 detected package.

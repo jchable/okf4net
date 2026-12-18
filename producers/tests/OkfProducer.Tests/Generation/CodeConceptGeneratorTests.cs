@@ -26,7 +26,7 @@ public class CodeConceptGeneratorTests
 
         Assert.Equal("C# Member", fm.Type);
         Assert.Equal("Scanner.Scan", fm.Title);
-        Assert.Equal("doc-comment", fm.Get("description_source")?.AsDisplayString());
+        Assert.Equal("doc-comment", fm.Get("x-okfgen-description-source")?.AsDisplayString());
         Assert.Contains("csharp", fm.Tags);
         Assert.Null(fm.Get("generated")?.AsMapping()?.Get("at"));   // §4.4: `at` is on overview only
     }
@@ -242,7 +242,7 @@ public class CodeConceptGeneratorTests
         var fm = Single(Generate(options), "code/csharp/n/scanner/scan").Document.Frontmatter;
 
         Assert.Equal("Hand written.", fm.Description);
-        Assert.Equal("manual", fm.Get("description_source")?.AsDisplayString());
+        Assert.Equal("manual", fm.Get("x-okfgen-description-source")?.AsDisplayString());
         Assert.Contains("Hand written.", Single(Generate(options), "code/csharp/n/scanner/scan").Document.Body, StringComparison.Ordinal);
     }
 
@@ -957,7 +957,7 @@ public class CodeConceptGeneratorTests
         Assert.Equal(ConceptGenerator.ProducerActor, generated.Get("by")?.AsDisplayString());
 
         // And the provenance survives, in a producer key OKF preserves across a round-trip.
-        var engines = generated.Get("engines")?.AsSequence();
+        var engines = generated.Get("x-okfgen-engines")?.AsSequence();
         Assert.NotNull(engines);
         Assert.Equal(
             ["tree-sitter/1.3.0", "roslyn/5.3.0"],
@@ -1034,7 +1034,7 @@ public class CodeConceptGeneratorTests
     private static Frontmatter ExistingFrontmatter(string description, string descriptionSource) =>
         OkfDocumentBuilder.ForType("C# Member")
             .Description(description)
-            .Extension(DescriptionResolver.DescriptionSourceKey, new YamlString(descriptionSource))
+            .Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new YamlString(descriptionSource))
             .Body("body\n")
             .Build()
             .Frontmatter;

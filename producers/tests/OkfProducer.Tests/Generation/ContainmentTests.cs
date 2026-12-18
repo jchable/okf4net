@@ -494,7 +494,7 @@ public class ContainmentTests
     private static Frontmatter Preserved(string description) =>
         OkfDocumentBuilder.ForType("Package")
             .Description(description)
-            .Extension(DescriptionResolver.DescriptionSourceKey, new OKF4net.Yaml.YamlString(DescriptionResolver.ManualLabel))
+            .Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new OKF4net.Yaml.YamlString(DescriptionResolver.ManualLabel))
             .Body("body\n")
             .Build()
             .Frontmatter;
@@ -509,7 +509,7 @@ public class ContainmentTests
             ExistingFrontmatter = id => id.ToString() == "code/csharp/n"
                 ? OkfDocumentBuilder.ForType("C# Container")
                     .Description("Hand written.")
-                    .Extension(DescriptionResolver.DescriptionSourceKey, new OKF4net.Yaml.YamlString("manual"))
+                    .Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new OKF4net.Yaml.YamlString("manual"))
                     .Body("body\n")
                     .Build()
                     .Frontmatter
@@ -519,7 +519,7 @@ public class ContainmentTests
         var fm = Single(new ConceptGenerator().Generate(Snapshot(), Graph(), options), "code/csharp/n").Document.Frontmatter;
 
         Assert.Equal("Hand written.", fm.Description);
-        Assert.Equal("manual", fm.Get("description_source")?.AsDisplayString());
+        Assert.Equal("manual", fm.Get("x-okfgen-description-source")?.AsDisplayString());
     }
 
     [Fact]

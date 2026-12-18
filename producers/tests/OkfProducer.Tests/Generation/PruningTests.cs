@@ -1258,7 +1258,7 @@ public class PruningTests
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(
             path,
-            $"---\ntype: Note\ntitle: Mine\ndescription: Written by a person.\n{DescriptionResolver.DescriptionSourceKey}: {DescriptionResolver.ManualLabel}\n---\n\nMy notes.\n");
+            $"---\ntype: Note\ntitle: Mine\ndescription: Written by a person.\n{DescriptionResolver.NamespacedDescriptionSourceKey}: {DescriptionResolver.ManualLabel}\n---\n\nMy notes.\n");
 
         var result = WriteRun(tmp, [A], complete: true);
 
@@ -1269,8 +1269,7 @@ public class PruningTests
 
         var note = Assert.Single(result.Notes, n => n.Contains("taken ownership", StringComparison.Ordinal));
         Assert.Contains($"`{DescriptionResolver.ManualLabel}`", note, StringComparison.Ordinal);
-        Assert.Contains("body, description and any keys", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("its description is not", note, StringComparison.Ordinal);
+        Assert.Contains("its previous body and description were replaced", note, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1287,7 +1286,7 @@ public class PruningTests
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(
             path,
-            $"---\ntype: Note\ntitle: Mine\ndescription: d\n{DescriptionResolver.DescriptionSourceKey}: {DescriptionResolver.ManualLabel}\n---\n\nMy notes.\n");
+            $"---\ntype: Note\ntitle: Mine\ndescription: d\n{DescriptionResolver.NamespacedDescriptionSourceKey}: {DescriptionResolver.ManualLabel}\n---\n\nMy notes.\n");
 
         var result = WriteRun(tmp, [A], complete: true);
 
@@ -1297,8 +1296,7 @@ public class PruningTests
         Assert.DoesNotContain("My notes.", rewritten.Body, StringComparison.Ordinal);
 
         var note = Assert.Single(result.Notes, n => n.Contains("taken ownership", StringComparison.Ordinal));
-        Assert.Contains("its description is not", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("body, description and any keys", note, StringComparison.Ordinal);
+        Assert.Contains("its description was kept", note, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1323,7 +1321,7 @@ public class PruningTests
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(
             path,
-            $"---\ntype: Note\ntitle: Mine\ndescription: Derived once.\n{DescriptionResolver.DescriptionSourceKey}: {SignatureSource.SourceLabel}\n---\n\nMy notes.\n");
+            $"---\ntype: Note\ntitle: Mine\ndescription: Derived once.\n{DescriptionResolver.NamespacedDescriptionSourceKey}: {SignatureSource.SourceLabel}\n---\n\nMy notes.\n");
 
         var result = WriteRun(tmp, [A], complete: true);
 
@@ -1332,8 +1330,7 @@ public class PruningTests
 
         var note = Assert.Single(result.Notes, n => n.Contains("taken ownership", StringComparison.Ordinal));
         Assert.Contains($"`{SignatureSource.SourceLabel}`", note, StringComparison.Ordinal);
-        Assert.Contains("body, description and any keys", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("its description is not", note, StringComparison.Ordinal);
+        Assert.Contains("its previous body and description were replaced", note, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1642,7 +1639,7 @@ public class PruningTests
         Assert.DoesNotContain("My notes.", File.ReadAllText(path), StringComparison.Ordinal);
         Assert.Contains(result.Notes, n => n.Contains(A, StringComparison.Ordinal)
             && n.Contains("taken ownership", StringComparison.Ordinal)
-            && n.Contains("no `description_source`", StringComparison.Ordinal));
+            && n.Contains("no okfgen description source label", StringComparison.Ordinal));
     }
 
     [Fact]
