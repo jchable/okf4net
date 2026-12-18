@@ -488,8 +488,8 @@ and this project adheres to
   host's own filesystem decorator still count them
   against `MaxEntries`; keep large `.git/` trees outside those bundle prefixes.
 - **`FileSystemBundleProvider`'s version token ignores dot names**, so changes there no
-  longer trigger a version-based reload. Loading through it or an in-library wrapper prunes
-  dot directories; its public `EnumerateAsync` keeps listing all storage objects.
+  longer trigger a version-based reload. Loading through it or an in-library wrapper does not enter
+  dot directories (their names count toward `MaxEntries`, their contents do not); its public `EnumerateAsync` keeps listing all storage objects.
   `FileMemoryStore.DeleteScopeAsync` still erases dot objects and temporaries, including
   through a host's own decorator.
 - **Generated `index.md` files list concepts and omit non-concepts and `log.md`.**
