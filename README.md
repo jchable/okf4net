@@ -620,6 +620,10 @@ invalid under it — a concept file on the new key's path, objects under it,
 or, under a policy that folds names, a sibling differing only in case or
 Unicode form — so it never writes what the next load would discard. A
 read-only provider makes every write method throw `BundleReadOnlyException`.
+Use `TryWriteConcept`, `TryAppendToConceptAtomic`, `TryAppendLog`, or their
+async counterparts for a `ConceptWriteResult` with the outcome, bundle key,
+committed version and byte count, and a path-free diagnostic. The original
+methods return agent-facing text.
 `AppendToConceptAtomic` and `RecordVerifications` write conditioned on the
 version they read and retry a conflict, at most three attempts in all, re-reading each
 time (so `buildBody` must be a pure function of the body it receives); both
