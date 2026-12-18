@@ -113,7 +113,7 @@ internal static class OkfPathResolver
             : FrontmatterResourceKind.ConceptRelative;
     }
 
-    private static bool HasUriScheme(ReadOnlySpan<char> value)
+    internal static bool HasUriScheme(ReadOnlySpan<char> value)
     {
         if (value.IsEmpty || !char.IsAsciiLetter(value[0]))
         {

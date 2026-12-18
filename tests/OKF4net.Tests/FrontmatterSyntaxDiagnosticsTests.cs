@@ -58,7 +58,12 @@ public class FrontmatterSyntaxDiagnosticsTests
         Assert.Equal((int)DiagnosticCode.ComputationParameterMissingType + 1, (int)DiagnosticCode.ComputationParameterRequiredNotBoolean);
         Assert.Equal((int)DiagnosticCode.ComputationParameterRequiredNotBoolean + 1, (int)DiagnosticCode.SourceInvalidAuthor);
         Assert.Equal((int)DiagnosticCode.SourceInvalidAuthor + 1, (int)DiagnosticCode.ActorSchemeCaseVariant);
-        Assert.Equal(DiagnosticCode.ActorSchemeCaseVariant, Enum.GetValues<DiagnosticCode>().Max());
+        Assert.Equal((int)DiagnosticCode.ActorSchemeCaseVariant + 1, (int)DiagnosticCode.SupersededByNotAPath);
+        Assert.Equal((int)DiagnosticCode.SupersededByNotAPath + 1, (int)DiagnosticCode.SupersededByWithoutDeprecated);
+        Assert.Equal((int)DiagnosticCode.SupersededByWithoutDeprecated + 1, (int)DiagnosticCode.SupersededByTargetInvalid);
+        Assert.Equal((int)DiagnosticCode.SupersededByTargetInvalid + 1, (int)DiagnosticCode.SupersededByCycle);
+        Assert.Equal((int)DiagnosticCode.SupersededByCycle + 1, (int)DiagnosticCode.SourceScopeDescriptor);
+        Assert.Equal(DiagnosticCode.SourceScopeDescriptor, Enum.GetValues<DiagnosticCode>().Max());
     }
 
     [Fact]

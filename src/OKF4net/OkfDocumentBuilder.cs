@@ -15,6 +15,7 @@ public sealed class OkfDocumentBuilder
     private string? _title;
     private string? _description;
     private string? _resource;
+    private string? _supersededBy;
     private readonly List<string> _tags = [];
     private readonly List<Source> _sources = [];
     private UsageWindow? _sharedUsageWindow;
@@ -51,6 +52,14 @@ public sealed class OkfDocumentBuilder
     {
         ArgumentNullException.ThrowIfNull(resource);
         _resource = resource;
+        return this;
+    }
+
+    /// <summary>Sets the <c>superseded_by</c> path to a deprecated concept's replacement (OKF v0.3 §5.4).</summary>
+    public OkfDocumentBuilder SupersededBy(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        _supersededBy = path;
         return this;
     }
 
@@ -139,11 +148,11 @@ public sealed class OkfDocumentBuilder
     /// may be called more than once on the same builder; each call returns a fresh document
     /// reflecting the builder's current state at that moment. Does not validate.
     ///
-    /// Key order is fixed, not call order: <c>type, title, description, resource, tags, sources, usage_window</c>
+    /// Key order is fixed, not call order: <c>type, title, description, resource, tags, sources, usage_window, superseded_by</c>
     /// (the subset of <see cref="Frontmatter.KnownKeys"/>'s own order this builder covers — only
     /// present when the corresponding field was set, except <c>type</c> which is always present),
     /// followed by any <see cref="Extension"/> keys in their own call order. Because
-    /// <see cref="Extension"/> is always applied after the seven well-known keys, an
+    /// <see cref="Extension"/> is always applied after the well-known keys, an
     /// <see cref="Extension"/> call targeting one of them (e.g. <c>Extension("tags", ...)</c>) always
     /// wins over the corresponding typed setter's value, regardless of the two calls' order in the
     /// fluent chain — a deliberate simplification (fixed application order, not call-order tracking),
@@ -193,6 +202,11 @@ public sealed class OkfDocumentBuilder
         if (_sharedUsageWindow is { } sharedWindow)
         {
             map.Insert("usage_window", Provenance.UsageWindowToYaml(sharedWindow));
+        }
+
+        if (_supersededBy is not null)
+        {
+            map.Insert("superseded_by", new YamlString(_supersededBy));
         }
 
         foreach (var (key, value) in _extensions.Entries)

@@ -307,6 +307,21 @@ public enum DiagnosticCode
 
     /// <summary>A well-formed actor uses a case variant of a defined scheme, which is a different, non-human scheme (v0.3 §7).</summary>
     ActorSchemeCaseVariant,
+
+    /// <summary><c>superseded_by</c> is present without a readable single path (OKF v0.3 §5.4).</summary>
+    SupersededByNotAPath,
+
+    /// <summary><c>superseded_by</c> is set on a concept whose status is not deprecated (OKF v0.3 §5.4).</summary>
+    SupersededByWithoutDeprecated,
+
+    /// <summary>A replacement path names an absent or non-concept target (OKF v0.3 §5.4).</summary>
+    SupersededByTargetInvalid,
+
+    /// <summary>Following a replacement path would revisit a concept (OKF v0.3 §5.4).</summary>
+    SupersededByCycle,
+
+    /// <summary>A source resource is read as a scope descriptor (OKF v0.3 §5.1, §6.2).</summary>
+    SourceScopeDescriptor,
 }
 
 /// <summary>
@@ -825,8 +840,15 @@ public static class BundleValidator
             // path is soft guidance (never a §11 conformance error).
             foreach (var resource in concept.Document.FrontmatterResources())
             {
-                if (resource.Kind == FrontmatterResourceKind.Url)
+                if (resource.Kind == FrontmatterResourceKind.Url || resource.Field == "superseded_by")
                 {
+                    continue;
+                }
+
+                if (resource.Kind == FrontmatterResourceKind.ScopeDescriptor)
+                {
+                    diagnostics.Add(new Diagnostic(Severity.Info, concept.Path, concept.Id,
+                        $"'{resource.Field}' is treated as a scope descriptor (§5.1); encode spaces as %20 for a path", DiagnosticCode.SourceScopeDescriptor, resource.Field));
                     continue;
                 }
 
@@ -842,6 +864,7 @@ public static class BundleValidator
                 }
             }
 
+            ValidateReplacement(bundle, concept, diagnostics);
             StampKey(diagnostics, firstOfConcept, concept.Key);
         }
 
@@ -864,6 +887,43 @@ public static class BundleValidator
         }
 
         return new ValidationReport(diagnostics);
+    }
+
+    private static void ValidateReplacement(Bundle bundle, Concept concept, List<Diagnostic> diagnostics)
+    {
+        const string field = "superseded_by";
+        var frontmatter = concept.Document.Frontmatter;
+        if (Frontmatter.Present(frontmatter.Get(field)) is null)
+        {
+            return;
+        }
+
+        if (bundle.HasMalformedReplacementPath(concept))
+        {
+            Warn(DiagnosticCode.SupersededByNotAPath, "'superseded_by' must be a single path (§5.4)");
+        }
+        else if (frontmatter.Lifecycle.Status != ConceptStatus.Deprecated)
+        {
+            Warn(DiagnosticCode.SupersededByWithoutDeprecated, "'superseded_by' only names a replacement for a deprecated concept (§5.4)");
+        }
+        else
+        {
+            switch (bundle.ReplacementOf(concept.Id).Reason)
+            {
+                case ReplacementReason.Missing:
+                    Warn(DiagnosticCode.SupersededByTargetInvalid, "'superseded_by' leads to a missing target (§5.4)");
+                    break;
+                case ReplacementReason.NotAConcept:
+                    Warn(DiagnosticCode.SupersededByTargetInvalid, "'superseded_by' leads to a target that cannot serve as a concept (§5.4)");
+                    break;
+                case ReplacementReason.Cycle:
+                    Warn(DiagnosticCode.SupersededByCycle, "following 'superseded_by' leads to a cycle (§5.4)");
+                    break;
+            }
+        }
+
+        void Warn(DiagnosticCode code, string message) =>
+            diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, message, code, field));
     }
 
     // v0.3 §7: other schemes remain valid and non-human, including case variants.

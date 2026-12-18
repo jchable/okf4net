@@ -640,6 +640,11 @@ public sealed class OkfBundleTools
                 text.Include(header).Line();
             }
 
+            if (bundle.ReplacementOf(id).Replacement is { } replacement)
+            {
+                text.Line($"superseded by {replacement}").Line();
+            }
+
             // A frontmatter not shown (past the display limit, or a tag only %TAG can write) leaves
             // the rendering partial: nothing is recorded, so no rewrite can drop what the model
             // never saw (ruling R35), and the tool says so, as for an oversized object.
@@ -934,7 +939,8 @@ public sealed class OkfBundleTools
             }
 
             var effectiveTag = string.IsNullOrWhiteSpace(tag) ? null : tag;
-            var scored = await ScoreConceptsForAsync(query, tag, ct).ConfigureAwait(false);
+            var bundle = await GetBundleAsync(ct).ConfigureAwait(false);
+            var scored = ConceptSearch.Search(bundle.Concepts, query, tag);
 
             if (scored.Count == 0)
             {
@@ -946,7 +952,7 @@ public sealed class OkfBundleTools
                     : ModelTextBuilder.Message($"No results for query '{query}' with tag '{effectiveTag}'.");
             }
 
-            return FormatSearchResults(query, effectiveTag, scored, Now);
+            return FormatSearchResults(bundle, query, effectiveTag, scored, Now);
         }).ConfigureAwait(false);
     }
 
@@ -2234,7 +2240,7 @@ public sealed class OkfBundleTools
     /// <paramref name="now"/>. Unknown statuses retain their raw scalar and unreadable deadlines
     /// carry the shared malformed marker (OKF v0.3 §5.4–§5.5).
     /// </summary>
-    private static string FormatSearchResults(string query, string? tag, IReadOnlyList<ScoredConcept> scored, DateTimeOffset now)
+    private static string FormatSearchResults(Bundle bundle, string query, string? tag, IReadOnlyList<ScoredConcept> scored, DateTimeOffset now)
     {
         const int MaxResults = 20;
 
@@ -2269,6 +2275,10 @@ public sealed class OkfBundleTools
             if (lc.Status == ConceptStatus.Deprecated)
             {
                 text.Write($" [deprecated]");
+                if (bundle.ReplacementOf(concept.Id).Replacement is { } replacement)
+                {
+                    text.Write($" (superseded by {replacement})");
+                }
             }
             else if (lc.Status == ConceptStatus.Unknown)
             {

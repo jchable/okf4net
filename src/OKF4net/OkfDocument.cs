@@ -681,18 +681,21 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// document, in a fixed order: the top-level <c>resource</c>, each
     /// <c>sources[i].resource</c> (labelled <c>sources[i].resource</c>), the
     /// §10.2 <c>computation</c>, <c>executor.resource</c>, and
-    /// <c>attester.resource</c>. Only non-empty string values are included;
+    /// <c>attester.resource</c>, followed by <c>superseded_by</c> (OKF v0.3 §6.2).
+    /// See <see cref="FrontmatterResourceKind.ScopeDescriptor"/> for the scope form.
+    /// Only non-empty string values are included;
     /// a field absent from the frontmatter is simply omitted.
     /// </summary>
     public IReadOnlyList<FrontmatterResource> FrontmatterResources()
     {
         var result = new List<FrontmatterResource>();
 
-        void AddIfPresent(string field, string? rawPath)
+        void AddIfPresent(string field, string? rawPath, bool isSource = false)
         {
             if (!string.IsNullOrEmpty(rawPath))
             {
-                result.Add(new FrontmatterResource(field, rawPath, FrontmatterResourceClassifier.KindOf(rawPath)));
+                var kind = isSource ? FrontmatterResourceClassifier.SourceKindOf(rawPath) : FrontmatterResourceClassifier.KindOf(rawPath);
+                result.Add(new FrontmatterResource(field, rawPath, kind));
             }
         }
 
@@ -703,7 +706,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         {
             if (item is YamlMapping mapping)
             {
-                AddIfPresent($"sources[{index}].resource", Frontmatter.Present(mapping.Get("resource"))?.AsDisplayString());
+                AddIfPresent($"sources[{index}].resource", Frontmatter.Present(mapping.Get("resource"))?.AsDisplayString(), isSource: true);
             }
         }
 
@@ -711,6 +714,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         AddIfPresent("computation", contract.ComputationPath);
         AddIfPresent("executor.resource", contract.Executor?.Resource);
         AddIfPresent("attester.resource", contract.Attester?.Resource);
+        AddIfPresent("superseded_by", Frontmatter.SupersededBy);
 
         return result;
     }

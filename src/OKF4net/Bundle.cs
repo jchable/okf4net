@@ -106,11 +106,11 @@ public enum LinkTargetKind
     Missing,
 }
 
-/// <summary>An internal link from a concept, after resolution (OKF v0.3 §6.1).</summary>
+/// <summary>An internal body link or a path-field edge from a concept (OKF v0.3 §6.4).</summary>
 /// <param name="Target">The concept-shaped id, when the target key can denote one.</param>
 /// <param name="Exists">Whether the link targets an existing concept.</param>
-/// <param name="Text">The link text.</param>
-/// <param name="Raw">The link destination from the Markdown scanner.</param>
+/// <param name="Text">The body link text, or the path-field label.</param>
+/// <param name="Raw">The destination from the Markdown body or frontmatter field.</param>
 public sealed record ResolvedLink(ConceptId? Target, bool Exists, string Text, string Raw)
 {
     /// <summary>Whether the target is an existing Markdown file outside the set of concepts.</summary>
@@ -187,6 +187,8 @@ public sealed class Bundle
     private readonly Dictionary<ConceptId, int> _index;
     private readonly Dictionary<ConceptId, List<ResolvedLink>> _outbound;
     private readonly Dictionary<ConceptId, List<ConceptId>> _backlinks;
+    private readonly Dictionary<ConceptId, (ReplacementResult Step, bool Malformed)> _replacementPaths = [];
+    private readonly Dictionary<ConceptId, ReplacementResult> _replacements = [];
     private readonly string? _okfVersion;
     private readonly bool _allowsLegacyPathFallback;
 
@@ -206,8 +208,10 @@ public sealed class Bundle
         List<BundleKey> rejectedPrefixes,
         List<BundlePortabilityIssue> portabilityIssues,
         Dictionary<BundleKey, BundleObjectVersion> objectVersions,
-        Dictionary<ConceptId, List<ResolvedLink>> outbound,
-        Dictionary<ConceptId, List<ConceptId>> backlinks)
+        List<IReadOnlyList<ConceptLink>> scannedLinks,
+        IReadOnlyList<BundleKey> listedKeys,
+        long estimatedMemoryBytes,
+        CancellationToken ct)
     {
         Provider = provider;
         Options = options;
@@ -230,8 +234,14 @@ public sealed class Bundle
         _rejectedPrefixFolds = rejectedPrefixes.Select(validator.FoldKeyText).ToHashSet(StringComparer.Ordinal);
         PortabilityIssues = portabilityIssues;
         ObjectVersions = objectVersions;
-        _outbound = outbound;
-        _backlinks = backlinks;
+        (_outbound, _backlinks) = BuildGraph(concepts, index, scannedLinks, listedKeys, this, ct);
+        EstimatedMemoryBytes = estimatedMemoryBytes + SnapshotMemory.OfLinks(_outbound.Values.Sum(links => links.Count(link => link.Field is not null)));
+        if (Options.MemoryCeilingBytes is { } ceiling && EstimatedMemoryBytes > ceiling)
+        {
+            throw Translate(new BundleMemoryCeilingExceededException(ceiling, EstimatedMemoryBytes), null);
+        }
+
+        BuildReplacements(ct);
     }
 
     /// <summary>
@@ -578,7 +588,6 @@ public sealed class Bundle
             index[concepts[i].Id] = i;
         }
 
-        var (outbound, backlinks) = BuildGraph(concepts, index, scannedLinks, tree.Accepted);
         var okfVersion = await ComputeOkfVersionAsync(provider, limits, indexKeys, chunk, ct).ConfigureAwait(false);
 
         // One path order for every problem, whatever stage found it (a bound, the tree
@@ -588,10 +597,7 @@ public sealed class Bundle
         // names that compare equal (`a\b.md` and `a/b.md`) keep the order they were found in.
         parseProblems = [.. parseProblems.OrderBy(p => p.RawName, Comparer<string>.Create(PathOrdering.CompareComponentWise))];
 
-        var bundle = new Bundle(provider, options, validator, version, okfVersion, concepts, nonConceptFiles, index, indexKeys, logKeys, parseProblems, rejectedKeys, tree.RejectedPrefixes.ToList(), portabilityIssues, objectVersions, outbound, backlinks)
-        {
-            EstimatedMemoryBytes = estimate,
-        };
+        var bundle = new Bundle(provider, options, validator, version, okfVersion, concepts, nonConceptFiles, index, indexKeys, logKeys, parseProblems, rejectedKeys, tree.RejectedPrefixes.ToList(), portabilityIssues, objectVersions, scannedLinks, tree.Accepted, estimate, ct);
 
         // The executable resources of every §10 concept are read and hashed now (spec §5.1),
         // inside the load's scope, so that an execution can later be pinned to the version
@@ -1071,7 +1077,7 @@ public sealed class Bundle
     /// Non-concepts are charged only for their text (or byte count when not UTF-8) and name;
     /// their documents are discarded, so that part of the estimate is deliberately conservative.
     /// </summary>
-    public long EstimatedMemoryBytes { get; private init; }
+    public long EstimatedMemoryBytes { get; }
 
     /// <summary>The keys of every <c>index.md</c>, in load order; <see cref="BundleDisplayPath.Compose"/> with <see cref="Location"/> gives their display paths (the obsolete <c>IndexFiles</c>).</summary>
     public IReadOnlyList<BundleKey> IndexKeys { get; }
@@ -1198,13 +1204,75 @@ public sealed class Bundle
     [Obsolete("Bundle.ParseErrors projects Bundle.ParseProblems through the display rule: use ParseProblems (the raw name, the key when the name is one, the error), and bundle.DisplayPath(problem) for a path to print. The path-based members are removed with the asynchronous provider contract (#152).")]
     public IReadOnlyList<(string Path, string Error)> ParseErrors { get; }
 
-    /// <summary>The resolved outbound body links from a concept, including links to assets and directories.</summary>
+    /// <summary>
+    /// Outbound body links (including links to assets and directories), followed by fields
+    /// that resolve to concepts (OKF v0.3 §6.4). A field contributes at most one edge.
+    /// </summary>
     public IReadOnlyList<ResolvedLink> LinksFrom(ConceptId id) =>
         _outbound.TryGetValue(id, out var v) ? v : [];
 
-    /// <summary>The ids of concepts that link to the given concept ("cited by" / backlinks).</summary>
+    /// <summary>The distinct ids of concepts with a body link or a path field pointing to the given concept (OKF v0.3 §6.4).</summary>
     public IReadOnlyList<ConceptId> Backlinks(ConceptId id) =>
         _backlinks.TryGetValue(id, out var v) ? v : [];
+
+    /// <summary>Follows a deprecated concept's <c>superseded_by</c> chain in this bundle (OKF v0.3 §5.4).</summary>
+    public ReplacementResult ReplacementOf(ConceptId id) =>
+        _replacements.GetValueOrDefault(id);
+
+    internal bool HasMalformedReplacementPath(Concept concept) =>
+        concept.Document.Frontmatter.SupersededBy is null || _replacementPaths.GetValueOrDefault(concept.Id).Malformed;
+
+    private void BuildReplacements(CancellationToken ct)
+    {
+        foreach (var (id, declaration) in _replacementPaths)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (declaration.Step.Reason == ReplacementReason.None || _replacements.ContainsKey(id))
+            {
+                continue;
+            }
+
+            var visited = new HashSet<ConceptId>();
+            var current = id;
+            ReplacementResult result;
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (_replacements.TryGetValue(current, out result))
+                {
+                    break;
+                }
+
+                var step = _replacementPaths.GetValueOrDefault(current).Step;
+                if (step.Reason == ReplacementReason.None)
+                {
+                    result = new(current, ReplacementReason.Followed);
+                    break;
+                }
+
+                if (!visited.Add(current))
+                {
+                    result = new(null, ReplacementReason.Cycle);
+                    break;
+                }
+
+                if (step.Replacement is not { } target)
+                {
+                    result = step;
+                    break;
+                }
+
+                current = target;
+            }
+
+            // Every actionable concept along this path has the same outcome. Cache the
+            // suffixes so that validating an entire long chain takes linear work.
+            foreach (var source in visited)
+            {
+                _replacements[source] = result;
+            }
+        }
+    }
 
     /// <summary>
     /// Body links to missing concept-shaped Markdown targets, as (source, raw target) pairs.
@@ -1312,7 +1380,7 @@ public sealed class Bundle
         if (status is ResourceResolutionStatus.Resolved or ResourceResolutionStatus.Missing)
         {
             var root = ReparsePoints.CanonicalizeRoot(Location);
-            absolutePath = result.Key is null ? root : LegacyResourcePath(root, result.Key);
+            absolutePath = result.Path.Key is { } key ? LegacyResourcePath(root, key) : root;
         }
 
         return true;
@@ -1430,11 +1498,11 @@ public sealed class Bundle
     /// <exception cref="BundleLoadException">The provider failed for another reason than an access refusal.</exception>
     public async ValueTask<(BundleKey? Key, ResourceResolutionStatus Status)> ResolveResourceKeyAsync(Concept concept, string rawPath, CancellationToken ct = default)
     {
-        var (key, status) = await ResolveResourceAsync(concept, rawPath, ProbeResourceKeyAsync, ct).ConfigureAwait(false);
-        return (status == ResourceResolutionStatus.Resolved ? key : null, status);
+        var (path, status) = await ResolveResourceAsync(concept, rawPath, ProbeResourceKeyAsync, ct).ConfigureAwait(false);
+        return (status == ResourceResolutionStatus.Resolved ? path.Key : null, status);
     }
 
-    private async ValueTask<(BundleKey? Key, ResourceResolutionStatus Status)> ResolveResourceAsync(
+    private async ValueTask<(PathResolution Path, ResourceResolutionStatus Status)> ResolveResourceAsync(
         Concept concept, string rawPath, Func<BundleKey, CancellationToken, ValueTask<ResourceResolutionStatus>> probe, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(concept);
@@ -1454,12 +1522,12 @@ public sealed class Bundle
                 var fallbackStatus = await ProbeResolutionAsync(fallback, probe, ct).ConfigureAwait(false);
                 if (fallbackStatus != ResourceResolutionStatus.Missing)
                 {
-                    return (fallback.Key, fallbackStatus);
+                    return (fallback, fallbackStatus);
                 }
             }
         }
 
-        return (primary.Key, status);
+        return (primary, status);
     }
 
     private static async ValueTask<ResourceResolutionStatus> ProbeResolutionAsync(
@@ -1666,7 +1734,9 @@ public sealed class Bundle
         List<Concept> concepts,
         Dictionary<ConceptId, int> index,
         List<IReadOnlyList<ConceptLink>>? scannedLinks = null,
-        IReadOnlyList<BundleKey>? listedKeys = null)
+        IReadOnlyList<BundleKey>? listedKeys = null,
+        Bundle? snapshot = null,
+        CancellationToken ct = default)
     {
         var outbound = new Dictionary<ConceptId, List<ResolvedLink>>();
         var backlinks = new Dictionary<ConceptId, List<ConceptId>>();
@@ -1675,6 +1745,7 @@ public sealed class Bundle
         var listing = listedKeys?.ToArray() ?? [];
         var names = listing.Select(key => key.ToString()).ToArray();
         Array.Sort(names, listing, StringComparer.Ordinal);
+        Func<BundleKey, CancellationToken, ValueTask<ResourceResolutionStatus>> probeListed = ProbeListedResource;
 
         // The (target, source) edges already credited as backlinks. A source is
         // added to a target's list only on its first citation of that target, so
@@ -1688,6 +1759,7 @@ public sealed class Bundle
 
         for (var i = 0; i < concepts.Count; i++)
         {
+            ct.ThrowIfCancellationRequested();
             var c = concepts[i];
             var resolved = new List<ResolvedLink>();
             var sourceKey = c.Key ?? c.Id.ToKey();
@@ -1702,35 +1774,104 @@ public sealed class Bundle
                     continue;
                 }
 
-                var target = path is { Kind: PathResolutionKind.Key, Key: { } fileKey } ? ConceptLink.ConceptTarget(fileKey) : null;
-                var (kind, targetKey) = ClassifyLinkTarget(path, target, index, names, listing);
-                if (kind == LinkTargetKind.Directory)
-                {
-                    target = null;
-                }
-
-                if (kind == LinkTargetKind.Concept && target is not null && credited.Add((target, c.Id)))
-                {
-                    if (!backlinks.TryGetValue(target, out var entry))
-                    {
-                        entry = [];
-                        backlinks[target] = entry;
-                    }
-
-                    entry.Add(c.Id);
-                }
-
-                resolved.Add(new ResolvedLink(target, kind == LinkTargetKind.Concept, link.Text, link.Target)
+                var (kind, targetKey, target) = Classify(path);
+                Add(new ResolvedLink(target, kind == LinkTargetKind.Concept, link.Text, link.Target)
                 {
                     Key = targetKey,
                     TargetKind = kind,
                 });
             }
 
+            if (snapshot is not null)
+            {
+                // OKF v0.3 §6.4: body links precede the edges from the uniquely labelled §6.2 fields.
+                foreach (var resource in c.Document.FrontmatterResources())
+                {
+                    if (resource.Kind == FrontmatterResourceKind.ScopeDescriptor)
+                    {
+                        continue;
+                    }
+
+                    var isReplacement = resource.Field == "superseded_by";
+                    if (isReplacement && resource.RawPath.AsSpan().Trim().Contains(' '))
+                    {
+                        snapshot._replacementPaths[c.Id] = (default, true);
+                        continue;
+                    }
+
+                    // This probe completes synchronously against the loaded listing. The same
+                    // resolver and §12.1 fallback also serve live provider resource lookups.
+                    var (path, status) = snapshot.ResolveResourceAsync(c, resource.RawPath, probeListed, ct).GetAwaiter().GetResult();
+                    var (kind, targetKey, target) = status is ResourceResolutionStatus.Resolved or ResourceResolutionStatus.Missing
+                        ? Classify(path)
+                        : (LinkTargetKind.Missing, null, null);
+
+                    if (status == ResourceResolutionStatus.Resolved && kind == LinkTargetKind.Concept)
+                    {
+                        Add(new ResolvedLink(target, true, resource.Field, resource.RawPath)
+                        {
+                            Field = resource.Field,
+                            Key = targetKey,
+                            TargetKind = kind,
+                        });
+                    }
+
+                    if (isReplacement)
+                    {
+                        var malformed = path.Kind == PathResolutionKind.Unresolvable;
+                        var step = c.Document.Frontmatter.Lifecycle.Status == ConceptStatus.Deprecated && !malformed
+                            ? (status, kind) switch
+                            {
+                                (ResourceResolutionStatus.Resolved, LinkTargetKind.Concept) => new(target, ReplacementReason.Followed),
+                                (ResourceResolutionStatus.Missing, LinkTargetKind.Missing) => new(null, ReplacementReason.Missing),
+                                _ => new ReplacementResult(null, ReplacementReason.NotAConcept),
+                            }
+                            : default;
+                        snapshot._replacementPaths[c.Id] = (step, malformed);
+                    }
+                }
+            }
+
             outbound[c.Id] = resolved;
+
+            void Add(ResolvedLink link)
+            {
+                resolved.Add(link);
+                if (!link.Exists || link.Target is not { } target || !credited.Add((target, c.Id)))
+                {
+                    return;
+                }
+
+                if (!backlinks.TryGetValue(target, out var entry))
+                {
+                    entry = [];
+                    backlinks[target] = entry;
+                }
+
+                entry.Add(c.Id);
+            }
         }
 
         return (outbound, backlinks);
+
+        (LinkTargetKind Kind, BundleKey? Key, ConceptId? Target) Classify(PathResolution path)
+        {
+            var target = path is { Kind: PathResolutionKind.Key, Key: { } key } ? ConceptLink.ConceptTarget(key) : null;
+            var (kind, listedKey) = ClassifyLinkTarget(path, target, index, names, listing);
+            return (kind, listedKey, kind == LinkTargetKind.Directory ? null : target);
+        }
+
+        ValueTask<ResourceResolutionStatus> ProbeListedResource(BundleKey candidate, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!snapshot!.IsKeyAllowed(candidate, out _))
+            {
+                return ValueTask.FromResult(ResourceResolutionStatus.Unsafe);
+            }
+
+            var (kind, _, _) = Classify(new(PathResolutionKind.Key, candidate));
+            return ValueTask.FromResult(kind == LinkTargetKind.Missing ? ResourceResolutionStatus.Missing : ResourceResolutionStatus.Resolved);
+        }
     }
 
     private static (LinkTargetKind Kind, BundleKey? Key) ClassifyLinkTarget(
