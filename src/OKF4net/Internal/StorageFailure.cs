@@ -4,7 +4,7 @@ using OKF4net.Providers;
 namespace OKF4net.Internal;
 
 /// <summary>
-/// Which raw <see cref="IOException"/>s, raised while a loaded image reads one object
+/// Which raw <see cref="IOException"/>s, raised while a loaded image looks up or reads one object
 /// (<see cref="Bundle.ReadResourceTextAsync"/>, hence the validator's <c>index.md</c>/<c>log.md</c>
 /// and the attestation capture), say that the STORAGE failed rather than that object (#247; the
 /// error-priority rule of #139: global failures abort, per-resource states are local).
@@ -20,8 +20,8 @@ namespace OKF4net.Internal;
 /// sector of one file).
 /// </para>
 /// <para>
-/// Not applied by the load (the executable-resource survey, the root <c>index.md</c> read):
-/// there every raw I/O failure stays the resource's state, because <c>EIO</c> or
+/// The executable-resource survey and the root <c>index.md</c> read keep raw I/O failures
+/// local, including failures from the filesystem lookup (#278), because <c>EIO</c> or
 /// <c>ERROR_IO_DEVICE</c> can still be one bad file, and one entry must never make the whole
 /// bundle unloadable. After the load the read is of one object the caller asked for, and a
 /// failure there fails that caller only.
@@ -35,6 +35,10 @@ namespace OKF4net.Internal;
 /// </summary>
 internal static class StorageFailure
 {
+    private const int ErrorNotReady = 21;
+    private const int ErrorBadNetPath = 53;
+    private const int ErrorBadNetName = 67;
+
     /// <summary>
     /// Win32 codes: <c>ERROR_NOT_READY</c> (21), <c>ERROR_BAD_NETPATH</c> (53),
     /// <c>ERROR_NETWORK_BUSY</c> (54), <c>ERROR_DEV_NOT_EXIST</c> (55), <c>ERROR_BAD_NET_RESP</c> (58),
@@ -43,7 +47,7 @@ internal static class StorageFailure
     /// <c>ERROR_NO_NETWORK</c> (1222), <c>ERROR_NETWORK_UNREACHABLE</c> (1231), <c>ERROR_HOST_UNREACHABLE</c> (1232),
     /// <c>ERROR_CONNECTION_ABORTED</c> (1236), <c>ERROR_TIMEOUT</c> (1460).
     /// </summary>
-    private static readonly HashSet<int> Win32 = [21, 53, 54, 55, 58, 59, 64, 67, 121, 1117, 1167, 1222, 1231, 1232, 1236, 1460];
+    private static readonly HashSet<int> Win32 = [ErrorNotReady, ErrorBadNetPath, 54, 55, 58, 59, 64, ErrorBadNetName, 121, 1117, 1167, 1222, 1231, 1232, 1236, 1460];
 
     /// <summary>
     /// Linux <c>errno</c>: <c>EIO</c> (5), <c>ENETDOWN</c> (100), <c>ENETUNREACH</c> (101),
@@ -72,7 +76,7 @@ internal static class StorageFailure
         var code = e.HResult;
         if (OperatingSystem.IsWindows())
         {
-            return (code & unchecked((int)0xFFFF0000)) == unchecked((int)0x80070000) && Win32.Contains(code & 0xFFFF);
+            return Win32.Contains(Win32ErrorCode(code));
         }
 
         if (OperatingSystem.IsLinux() || OperatingSystem.IsAndroid())
@@ -87,4 +91,15 @@ internal static class StorageFailure
 
         return false; // an errno numbering this table does not know: local, never global by guess
     }
+
+    /// <summary>
+    /// During a reparse-point guard walk, an ancestor on a vanished volume, server or share
+    /// means the path is absent. During a read, the same Win32 codes signal a storage failure.
+    /// Only plain <see cref="IOException"/>s are treated as absent by the guard.
+    /// </summary>
+    internal static bool IsAbsentVolumeOrShare(Exception e) =>
+        e.GetType() == typeof(IOException) && Win32ErrorCode(e.HResult) is ErrorNotReady or ErrorBadNetPath or ErrorBadNetName;
+
+    private static int Win32ErrorCode(int hresult) =>
+        (hresult & unchecked((int)0xFFFF0000)) == unchecked((int)0x80070000) ? hresult & 0xFFFF : -1;
 }

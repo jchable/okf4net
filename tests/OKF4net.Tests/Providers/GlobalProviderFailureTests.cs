@@ -130,6 +130,24 @@ public class GlobalProviderFailureTests
     // ---- StorageFailure: which raw IOExceptions are global --------------------------
 
     [Fact]
+    public void The_reparse_guard_treats_exactly_three_Win32_storage_errors_as_absent()
+    {
+        var absentCodes = new List<int>();
+        for (var code = 0; code <= ushort.MaxValue; code++)
+        {
+            var error = new IOException("x", unchecked((int)0x80070000) | code);
+            if (StorageFailure.IsAbsentVolumeOrShare(error))
+            {
+                absentCodes.Add(code);
+                Assert.Equal(OperatingSystem.IsWindows(), StorageFailure.IsStorageFailure(error));
+            }
+        }
+
+        Assert.Equal(new[] { 21, 53, 67 }, absentCodes); // NOT_READY, BAD_NETPATH, BAD_NET_NAME
+        Assert.False(StorageFailure.IsAbsentVolumeOrShare(new IOException("x", 53)));
+    }
+
+    [Fact]
     public void Only_the_codes_of_an_unreachable_storage_are_global()
     {
         Assert.True(StorageFailure.IsStorageFailure(StorageUnreachable()));
@@ -193,6 +211,69 @@ public class GlobalProviderFailureTests
     }
 
     [Fact]
+    public async Task A_storage_failure_during_a_filesystem_lookup_fails_the_loaded_bundle_read()
+    {
+        using var temp = new TempDir();
+        temp.Write("index.md", "# Bundle\n");
+        var storage = new FileSystemBundleProvider(temp.Path);
+        var bundle = Bundle.Load(storage);
+        var cause = StorageUnreachable();
+        storage.ExactListingForTest = (_, _) => throw cause;
+
+        var failure = await Assert.ThrowsAsync<BundleLoadException>(
+            async () => await bundle.ReadResourceTextAsync(BundleKey.Parse("index.md")));
+        AssertNamesTypeOnly(failure, "index.md", cause);
+    }
+
+    [Fact]
+    public async Task A_storage_failure_during_a_filesystem_lookup_fails_validation()
+    {
+        using var temp = new TempDir();
+        temp.Write("index.md", "# Bundle\n");
+        var storage = new FileSystemBundleProvider(temp.Path);
+        var bundle = Bundle.Load(storage);
+        var cause = StorageUnreachable();
+        storage.ExactListingForTest = (_, _) => throw cause;
+
+        var failure = await Assert.ThrowsAsync<BundleLoadException>(
+            async () => await BundleValidator.ValidateAsync(bundle, new FixedClock(new DateOnly(2026, 8, 1))));
+        AssertNamesTypeOnly(failure, "index.md", cause);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Filesystem_exact_lookups_use_partial_matches_and_exists_hides_listing_failures(bool scoped)
+    {
+        using var temp = new TempDir();
+        temp.Write("index.md", "# Bundle\n");
+        var storage = new FileSystemBundleProvider(temp.Path);
+        var bundle = Bundle.Load(storage);
+        var cause = StorageUnreachable();
+        var key = BundleKey.Parse("index.md");
+        using var scope = scoped ? ((IProviderScope)storage).BeginScope() : null;
+
+        storage.ExactListingForTest = (_, _) => throw cause;
+        Assert.False(await storage.ExistsAsync(key, CancellationToken.None));
+
+        storage.ExactListingForTest = (directory, _) =>
+            MatchThenFail(Path.Combine(directory, "index.md"), cause);
+        Assert.True(await storage.ExistsAsync(key, CancellationToken.None));
+        Assert.Equal("# Bundle\n", (await bundle.ReadResourceTextAsync(key)).Text);
+
+        // The partial listing was not memoised. A fresh listing can still fail.
+        storage.ExactListingForTest = (_, _) => throw new UnauthorizedAccessException();
+        Assert.False(await storage.ExistsAsync(key, CancellationToken.None));
+        await Assert.ThrowsAsync<FileNotFoundException>(async () => await bundle.ReadResourceTextAsync(key));
+    }
+
+    private static IEnumerable<string> MatchThenFail(string path, IOException cause)
+    {
+        yield return path;
+        throw cause;
+    }
+
+    [Fact]
     public void A_local_problem_of_a_reserved_file_is_still_a_diagnostic()
     {
         var storage = Storage();
@@ -232,6 +313,55 @@ public class GlobalProviderFailureTests
 
         Assert.Equal(ExecutableResourceState.Unreadable, bundle.ExecutableResources[ConceptId.Parse("rev")].Attester.State);
         Assert.Equal(ExecutableResourceState.Pinned, bundle.ExecutableResources[ConceptId.Parse("rev")].Computation.State);
+    }
+
+    [Theory]
+    [InlineData(1, ExecutableResourceState.Missing)]
+    [InlineData(2, ExecutableResourceState.Unreadable)]
+    public void A_filesystem_listing_failure_in_the_survey_stays_local(int failingLookup, ExecutableResourceState expected)
+    {
+        using var temp = new TempDir();
+        temp.Write("rev.md", Computation);
+        temp.Write("q.sql", "SELECT 1\n");
+        temp.Write("att.py", Attester);
+        // Use the load's default bounds, with a separate provider memo too small to keep the root listing.
+        var storage = new FileSystemBundleProvider(temp.Path, limits: new BundleLimits { MaxEntries = 1 });
+        var attesterLookups = 0;
+        storage.ExactListingForTest = (directory, pattern) =>
+        {
+            if (pattern == "att.py" && ++attesterLookups == failingLookup)
+            {
+                throw StorageUnreachable();
+            }
+
+            return Directory.EnumerateFileSystemEntries(directory, pattern);
+        };
+
+        var bundle = Bundle.Load(storage);
+
+        var survey = bundle.ExecutableResources[ConceptId.Parse("rev")];
+        Assert.Equal(failingLookup, attesterLookups);
+        Assert.Equal(expected, survey.Attester.State);
+        Assert.Equal(ExecutableResourceState.Pinned, survey.Computation.State);
+    }
+
+    [Fact]
+    public void A_filesystem_listing_failure_reading_the_root_index_leaves_the_version_undeclared()
+    {
+        using var temp = new TempDir();
+        temp.Write("rev.md", Computation);
+        temp.Write("index.md", "---\nokf_version: \"0.3\"\n---\n# Bundle\n");
+        var storage = new FileSystemBundleProvider(temp.Path, limits: new BundleLimits { MaxEntries = 1 });
+        Assert.Equal("0.3", Bundle.Load(storage).OkfVersion);
+
+        storage.ExactListingForTest = (directory, pattern) => pattern == "index.md"
+            ? throw StorageUnreachable()
+            : Directory.EnumerateFileSystemEntries(directory, pattern);
+
+        var bundle = Bundle.Load(storage);
+
+        Assert.Null(bundle.OkfVersion);
+        Assert.Equal(1, bundle.Count);
     }
 
     [Theory]
