@@ -44,6 +44,19 @@ public class ValidateTests
     }
 
     [Fact]
+    public void A_non_link_index_entry_before_the_first_section_warns_for_both_problems()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "* Entry\n\n# Section\n* [Title](a.md) - D\n");
+        tmp.Write("a.md", "---\ntype: Note\n---\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.Contains(report.Of(Severity.Warning), d => d.Code == DiagnosticCode.IndexMissingSectionHeading);
+        Assert.Contains(report.Of(Severity.Warning), d => d.Code == DiagnosticCode.IndexEntryNotALink);
+    }
+
+    [Fact]
     public void An_index_entry_before_the_first_section_heading_warns()
     {
         using var tmp = new TempDir();
@@ -467,6 +480,7 @@ public class ValidateTests
 
         var diag = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.LogDateInvalid);
         Assert.Equal("log date heading is not ISO-8601 `YYYY-MM-DD`: \"2026-13-45\"", diag.Message);
+        Assert.Contains(report.Of(Severity.Error), d => d.Code == DiagnosticCode.LogHasFrontmatter);
     }
 
     [Theory]
@@ -485,6 +499,22 @@ public class ValidateTests
         var log = ChangeLog.Parse(text);
         Assert.Null(log.Title);
         Assert.Equal("2026-07-21", Assert.Single(log.Days).Date);
+    }
+
+    [Fact]
+    public void A_log_with_a_non_mapping_envelope_is_an_error_even_when_its_body_is_readable()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("log.md", "---\n# comment only\n---\n## 2026-07-21\n* Entry\n");
+        tmp.Write("list/log.md", "---\n- one\n- two\n---\n## 2026-07-21\n* Entry\n");
+        tmp.Write("scalar/log.md", "\uFEFF---\r123\r---\r## 2026-07-21\r* Entry\r");
+        tmp.Write("invalid/log.md", "---\nbroken: [\n---\n## 2026-07-21\n* Entry\n");
+        tmp.Write("empty/log.md", "---\n---\n## 2026-07-21\n* Entry\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var frontmatterErrors = report.Of(Severity.Error).Where(d => d.Code == DiagnosticCode.LogHasFrontmatter);
+        Assert.Equal(5, frontmatterErrors.Count());
     }
 
     [Fact]

@@ -4,7 +4,7 @@ using OKF4net.Internal;
 
 namespace OKF4net;
 
-/// <summary>A log entry. Kind is the optional leading bold marker, and Text may span multiple lines.</summary>
+/// <summary>A log entry. Kind is the optional leading bold marker. Text may span multiple lines and excludes list marker indentation.</summary>
 public sealed record LogEntry(string? Kind, string Text);
 
 /// <summary>All entries recorded under a single date heading.</summary>
@@ -58,15 +58,15 @@ public sealed class ChangeLog
     }
 
     /// <summary>
-    /// Parses `log.md` text. Top-level level-two Markdown headings delimit days.
-    /// Prose paragraphs and list items under a day retain their continuation lines.
-    /// A leading YAML frontmatter mapping is skipped, including an empty mapping.
+    /// Parses `log.md` text. Top-level level-two Markdown headings open days.
+    /// The next top-level heading ends the day. Prose and list entries retain continuation
+    /// lines, excluding the list item's structural indentation. A leading YAML mapping is skipped.
     /// Invalid date headings are retained for <see cref="InvalidDates"/>.
     /// </summary>
     public static ChangeLog Parse(string text)
     {
         var source = WithoutBom(text);
-        var bodyStart = FrontmatterBlockLength(source, out _);
+        var bodyStart = FrontmatterBlockLength(source, out _, out var hasFrontmatter);
         var body = source[bodyStart..];
         var outline = LinkScanner.ExtractProseOutline(body);
         var days = new List<LogDay>();
@@ -80,8 +80,8 @@ public sealed class ChangeLog
             while (entryIndex < outline.Entries.Count && outline.Entries[entryIndex].Line < nextHeadingLine)
             {
                 var entry = outline.Entries[entryIndex++];
-                var prose = body.AsSpan(entry.Start, entry.End - entry.Start).Trim();
-                if (!prose.IsEmpty)
+                var prose = body[entry.Start..entry.End].Trim();
+                if (prose.Length != 0)
                 {
                     if (currentDate is null)
                     {
@@ -89,7 +89,7 @@ public sealed class ChangeLog
                     }
                     else
                     {
-                        entries.Add(ParseEntry(prose.ToString()));
+                        entries.Add(ParseEntry(LinkScanner.RemoveListIndentation(prose, entry.ListIndent)));
                     }
                 }
             }
@@ -107,22 +107,18 @@ public sealed class ChangeLog
                 continue;
             }
 
-            if (IsDayHeading(heading))
-            {
-                FinishDay(heading.Line);
-                currentDate = heading.SourceText;
-            }
-            else if (heading.Level == 1 && currentDate is null)
+            if (heading.Level == 1 && currentDate is null && days.Count == 0)
             {
                 title ??= heading.SourceText;
             }
+
+            FinishDay(heading.Line);
+            currentDate = heading.Level == 2 ? heading.SourceText : null;
         }
 
         FinishDay(int.MaxValue);
-        return new ChangeLog(title, days) { HasFrontmatter = bodyStart > 0, HasEntriesOutsideDays = ungrouped };
+        return new ChangeLog(title, days) { HasFrontmatter = hasFrontmatter, HasEntriesOutsideDays = ungrouped };
     }
-
-    private static bool IsDayHeading(OutlineHeading heading) => heading is { ContainerDepth: 0, Level: 2 };
 
     private static string WithoutBom(string text) => text.StartsWith(ByteOrderMark) ? text[1..] : text;
 
@@ -132,16 +128,19 @@ public sealed class ChangeLog
         var source = WithoutBom(text);
         var bodyStart = FrontmatterBlockLength(source, out _);
         var htmlBlankBoundaries = new List<int>();
-        var headings = LinkScanner.ExtractProseOutline(source[bodyStart..], htmlBlankBoundaries).Headings.Where(IsDayHeading).ToList();
+        var headings = LinkScanner.ExtractProseOutline(source[bodyStart..], htmlBlankBoundaries).Headings
+            .Where(heading => heading.ContainerDepth == 0).ToList();
         var lines = TextLines.SplitSpans(source);
         var bodyLine = bodyStart == source.Length ? lines.Count : lines.FindIndex(line => line.Start == bodyStart);
-        var existingDay = headings.FindIndex(heading => heading.SourceText == date);
+        var existingDay = headings.FindIndex(heading => heading.Level == 2 && heading.SourceText == date);
+        OutlineHeading? nextHeading = null;
         var lineIndex = lines.Count;
         if (existingDay >= 0)
         {
             if (existingDay + 1 < headings.Count)
             {
-                lineIndex = bodyLine + headings[existingDay + 1].Line - 1;
+                nextHeading = headings[existingDay + 1];
+                lineIndex = bodyLine + nextHeading.Line - 1;
             }
 
             // Keep the blank lines separating days (or trailing at EOF) after the entry.
@@ -153,10 +152,11 @@ public sealed class ChangeLog
         else
         {
             // Compare only calendar dates and retain the original order of all existing sections.
-            var older = headings.Find(heading => IsIsoDate(heading.SourceText) && string.CompareOrdinal(heading.SourceText, date) < 0);
-            if (older is not null)
+            nextHeading = headings.Find(heading => heading.Level == 2 && IsIsoDate(heading.SourceText)
+                && string.CompareOrdinal(heading.SourceText, date) < 0);
+            if (nextHeading is not null)
             {
-                lineIndex = bodyLine + older.Line - 1;
+                lineIndex = bodyLine + nextHeading.Line - 1;
             }
         }
 
@@ -169,7 +169,19 @@ public sealed class ChangeLog
                 ? source[lines[0].ContentEnd..lines[0].TerminatorEnd]
                 : "\n";
         var prefix = lineIndex > 0 && preceding.TerminatorEnd == preceding.ContentEnd ? lineEnd : string.Empty;
-        var entry = $"* **{kind}**: {entryText}{lineEnd}";
+        // A top-level heading may start with up to three spaces. Give the bullet
+        // a wider content indent so that heading cannot become part of the list item.
+        var marker = "* ";
+        if (nextHeading is not null)
+        {
+            var headingLine = lines[bodyLine + nextHeading.Line - 1];
+            if (source.AsSpan(headingLine.Start, headingLine.ContentEnd - headingLine.Start).StartsWith("  ", StringComparison.Ordinal))
+            {
+                marker = "*   ";
+            }
+        }
+
+        var entry = $"{marker}**{kind}**: {entryText}{lineEnd}";
         if (existingDay < 0)
         {
             if (lineIndex > 0 && !IsBlankLine(source, preceding))
@@ -180,14 +192,63 @@ public sealed class ChangeLog
             var separator = lineIndex < lines.Count ? lineEnd : string.Empty;
             entry = $"## {date}{lineEnd}{entry}{separator}";
         }
-        else if (htmlBlankBoundaries.BinarySearch(lineIndex - bodyLine) >= 0)
+        else
         {
-            // These CommonMark HTML blocks require a blank line before the bullet.
-            prefix += lineEnd;
+            if (htmlBlankBoundaries.BinarySearch(lineIndex - bodyLine) >= 0)
+            {
+                // These CommonMark HTML blocks require a blank line before the bullet.
+                prefix += lineEnd;
+            }
+
+            if (nextHeading is { IsAtx: false } && lineIndex == bodyLine + nextHeading.Line - 1)
+            {
+                // A setext heading starts with a paragraph line that could continue the bullet.
+                entry += lineEnd;
+            }
         }
 
         var offset = lineIndex < lines.Count ? lines[lineIndex].Start : source.Length;
         return text.Insert(text.Length - source.Length + offset, prefix + entry);
+    }
+
+    /// <summary>Checks that the candidate adds exactly the requested entry and preserves the parsed history (§9).</summary>
+    internal static bool IsEntryAppended(ChangeLog before, ChangeLog after, string date, LogEntry entry)
+    {
+        var oldIndex = 0;
+        var appended = false;
+        var newDay = !before.Days.Any(day => day.Date == date);
+        foreach (var day in after.Days)
+        {
+            var entryCount = day.Entries.Count;
+            if (!appended && day.Date == date)
+            {
+                if (entryCount == 0 || day.Entries[^1] != entry)
+                {
+                    return false;
+                }
+
+                appended = true;
+                entryCount--;
+                if (newDay && entryCount == 0)
+                {
+                    continue;
+                }
+            }
+
+            if (oldIndex == before.Days.Count)
+            {
+                return false;
+            }
+
+            var oldDay = before.Days[oldIndex++];
+            if (day.Date != oldDay.Date || entryCount != oldDay.Entries.Count
+                || !day.Entries.Take(entryCount).SequenceEqual(oldDay.Entries))
+            {
+                return false;
+            }
+        }
+
+        return appended && oldIndex == before.Days.Count;
     }
 
     private static bool IsBlankLine(string source, LineSpan line) =>
@@ -203,23 +264,23 @@ public sealed class ChangeLog
     /// ended by LF, CRLF or a lone CR), so the two always agree on where it ends; a log
     /// split on LF alone would pass over a fence after a lone CR and close the block at a
     /// later thematic break, hiding the days between. The region between the fences counts as
-    /// frontmatter when <see cref="OkfDocument.Parse"/> reads it as a YAML mapping. Anything else is
-    /// log content and gives 0: an opening fence never closed, and a region that is not
-    /// valid YAML 1.2 or is not a mapping. That is what keeps a log opening with a <c>---</c> thematic break
-    /// (§9's own spec uses them) from having the days inside it hidden from the
-    /// validator, <c>okf_changes_since</c> and the writer. A region that does parse as a
-    /// mapping is a frontmatter even if a markdown reader would have seen a break
-    /// there: the loader reads it the same way.</para>
+    /// skippable when <see cref="OkfDocument.Parse"/> reads it as a YAML mapping. Keeping the rest
+    /// visible as Markdown preserves log history for readers and writers. Validation rejects
+    /// any leading envelope with two exact fences under OKF v0.3 §9 and §11.1.</para>
     ///
     /// <para>The block is kept, or skipped, as the exact characters it is: it is parsed
     /// only to decide whether it is one, never re-emitted.</para>
     /// </summary>
     /// <param name="text">The whole <c>log.md</c> text.</param>
     /// <param name="lineEnd">The closing fence's line end (<c>"\n"</c>, <c>"\r\n"</c> or <c>"\r"</c>), or the opening fence's when the closing one ends the text; <c>"\n"</c> when there is no block.</param>
-    internal static int FrontmatterBlockLength(string text, out string lineEnd)
+    internal static int FrontmatterBlockLength(string text, out string lineEnd) =>
+        FrontmatterBlockLength(text, out lineEnd, out _);
+
+    private static int FrontmatterBlockLength(string text, out string lineEnd, out bool hasEnvelope)
     {
         lineEnd = "\n";
-        if (FrontmatterEnvelope.Find(text, out var envelope, out _) != FrontmatterEnvelopeKind.Found)
+        hasEnvelope = FrontmatterEnvelope.Find(text, out var envelope, out _) == FrontmatterEnvelopeKind.Found;
+        if (!hasEnvelope)
         {
             return 0;
         }
@@ -257,14 +318,21 @@ public sealed class ChangeLog
             sb.Append("## ").Append(day.Date).Append('\n');
             foreach (var entry in day.Entries)
             {
-                if (entry.Kind != null)
+                var content = entry.Kind is null ? entry.Text : $"**{entry.Kind}**: {entry.Text}";
+                sb.Append("* ");
+                var start = 0;
+                while (start < content.Length)
                 {
-                    sb.Append("* **").Append(entry.Kind).Append("**: ").Append(entry.Text).Append('\n');
+                    var line = TextLines.Next(content, start);
+                    sb.Append(content.AsSpan(line.Start, line.TerminatorEnd - line.Start));
+                    start = line.TerminatorEnd;
+                    if (start < content.Length)
+                    {
+                        sb.Append("  ");
+                    }
                 }
-                else
-                {
-                    sb.Append("* ").Append(entry.Text).Append('\n');
-                }
+
+                sb.Append('\n');
             }
         }
 
@@ -281,11 +349,24 @@ public sealed class ChangeLog
     /// <summary>
     /// Checks for a valid ISO-8601 calendar date in exactly the `YYYY-MM-DD` form (OKF v0.3 §9).
     /// </summary>
-    public static bool IsIsoDate(string s) => s.Length == 10 && OkfTimestamp.IsConformant(s);
+    public static bool IsIsoDate(string s)
+    {
+        if (!TryReadDateParts(s, out var month, out var day))
+        {
+            return false;
+        }
+
+        var year = int.Parse(s.AsSpan(0, 4), System.Globalization.CultureInfo.InvariantCulture);
+        // Gregorian dates repeat every 400 years. Year 400 has year zero's month lengths.
+        return day <= DateTime.DaysInMonth(year == 0 ? 400 : year, month);
+    }
 
     // The legacy, public BundleValidator.IsIso8601DateTime predicate checks only shape and ranges.
-    internal static bool HasLegacyDateShape(string s)
+    internal static bool HasLegacyDateShape(string s) => TryReadDateParts(s, out _, out _);
+
+    private static bool TryReadDateParts(string s, out int month, out int day)
     {
+        month = day = 0;
         if (s.Length != 10 || s[4] != '-' || s[7] != '-')
         {
             return false;
@@ -306,17 +387,8 @@ public sealed class ChangeLog
             if (!char.IsAsciiDigit(s[i])) return false;
         }
 
-        if (!int.TryParse(s.AsSpan(5, 2), out var month))
-        {
-            month = 0;
-        }
-
-        if (!int.TryParse(s.AsSpan(8, 2), out var day))
-        {
-            day = 0;
-        }
-
-        return month is >= 1 and <= 12 && day is >= 1 and <= 31;
+        return int.TryParse(s.AsSpan(5, 2), out month) && month is >= 1 and <= 12
+            && int.TryParse(s.AsSpan(8, 2), out day) && day is >= 1 and <= 31;
     }
 
     /// <summary>Parses a bullet body into an optional bold `kind` and the remaining text.</summary>

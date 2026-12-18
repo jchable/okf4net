@@ -1055,7 +1055,7 @@ public static class BundleValidator
         var firstSection = headings.FirstOrDefault(heading => heading.ContainerDepth == 0);
         if (firstSection is null
             ? items.Count != 0
-            : items.Any(item => item.ContainsLink && item.Line < firstSection.Line))
+            : items.Any(item => item.Line < firstSection.Line))
         {
             diagnostics.Add(new Diagnostic(
                 Severity.Warning,
@@ -1374,7 +1374,7 @@ public static class BundleValidator
         if (log.HasEntriesOutsideDays)
         {
             diagnostics.Add(new Diagnostic(
-                Severity.Warning, path, null, "log entries appear before the first date heading", DiagnosticCode.LogEntryOutsideDay));
+                Severity.Warning, path, null, "log entries appear outside a date section", DiagnosticCode.LogEntryOutsideDay));
         }
 
         var dates = new HashSet<string>(StringComparer.Ordinal);

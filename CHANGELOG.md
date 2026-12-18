@@ -74,7 +74,8 @@ and this project adheres to
   **Migration:** remove the obsolete case from diagnostic handlers and keep bundle metadata in the root index.
 - **Root-index regeneration (OKF v0.3 §4.1, §8.1, lot 7).**
   Regeneration keeps the whole root frontmatter, including roots without
-  `okf_version`. A demoted mapping with any key can now skip regeneration.
+  `okf_version`. With no parsed frontmatter, a first non-blank line beginning
+  with `---` is enough to skip the root and report the fence problem.
   For a BOM the CLI reports “the existing index.md was left as it is: line 1
   starts with a byte-order mark, so it opens no frontmatter; fix line 1 first”.
   **Migration:** fix the opening fence before regenerating and remove obsolete keys explicitly.
@@ -91,22 +92,29 @@ and this project adheres to
   **Migration:** extend enum switches and JSON diagnostic allowlists with these names.
 - **Log parsing (OKF v0.3 §9, lot 7).** `ChangeLog.Parse` gets days from
   top-level level-two Markdown headings, including setext headings, and reads
-  prose paragraphs and list items. `LogEntry.Text` can span multiple lines.
-  `ChangeLog.IsIsoDate` checks the Gregorian calendar as well as the shape.
+  prose paragraphs and list items until the next top-level heading.
+  `ChangeLog.IsIsoDate` checks the Gregorian calendar, including leap year `0000`.
   **Migration:** handle multiline entry text and use real calendar dates in all day headings.
-- **Log frontmatter (OKF v0.3 §9, §11.1, lot 7).** A leading YAML mapping
-  in `log.md` is a `LogHasFrontmatter` error. It is skipped on read and
-  preserved on append. The mappings in `bundles/acme_retail/log.md` and
+- **Log frontmatter (OKF v0.3 §9, §11.1, lot 7).** A leading block delimited
+  by exact `---` lines in `log.md` is a `LogHasFrontmatter` error even when it
+  contains a list, a scalar, only comments, or invalid YAML. Readers skip
+  YAML mappings and recover Markdown entries from other blocks. The writer
+  preserves all source text. The mappings in `bundles/acme_retail/log.md` and
   `bundles/meridian_transit/log.md` were removed by hand. The upstream
   v0.3 copy replaces `acme_retail` in lot 8.
   **Migration:** remove the frontmatter fences and mapping from each log, keeping its Markdown history.
 - **Log insertion (OKF v0.3 §9, lot 7).** `BundleConceptWriter.AppendLog`
   inserts text in a matching day or adds a day at its date position, keeping
-  the existing text and using its line endings. It no longer refuses a
-  leading unreadable block (R25), a frontmatter mapping with lone CR or
-  with a day heading before ungrouped entries (R26), or an unclosed
-  opening `---` fence (R33). `ChangeLog.ToMarkdown` still renders the parsed model.
+  the existing text and using its line endings. It inserts before the next
+  top-level heading and adds a blank line when a setext heading could be
+  absorbed by the new bullet. It writes only when parsing the candidate
+  finds the requested entry at the end of its day and preserves the existing
+  parsed history. A hidden insertion, such as at the end of an unclosed code
+  fence, HTML comment or preformatted block, returns an error.
   **Migration:** use `AppendLog` for edits and repair unwanted log text separately.
+- **Multiline log serialization (OKF v0.3 §9, lot 7).** `ChangeLog.ToMarkdown`
+  indents continuation lines under their bullet. `ChangeLog.Parse` removes
+  list marker indentation so the entry model round-trips.
 - **Inline computation location (OKF v0.3 §10.3, lot 7).**
   `OkfDocument.Computation()` finds the first fenced block under a
   top-level ATX heading with visible text `Computation` at any level.
@@ -136,13 +144,10 @@ and this project adheres to
   by the loaded bundle.
   **Migration:** set `OkfBundleTools.AllowComputationWrites = true` for a host that explicitly permits these tool writes.
 - **Generated index entries (OKF v0.3 §8, lot 7).** `IndexGenerator`
-  folds titles and descriptions to one line and escapes brackets and
-  backslashes in link text. The validator warns on entries before the first
-  top-level heading or with no section heading.
+  folds titles and descriptions to one line and escapes brackets, backslashes,
+  backticks, angle brackets and ampersands in both. The validator warns on
+  every unsectioned index, including when its early entries have no link.
   **Migration:** regenerate indexes and put hand-written entries under a heading.
-- **Known limit (lot 7).** When `AppendLog` inserts an entry at the end
-  of an unclosed code fence in `log.md`, it reports success and the entry
-  lands inside the fence, where `ChangeLog.Parse` cannot see it.
 
 - **Concept names (OKF v0.3 §2, §3.2, lot 6).** `ConceptId` now accepts the
   bundle's permitted names, including spaces, accents and punctuation. IDs keep

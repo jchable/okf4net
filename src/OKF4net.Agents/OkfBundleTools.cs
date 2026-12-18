@@ -2219,16 +2219,10 @@ public sealed class OkfBundleTools
     /// Appends one <c>### {date}</c> section and its bulleted entries (bold
     /// <c>Kind</c> when present) to <paramref name="text"/>.
     ///
-    /// <para><b>The entries are folded even though a <c>\n</c> cannot reach
-    /// them.</b> <see cref="ChangeLog.Parse"/> is LF-line-based, so a literal
-    /// newline never survives into <c>Kind</c> or <c>Text</c> — which is
-    /// exactly why this sink went unnoticed. The SOFT terminators do survive:
-    /// U+2028, U+2029, U+0085 and U+000C are ordinary characters to an
-    /// LF-based parser and line breaks to the markdown and JavaScript
-    /// splitters downstream, and a <c>log.md</c> bullet carrying one printed a
-    /// second, forged <c>- **Update**: …</c> bullet (measured). "A literal
-    /// newline cannot get in" is not the test; "nothing downstream can start a
-    /// new line" is.</para>
+    /// <para><see cref="ChangeLog.Parse"/> retains line breaks inside a multiline
+    /// entry. U+2028, U+2029, U+0085 and U+000C also survive as ordinary characters
+    /// in CommonMark and can split a line in downstream renderers.
+    /// <see cref="ModelText.Fold"/> keeps the rendered entry on one line.</para>
     ///
     /// <para>And a <c>log.md</c> written by an older build, by another
     /// producer or by hand may carry ESC, backspace or a bidi control, which
