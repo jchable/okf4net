@@ -106,13 +106,12 @@ export default function Library() {
               exactly what §11 asks of consumers.
             </li>
             <li>
-              <strong>Two levels of validation.</strong> §11-only conformance, or the stricter producer-side check (
-              <code>type</code>, <code>title</code>, <code>description</code>, <code>timestamp</code>).
+              <strong>Two levels of validation.</strong> Bundle conformance (§11.1), and the producer-side check for
+              <code>type</code>, <code>title</code> and <code>description</code>.
             </li>
             <li>
-              <strong>A documented YAML subset.</strong> Block/flow collections, quoted and plain scalars,{' '}
-              <code>|</code>/<code>&gt;</code> block scalars, comments — and clear errors for anchors, tags, and
-              multi-document streams, which frontmatter never uses.
+              <strong>YAML 1.2 Core Schema.</strong> The reader supports block and flow collections,
+              quoted scalars and block scalars, anchors and aliases.
             </li>
           </ul>
         </Chapter>
@@ -125,18 +124,18 @@ export default function Library() {
                 <>
                   Yaml.YamlValue · YamlMapping
                 </>,
-                'YAML-subset value/mapping model for frontmatter',
+                'YAML value/mapping model for frontmatter',
               ],
               [
                 <>
                   Yaml.YamlValue.Parse · YamlEmitter
                 </>,
-                'Parser entry point and emitter for the same subset',
+                'Parser entry point and emitter for frontmatter',
               ],
               [<code key="doc">OkfDocument</code>, 'Frontmatter + body; parse / serialize / validate (§4)'],
               [<code key="fm">Frontmatter</code>, 'Typed accessors over an order-preserving mapping (§4.1)'],
               [<code key="cid">ConceptId</code>, 'Id ↔ path conversion and segment validation (§2)'],
-              [<code key="ls">LinkScanner</code>, 'Markdown link extraction, classification, citations (§6, §13.1)'],
+              [<code key="ls">LinkScanner</code>, 'Markdown link extraction, classification, citations (§6, Appendix B.1)'],
               [<code key="bundle">Bundle</code>, 'Walk a tree, build the concept graph + backlinks (§3, §6)'],
               [
                 <code key="prov">IBundleProvider</code>,

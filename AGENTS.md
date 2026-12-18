@@ -17,7 +17,7 @@ dotnet format OKF4net.sln --verify-no-changes
 
 - **No third-party runtime dependency** in `src/OKF4net`, `src/OKF4net.Cli`, `src/OKF4net.Render`, `src/OKF4net.Catalog`, `src/OKF4net.Attestation`, `src/OKF4net.Providers.EmbeddedResources`. Test-only packages are fine.
 - **Never regenerate a snapshot** in `tests/fixtures/` and never edit an input bundle there. A failing snapshot is a real failure to investigate in the C# code. If a change seems to need a snapshot or a fixture bundle to change, stop and report; the maintainer arbitrates.
-- **Spec fidelity.** `docs/spec/SPEC.md` (OKF v0.3) and `docs/spec/SPEC-v0.2.md` are vendored and never edited. A behaviour change cites the v0.3 section it implements. `OkfSpec.Version` stays `"0.2"` until the last lot.
+- **Spec fidelity.** `docs/spec/SPEC.md` (OKF v0.3) and `docs/spec/SPEC-v0.2.md` are vendored and never edited. A behaviour change cites the v0.3 section it implements. `OkfSpec.Version` is `"0.3"`.
 - **One implementation per seam.** Do not fork `ConceptSearch`, `Internal/LfLines`, `Internal/CliArgs`, `Internal/AuditText`, the YAML reader/emitter, or the provider write path; CLAUDE.md names each.
 - **Code the .NET suite cannot run** (viewer JavaScript, the Python in `Attestation.Containers`, `*.targets`) has its own guard; run it (see CLAUDE.md) and do not rely on a green xunit run.
 - New source files start with `// SPDX-License-Identifier: LGPL-3.0-or-later`; file-scoped namespaces; XML doc comments on public API; nullable enabled.

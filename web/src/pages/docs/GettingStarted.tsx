@@ -6,8 +6,7 @@ import { PageDoc, Chapter, Next } from '../../components/doc'
 // Whitespace-significant code samples (blank lines are part of the displayed
 // code) mixing inline syntax-highlighting spans with literal text — kept as
 // verbatim HTML strings per the technique established in Home.tsx, since JSX
-// would collapse the blank lines. Sourced verbatim from
-// website/docs/getting-started.html.
+// would collapse the blank lines.
 const dotnetVersionHtml = `$ dotnet --version
 10.0.100`
 
@@ -23,7 +22,7 @@ const firstBundleHtml = `<span class="c"># my_bundle/orders.md</span>
 type: Table
 title: Orders
 description: One row per customer order.
-timestamp: 2026-07-24
+resource: https://example.com/data/orders
 ---
 
 <span class="md-h"># Orders</span>
@@ -31,9 +30,10 @@ timestamp: 2026-07-24
 Each order belongs to a customer and carries a total.`
 
 const validateCliHtml = `$ okf validate ./my_bundle
+[warning] ./my_bundle/orders.md: missing recommended frontmatter field \`tags\`
 
-1 concept(s); 0 error(s), 0 warning(s), 0 info.
-<span class="ok">✓ conformant with OKF v0.2</span>`
+1 concept(s); 0 error(s), 1 warning(s), 0 info.
+<span class="ok">✓ conformant with OKF v0.3</span>`
 
 const validateCsharpHtml = `<span class="k">using</span> OKF4net;
 
@@ -125,9 +125,8 @@ export default function GettingStarted() {
           <pre className="block" dangerouslySetInnerHTML={{ __html: firstBundleHtml }} />
           <p>
             The file's path with <code>.md</code> removed is its <strong>concept id</strong> — here,{' '}
-            <code>orders</code>. The only value OKF conformance strictly requires (§11) is a non-empty{' '}
-            <code>type</code>; <code>title</code>, <code>description</code> and <code>timestamp</code> round out a
-            producer-grade concept.
+            <code>orders</code>. A concept needs a non-empty <code>type</code> (§3.2). This example also supplies a
+            title, a description and a resource URI.
           </p>
         </Chapter>
 

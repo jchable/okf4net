@@ -219,7 +219,7 @@ export default function Agents() {
           </p>
         </Chapter>
 
-        <Chapter id="v02" title="v0.2 wiring" refText="§5 — provenance, trust, lifecycle">
+        <Chapter id="v02" title="Provenance, trust and lifecycle" refText="§5 — provenance, trust, lifecycle">
           <p>
             <code>okf_write_concept</code> auto-stamps <code>generated: {'{'} by, at {'}'}</code> (§5.2) when the
             caller's frontmatter has none — opt-in per tool; the scoped-memory write path never auto-stamps.{' '}

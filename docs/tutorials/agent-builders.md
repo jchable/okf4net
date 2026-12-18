@@ -10,8 +10,8 @@ This tutorial gives an agent access to an OKF bundle in two ways:
 - **In an MCP client** such as Claude Desktop or Claude Code, with the
   `okf-mcp` server.
 
-Section numbers (§n) refer to the OKF v0.2 specification, vendored at
-[`docs/spec/SPEC-v0.2.md`](../spec/SPEC-v0.2.md). To work with bundles from C# without
+Section numbers (§n) refer to the OKF v0.3 specification, vendored at
+[`docs/spec/SPEC.md`](../spec/SPEC.md). To work with bundles from C# without
 an agent, read [the library users' tutorial](library-users.md).
 
 ## Which steps need a model
@@ -36,10 +36,7 @@ Two things need a model and were not run for this tutorial:
 You need the .NET 10 SDK, a clone of this repository, and, for part 2, Node.js
 to run the check script.
 
-**API status.** Part 1 uses `BundleHandle`, `FileSystemBundleProvider` and the
-`OkfBundleTools(BundleHandle)` constructor, which are on the `dev` branch and
-not in OKF4net.Agents 0.7.0, the latest release at the time of writing. Until
-the next release, reference the projects from the clone.
+The examples use the v0.3 implementation from this checkout.
 
 Create a console project, reference `OKF4net.Agents` (it brings
 `Microsoft.Agents.AI` and `OKF4net` with it), and copy a sample bundle to work
@@ -52,7 +49,7 @@ dotnet add reference path/to/okf4net/src/OKF4net.Agents/OKF4net.Agents.csproj
 cp -r path/to/okf4net/bundles/ga4 kb
 ```
 
-`bundles/ga4` describes the Google Analytics 4 BigQuery export in 9 concepts.
+`bundles/ga4` describes the Google Analytics 4 BigQuery export in 9 concepts. Use a fresh copy for each run of part 1.
 
 ## Part 1: OKF4net.Agents
 
@@ -320,8 +317,8 @@ type: Note
 title: Purchaser FAQ
 description: Who counts as a purchaser.
 generated:
-  by: okf4net/0.7.0
-  at: 2026-11-18T11:22:38Z
+  by: okf4net/0.8.1
+  at: 2026-12-18T11:11:34Z
 ```
 ````
 
@@ -418,9 +415,9 @@ in step 3).
 dotnet tool install -g OKF4net.Mcp
 ```
 
-This installs the `okf-mcp` command. For this tutorial the package was built
-from the `dev` branch and installed from a local folder with
-`--add-source`, which is why the version below is not a published one.
+This installs the `okf-mcp` command. The captures below use the server DLL
+from `dotnet build OKF4net.sln -p:NuGetAudit=false`. To test the installed
+tool, replace `dotnet path/to/okf-mcp.dll` with `okf-mcp`.
 
 ### Check that the server answers
 
@@ -475,11 +472,11 @@ list as a third result. The server writes its log to standard error, which
 
 ```sh
 cp -r path/to/okf4net/bundles/ga4 kb-mcp
-node mcp-check.mjs okf-mcp kb-mcp 2>/dev/null
+node mcp-check.mjs dotnet path/to/okf4net/src/OKF4net.Mcp/bin/Debug/net10.0/okf-mcp.dll kb-mcp 2>/dev/null
 ```
 
 ```text
-server: okf 0.7.1-tut174b
+server: okf 0.8.1
 protocol: 2025-06-18
   okf_read_concept
   okf_browse
@@ -497,17 +494,18 @@ Showing 2 of 2 result(s).
   Computes the audience of purchasers, defined as users who have logged either `in_app_purchase` or `purchase`.
 * tables/events_ — GA4 Events Export (1)
   \* [Purchasers](../references/metrics/purchasers.md) — Users who have logged either `in_app_purchase` or `purchase`.
+
 ```
 
 The server is read-only by default: the four write tools are not registered.
 `OKF_MCP_WRITABLE=1` registers them:
 
 ```sh
-OKF_MCP_WRITABLE=1 node mcp-check.mjs okf-mcp kb-mcp 2>/dev/null
+OKF_MCP_WRITABLE=1 node mcp-check.mjs dotnet path/to/okf4net/src/OKF4net.Mcp/bin/Debug/net10.0/okf-mcp.dll kb-mcp 2>/dev/null
 ```
 
 ```text
-server: okf 0.7.1-tut174b
+server: okf 0.8.1
 protocol: 2025-06-18
   okf_read_concept
   okf_browse
@@ -529,6 +527,7 @@ Showing 2 of 2 result(s).
   Computes the audience of purchasers, defined as users who have logged either `in_app_purchase` or `purchase`.
 * tables/events_ — GA4 Events Export (1)
   \* [Purchasers](../references/metrics/purchasers.md) — Users who have logged either `in_app_purchase` or `purchase`.
+
 ```
 
 `okf_run_computation` is never exposed by `okf-mcp`, because the server wires
@@ -587,6 +586,7 @@ Add `-e OKF_MCP_WRITABLE=1` before `--` to allow writes.
 
 Without a path argument or `OKF_BUNDLE_ROOT`, `okf-mcp` looks for a bundle
 from its working directory upwards, and accepts only a bundle whose root
-`index.md` declares `okf_version` (§12). The
+`index.md` declares `okf_version` (§8.1, §12). Pass an explicit root to serve an
+unmarked bundle. The
 [`OKF4net.Mcp` README](../../src/OKF4net.Mcp/README.md) gives the resolution
 order and the full tool list.

@@ -8,8 +8,32 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Spec conformance: OKF v0.3
+
+- YAML 1.2 Core Schema frontmatter, preserved extension keys, and diagnostics
+  for malformed documents. Untyped Markdown stays outside the concept graph.
+- Trust tiers derive from current verifications. Audit and rendering surface
+  unreadable review deadlines and link deprecated concepts to replacements.
+- Links and path fields support file-relative and bundle-root forms. Path
+  fields contribute graph edges and retain the §12.1 fallback for older and
+  undeclared bundles.
+- Root index metadata, reserved-file validation, structured log handling, and
+  clearer attested-computation diagnostics. New producer bundles can declare
+  v0.3 through the opt-in index API.
+
+### Changed
+
+- **Bundles and examples (lot 8).** Acme Retail and GA4 now use the upstream
+  v0.3 copies at `527e81a`. Meridian Transit, the container attestation demo,
+  and the second-brain sample declare v0.3. Tutorials and website links now
+  refer to the current upstream and the v0.3 spec, including Appendix B.1
+  for the legacy timestamp and citations fallbacks.
+
 ### Added
 
+- **v0.3 conformance fixtures (lot 8).** A repository-only corpus exercises
+  validation, metadata, audit, graph and index outputs. It is excluded from
+  the published packages and binaries.
 - **Opt-in bundle version for index generation (OKF v0.3 §8.1, lot 8).**
   The provider-based `IndexGenerator` overloads, including the async variants,
   accept `IndexOptions.OkfVersionWhenAbsent`. Set it to the bundle's version
@@ -73,6 +97,14 @@ and this project adheres to
   ceilings now include calibrated retained classification storage as well as keys/text.
 
 ### Changed (breaking)
+
+- **`okfgen` output and updates (OKF v0.3 §4.1, §5.2, §8.1, lot 8).** New
+  bundles declare `okf_version: "0.3"`. The producer emits
+  `x-okfgen-description-source`, `x-okfgen-revision`, and
+  `generated.x-okfgen-engines`. `--update` reads the former key names as a
+  fallback and preserves unknown frontmatter keys at every level.
+  `overview.md` records the source commit time in `generated.at` when HEAD
+  is available. Update scripts that read the former key names.
 
 - **OKF v0.3 is the conformance target (lot 8).** `OkfSpec.Version` is now
   `"0.3"`. **Migration:** rebuild callers that use this public constant because

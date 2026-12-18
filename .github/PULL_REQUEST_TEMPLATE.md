@@ -6,7 +6,8 @@
 
 <!-- Does this touch behaviour covered by the OKF v0.3 spec (docs/spec/SPEC.md,
 the vendored copy)? Cite the section with its version ("v0.3 §4") and explain
-how conformance is preserved or what it brings closer. Write "none" otherwise. -->
+how the change follows that section. Link any documented divergence.
+Write "none" when the change has no spec impact. -->
 
 ## Checklist
 

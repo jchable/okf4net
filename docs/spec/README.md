@@ -22,9 +22,9 @@ records the baseline for the upgrade.
 
 | | `SPEC.md` | `SPEC-v0.2.md` |
 |---|---|---|
-| Upstream | [`open-knowledge-format/open-knowledge-format`](https://github.com/open-knowledge-format/open-knowledge-format), path `SPEC.md` | [`GoogleCloudPlatform/knowledge-catalog`](https://github.com/GoogleCloudPlatform/knowledge-catalog), path `okf/SPEC.md` |
+| Upstream | [`open-knowledge-format/open-knowledge-format`](https://github.com/open-knowledge-format/open-knowledge-format), path `SPEC.md` | `GoogleCloudPlatform/knowledge-catalog`, path `okf/SPEC.md` |
 | Version | OKF **v0.3** | OKF **v0.2** |
-| Pinned at | [`527e81aff55992be21507e97004286789126f88c`](https://github.com/open-knowledge-format/open-knowledge-format/commit/527e81aff55992be21507e97004286789126f88c) (2026-11-18), the commit that last touched the file | [`62432a095456147ee71e70ac6e4dc0d2dea3ac30`](https://github.com/GoogleCloudPlatform/knowledge-catalog/commit/62432a095456147ee71e70ac6e4dc0d2dea3ac30), the commit that last touched the file |
+| Pinned at | [`527e81aff55992be21507e97004286789126f88c`](https://github.com/open-knowledge-format/open-knowledge-format/commit/527e81aff55992be21507e97004286789126f88c) (2026-11-18), the commit that last touched the file | `62432a095456147ee71e70ac6e4dc0d2dea3ac30`, the commit that last touched the file |
 | Retrieved | 2026-11-30 | 2026-08-31 |
 | `sha256` | `a1fcc51be23fce5c1e4e198f0a71af6046a5286503959caa4009311f74fac3f1` | `26aa5da029278939f914e578107242d9607d4f2dc5fe153272b82f9ed1030101` |
 | Size | 53 835 bytes, 943 lines, LF endings | 37 748 bytes, 1006 lines, LF endings |

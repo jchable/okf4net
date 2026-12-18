@@ -6,7 +6,7 @@
 [![Docs](https://img.shields.io/badge/docs-jchable.github.io%2Fokf4net-6f42c1.svg)](https://jchable.github.io/okf4net/)
 
 A **zero-dependency .NET (C#) implementation** of the [Open Knowledge Format
-(OKF) v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md) —
+(OKF) v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md) —
 Google's open, human- and agent-friendly format for representing *knowledge* as
 a directory of markdown files with YAML frontmatter.
 
@@ -17,7 +17,7 @@ a directory of markdown files with YAML frontmatter.
 > markdown link scanner, directory walker, and CLI argument parsing).
 >
 > OKF4net is an independent, zero-dependency .NET implementation of the Open
-> Knowledge Format, built from the OKF v0.2 specification. It is backed by an
+> Knowledge Format, built from the OKF v0.3 specification. It is backed by an
 > extensive test suite, including snapshot comparisons of the CLI's output and full-projection
 > tests of its machine outputs (see [`tests/fixtures/`](tests/fixtures/README.md)). Everything it builds is
 > LGPL-3.0-or-later; see [`NOTICE`](NOTICE).
@@ -111,7 +111,7 @@ other project layers a specific integration on top and points back to it.
 | `OKF4net.Frontmatter`                      | Typed accessors over an order-preserving mapping (§4.1)                    |
 | `OKF4net.ConceptId`                        | `ConceptId` ↔ path conversion and segment validation (§2)                  |
 | `OKF4net.Actor` / `Trust` / `Provenance` / `Lifecycle` | Provenance, trust, and lifecycle value types and parsing (§5, §7) |
-| `OKF4net.LinkScanner`                      | Markdown link extraction, classification, legacy citations (§6.1, §13.1)   |
+| `OKF4net.LinkScanner`                      | Markdown link extraction, classification, legacy citations (§6.1, Appendix B.1)   |
 | `OKF4net.Bundle`                           | `Bundle.Load` — walk a tree, build the concept graph + backlinks (§3, §6)  |
 | `OKF4net.IndexGenerator`                   | Generate `index.md` directory listings (§8)                                |
 | `OKF4net.ChangeLog`                        | Parse / build `log.md` update histories (§9)                               |
@@ -142,7 +142,7 @@ extensive test suite, including snapshot comparisons of the CLI's output.
 - **Two levels of validation.** `OkfDocument.ValidateConformance()` checks
   concept eligibility (a non-empty `type`, v0.3 §3.2), not bundle conformance.
   `OkfDocument.Validate()` is the stricter producer-side check: `type`, `title` and `description`
-  (`Frontmatter.RequiredKeys`). `timestamp` is a legacy §13.1 field since the
+  (`Frontmatter.RequiredKeys`). `timestamp` is a legacy Appendix B.1 field since the
   v0.2 bump and is not required.
 - **Value reading (OKF v0.3 §5, §11.2; lot 4).** Typed accessors treat `null`,
   `""` and `[]` as absent, including subkeys; raw `Frontmatter.Get`/`AsMapping`
@@ -167,7 +167,7 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   makes that event non-current. An unreadable date in a generation mapping
   makes every event non-current. An unreadable deadline yields
   `Freshness.Unreadable` and is refused by `StalePolicy` in `Strict` and
-  `Tolerate` modes. `OkfSpec.Version` remains `"0.2"`. See the
+  `Tolerate` modes. See the
   [migration notes](CHANGELOG.md#unreleased) for the public API changes.
 - **YAML 1.2, core schema.** Frontmatter is read as YAML 1.2 (revision
   1.2.2) with the core schema, the reading OKF v0.3 §4 fixes, by the library's
@@ -827,6 +827,8 @@ okf fmt      <file>      Normalize a document by parse + re-serialize (-w writes
 okf help                 Show this help (same as -h, --help)
 okf version              Show version (same as -V, --version)
 ```
+
+The version line reports `OKF spec v0.3`.
 
 Every verb takes `-h`/`--help` for its own usage and option list. Arguments are
 validated per verb: an option that verb does not define, or a surplus
@@ -1546,11 +1548,15 @@ This table is also published as the
 | §6.4 Bundle graph                    | `Bundle.LinksFrom` / `Bundle.Backlinks` for body links and concept edges from path fields |
 | §7 Actor convention                   | `OKF4net.Actor.Parse` — `human:`/`process:`/`<producer>/<version>` |
 | §8 Index files                        | `OKF4net.IndexGenerator`                                       |
+| §8.1 Bundle metadata | `Bundle.Metadata` (`BundleMetadata`), shown by `okf info` |
 | §9 Log files                          | `OKF4net.ChangeLog`                                            |
 | §10 Attested Computation              | `Frontmatter.ComputationContract`, `OkfDocument.Computation()`, [`OKF4net.Attestation`](src/OKF4net.Attestation/README.md) (`AttestationOrchestrator`) |
-| §11 Conformance                       | `OKF4net.BundleValidator`                                      |
+| §11.1 Bundle conformance | `BundleValidator`, `ValidationReport.IsConformant`, `OkfDocument.ValidateConformance()` for concept eligibility |
+| §11.2 Consumer rules | `Bundle` for permissive loading, `BundleValidator` for diagnostics, `Frontmatter` for typed field access |
 | §12 Versioning                        | `Bundle.OkfVersion`, `OKF4net.OkfSpec.Version`                 |
-| §13 Changes from v0.1 (legacy fallbacks) | `Frontmatter.LastChangedAt` (falls back to legacy `timestamp`), `OkfDocument.Sources()` (falls back to a legacy `# Citations` list) |
+| §12.1 Compatibility fallback | `Bundle.ResolveResourceKeyAsync` / `Bundle.TryResolveResourceKey` retry a missing file-relative path field from the root for older or undeclared bundles |
+| §13 Changes from v0.2 | `Bundle` resolves bare path fields from the containing directory, and `Trust.CurrentEvents` filters verification events against the last content change |
+| Appendix B Changes from v0.1 (legacy fallbacks) | `Frontmatter.LastChangedAt` (falls back to legacy `timestamp`), `OkfDocument.Sources()` (falls back to a legacy `# Citations` list) |
 
 ### OKF4net version ↔ OKF spec version
 
@@ -1567,6 +1573,7 @@ This table is also published as the
 | [0.7.0](CHANGELOG.md#070---2026-10-14) | v0.2     | Interactive `okf-render` sites (explorer, palette, local and global link graphs), `okf` as the `OKF4net.Cli` dotnet tool, one YAML nesting rule, `okf verify` output hardened against forged lines, bounded `YamlValue` equality and emitter |
 | [0.8.0](CHANGELOG.md#080---2026-11-19) | v0.2     | Bundle providers (asynchronous `IBundleProvider`, shared `BundleHandle`), new `OKF4net.Providers.EmbeddedResources` and `OKF4net.Providers.S3` packages, a provider failure no longer read as a problem of the file, agent tools that show round-tripping frontmatter and return plain text over `okf-mcp`, `generated.by` naming the library version |
 | [0.8.1](CHANGELOG.md#081---2026-12-15) | v0.2     | Security patch: `okf-mcp` ships `System.Text.Json` 11.0.1 (two denial-of-service advisories); the S3 provider reads again with AWSSDK.S3 4.1.4+ |
+| [0.9.0 (next)](CHANGELOG.md#unreleased) | v0.3 | YAML 1.2 Core Schema frontmatter, bundle metadata and conformance diagnostics, current verification and freshness, path-field graph edges and concept replacements, opt-in index versioning, v0.3 bundle generation with `okfgen`, and S3-backed catalog and MCP sources |
 
 ## Contributing & roadmap
 

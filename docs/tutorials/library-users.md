@@ -10,8 +10,8 @@ then checks it with the `okf` command-line tool. By the end you will have:
 - validated it with `BundleValidator` (§11) and read the log back with `ChangeLog`,
 - run `okf validate`, `okf info`, `okf graph`, `okf verify` and `okf audit` on it.
 
-Section numbers (§n) refer to the OKF v0.2 specification, vendored at
-[`docs/spec/SPEC-v0.2.md`](../spec/SPEC-v0.2.md).
+Section numbers (§n) refer to the OKF v0.3 specification, vendored at
+[`docs/spec/SPEC.md`](../spec/SPEC.md).
 
 If you build agents rather than call the library yourself, read
 [the agent builders' tutorial](agent-builders.md) instead.
@@ -20,12 +20,7 @@ If you build agents rather than call the library yourself, read
 
 You need the .NET 10 SDK.
 
-**API status.** This tutorial uses the asynchronous provider API
-(`IBundleProvider`, `FileSystemBundleProvider`, `Bundle.LoadAsync`, the
-`…Async` methods of `BundleConceptWriter`, `IndexGenerator` and
-`BundleValidator`). It is on the `dev` branch and is not in OKF4net 0.7.0, the
-latest release at the time of writing. Until the next release, reference the
-library from a clone of the repository instead of the NuGet package.
+The examples use the v0.3 implementation from this checkout.
 
 Create a console project and reference the library:
 
@@ -35,8 +30,8 @@ cd BundleTutorial
 dotnet add reference path/to/okf4net/src/OKF4net/OKF4net.csproj
 ```
 
-Once a release that contains this API is published, `dotnet add package
-OKF4net` replaces the last line.
+Once OKF4net 0.9.0 is available, `dotnet add package OKF4net` can replace the
+project reference.
 
 Replace the content of `Program.cs` with the code blocks of steps 1 to 6
 below, in order. The file is one program: each step uses variables from the
@@ -72,10 +67,10 @@ next load would discard.
 
 A concept is a markdown file with YAML frontmatter (§4). `WriteConceptAsync`
 takes the concept id (the path without `.md`, §2), the frontmatter lines
-without the `---` fences, and the body. It runs the producer-grade check first
-(non-empty `type`, `title` and `description`), stricter than §11, which only
-requires `type`. A document that fails it is not written, and the method
-returns the reason as text instead of throwing.
+without the `---` fences, and the body. The producer check requires a
+non-empty `type`, `title` and `description`. For concept eligibility, §3.2
+requires a non-empty `type`. If the producer check fails, the method returns
+the reason and skips the write.
 
 ```csharp
 Console.WriteLine(await writer.WriteConceptAsync(
@@ -122,10 +117,11 @@ Written tables/customers (new, 143 bytes). Remember to run okf_regenerate_indexe
 Error: Missing required frontmatter keys: type, description
 ```
 
-The links use the bundle-relative form `/tables/customers.md`, which §6.1
-recommends. `/metrics/revenue.md` does not exist: §6.1 makes a broken link
-legal, so the writer accepts it. The third write was refused and nothing was
-written for `tables/refunds`. The byte counts depend on your source file's
+Both `/tables/customers.md` and `customers.md` are valid from
+`tables/orders.md` (§6). A leading slash selects the bundle root. Other local
+links resolve from the containing directory. The missing
+`/metrics/revenue.md` target is allowed (§6.1, §11.2). The third write was
+refused, so `tables/refunds` was never created. The byte counts depend on your source file's
 line endings: a raw string literal keeps them, so a file saved with CRLF
 writes a slightly longer concept.
 
@@ -133,7 +129,8 @@ The "Remember to run okf_regenerate_indexes" hint is the same text the agent
 tool returns; from C#, the equivalent is step 4.
 
 `generated` (§5.2) records who produced the content and when; `human:ada` is a
-§7 actor. The writer stores what you give it and does not add a stamp itself.
+§7 actor. A meaningful write refreshes `generated.at` in the supplied
+mapping and keeps `generated.by`. A write with no mapping can leave it absent.
 
 ## Step 3: append to the log
 
@@ -142,13 +139,14 @@ tool returns; from C#, the equivalent is step 4.
 as the third argument to choose another date.
 
 ```csharp
-Console.WriteLine(await writer.AppendLogAsync("Creation", "Added the orders and customers tables."));
+Console.WriteLine(await writer.AppendLogAsync(
+    "Creation", "Added the orders and customers tables.", new DateOnly(2026, 12, 18)));
 ```
 
-Output (your date will differ):
+Output with the chosen date:
 
 ```text
-Appended a 'Creation' entry under 2026-11-18 in log.md.
+Appended a 'Creation' entry under 2026-12-18 in log.md.
 ```
 
 ## Step 4: regenerate the indexes
@@ -159,7 +157,9 @@ something to list, and returns a `BundleWriteReport`: the keys it wrote and
 the ones it could not write, with the reason.
 
 ```csharp
-BundleWriteReport indexes = await IndexGenerator.RegenerateIndexesAsync(provider, options);
+BundleWriteReport indexes = await IndexGenerator.RegenerateIndexesAsync(
+    provider, options, CancellationToken.None,
+    new IndexOptions { OkfVersionWhenAbsent = OkfSpec.Version });
 foreach (var key in indexes.Written)
 {
     Console.WriteLine($"wrote {key}");
@@ -186,13 +186,15 @@ each concept's `description`, as §8 recommends:
 * [Orders](orders.md) - One row per completed customer order.
 ```
 
-The root `my_bundle/index.md` links to the subdirectory, and also lists
-`log.md` under `# Other`:
+The root `my_bundle/index.md` links to the subdirectory. This program creates
+the whole bundle, so it opts into declaring version 0.3 (§8.1). When regenerating
+indexes in an existing bundle, omit the option to preserve its version or
+keep the §12.1 fallback for an undeclared version.
 
 ```text
-# Other
-
-* [log](log.md)
+---
+okf_version: "0.3"
+---
 
 # Subdirectories
 
@@ -202,9 +204,9 @@ The root `my_bundle/index.md` links to the subdirectory, and also lists
 ## Step 5: load the bundle and walk its links
 
 `Bundle.LoadAsync` lists the bundle through the provider, parses every
-non-reserved `.md` file and builds the link graph. Loading is permissive
-(§11): a file that cannot be parsed goes to `bundle.ParseProblems` instead of
-failing the load, and a broken link stays in the graph with `Exists` false.
+eligible Markdown document and builds the link graph. Skipped files are
+listed in `bundle.NonConceptFiles` (§3.2). A parse failure is collected in
+`bundle.ParseProblems`, and a broken link stays visible with `Exists` false.
 Queries on the loaded `Bundle` are synchronous.
 
 ```csharp
@@ -269,18 +271,18 @@ using (var reader = new StreamReader(log.Content, Encoding.UTF8))
 }
 ```
 
-Output (on Linux and macOS the paths use `/`; the log date is the day you ran step 3):
+Output (on Linux and macOS the paths use `/`):
 
 ```text
 [warning] my_bundle\tables\customers.md: missing recommended frontmatter field `resource`
 [warning] my_bundle\tables\orders.md: missing recommended frontmatter field `resource`
 [info] tables/orders: link target does not resolve to a concept in the bundle: /metrics/revenue.md
 conformant: True (0 errors, 2 warnings)
-2026-11-18 Creation: Added the orders and customers tables.
+2026-12-18 Creation: Added the orders and customers tables.
 ```
 
-`resource` is one of the fields §4.1 recommends, so its absence is a warning,
-not an error. `ChangeLog` is the immutable model of a `log.md`: use it to parse
+§4.1 makes `resource` optional. The validator reports missing recommended
+metadata as a warning. `ChangeLog` is the immutable model of a `log.md`: use it to parse
 and render a log, and the writer to append to one.
 
 ## Step 7: check the bundle with `okf`
@@ -288,8 +290,9 @@ and render a log, and the writer to append to one.
 `okf` is the command-line tool built on the same library. Install it with
 `winget install Coderise.OKF4net`, the install script, or `dotnet tool install
 -g OKF4net.Cli` (see the [README](../../README.md#as-a-cli)). The outputs below
-come from a build of the `dev` branch, run from the project directory with
-`dotnet run --project path/to/okf4net/src/OKF4net.Cli -- <arguments>`.
+come from `dotnet build OKF4net.sln -p:NuGetAudit=false` followed by
+`dotnet path/to/okf4net/src/OKF4net.Cli/bin/Debug/net10.0/okf.dll <arguments>`
+from the tutorial project directory.
 
 `okf validate` prints the same findings as step 6 and exits non-zero only when
 the bundle is not conformant, so it can gate a CI job:
@@ -304,7 +307,7 @@ okf validate my_bundle
 [info] tables/orders: link target does not resolve to a concept in the bundle: /metrics/revenue.md
 
 2 concept(s); 0 error(s), 2 warning(s), 1 info.
-✓ conformant with OKF v0.2
+✓ conformant with OKF v0.3
 ```
 
 `okf info` summarizes the bundle:
@@ -315,6 +318,7 @@ okf info my_bundle
 
 ```text
 bundle:     my_bundle
+okf_version: 0.3
 concepts:   2
 index.md:   2
 log.md:     1
@@ -341,15 +345,16 @@ tables/orders
 ```
 
 `okf verify` records a review in a concept's `verified` list (§5.2). A
-`human:` actor moves the concept to the `human-reviewed` trust tier (§5.3).
-`--at` fixes the timestamp; without it, the stamp is the current time:
+`human:` verification at or after `generated.at` moves the concept to the
+`human-reviewed` tier (§5.3). This command stamps the current time. Use
+`--at` when you need to record the actual time of an earlier review.
 
 ```sh
-okf verify my_bundle tables/orders --by human:ada --at 2026-11-18T10:00:00Z
+okf verify my_bundle tables/orders --by human:ada
 ```
 
 ```text
-recorded tables/orders  human:ada  2026-11-18T10:00:00Z
+recorded tables/orders  human:ada  2026-12-18T11:11:32Z
 ```
 
 `okf audit` reports trust, lifecycle and staleness across the bundle (§5.3 to
@@ -363,7 +368,8 @@ okf audit my_bundle --trust unverified
 tables/customers  no-stale-after  unverified  stable
 ```
 
-`tables/orders` no longer appears: it is now `human-reviewed`. The columns are
+The current human verification moves `tables/orders` to `human-reviewed`.
+The columns are
 the concept id, its staleness (§5.5; neither concept has `stale_after`), its
 trust tier and its status (§5.4; absent means `stable`).
 
@@ -371,10 +377,29 @@ A `verified` stamp is a dated declaration, not a proof: nothing authenticates
 `--by`. The README's [`okf verify` section](../../README.md#as-a-cli) explains
 what it does and does not guarantee.
 
+## Validate a sample bundle
+
+From the repository root, validate the bundled v0.3 example. Pin the date
+with `--as-of` so freshness checks use the same day on every run.
+
+```sh
+okf validate bundles/acme_retail --as-of 2026-12-18
+```
+
+```text
+[warning] bundles/acme_retail\metrics\gross-margin-legacy.md: missing recommended frontmatter field `resource`
+[warning] bundles/acme_retail\metrics\gross-margin.md: missing recommended frontmatter field `resource`
+[warning] bundles/acme_retail\metrics\revenue.md: missing recommended frontmatter field `resource`
+[warning] bundles/acme_retail\skills\run-on-bq.md: missing recommended frontmatter field `resource`
+
+9 concept(s); 0 error(s), 4 warning(s), 0 info.
+✓ conformant with OKF v0.3
+```
+
 ## Running the program again
 
 A second `dotnet run` updates the two concepts (`(updated, …)` instead of
-`(new, …)`), adds a second `Creation` entry to the log under the same date and
+`(new, …)`), adds a second `Creation` entry under the chosen log date and
 rewrites both indexes; the third write is refused again. `WriteConceptAsync`
 replaces the whole document, so the rerun also removes the `verified` stamp
 that step 7 added to `tables/orders`. To change a concept without losing

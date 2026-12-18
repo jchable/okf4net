@@ -27,7 +27,7 @@ Copied verbatim from `bundles/acme_retail` in
 previous copy came from `okf/bundles/acme_retail` in
 `GoogleCloudPlatform/knowledge-catalog` at `3fcbb9f`. The bundle is licensed
 under the Apache License, Version 2.0. See `LICENSE.Apache-2.0` and `NOTICE`.
-[Current source](https://github.com/open-knowledge-format/open-knowledge-format/tree/527e81aff55992be21507e97004286789126f88c/bundles/acme_retail) · [Previous source](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96/okf/bundles/acme_retail)
+[Current source](https://github.com/open-knowledge-format/open-knowledge-format/tree/527e81aff55992be21507e97004286789126f88c/bundles/acme_retail)
 
 ### What's different from upstream
 
@@ -132,7 +132,7 @@ Copied verbatim from `bundles/ga4` in `open-knowledge-format/open-knowledge-form
 at commit `527e81a`. The previous copy came from `okf/bundles/ga4` in
 `GoogleCloudPlatform/knowledge-catalog` at `3fcbb9f`. The bundle is licensed
 under the Apache License, Version 2.0. See `LICENSE.Apache-2.0` and `NOTICE`.
-[Current source](https://github.com/open-knowledge-format/open-knowledge-format/tree/527e81aff55992be21507e97004286789126f88c/bundles/ga4) · [Previous source](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96/okf/bundles/ga4)
+[Current source](https://github.com/open-knowledge-format/open-knowledge-format/tree/527e81aff55992be21507e97004286789126f88c/bundles/ga4)
 
 ### What's different from upstream
 
