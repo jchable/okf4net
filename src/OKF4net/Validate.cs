@@ -291,7 +291,7 @@ public enum DiagnosticCode
     /// </summary>
     YamlVersionDirective,
 
-    /// <summary>A non-concept Markdown file is not valid UTF-8 and has no exact opening frontmatter fence (v0.3 §3.2).</summary>
+    /// <summary>A Markdown file is not valid UTF-8. An exact opening frontmatter fence makes this a conformance error (v0.3 §3.2, §4, §11.1).</summary>
     NotUtf8,
 
     /// <summary>A <c>verified</c> entry is missing its required <c>at</c> (v0.3 §11.2 rule 3).</summary>
@@ -489,14 +489,20 @@ public static class BundleValidator
         var diagnostics = new List<Diagnostic>();
 
         // (1) Files whose frontmatter could not be parsed are conformance errors.
+        var encodingErrors = new HashSet<BundleKey>();
         foreach (var problem in bundle.ParseProblems)
         {
+            if (problem.Code == DiagnosticCode.NotUtf8 && problem.Key is { } key)
+            {
+                encodingErrors.Add(key);
+            }
+
             diagnostics.Add(new Diagnostic(
                 Severity.Error,
                 bundle.DisplayPath(problem),
                 null,
                 $"unparseable concept document: {problem.Error}",
-                DiagnosticCode.UnparseableDocument)
+                problem.Code)
             {
                 // The key the load gave the name, if it did: never recovered from the display
                 // path, which a refused name can share with a real concept (spec §9).
@@ -534,10 +540,15 @@ public static class BundleValidator
             }
         }
 
-        // OKF v0.3 §3.2 / §11.1: non-concepts do not affect conformance and receive no
-        // concept checks. Only the opening-fence hints and portability warnings survive.
+        // OKF v0.3 §3.2 / §11.1: non-concepts receive no concept checks.
+        // An encoding failure with an exact opening fence has already been reported above.
         foreach (var file in bundle.NonConceptFiles)
         {
+            if (encodingErrors.Contains(file.Key))
+            {
+                continue;
+            }
+
             var path = BundleDisplayPath.Compose(bundle.Location, file.Key);
             var reason = file.Reason switch
             {
@@ -1223,7 +1234,8 @@ public static class BundleValidator
         }
 
         var declaredVersion = BundleMetadata.ReadText(frontmatter, "okf_version");
-        if (declaredVersion is not null && !string.Equals(declaredVersion, OkfSpec.Version, StringComparison.Ordinal))
+        // OKF v0.3 §8.1 and §12: accept known declarations and consume unknown versions best-effort.
+        if (declaredVersion is not (null or OkfSpec.Version or "0.2"))
         {
             diagnostics.Add(new Diagnostic(
                 Severity.Warning,

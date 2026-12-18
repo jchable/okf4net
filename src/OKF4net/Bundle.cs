@@ -16,8 +16,8 @@ namespace OKF4net;
 /// <para>
 /// A load (<see cref="Bundle.Load(string)"/>, <see cref="Bundle.Load(IBundleProvider, BundleLoadOptions?)"/>)
 /// raises it for a root that is not a directory (the <see cref="string"/> overload); an I/O
-/// error while listing the bundle, taking its version or reading a concept; a concept that is
-/// not valid UTF-8; a provider failure or refusal (a path through a reparse point or an entry
+/// error while listing the bundle, taking its version or reading a concept; a provider failure
+/// or refusal (a path through a reparse point or an entry
 /// that cannot be inspected, a root outside its confinement boundary, an object gone or changed
 /// while it was read); or a global bound exceeded (entries, depth). Per-file problems — a
 /// rejected name, an oversized or unparseable concept — are recorded in
@@ -279,14 +279,14 @@ public sealed class Bundle
     /// Loads a bundle from a directory tree through the default
     /// <see cref="FileSystemBundleProvider"/> (spec §8).
     ///
-    /// Throws for a non-directory root, an I/O failure, a concept that is not valid UTF-8, a
+    /// Throws for a non-directory root, an I/O failure, a
     /// global bound exceeded (<see cref="BundleLimits.Default"/>: entries, depth) and a refusal
     /// by the provider's STRICT guards — a directory under the root whose link status cannot be
     /// inspected aborts the load before it is listed. A symlink or junction under the root is
     /// skipped, never followed. Per-file problems — a rejected name, an oversized or
     /// unparseable concept — are recorded in <see cref="ParseProblems"/>.
     /// </summary>
-    /// <exception cref="BundleLoadException"><paramref name="root"/> does not exist or is not a directory, an I/O error occurred, a concept is not valid UTF-8, a global bound was exceeded, or the provider refused an access.</exception>
+    /// <exception cref="BundleLoadException"><paramref name="root"/> does not exist or is not a directory, an I/O error occurred, a global bound was exceeded, or the provider refused an access.</exception>
     public static Bundle Load(string root)
     {
         if (!Directory.Exists(root))
@@ -479,7 +479,7 @@ public sealed class Bundle
                             }
                             else
                             {
-                                read = await ReadTextAtAsync(provider, key, limits, chunk, null, ct, classifyNonConcept: true).ConfigureAwait(false);
+                                read = await ReadTextAtAsync(provider, key, limits, chunk, null, ct, classifyMarkdownEncoding: true).ConfigureAwait(false);
                             }
 
                             text = read.Text;
@@ -498,9 +498,18 @@ public sealed class Bundle
                         {
                             throw new BundleLoadException($"I/O error reading '{key}' ({e.GetType().Name})", e);
                         }
-                        catch (NonConceptEncodingException e)
+                        catch (MarkdownEncodingException e)
                         {
                             nonConceptFiles.Add(new NonConceptFile(key, NonConceptReason.NotUtf8));
+                            if (e.HasOpeningFence)
+                            {
+                                // OKF v0.3 §4 and §11.1: an opened frontmatter block must parse.
+                                parseProblems.Add(new BundleParseError(key.ToString(), key, "file is not valid UTF-8")
+                                {
+                                    Code = DiagnosticCode.NotUtf8,
+                                });
+                            }
+
                             objectVersions[key] = e.Version;
                             estimate += SnapshotMemory.OfObject(e.ByteCount) + SnapshotMemory.OfName(key, provider.Location)
                                 + SnapshotMemory.OfNonConceptFiles(1);
@@ -633,8 +642,8 @@ public sealed class Bundle
     /// started once a lower-ranked one has failed with a failure that ends the load, so the loop, which
     /// meets the slots in key order, finds the smallest rank first: the error text never depends on
     /// which read finished first. A per-object failure that is only a parse problem (an object over the
-    /// byte bound), or a non-UTF-8 non-concept, does not stop the starting. A cancellation of the caller's token propagates once every
-    /// started read has ended.
+    /// byte bound), or a Markdown encoding failure, does not stop the starting. A cancellation of
+    /// the caller's token propagates once every started read has ended.
     /// </summary>
     private static async ValueTask<Dictionary<BundleKey, PrefetchedRead>> PrefetchConceptsAsync(IBundleProvider provider, List<BundleKey> keys, BundleLimits limits, int degree, long? ceiling, CancellationToken ct)
     {
@@ -694,7 +703,7 @@ public sealed class Bundle
             var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(ReadChunkBytes);
             try
             {
-                var read = await ReadTextAtAsync(provider, key, limits, buffer, null, ct, classifyNonConcept: true).ConfigureAwait(false);
+                var read = await ReadTextAtAsync(provider, key, limits, buffer, null, ct, classifyMarkdownEncoding: true).ConfigureAwait(false);
                 if (ceiling is not null)
                 {
                     Interlocked.Add(ref readEstimate, SnapshotMemory.OfText(read.Text) + SnapshotMemory.OfName(key, provider.Location));
@@ -704,12 +713,12 @@ public sealed class Bundle
             }
             catch (Exception e) when (e is not OperationCanceledException && e is not OutOfMemoryException)
             {
-                if (e is NonConceptEncodingException nonConcept && ceiling is not null)
+                if (e is MarkdownEncodingException encoding && ceiling is not null)
                 {
-                    Interlocked.Add(ref readEstimate, SnapshotMemory.OfObject(nonConcept.ByteCount) + SnapshotMemory.OfName(key, provider.Location));
+                    Interlocked.Add(ref readEstimate, SnapshotMemory.OfObject(encoding.ByteCount) + SnapshotMemory.OfName(key, provider.Location));
                 }
 
-                if (e is not (BundleObjectTooLargeException or NonConceptEncodingException))
+                if (e is not (BundleObjectTooLargeException or MarkdownEncodingException))
                 {
                     int seen;
                     while (rank < (seen = Volatile.Read(ref lowestFailed)) && Interlocked.CompareExchange(ref lowestFailed, rank, seen) != seen)
@@ -998,10 +1007,10 @@ public sealed class Bundle
     /// UTF-8, bytes counted against the bound whatever the provider says, destination pre-sized from
     /// a declared length within the bound — and, with <paramref name="expected"/>, pinned (spec §5.4).
     /// Returns the text with the version of the object read. The one bounded reader of the core.
-    /// With <paramref name="classifyNonConcept"/>, an invalid UTF-8 file without an exact opening
-    /// fence reports its byte count and version to the loader; all other callers keep strict decoding.
+    /// With <paramref name="classifyMarkdownEncoding"/>, invalid UTF-8 reports the opening fence
+    /// status, byte count and object version to the loader. All callers use strict decoding.
     /// </summary>
-    internal static async ValueTask<(string Text, BundleObjectVersion Version)> ReadTextAtAsync(IBundleProvider provider, BundleKey key, BundleLimits limits, byte[] chunk, BundleObjectVersion? expected, CancellationToken ct, bool classifyNonConcept = false)
+    internal static async ValueTask<(string Text, BundleObjectVersion Version)> ReadTextAtAsync(IBundleProvider provider, BundleKey key, BundleLimits limits, byte[] chunk, BundleObjectVersion? expected, CancellationToken ct, bool classifyMarkdownEncoding = false)
     {
         var obj = await provider.ReadAsync(key, expected, ct).ConfigureAwait(false);
         try
@@ -1026,10 +1035,9 @@ public sealed class Bundle
             {
                 return (OkfEncodings.Strict.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), obj.Version);
             }
-            catch (System.Text.DecoderFallbackException) when (classifyNonConcept && !HasOpeningFence(buffer))
+            catch (System.Text.DecoderFallbackException) when (classifyMarkdownEncoding)
             {
-                // OKF v0.3 §3.2 / lot 3 design §4.7: unreadable non-concepts do not abort loading.
-                throw new NonConceptEncodingException(buffer.Length, obj.Version);
+                throw new MarkdownEncodingException(buffer.Length, obj.Version, HasOpeningFence(buffer));
             }
         }
         finally
@@ -1044,11 +1052,13 @@ public sealed class Bundle
         return buffer.Length >= 4 && bytes[0] == '-' && bytes[1] == '-' && bytes[2] == '-' && bytes[3] is (byte)'\r' or (byte)'\n';
     }
 
-    private sealed class NonConceptEncodingException(long byteCount, BundleObjectVersion version) : Exception
+    private sealed class MarkdownEncodingException(long byteCount, BundleObjectVersion version, bool hasOpeningFence) : Exception
     {
         internal long ByteCount { get; } = byteCount;
 
         internal BundleObjectVersion Version { get; } = version;
+
+        internal bool HasOpeningFence { get; } = hasOpeningFence;
     }
 
     /// <summary>The bundle's root: the provider's displayable location (the root directory for the filesystem). Obsolete: the same string as <see cref="Location"/>.</summary>
@@ -1181,7 +1191,8 @@ public sealed class Bundle
 
     /// <summary>
     /// Non-reserved Markdown files skipped as non-concepts, in load order (OKF v0.3 §3.2).
-    /// Their documents are not retained; malformed frontmatter is recorded in <see cref="ParseProblems"/> instead.
+    /// Their documents are not retained. An invalid UTF-8 file that starts with an exact opening
+    /// fence also appears in <see cref="ParseProblems"/> (OKF v0.3 §11.1).
     /// </summary>
     public IReadOnlyList<NonConceptFile> NonConceptFiles { get; }
 

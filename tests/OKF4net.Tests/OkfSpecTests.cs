@@ -8,8 +8,8 @@ namespace OKF4net.Tests;
 public class OkfSpecTests
 {
     [Fact]
-    public void Version_is_0_2()
+    public void Version_is_0_3()
     {
-        Assert.Equal("0.2", OkfSpec.Version);
+        Assert.Equal("0.3", OkfSpec.Version);
     }
 }

@@ -1548,7 +1548,7 @@ public sealed class OkfBundleTools
     }
 
     /// <summary>
-    /// Validates the bundle against OKF v0.2 conformance (§11) and renders the
+    /// Validates the bundle against OKF conformance (§11) and renders the
     /// report the same way the CLI's <c>validate</c> command does: one line
     /// per <see cref="Diagnostic"/> (via its own <see cref="Diagnostic.ToString"/>),
     /// then a summary line with the concept/error/warning/info counts and a
@@ -1560,7 +1560,7 @@ public sealed class OkfBundleTools
 
     /// <summary>The asynchronous <see cref="ValidateBundle"/> (#152): the validator asks the provider asynchronously.</summary>
     /// <param name="ct">Stops the wait for the image and the validation.</param>
-    [Description("Validate the bundle against OKF v0.2 conformance (§11). Returns the diagnostics report.")]
+    [Description($"Validate the bundle against OKF v{OkfSpec.Version} conformance (§11). Returns the diagnostics report.")]
     public async Task<string> ValidateBundleAsync(CancellationToken ct = default)
     {
         return await RunToolAsync(async () =>

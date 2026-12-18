@@ -86,6 +86,7 @@ public class CliTests
         var r = Run("--help");
         Assert.Equal(0, r.Code);
         Assert.Contains("USAGE:", r.Out);
+        Assert.Contains("OKF v0.3 conformance", r.Out);
     }
 
     /// <summary>
@@ -221,7 +222,7 @@ public class CliTests
         var r = Run("--version");
         Assert.Equal(0, r.Code);
         Assert.Contains("okf ", r.Out);
-        Assert.Contains("OKF spec v0.2", r.Out);
+        Assert.Contains("OKF spec v0.3", r.Out);
     }
 
     /// <summary>
@@ -278,7 +279,7 @@ public class CliTests
     {
         var r = Run("validate", BundlePath);
         Assert.Equal(0, r.Code);
-        Assert.Contains("conformant with OKF v0.2", r.Out);
+        Assert.Contains("conformant with OKF v0.3", r.Out);
     }
 
     /// <summary>
@@ -452,7 +453,7 @@ public class CliTests
     {
         var r = Run("validate", BundlePath);
         Assert.Equal(0, r.Code);
-        Assert.Contains("conformant with OKF v0.2", r.Out);
+        Assert.Contains("conformant with OKF v0.3", r.Out);
         Assert.DoesNotContain("{", r.Out);
     }
 

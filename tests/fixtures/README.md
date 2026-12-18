@@ -168,6 +168,16 @@ the same two regimes as every other snapshot.
 
 ## Revision log
 
+## OKF v0.3 validation verdicts (2026-12-18, lot 8)
+
+**Semantic change by criterion 1, listed for review.** Under the maintainer's
+directive to run the lots without intermediate arbitration, the orchestrator
+ruled that validation should report OKF v0.3 as its conformance target.
+The verdict lines in `golden/validate.out`, `golden/validate-v02.out`,
+`golden/validate-computation.out`, and `golden/validate-reserved.out` change
+from `OKF v0.2` to `OKF v0.3`. All four lines were derived and edited by
+hand. Diagnostics, counts, exit codes, and input bundles are unchanged.
+
 ## v0.3 lot 7: root index metadata (2026-12-18)
 
 **Semantic change, listed for review.** Under the maintainer's directive to run

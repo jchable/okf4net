@@ -10,7 +10,7 @@
   <PropertyGroup Label="Packaging">
     <PackageId>OKF4net.Attestation</PackageId>
     <Authors>Julien CHABLE</Authors>
-    <Description>Host-plugged orchestration of OKF v0.2 §10 Attested Computations over the OKF4net format core: binder/executor/attester contracts, value types, and a runtime registry.</Description>
+    <Description>Host-plugged orchestration of OKF v0.3 §10 Attested Computations over the OKF4net format core: binder/executor/attester contracts, value types, and a runtime registry.</Description>
     <Copyright>Copyright 2026 Julien CHABLE</Copyright>
     <PackageLicenseExpression>LGPL-3.0-or-later</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>

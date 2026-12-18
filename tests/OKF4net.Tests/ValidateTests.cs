@@ -871,19 +871,50 @@ public class ValidateTests
     }
 
     [Fact]
-    public void Root_okf_version_other_than_current_warns_but_stays_conformant()
+    public void A_bundle_declaring_0_2_is_silent()
     {
-        // §12 deliberately keeps this Warning (not Error, unlike the other
-        // reserved-file structural violations): "Consumers that do not
-        // understand the declared version SHOULD attempt best-effort
-        // consumption rather than refusing the bundle." Pinned as its own
-        // assertion so a future accidental promotion of this one path is
-        // caught here, not just left to whoever notices.
-        var dir = Directory.CreateTempSubdirectory("okfv02root").FullName;
-        File.WriteAllText(Path.Combine(dir, "index.md"), "---\nokf_version: \"0.9\"\n---\n\n# Index\n");
-        File.WriteAllText(Path.Combine(dir, "c.md"), "---\ntype: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\n---\nbody\n");
-        var r = BundleValidator.Validate(Bundle.Load(dir));
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("declared okf_version") && d.Code == DiagnosticCode.UnsupportedOkfVersion && d.Field == "okf_version");
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\nokf_version: \"0.2\"\n---\n# Index\n");
+
+        Assert.Empty(BundleValidator.Validate(Bundle.Load(tmp.Path)).Diagnostics);
+    }
+
+    [Fact]
+    public void A_bundle_declaring_0_3_is_silent()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\nokf_version: \"0.3\"\n---\n# Index\n");
+
+        Assert.Empty(BundleValidator.Validate(Bundle.Load(tmp.Path)).Diagnostics);
+    }
+
+    [Fact]
+    public void A_bundle_declaring_an_unknown_future_version_warns()
+    {
+        AssertUnknownVersionWarns("9.9");
+    }
+
+    [Fact]
+    public void A_bundle_declaring_0_1_warns()
+    {
+        AssertUnknownVersionWarns("0.1");
+    }
+
+    private static void AssertUnknownVersionWarns(string version)
+    {
+        // §12 asks consumers to keep reading a bundle whose version they do not recognize.
+        using var tmp = new TempDir();
+        tmp.Write("index.md", $"---\nokf_version: \"{version}\"\n---\n# Index\n");
+        tmp.Write("c.md", "---\ntype: T\ntitle: X\ndescription: D\nresource: https://example.com\ntags: [a]\n---\nbody\n");
+        var bundle = Bundle.Load(tmp.Path);
+        var r = BundleValidator.Validate(bundle);
+
+        Assert.Single(bundle.Concepts);
+        var diagnostic = Assert.Single(r.Diagnostics, d => d.Code == DiagnosticCode.UnsupportedOkfVersion);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.Equal("okf_version", diagnostic.Field);
+        Assert.Contains($"declared okf_version \"{version}\"", diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains("consuming best-effort as v0.3", diagnostic.Message, StringComparison.Ordinal);
         Assert.True(r.IsConformant);
     }
 

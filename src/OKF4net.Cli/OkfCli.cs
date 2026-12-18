@@ -49,7 +49,7 @@ public static class OkfCli
         "    okf <command> [args]\n" +
         "\n" +
         "COMMANDS:\n" +
-        "    validate <bundle>    Check a bundle against OKF v0.2 conformance (§11)\n" +
+        $"    validate <bundle>    Check a bundle against OKF v{OkfSpec.Version} conformance (§11)\n" +
         "    audit    <bundle>    Report trust, freshness and lifecycle across the bundle\n" +
         "    verify   <bundle> <id>…   Record a review of one or more concepts (--by <actor>)\n" +
         "    info     <bundle>    Summarize a bundle (concepts, types, links, version)\n" +
@@ -138,7 +138,7 @@ public static class OkfCli
     {
         ["validate"] = new(
             "okf validate <bundle> [--as-of <date>] [--json]",
-            "Check a bundle against OKF v0.2 conformance (§11).",
+            $"Check a bundle against OKF v{OkfSpec.Version} conformance (§11).",
             [AsOfFlag], ["--json"],
             ["    --as-of <date>   Evaluate staleness (§5.5) as of YYYY-MM-DD, not today",
              "    --json           Machine-readable output"],

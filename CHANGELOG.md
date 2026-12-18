@@ -68,6 +68,18 @@ and this project adheres to
 
 ### Changed (breaking)
 
+- **OKF v0.3 is the conformance target (lot 8).** `OkfSpec.Version` is now
+  `"0.3"`. **Migration:** rebuild callers that use this public constant because
+  the compiler inlines its value. Update scripts that match the CLI verdict or
+  version text. `UnsupportedOkfVersion` warns only for a declaration other than
+  `"0.2"` or `"0.3"` in the bundle-root index. An unknown declaration still
+  allows best-effort loading (OKF v0.3 §8.1 and §12).
+- **Invalid UTF-8 no longer aborts a bundle load (OKF v0.3 §4 and §11.1, lot 8).**
+  A non-reserved Markdown file with an exact opening `---` followed by CR or LF
+  remains a non-concept and appears in `Bundle.ParseProblems`. The validator
+  reports a `NotUtf8` error with no field. **Migration:** check `ParseProblems`
+  or the validation report for per-file encoding errors that previously raised
+  `BundleLoadException`.
 - **Root-index diagnostics (OKF v0.3 §4.1, §8.1, §11.2, lot 7).**
   `DiagnosticCode.RootIndexExtraFrontmatter` is obsolete and the validator
   no longer emits it. Root metadata and extension keys are allowed.
@@ -394,8 +406,7 @@ and this project adheres to
   `okf parse` still check for a non-empty `type`; use `BundleValidator` for bundle conformance.
 - **Non-UTF-8 Markdown without an exact opening `---` followed by CR or LF no longer
   aborts loading.** It is reported as `NonConceptReason.NotUtf8`, with the appended
-  `DiagnosticCode.NotUtf8` warning and no field; a file with
-  that opening still aborts. **Migration:** convert such files to UTF-8 before making them
+  `DiagnosticCode.NotUtf8` warning and no field. **Migration:** convert such files to UTF-8 before making them
   concepts or repairing them through agent tools (v0.3 §3.2).
 - **`OkfDocument.Parse` refuses an empty or comment-only frontmatter block** with
   `DocumentParseException` (`Frontmatter must be a YAML mapping`, v0.3 §4, §11.1).
