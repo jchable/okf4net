@@ -756,6 +756,7 @@ and this project adheres to
 
 - The `okf` and `okf-render` release archives now include the linked .NET runtime's MIT licence and third-party notices. The `okf` archive also includes the project's notice and licence texts, which `install.sh` installs alongside the runtime notices (#325).
 - The `okf-mcp` tool package redistributes its dependencies, as a .NET tool package does, and did not say so nor carry their licences: `NOTICE`, which it ships, stated that nothing this project builds includes third-party code. The package now holds `THIRD-PARTY-NOTICES.md` and `third-party-licenses/`, and `NOTICE` and the README say what is redistributed, the .NET runtime compiled into the Native AOT binaries included (#312).
+- `provider.AsReadOnly()` over a provider that signals changes (`IBundleChangeNotifier`) keeps signalling them: in 0.8.0 the read-only view lost that, so a `BundleHandle` refused the `Notify` policy over it. `ReadOnlyBundleProvider` stays `sealed`, as published (#313).
 - Security: `okf-mcp` now ships `System.Text.Json` 11.0.1 (through `Microsoft.Extensions.Hosting` 11.0.1).
   The 11.0.0 bundled in the `OKF4net.Mcp` 0.8.0 package has two denial-of-service advisories,
   CVE-2026-128145 (GHSA-jhxf-6qff-p2jg) and CVE-2026-136570 (GHSA-mr7c-36pq-2g89).

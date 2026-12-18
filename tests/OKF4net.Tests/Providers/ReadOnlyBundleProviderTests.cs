@@ -7,9 +7,19 @@ namespace OKF4net.Tests.Providers;
 public class ReadOnlyBundleProviderTests
 {
     /// <summary>A writable in-memory provider that records every write call; the decorator must never reach it.</summary>
-    private sealed class RecordingProvider : SyncTestProvider
+    private class RecordingProvider : SyncTestProvider, IProviderScope
     {
         public List<string> Calls { get; } = [];
+        public int OpenScopes { get; private set; }
+        IDisposable IProviderScope.BeginScope()
+        {
+            OpenScopes++;
+            return new Scope(this);
+        }
+        private sealed class Scope(RecordingProvider owner) : IDisposable
+        {
+            public void Dispose() => owner.OpenScopes--;
+        }
         public override string Id => "recording";
         public override string Location => "memory://recording";
         public override BundleProviderCapabilities Capabilities => new(CanWrite: true, CompletesSynchronously: true);
@@ -27,21 +37,56 @@ public class ReadOnlyBundleProviderTests
         protected override void DeleteSync(BundleKey key, BundleWriteCondition condition) => Calls.Add($"delete {key}");
     }
 
-    [Fact]
-    public void Decorator_declares_no_write_and_refuses_before_touching_the_inner_provider()
+    /// <summary>The same provider that also signals changes: AsReadOnly gives it the other of its two views.</summary>
+    private sealed class NotifyingRecordingProvider : RecordingProvider, IBundleChangeNotifier
     {
-        var inner = new RecordingProvider();
+        public IDisposable Subscribe(Action onChange) => new MemoryStream();
+    }
+
+    private static RecordingProvider Recording(bool notifying) => notifying ? new NotifyingRecordingProvider() : new RecordingProvider();
+
+    [Fact]
+    public void Nothing_can_derive_from_the_view_AsReadOnly_hands_back_unwrapped()
+    {
+        // AsReadOnly returns a view it recognises as it is. A host class derived from it could re-implement a member
+        // (a Capabilities that says CanWrite, say) and come back unwrapped (#313): sealed, as 0.8.0 published it.
+        Assert.True(typeof(ReadOnlyBundleProvider).IsSealed);
+        Assert.True(Recording(notifying: true).AsReadOnly().GetType().IsSealed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Each_view_forwards_the_inner_provider_scope(bool notifying)
+    {
+        var inner = Recording(notifying);
+        var scope = ProviderScopes.Begin(inner.AsReadOnly());
+        Assert.NotNull(scope);
+        Assert.Equal(1, inner.OpenScopes);
+        scope.Dispose();
+        Assert.Equal(0, inner.OpenScopes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Decorator_declares_no_write_and_refuses_before_touching_the_inner_provider(bool notifying)
+    {
+        var inner = Recording(notifying);
         var ro = inner.AsReadOnly();
         Assert.False(ro.Capabilities.CanWrite);
+        Assert.True(ro.Capabilities.CompletesSynchronously);
         Assert.Throws<BundleReadOnlyException>(() => ro.Write(BundleKey.Parse("a.md"), new byte[] { 1 }, BundleWriteCondition.None));
         Assert.Throws<BundleReadOnlyException>(() => ro.Delete(BundleKey.Parse("a.md"), BundleWriteCondition.None));
         Assert.Empty(inner.Calls);
     }
 
-    [Fact]
-    public void Decorator_delegates_every_read_member()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Decorator_delegates_every_read_member(bool notifying)
     {
-        var inner = new RecordingProvider();
+        var inner = Recording(notifying);
         var ro = inner.AsReadOnly();
         Assert.Equal("recording", ro.Id);
         Assert.Equal("memory://recording", ro.Location);
