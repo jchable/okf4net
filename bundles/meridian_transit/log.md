@@ -1,5 +1,9 @@
 # Bundle history
 
+## 2026-12-18
+
+- **Migration** to OKF v0.3. The root index declares `okf_version: "0.3"` (§8.1), and the seven local path fields use a leading `/` to resolve from the bundle root (§6.2).
+
 ## 2026-09-14
 
 - **Update**: the [capped fare](/computations/capped-fare.md) attester now rejects a negative `cap_cents` or fare as unusable input. It checked only that they were integers, so a cap of `-1` recomputed to an all-zero split and a receipt matching it passed. The sanctioned computation itself is unchanged.

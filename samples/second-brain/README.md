@@ -1,6 +1,6 @@
 # Second brain sample
 
-A personal-notes OKF v0.2 bundle that Claude Desktop reads **and writes**
+A personal-notes OKF v0.3 bundle that Claude Desktop reads **and writes**
 through [`okf-mcp`](../../src/OKF4net.Mcp/README.md), the local MCP server
 of this repository. You talk to Claude; Claude searches your notes, creates
 new ones, appends to existing ones, regenerates the `index.md` listings (§8)

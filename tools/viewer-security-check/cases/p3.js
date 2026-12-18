@@ -693,8 +693,11 @@ function registerSim(h) {
 
 // --- boxes: what each node's drawing covers (spec §12.5, revision 11) --------
 
-// acme_retail's graph as the page hands it to okf-sim: nodes in index order,
-// links merged, and per node [halfWidth, above, below] -- the shape (graph
+// Fixed layout input captured from the pre-v0.3 acme_retail viewer graph:
+// nodes in index order, links merged, and per node [halfWidth, above, below].
+// The live v0.3 bundle also supplies frontmatter edges (§6.4). Its
+// superseded_by points to the same current metric as the legacy metric's body link.
+// The box covers the shape (graph
 // context: square 21, circle 18, diamond 22, ring 18, triangle 17) and its
 // label (the last id segment, 7 an advance, ending 20 under the shape).
 const ACME = {
@@ -835,7 +838,7 @@ function registerSimBoxes(h) {
     h.assert(sameBits(huge.positions(), atLimit.positions()), "boxes above the limit are not clamped to 86");
   });
 
-  // FNV-1a of acme_retail's layout with its boxes, default options (see the
+  // FNV-1a of the fixed Acme layout with its boxes, default options (see the
   // other snapshots: a change here is a reviewed change of the layout).
   // 3842fc78 -> 796cb211 with the boxes of the 0.7 shapes (2026-10-09), the
   // page's own boxes and zero overlaps checked in Chromium, Firefox and WebKit.

@@ -11,8 +11,10 @@ Open Knowledge Format specification:
 They are checked in so the normative text is available offline and at a fixed
 version, rather than against whatever upstream's `main` says today.
 
-`OkfSpec.Version` is `"0.3"`. OKF4net also reads earlier bundles using the
-compatibility rules in §12.1. The
+`OkfSpec.Version` is `"0.3"`. Under §6.2 and §12.1, a bare path field
+resolves from the file's directory. If that path is missing, OKF4net can
+retry from the root for a bundle with no declared version or one declaring
+v0.2 or earlier. A leading `/` selects the bundle root directly. The
 [gap report of 2026-11-30](../spec-conformance/2026-11-30-okf-spec-gap-report.md)
 records the baseline for the upgrade.
 
@@ -89,11 +91,11 @@ number in v0.3.
 
 ## The sample bundles and the date-only form
 
-OKF v0.3 §5 accepts a full date in a timestamp field and interprets it as
-midnight UTC. Date-only values such as those in the upstream `acme_retail`
-sample are conformant and no longer produce `LegacyDateOnlyTimestamp`
-warnings. A date-time value still requires an explicit UTC offset. For the
-change from v0.2, see §13.2 of `SPEC.md`.
+The upstream `acme_retail` and `ga4` copies both declare OKF v0.3 and come
+from the same `527e81a` commit as `SPEC.md`. Under §5, date-only values such
+as those in `acme_retail` are conformant and mean midnight UTC. A date-time
+value still requires an explicit UTC offset. See §13.2 for the history of the
+date-only form across versions.
 
 See [the sample bundle README](../../bundles/README.md) for provenance and
 validation details.

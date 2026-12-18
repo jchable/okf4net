@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // pins the obsolete path-based projections (lot D): the strings they always were, until their removal
 
+using OKF4net.Providers;
+
 namespace OKF4net.Tests;
 
 /// <summary>
@@ -551,6 +553,48 @@ public class ValidateTests
                 Assert.Equal("resource", diagnostic.Field);
             });
         }
+    }
+
+    [Theory]
+    [InlineData("bundles/meridian_transit", 4)]
+    [InlineData("bundles/attestation_containers_demo", 1)]
+    [InlineData("bundles/ga4", 0)]
+    [InlineData("samples/second-brain/bundle", 5)]
+    public void The_sample_bundle_declares_0_3_and_has_only_its_expected_warnings(string relativePath, int warnings)
+    {
+        var bundle = Bundle.Load(Path.Combine(TestPaths.RepoRoot(), relativePath));
+        var report = BundleValidator.Validate(bundle, new FixedClock(new DateOnly(2026, 12, 18)));
+
+        Assert.Equal("0.3", bundle.OkfVersion); // §8.1
+        Assert.True(report.IsConformant);
+        Assert.Equal(warnings, report.Diagnostics.Count);
+        Assert.All(report.Diagnostics, diagnostic =>
+        {
+            Assert.Equal(Severity.Warning, diagnostic.Severity);
+            Assert.Equal(DiagnosticCode.MissingRecommendedField, diagnostic.Code);
+            Assert.Equal("resource", diagnostic.Field);
+        });
+    }
+
+    [Theory]
+    [InlineData("computations/capped-fare", "attester.resource", "attesters/fare_cap.py")]
+    [InlineData("computations/capped-fare", "sources[0].resource", "policies/fare-capping.md")]
+    [InlineData("computations/daily-ridership", "attester.resource", "attesters/ridership_shape.py")]
+    [InlineData("computations/daily-ridership", "sources[0].resource", "policies/trip-counting.md")]
+    [InlineData("computations/daily-ridership", "sources[1].resource", "tables/trips.md")]
+    [InlineData("metrics/capped-fare", "sources[0].resource", "policies/fare-capping.md")]
+    [InlineData("metrics/daily-ridership", "sources[0].resource", "policies/trip-counting.md")]
+    public void Meridian_path_fields_resolve_from_the_root_without_the_legacy_fallback(string id, string field, string path)
+    {
+        var bundle = Bundle.Load(Path.Combine(TestPaths.RepoRoot(), "bundles", "meridian_transit"));
+        var conceptId = ConceptId.Parse(id);
+        var concept = Assert.Single(bundle.Concepts, c => c.Id.Equals(conceptId));
+        var resource = Assert.Single(concept.Document.FrontmatterResources(), r => r.Field == field);
+
+        Assert.Equal("/" + path, resource.RawPath); // §6.2, §12.1
+        Assert.True(bundle.TryResolveResourceKey(concept, resource.RawPath, out var key, out var status));
+        Assert.Equal(ResourceResolutionStatus.Resolved, status);
+        Assert.Equal(BundleKey.Parse(path), key);
     }
 
     /// <summary>
