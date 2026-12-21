@@ -21,9 +21,9 @@ namespace OKF4net.Providers;
 /// started after it — a load already running when it is made, or a load that fails, leaves it
 /// pending. The obligation is a generation counter: every load records the generation it
 /// started at, and an image whose generation is behind the required one is reloaded.</para>
-/// <para><b>Not frozen</b> (spec §5.1, D3): the image is replaced as a whole, but its documents
-/// are the mutable <see cref="Frontmatter"/> of today; modifying a document of a shared image is
-/// not supported.</para>
+/// <para><b>Document isolation.</b> The image is replaced as a whole. A loaded document's
+/// <see cref="OkfDocument.Frontmatter"/> returns an editable deep copy, so edits are local
+/// to that copy and cannot affect other readers of the image.</para>
 /// </summary>
 public sealed class BundleHandle : IDisposable
 {

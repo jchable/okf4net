@@ -35,6 +35,15 @@ and this project adheres to
   refer to the current upstream and the v0.3 spec, including Appendix B.1
   for the legacy timestamp and citations fallbacks.
 
+### Changed (breaking)
+
+- Loaded bundle documents now return an editable copy of their frontmatter,
+  including nested YAML. Root-index extensions also return a copy. Edits stay
+  local to the copy and leave every reader's snapshot intact. `Bundle.Concepts`
+  now exposes a read-only list even when cast to a list interface. Keep the
+  edited frontmatter and pass it to `BundleConceptWriter` to save it (#181,
+  OKF v0.3 §4.1 and §8.1).
+
 ### Added
 
 - **Typed bundle write results (#262).** `BundleConceptWriter` now offers synchronous

@@ -759,9 +759,14 @@ after each committed write), an `OkfContextProvider` built over the tool set
 uses the tool set's handle, and two consumers built from a root string
 (`new OkfBundleTools(root)`) have two handles and two images. `tools.Handle`
 is the handle a tool set serves from; `tools.Location` the provider's
-displayable location. The image is replaced as a whole but its documents are
-not frozen (the `Frontmatter` of today is mutable): modifying a document of a
-shared image is not supported.
+displayable location. The image is replaced as a whole. Each access to a loaded
+document's `Frontmatter` or to `Bundle.Metadata.Extensions` returns an editable
+deep copy, including nested YAML. Edits to those copies leave the shared image
+and its version intact. `Bundle.Concepts` exposes a read-only list of the
+loaded concepts. Keep one copy while editing it, then pass the edited
+frontmatter to `BundleConceptWriter` to persist it. Documents created with
+`OkfDocument.Parse`, the constructor, or `OkfDocumentBuilder` expose their
+editable frontmatter directly.
 
 A catalog keeps the handles itself (spec §9): each `FileKnowledgeCatalog`
 snapshot carries one per enabled knowledge source

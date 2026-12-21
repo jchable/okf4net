@@ -1,5 +1,7 @@
 # Bundle provider, lot C: handles, observations and pinned attestation — Implementation Plan
 
+> The snapshot contract in this historical plan was superseded by #181. Loaded documents now return editable deep copies of frontmatter. [Frozen snapshot design](../specs/2026-12-21-frozen-snapshot-181-design.md)
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Give the provider seam its image holder and its session contract: one `BundleHandle` per source (one image, four lazy refresh policies, a reload obligation), the executable resources of every §10 concept surveyed and pinned at the load, an attestation that captures sanctioned code once through the provider and refuses an undeclared or URL attester (D6), agent tools that serve their image from a handle with no direct I/O, an observation registry so that `okf_write_concept` and `okf_run_computation` act only on what the session was shown (D1, D5), and an `okf-mcp` discovery bounded at 16 MiB — with no byte of the CLI's output moving and every existing public signature kept.

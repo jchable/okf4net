@@ -346,7 +346,7 @@ public static class ConceptAudit
 
         foreach (var concept in bundle.Concepts)
         {
-            var frontmatter = concept.Document.Frontmatter;
+            var frontmatter = concept.Document.StoredFrontmatter;
             var tier = frontmatter.TrustTier;
             var lifecycle = frontmatter.Lifecycle;
             var freshness = lifecycle.FreshnessAt(now);

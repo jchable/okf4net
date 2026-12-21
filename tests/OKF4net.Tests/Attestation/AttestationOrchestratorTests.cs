@@ -1438,7 +1438,7 @@ public class AttestationOrchestratorTests
     }
 
     [Fact]
-    public async Task RunCaptured_refuses_a_contract_that_became_malformed()
+    public async Task RunCaptured_keeps_the_loaded_contract_when_a_caller_edits_frontmatter()
     {
         using var tmp = new TempDir();
         tmp.Write("c/rev.md", AttestedConcept(null, "att.py"));
@@ -1452,9 +1452,9 @@ public class AttestationOrchestratorTests
 
         var outcome = await OrchestratorWith(runtime).RunCapturedAsync(bundle, id, new Dictionary<string, object?>(), capture);
 
-        Assert.False(outcome.Displayable);
-        Assert.Contains("executor.receipt", Assert.Single(outcome.Reasons));
-        Assert.Null(outcome.Receipt);
+        Assert.True(outcome.Displayable);
+        Assert.False(concept.Document.Frontmatter.ComputationContract.Executor!.Value.HasIgnoredReceiptItems);
+        Assert.NotNull(outcome.Receipt);
     }
 
     [Fact]

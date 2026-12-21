@@ -1,5 +1,7 @@
 # Bundle provider, lot D: catalogue, viewer and breaking changes — Implementation Plan
 
+> The snapshot contract in this historical plan was superseded by #181. Loaded documents now return editable deep copies of frontmatter. [Frozen snapshot design](../specs/2026-12-21-frozen-snapshot-181-design.md)
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Finish the provider seam where lots A–C left it: the catalogue owns one `BundleHandle` per knowledge source (created from a `catalog.json` source's provider, reused across reloads while the source's configuration is unchanged, searched through by every resolver, `OnAccess` by default), `OkfBundleKnowledgeSource` serves an image from a handle, `FileMemoryStore` reads, enumerates and deletes through the provider and reports a `MemoryDeleteResult` per tier, the viewer and the CLI read `Location` and the §8 display path instead of the path-based members, those members become `[Obsolete]` with a migration message, `Diagnostic` and `AuditFinding` carry their `Key`, memory scope segments with a reserved base are prefixed, and the docs say all of it — with no byte of `okf` or `okf-render` output moving and every existing caller behaving as before, except what §10 lists and the CHANGELOG records.

@@ -217,7 +217,7 @@ public sealed class Bundle
         _validator = validator;
         Version = version;
         (Metadata, _allowsLegacyPathFallback) = metadata;
-        Concepts = concepts;
+        Concepts = concepts.AsReadOnly();
         NonConceptFiles = nonConceptFiles.AsReadOnly();
         _index = index;
         IndexKeys = indexKeys;
@@ -566,6 +566,7 @@ public sealed class Bundle
                         try
                         {
                             var id = ConceptId.FromKey(key);
+                            document.SealForSnapshot();
                             concepts.Add(new Concept(id, BundleDisplayPath.Compose(provider.Location, key), document) { Key = key });
 
                             // The links are scanned once, here, for the estimate and for the graph built below.
@@ -751,7 +752,7 @@ public sealed class Bundle
         var readKeys = new Dictionary<BundleKey, (ExecutableResourceState State, BundleObjectVersion? Version)>();
         foreach (var concept in Concepts)
         {
-            var frontmatter = concept.Document.Frontmatter;
+            var frontmatter = concept.Document.StoredFrontmatter;
             if (!frontmatter.IsAttestedComputation)
             {
                 continue;
@@ -1241,7 +1242,7 @@ public sealed class Bundle
         _replacements.GetValueOrDefault(id);
 
     internal bool HasMalformedReplacementPath(Concept concept) =>
-        concept.Document.Frontmatter.SupersededBy is null || _replacementPaths.GetValueOrDefault(concept.Id).Malformed;
+        concept.Document.StoredFrontmatter.SupersededBy is null || _replacementPaths.GetValueOrDefault(concept.Id).Malformed;
 
     private void BuildReplacements(CancellationToken ct)
     {
@@ -1827,7 +1828,7 @@ public sealed class Bundle
             if (snapshot is not null)
             {
                 // OKF v0.3 §6.4: body links precede the edges from the uniquely labelled §6.2 fields.
-                var isAttestedComputation = c.Document.Frontmatter.IsAttestedComputation;
+                var isAttestedComputation = c.Document.StoredFrontmatter.IsAttestedComputation;
                 foreach (var resource in c.Document.FrontmatterResources())
                 {
                     if (resource.Kind == FrontmatterResourceKind.ScopeDescriptor)
@@ -1867,7 +1868,7 @@ public sealed class Bundle
                     if (isReplacement)
                     {
                         var malformed = path.Kind == PathResolutionKind.Unresolvable;
-                        var step = c.Document.Frontmatter.Lifecycle.Status == ConceptStatus.Deprecated && !malformed
+                        var step = c.Document.StoredFrontmatter.Lifecycle.Status == ConceptStatus.Deprecated && !malformed
                             ? (status, kind) switch
                             {
                                 (ResourceResolutionStatus.Resolved, LinkTargetKind.Concept) => new(target, ReplacementReason.Followed),

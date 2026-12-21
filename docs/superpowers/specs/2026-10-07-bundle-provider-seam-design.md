@@ -803,15 +803,11 @@ exceptions à la politique, et le message de refus le dit.
 `OkfDocument.Body` reste une `string` synchrone (le passage à un accès
 asynchrone éventuel relève de #153).
 
-**Immuabilité : garantie affaiblie et documentée** (D3). L'image est remplacée
-d'un bloc au rafraîchissement, mais son **contenu n'est pas figé** :
-`Frontmatter.Set` modifie en place, et `Frontmatter.AsMapping()` renvoie le
-dictionnaire interne. L'image étant **partagée** entre consommateurs, la
-modifier n'est **pas supporté**, et la documentation le dit. #139 inclut un audit
-des endroits du dépôt qui modifient un document chargé ; le writer travaille déjà
-sur une copie superficielle (`WriteConcept(string, Frontmatter, string)`). Le
-vrai modèle figé, qui est un changement cassant de `Frontmatter`/`YamlMapping`,
-est #181.
+**Immuabilité des documents (#181).** L'image est remplacée d'un bloc au
+rafraîchissement. Chaque accès au frontmatter d'un document chargé donne une
+copie profonde éditable, y compris les collections YAML imbriquées. Les
+extensions de l'index racine suivent la même règle. Une modification de la
+copie reste locale à l'appelant. Voir le [modèle de copie](2026-12-21-frozen-snapshot-181-design.md).
 
 **5.2 Le détenteur d'image : `BundleHandle`.** Un objet par source réunit
 provider, options (politique de rafraîchissement, bornes, portabilité) et image
@@ -1700,9 +1696,8 @@ Ajoutés par la révision 6 :
   refusées jusqu'à ce que le bundle déclare un attester en fichier. Aucun bundle
   du dépôt n'est dans ce cas ; des hôtes externes peuvent l'être, d'où l'entrée
   de conformance et le CHANGELOG.
-- **Immuabilité** : tant que #181 n'est pas fait, un appelant qui modifie un
-  document d'une image partagée la corrompt pour tous ses consommateurs. C'est
-  documenté comme non supporté, sans être empêché.
+- **Immuabilité (#181)** : chaque lecture du frontmatter d'un document chargé
+  donne une copie éditable. Le writer reçoit la copie éditée pour l'enregistrer.
 - **Bundles existants sous Linux** dont des noms tombent sous `Strict` :
   diagnostics nouveaux. C'est l'hôte qui choisit de passer en `Native`.
 - **Borne d'entrées et gros dossiers** : comme elle compte toutes les entrées,

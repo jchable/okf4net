@@ -16,6 +16,7 @@ namespace OKF4net;
 public sealed class OkfDocument : IEquatable<OkfDocument>
 {
     private const string FrontmatterDelim = "---";
+    private bool _inSnapshot;
 
     /// <summary>
     /// Whether <paramref name="line"/> is a frontmatter fence: it is exactly
@@ -37,8 +38,19 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// </summary>
     internal static bool IsFenceLine(string line) => string.Equals(line, FrontmatterDelim, StringComparison.Ordinal);
 
-    /// <summary>The YAML frontmatter block (empty if the file had none).</summary>
-    public Frontmatter Frontmatter { get; }
+    /// <summary>
+    /// The YAML frontmatter block (empty if the file had none). Each access on a document
+    /// loaded into a bundle returns an editable deep copy (OKF v0.3 §4.1).
+    /// </summary>
+    public Frontmatter Frontmatter => _inSnapshot
+        ? Frontmatter.FromMapping(YamlReader.CopyMapping(StoredFrontmatter.AsMapping()))
+        : StoredFrontmatter;
+
+    /// <summary>The original YAML frontmatter, for readers that neither edit it nor expose it.</summary>
+    internal Frontmatter StoredFrontmatter { get; }
+
+    /// <summary>Protects the parser-owned frontmatter before the bundle publishes this document.</summary>
+    internal void SealForSnapshot() => _inSnapshot = true;
 
     /// <summary>
     /// Everything after the frontmatter. When <see cref="Parse"/> read a frontmatter block,
@@ -378,7 +390,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// <summary>Creates a document from frontmatter and a body.</summary>
     public OkfDocument(Frontmatter frontmatter, string body)
     {
-        Frontmatter = frontmatter;
+        StoredFrontmatter = frontmatter;
         Body = body;
     }
 
@@ -508,7 +520,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     {
         // Only the emitter's final line feed is removed: any other character .NET calls
         // white space (NEL, NBSP, U+3000...) is content of the last value.
-        var fmText = Frontmatter.AsMapping().ToYamlString().TrimEnd('\n');
+        var fmText = StoredFrontmatter.AsMapping().ToYamlString().TrimEnd('\n');
 
         // A lone LF after a final CR would make a CRLF, which Parse reads as one line
         // break and drops, CR included.
@@ -529,7 +541,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         var missing = new List<string>();
         foreach (var key in Frontmatter.RequiredKeys)
         {
-            var value = Frontmatter.Get(key);
+            var value = StoredFrontmatter.Get(key);
             if (value is null || value.IsEmptyValue)
             {
                 missing.Add(key);
@@ -561,7 +573,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// Whether the document carries a non-empty <c>type</c> (OKF v0.3 §3.2).
     /// In addition to the §11.2 absence rule, an empty mapping has no value for membership.
     /// </summary>
-    internal bool HasConformantType => Frontmatter.Present(Frontmatter.Get("type")) is not (null or YamlMapping { IsEmpty: true });
+    internal bool HasConformantType => Frontmatter.Present(StoredFrontmatter.Get("type")) is not (null or YamlMapping { IsEmpty: true });
 
     /// <summary>
     /// Extracts all inline markdown links from <see cref="Body"/>, skipping
@@ -594,7 +606,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// </remarks>
     public IReadOnlyList<Source> Sources()
     {
-        var fromFrontmatter = Frontmatter.Sources;
+        var fromFrontmatter = StoredFrontmatter.Sources;
         if (fromFrontmatter.Count > 0)
         {
             return fromFrontmatter;
@@ -619,7 +631,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// flag documents still using the pre-v0.2 citation form instead of the
     /// <c>sources</c> field.
     /// </summary>
-    public bool UsesLegacyCitations() => Frontmatter.Sources.Count == 0 && Citations().Count > 0;
+    public bool UsesLegacyCitations() => StoredFrontmatter.Sources.Count == 0 && Citations().Count > 0;
 
     /// <summary>
     /// Resolves the OKF v0.3 §10.3 sanctioned computation: the frontmatter
@@ -633,7 +645,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// </summary>
     public SanctionedComputation Computation()
     {
-        var contract = Frontmatter.ComputationContract;
+        var contract = StoredFrontmatter.ComputationContract;
         if (contract.HasMalformedComputation)
         {
             return default;
@@ -670,10 +682,10 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             }
         }
 
-        AddIfPresent("resource", Frontmatter.Resource);
+        AddIfPresent("resource", StoredFrontmatter.Resource);
 
         // v0.3 §6.2/§11.2: a path label names the stored position, including ignored entries.
-        foreach (var (index, item) in YamlValue.AsIndexedList(Frontmatter.Get("sources")))
+        foreach (var (index, item) in YamlValue.AsIndexedList(StoredFrontmatter.Get("sources")))
         {
             if (item is YamlMapping mapping)
             {
@@ -681,11 +693,11 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             }
         }
 
-        var contract = Frontmatter.ComputationContract;
+        var contract = StoredFrontmatter.ComputationContract;
         AddIfPresent("computation", contract.ComputationPath);
         AddIfPresent("executor.resource", contract.Executor?.Resource);
         AddIfPresent("attester.resource", contract.Attester?.Resource);
-        AddIfPresent("superseded_by", Frontmatter.SupersededBy);
+        AddIfPresent("superseded_by", StoredFrontmatter.SupersededBy);
 
         return result;
     }
@@ -698,13 +710,13 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     public bool Equals(OkfDocument? other) =>
         other is not null
         && (ReferenceEquals(this, other)
-            || (Frontmatter.Equals(other.Frontmatter) && string.Equals(Body, other.Body, StringComparison.Ordinal)));
+            || (StoredFrontmatter.Equals(other.StoredFrontmatter) && string.Equals(Body, other.Body, StringComparison.Ordinal)));
 
     /// <inheritdoc/>
     public override bool Equals(object? obj) => Equals(obj as OkfDocument);
 
     /// <inheritdoc/>
-    public override int GetHashCode() => HashCode.Combine(Frontmatter.GetHashCode(), Body);
+    public override int GetHashCode() => HashCode.Combine(StoredFrontmatter.GetHashCode(), Body);
 }
 
 /// <summary>
