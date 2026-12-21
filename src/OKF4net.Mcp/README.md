@@ -1,8 +1,8 @@
 # OKF4net.Mcp
 
 A local [Model Context Protocol](https://modelcontextprotocol.io) server that
-exposes one OKF knowledge bundle to Claude Desktop / Claude Code as read/write
-tools — the same way an Obsidian MCP server exposes a vault.
+exposes one OKF knowledge bundle to Claude Desktop / Claude Code (or VS Code, or
+any stdio MCP client) as read/write tools — the same way an Obsidian MCP server exposes a vault.
 
 ## Install
 
@@ -57,6 +57,70 @@ working and keeps meaning the same thing.
 > **Changed default.** Earlier versions registered the write tools unless
 > `OKF_MCP_READONLY=1` was set. If you relied on that, add
 > `OKF_MCP_WRITABLE=1`.
+
+## Use with VS Code
+
+`okf-mcp` is a plain stdio server, so VS Code (agent mode, GitHub Copilot) runs
+it like any other local MCP server: only the client-side file differs. Install
+the tool first (`dotnet tool install -g OKF4net.Mcp`), so that `okf-mcp` is on
+the `PATH` of the machine where VS Code runs the server (for a remote or Dev
+Container window, that is the remote machine).
+
+VS Code currently reads two formats, and the file names below are the ones its
+[MCP configuration reference](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)
+gives. Check that page if your VS Code version differs.
+
+**Copilot format** — a top-level `mcpServers` object, in a `.mcp.json` at the
+workspace root (to share the server with the people working in the repository)
+or in your personal `~/.copilot/mcp-config.json`:
+
+```json
+{
+  "mcpServers": {
+    "okf": {
+      "type": "stdio",
+      "command": "okf-mcp",
+      "args": ["${workspaceFolder}/knowledge"],
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+**Editor-managed format** (workspace `.vscode/mcp.json`, or the user-profile
+`mcp.json` that *MCP: Open User Configuration* opens) — a top-level `servers`
+object. VS Code marks this format as belonging to its deprecated Local harness,
+so prefer the one above for a new setup, and keep this one for a configuration
+that already uses it:
+
+```json
+{
+  "servers": {
+    "okf": {
+      "type": "stdio",
+      "command": "okf-mcp",
+      "args": ["${workspaceFolder}/knowledge"]
+    }
+  }
+}
+```
+
+In both, replace `knowledge` with the directory of your bundle (an
+`s3://<bucket>[/<prefix>]` root works the same way, see below). The bundle root
+may also be given as `"env": { "OKF_BUNDLE_ROOT": "..." }` instead of `args`.
+You can also run *MCP: Add Server* from the Command Palette and choose
+*Command (stdio)* with `okf-mcp <bundle>`.
+
+Then open the Chat view in **agent mode**, make sure the `okf` server is started
+(*MCP: List Servers*, or the tools picker of the chat input) and its tools are
+ticked: `okf_read_concept`, `okf_browse`, `okf_graph`, `okf_search`,
+`okf_validate_bundle`, `okf_changes_since` and the others listed under
+[Tools](#tools). Ask something the bundle covers and expand the tool call in the
+conversation to confirm that the answer came from it.
+
+The server is read-only unless you set `OKF_MCP_WRITABLE=1` in the entry's
+`env` (see above); `OKF_MCP_READONLY=1` still forces read-only and wins. For
+consulting a bundle from the editor, leave it read-only.
 
 ## "Read first" counts per server process, not per conversation
 

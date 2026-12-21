@@ -837,6 +837,40 @@ one. It is built from the same source as the native binary and gives the same
 verdicts. If both are installed, the first `okf` on `PATH` wins, while
 `dotnet okf` always runs the manifest's version.
 
+There is no separate linter to install: `okf validate` already is the
+zero-dependency bundle linter, and its exit code is the whole CI contract. In
+GitHub Actions, with the manifest above committed:
+
+```yaml
+# .github/workflows/okf.yml
+on: [push, pull_request]
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - run: dotnet tool restore
+      - run: dotnet okf validate ./knowledge
+```
+
+As a [pre-commit](https://pre-commit.com) hook, run it as a local hook on the
+machine's tool (`language: system` uses whatever `dotnet`/`okf` is installed):
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: local
+    hooks:
+      - id: okf-validate
+        name: okf validate
+        entry: dotnet okf validate ./knowledge
+        language: system
+        pass_filenames: false
+        files: ^knowledge/
+```
+
 On any OS, you can also build from source — see
 [Building & testing](#building--testing).
 
@@ -1539,7 +1573,9 @@ Then point Claude Desktop at a bundle in `claude_desktop_config.json`:
 ```
 
 `okf-mcp` serves the bundle **read-only by default**; set `OKF_MCP_WRITABLE=1`
-to register the four write tools as well. See
+to register the four write tools as well. It is a plain stdio server, so any MCP
+client can run it; [VS Code (agent mode)](src/OKF4net.Mcp/README.md#use-with-vs-code)
+needs only a different config file. See
 [`src/OKF4net.Mcp/README.md`](src/OKF4net.Mcp/README.md) for the full tool list, or the
 [MCP setup guide on the site](https://jchable.github.io/okf4net/docs/mcp/).
 [`samples/second-brain/`](samples/second-brain/README.md) is a read-write

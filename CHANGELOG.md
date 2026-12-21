@@ -37,6 +37,12 @@ and this project adheres to
 
 ### Added
 
+- **Documentation: `okf-mcp` in VS Code (#16) and `okf validate` in CI (#161).**
+  The MCP server README gains a "Use with VS Code" section (the Copilot
+  `mcpServers` format and the editor-managed `servers` format, agent mode,
+  read-only default). The root README gains a GitHub Actions recipe and a
+  pre-commit hook around `okf validate`, which already is the zero-dependency
+  bundle linter: no separate linter is shipped.
 - **Typed bundle write results (#262).** `BundleConceptWriter` now offers synchronous
   and asynchronous typed methods for writing concepts, updating concept bodies
   atomically, and appending log entries. Callers get the outcome, target key,
