@@ -260,16 +260,16 @@ public class BundleHandleTests
     private static WeakReference LoadAndForget(BundleHandle handle) => new(handle.Current);
 
     [Fact]
-    public void A_writer_over_a_handle_invalidates_it_after_each_write_and_still_notifies()
+    public void A_writer_over_a_handle_publishes_the_committed_write_before_notifying()
     {
         var storage = Storage();
         using var handle = new BundleHandle(storage);
         var notified = 0;
-        var staleInCallback = false;
+        Bundle? inCallback = null;
         var writer = new BundleConceptWriter(handle, onWriteCommitted: () =>
         {
             notified++;
-            staleInCallback = handle.IsStale; // the handle is invalidated BEFORE the caller's notification
+            inCallback = handle.Current;
         });
         Assert.Equal(1, handle.Current.Count);
 
@@ -277,8 +277,8 @@ public class BundleHandleTests
 
         Assert.StartsWith("Written", result, StringComparison.Ordinal);
         Assert.Equal(1, notified);
-        Assert.True(staleInCallback);
-        Assert.True(handle.IsStale);
+        Assert.False(handle.IsStale);
+        Assert.Same(handle.Current, inCallback);
         Assert.Equal(2, handle.Current.Count);
         Assert.Throws<NotSupportedException>(() => writer.BundleRoot);
     }

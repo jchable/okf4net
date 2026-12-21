@@ -765,10 +765,16 @@ change; the next access compares the token — a signal is a hint, never a
 reload by itself, and asking for `Notify` over a provider that cannot signal is
 an `ArgumentException`).
 
-Sharing is explicit: `new OkfBundleTools(handle)` and `new
-BundleConceptWriter(handle)` work on that image (the writer invalidates it
-after each committed write), an `OkfContextProvider` built over the tool set
-uses the tool set's handle, and two consumers built from a root string
+Sharing is explicit. `new OkfBundleTools(handle)` and `new
+BundleConceptWriter(handle)` work on that image. After a committed write,
+the writer can update a current snapshot using the committed text, a fresh
+provider token and one verification listing. It leaves a reload pending
+when the evidence differs, required data would need a read, or another
+consumer invalidates the handle during the update. As with token-based
+refresh, an external edit that preserves the reported name, size and
+modification time can go unnoticed. Call `RefreshAsync()` to force a reload.
+An `OkfContextProvider` built over the tool set uses the tool set's handle,
+and two consumers built from a root string
 (`new OkfBundleTools(root)`) have two handles and two images. `tools.Handle`
 is the handle a tool set serves from; `tools.Location` the provider's
 displayable location. The image is replaced as a whole. Its concept and

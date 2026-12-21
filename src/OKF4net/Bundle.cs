@@ -192,13 +192,27 @@ public sealed class Bundle
     private readonly Dictionary<ConceptId, (ReplacementResult Step, bool Malformed)> _replacementPaths = [];
     private readonly Dictionary<ConceptId, ReplacementResult> _replacements = [];
     private readonly bool _allowsLegacyPathFallback;
+    private readonly long _metadataEstimate;
+    private readonly IReadOnlyList<BundleListing> _listing;
+    private readonly Dictionary<BundleKey, LoadedMarkdown> _markdown;
+
+    internal readonly record struct SnapshotWrite(BundleKey Key, BundleObjectVersion? Version, string? Text, int ByteCount)
+    {
+        internal BundleObjectVersion ObjectVersion => new(Version!.Value.Token);
+    }
+
+    private sealed record LoadedMarkdown(
+        BundleObjectVersion? Version, long Estimate, Concept? Concept = null,
+        IReadOnlyList<ConceptLink>? Links = null, NonConceptFile? NonConcept = null, BundleParseError? Problem = null);
+
+    private sealed record Derivation(Bundle Previous, SnapshotWrite Write);
 
     private Bundle(
         IBundleProvider provider,
         BundleLoadOptions options,
         BundleKeyValidator validator,
         BundleVersion version,
-        (BundleMetadata Metadata, bool AllowsLegacyPathFallback) metadata,
+        (BundleMetadata Metadata, bool AllowsLegacyPathFallback, long Estimate) metadata,
         List<Concept> concepts,
         List<NonConceptFile> nonConceptFiles,
         Dictionary<ConceptId, int> index,
@@ -211,14 +225,19 @@ public sealed class Bundle
         Dictionary<BundleKey, BundleObjectVersion> objectVersions,
         List<IReadOnlyList<ConceptLink>> scannedLinks,
         IReadOnlyList<BundleKey> listedKeys,
+        IReadOnlyList<BundleListing> listing,
+        Dictionary<BundleKey, LoadedMarkdown> markdown,
         long estimatedMemoryBytes,
+        Bundle? previous,
         CancellationToken ct)
     {
         Provider = provider;
         Options = options;
         _validator = validator;
         Version = version;
-        (Metadata, _allowsLegacyPathFallback) = metadata;
+        (Metadata, _allowsLegacyPathFallback, _metadataEstimate) = metadata;
+        _listing = listing;
+        _markdown = markdown;
         Concepts = new SnapshotList<Concept>(concepts);
         NonConceptFiles = new SnapshotList<NonConceptFile>(nonConceptFiles);
         _index = index;
@@ -237,6 +256,12 @@ public sealed class Bundle
         ObjectVersions = new SnapshotDictionary<BundleKey, BundleObjectVersion>(objectVersions);
         ExecutableResources = new SnapshotDictionary<ConceptId, ExecutableResourceSurvey>(_executableResources);
         (_outbound, _backlinks) = BuildGraph(concepts, index, scannedLinks, listedKeys, this, ct);
+        if (previous is not null)
+        {
+            ShareUnchanged(_outbound, previous._outbound);
+            ShareUnchanged(_backlinks, previous._backlinks);
+        }
+
         EstimatedMemoryBytes = estimatedMemoryBytes + SnapshotMemory.OfLinks(_outbound.Values.Sum(links => links.Count(link => link.Field is not null)));
         if (Options.MemoryCeilingBytes is { } ceiling && EstimatedMemoryBytes > ceiling)
         {
@@ -244,6 +269,17 @@ public sealed class Bundle
         }
 
         BuildReplacements(ct);
+    }
+
+    private static void ShareUnchanged<T>(Dictionary<ConceptId, SnapshotList<T>> current, Dictionary<ConceptId, SnapshotList<T>> previous)
+    {
+        foreach (var (id, items) in current)
+        {
+            if (previous.TryGetValue(id, out var old) && items.SequenceEqual(old))
+            {
+                current[id] = old;
+            }
+        }
     }
 
     /// <summary>
@@ -334,8 +370,6 @@ public sealed class Bundle
         }
 
         var limits = options.Limits;
-        var validator = new BundleKeyValidator(provider.NativeConstraints, options.KeyPolicy, options.ExtraKeyValidators);
-
         // One provider scope for the whole load: a provider that supports it lists each
         // directory once for the listing, the version and every read, and keeps nothing past
         // this call (FileSystemBundleProvider's BeginScope says what is and is not reused).
@@ -362,9 +396,10 @@ public sealed class Bundle
         List<string> overLength;
         var ceiling = options.MemoryCeilingBytes;
         var declaredLengths = ceiling is null ? null : new Dictionary<string, long>(StringComparer.Ordinal);
+        var listing = new List<BundleListing>();
         try
         {
-            (treeInput, overLength) = await ListNamesAsync(provider, limits, ct, declaredLengths: declaredLengths).ConfigureAwait(false);
+            (treeInput, overLength) = await ListNamesAsync(provider, limits, ct, declaredLengths: declaredLengths, listingFacts: listing).ConfigureAwait(false);
         }
         catch (BundleProviderException e)
         {
@@ -375,6 +410,60 @@ public sealed class Bundle
             throw new BundleLoadException($"I/O error while listing the bundle ({e.GetType().Name})", e);
         }
 
+        return (await BuildSnapshotAsync(provider, options, version, treeInput, overLength, listing, declaredLengths, readDegree, null, ct).ConfigureAwait(false))!;
+    }
+
+    /// <summary>Verifies the storage evidence and rebuilds the snapshot from the committed text and retained object state.</summary>
+    internal async ValueTask<Bundle?> DeriveAfterWriteAsync(SnapshotWrite write, CancellationToken ct)
+    {
+        // The verification listing must be fresh even on providers that memoize walks within a scope.
+        var version = await Provider.GetVersionAsync(Options.Limits, ct).ConfigureAwait(false);
+        var listing = new List<BundleListing>();
+        var (treeInput, overLength) = await ListNamesAsync(Provider, Options.Limits, ct, listingFacts: listing).ConfigureAwait(false);
+        if (version.Token is null || !ListingMatchesWrite(listing, write))
+        {
+            return null;
+        }
+
+        return await BuildSnapshotAsync(Provider, Options, version, treeInput, overLength, listing, null, 1, new Derivation(this, write), ct).ConfigureAwait(false);
+    }
+
+    private bool ListingMatchesWrite(List<BundleListing> fresh, SnapshotWrite write)
+    {
+        var name = write.Key.ToString();
+        var old = _listing.ToDictionary(entry => entry.RawName, StringComparer.Ordinal);
+        var existed = old.Remove(name);
+        var found = false;
+        foreach (var entry in fresh)
+        {
+            if (entry.RawName == name)
+            {
+                if (found || write.Text is null || write.Version is not { Token: not null }
+                    || entry.Length != write.ByteCount || (entry.Version is { } listed && listed != write.Version)
+                    || (entry.ModifiedTicks is not null && entry.ModifiedTicks != write.Version.Value.CommittedModifiedTicks))
+                {
+                    return false;
+                }
+
+                found = true;
+            }
+            else if (!old.Remove(entry.RawName, out var previous) || entry != previous || entry.ModifiedTicks != previous.ModifiedTicks)
+            {
+                return false;
+            }
+        }
+
+        return old.Count == 0 && (write.Text is null ? existed && !found : found);
+    }
+
+    private static async ValueTask<Bundle?> BuildSnapshotAsync(
+        IBundleProvider provider, BundleLoadOptions options, BundleVersion version,
+        List<string> treeInput, List<string> overLength, List<BundleListing> listing,
+        Dictionary<string, long>? declaredLengths, int readDegree, Derivation? derivation, CancellationToken ct)
+    {
+        var limits = options.Limits;
+        var ceiling = options.MemoryCeilingBytes;
+        var validator = new BundleKeyValidator(provider.NativeConstraints, options.KeyPolicy, options.ExtraKeyValidators);
         var parseProblems = new List<BundleParseError>();
         var rejectedKeys = new HashSet<BundleKey>();
         foreach (var raw in overLength)
@@ -411,12 +500,13 @@ public sealed class Bundle
         var portabilityIssues = FindPortabilityIssues(provider, options, treeInput, overLength, mdKeys);
 
         var conceptKeys = mdKeys.Where(k => k.Name is not (IndexFilename or LogFilename)).ToList();
+        var listingEstimate = SnapshotMemory.OfListing(listing, conceptKeys.Count);
 
         // The memory ceiling (#151), first from the sizes the listing declared: their estimate is what the
         // reads would add up to at least, so a bundle already over the ceiling is refused before any read.
         if (ceiling is { } before && declaredLengths is not null)
         {
-            var declared = 0L;
+            var declared = listingEstimate;
             foreach (var key in conceptKeys)
             {
                 // An object over the byte bound is skipped by the reads as a parse problem and never enters the
@@ -438,22 +528,24 @@ public sealed class Bundle
         var indexKeys = new List<BundleKey>();
         var logKeys = new List<BundleKey>();
         var objectVersions = new Dictionary<BundleKey, BundleObjectVersion>();
-        var chunk = new byte[ReadChunkBytes]; // one copy buffer for every object of this load
+        var markdown = new Dictionary<BundleKey, LoadedMarkdown>();
+        var chunk = derivation is null ? new byte[ReadChunkBytes] : []; // derivation never opens an object
 
         // Without a ceiling every concept is read ahead, up to the degree. With one, the reads go a window of `readDegree`
         // keys at a time, each window started when the loop reaches its first key: a concept's links, alias copies and
         // expanded tags, which count toward the ceiling, are known only once it is parsed, so reading everything first
         // would download a bundle the first concepts already refuse. A window is still read in parallel, and the loop still
         // meets the keys in order.
-        var prefetched = ceiling is null
+        var prefetched = ceiling is null && derivation is null
             ? await PrefetchConceptsAsync(provider, conceptKeys, limits, readDegree, null, ct).ConfigureAwait(false)
             : new Dictionary<BundleKey, PrefetchedRead>();
         var conceptRank = 0;
-        var estimate = 0L;
+        var estimate = listingEstimate;
         var scannedLinks = new List<IReadOnlyList<ConceptLink>>();
 
         foreach (var key in mdKeys)
         {
+            ct.ThrowIfCancellationRequested();
             switch (key.Name)
             {
                 case IndexFilename:
@@ -475,123 +567,47 @@ public sealed class Bundle
                         }
 
                         conceptRank++;
-                        string text;
-                        try
+                        LoadedMarkdown loaded;
+                        if (derivation is null)
                         {
-                            ct.ThrowIfCancellationRequested();
-                            (string Text, BundleObjectVersion Version) read;
-                            if (prefetched.TryGetValue(key, out var ahead))
+                            loaded = await ReadMarkdownAsync(provider, key, options, chunk, prefetched, estimate, ct).ConfigureAwait(false);
+                        }
+                        else if (derivation.Write.Key.Equals(key))
+                        {
+                            if (derivation.Write.Text is not { } text || derivation.Write.ByteCount > limits.MaxObjectBytes)
                             {
-                                ahead.Failure?.Throw(); // the failure of this object, at its own rank: the loop meets the lowest first
-                                read = (ahead.Text!, ahead.Version);
-                            }
-                            else
-                            {
-                                read = await ReadTextAtAsync(provider, key, limits, chunk, null, ct, classifyMarkdownEncoding: true).ConfigureAwait(false);
+                                return null;
                             }
 
-                            text = read.Text;
-                            objectVersions[key] = read.Version;
+                            loaded = ParseMarkdown(provider, key, text, derivation.Write.ObjectVersion, estimate, ceiling);
                         }
-                        catch (BundleObjectTooLargeException e)
+                        else if (!derivation.Previous._markdown.TryGetValue(key, out loaded!))
                         {
-                            parseProblems.Add(new BundleParseError(key.ToString(), key, e.Message));
-                            break;
-                        }
-                        catch (BundleProviderException e)
-                        {
-                            throw Translate(e, key);
-                        }
-                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                        {
-                            throw new BundleLoadException($"I/O error reading '{key}' ({e.GetType().Name})", e);
-                        }
-                        catch (MarkdownEncodingException e)
-                        {
-                            nonConceptFiles.Add(new NonConceptFile(key, NonConceptReason.NotUtf8));
-                            if (e.HasOpeningFence)
-                            {
-                                // OKF v0.3 §4 and §11.1: an opened frontmatter block must parse.
-                                parseProblems.Add(new BundleParseError(key.ToString(), key, "file is not valid UTF-8")
-                                {
-                                    Code = DiagnosticCode.NotUtf8,
-                                });
-                            }
-
-                            objectVersions[key] = e.Version;
-                            estimate += SnapshotMemory.OfObject(e.ByteCount) + SnapshotMemory.OfName(key, provider.Location)
-                                + SnapshotMemory.OfNonConceptFiles(1);
-                            if (ceiling is { } unreadable && estimate > unreadable)
-                            {
-                                throw Translate(new BundleMemoryCeilingExceededException(unreadable, estimate), null);
-                            }
-
-                            break;
-                        }
-                        catch (System.Text.DecoderFallbackException)
-                        {
-                            throw new BundleLoadException("I/O error: stream did not contain valid UTF-8");
+                            return null; // a previously rejected key is now admitted and would need a read
                         }
 
-                        // Then as the reads go, in key order: the load stops at the first object that takes the
-                        // running estimate over the ceiling, never after reading everything.
-                        estimate += SnapshotMemory.OfText(text) + SnapshotMemory.OfName(key, provider.Location);
-                        if (ceiling is { } during && estimate > during)
+                        markdown.Add(key, loaded);
+                        estimate += loaded.Estimate;
+                        CheckMemoryCeiling(ceiling, estimate);
+                        if (loaded.Version is { } objectVersion)
                         {
-                            throw Translate(new BundleMemoryCeilingExceededException(during, estimate), null);
+                            objectVersions.Add(key, objectVersion);
                         }
 
-                        OkfDocument document;
-                        try
+                        if (loaded.Concept is { } concept)
                         {
-                            document = OkfDocument.Parse(text);
-                        }
-                        catch (DocumentParseException e)
-                        {
-                            parseProblems.Add(new BundleParseError(key.ToString(), key, e.Message));
-                            break;
+                            concepts.Add(concept);
+                            scannedLinks.Add(loaded.Links!);
                         }
 
-                        // OKF v0.3 §3.2: only a readable frontmatter with a non-empty type is a concept, and
-                        // any other file does not affect conformance, whatever its name: classified before
-                        // an id is built. The reason and opening-fence hints are kept, never its document.
-                        if (!document.HasConformantType)
+                        if (loaded.NonConcept is { } nonConcept)
                         {
-                            nonConceptFiles.Add(new NonConceptFile(key, document.HasFrontmatterBlock ? NonConceptReason.NoType : NonConceptReason.NoFrontmatter)
-                            {
-                                DisplacedFenceCause = document.DisplacedFirstLineFenceCause(),
-                                FenceHasTrailingBlanks = document.FirstLineIsFenceWithTrailingBlanks(),
-                            });
-                            estimate += SnapshotMemory.OfNonConceptFiles(1);
-                            if (ceiling is { } classified && estimate > classified)
-                            {
-                                throw Translate(new BundleMemoryCeilingExceededException(classified, estimate), null);
-                            }
-
-                            break;
+                            nonConceptFiles.Add(nonConcept);
                         }
 
-                        try
+                        if (loaded.Problem is { } problem)
                         {
-                            var id = ConceptId.FromKey(key);
-                            document.SealForSnapshot();
-                            concepts.Add(new Concept(id, BundleDisplayPath.Compose(provider.Location, key), document) { Key = key });
-
-                            // The links are scanned once, here, for the estimate and for the graph built below.
-                            var links = document.Links();
-                            scannedLinks.Add(links);
-
-                            // What only the parse knows: the links, and the frontmatter's values (the nodes written
-                            // out and those aliases copied, the tags kept).
-                            estimate += SnapshotMemory.OfLinks(links.Count) + SnapshotMemory.OfFrontmatter(document);
-                            if (ceiling is { } parsed && estimate > parsed)
-                            {
-                                throw Translate(new BundleMemoryCeilingExceededException(parsed, estimate), null);
-                            }
-                        }
-                        catch (ConceptIdException e)
-                        {
-                            parseProblems.Add(new BundleParseError(key.ToString(), key, e.Message));
+                            parseProblems.Add(problem);
                         }
 
                         break;
@@ -605,12 +621,37 @@ public sealed class Bundle
             index[concepts[i].Id] = i;
         }
 
-        var (metadata, allowsLegacyPathFallback, metadataEstimate) = await ReadMetadataAsync(provider, limits, indexKeys, chunk, ct).ConfigureAwait(false);
-        estimate += metadataEstimate;
-        if (ceiling is { } withMetadata && estimate > withMetadata)
+        var rootIndex = BundleKey.Parse(IndexFilename);
+        (BundleMetadata Metadata, bool AllowsLegacyPathFallback, long Estimate) metadata;
+        if (derivation is null)
         {
-            throw Translate(new BundleMemoryCeilingExceededException(withMetadata, estimate), null);
+            metadata = await ReadMetadataAsync(provider, limits, indexKeys, chunk, ct).ConfigureAwait(false);
         }
+        else if (!indexKeys.Contains(rootIndex))
+        {
+            metadata = (new BundleMetadata(), true, 0);
+        }
+        else if (derivation.Write.Key.Equals(rootIndex))
+        {
+            if (derivation.Write.Text is not { } text || derivation.Write.ByteCount > limits.MaxObjectBytes)
+            {
+                return null;
+            }
+
+            metadata = ParseMetadata(text);
+        }
+        else if (derivation.Previous.IndexKeys.Contains(rootIndex))
+        {
+            var old = derivation.Previous;
+            metadata = (old.Metadata, old._allowsLegacyPathFallback, old._metadataEstimate);
+        }
+        else
+        {
+            return null;
+        }
+
+        estimate += metadata.Estimate;
+        CheckMemoryCeiling(ceiling, estimate);
 
         // One path order for every problem, whatever stage found it (a bound, the tree
         // validation, the read, the parse): the order the loader before the seam reported its
@@ -619,13 +660,101 @@ public sealed class Bundle
         // names that compare equal (`a\b.md` and `a/b.md`) keep the order they were found in.
         parseProblems = [.. parseProblems.OrderBy(p => p.RawName, Comparer<string>.Create(PathOrdering.CompareComponentWise))];
 
-        var bundle = new Bundle(provider, options, validator, version, (metadata, allowsLegacyPathFallback), concepts, nonConceptFiles, index, indexKeys, logKeys, parseProblems, rejectedKeys, tree.RejectedPrefixes.ToList(), portabilityIssues, objectVersions, scannedLinks, tree.Accepted, estimate, ct);
+        var bundle = new Bundle(provider, options, validator, version, metadata, concepts, nonConceptFiles, index, indexKeys, logKeys, parseProblems, rejectedKeys, tree.RejectedPrefixes.ToList(), portabilityIssues, objectVersions, scannedLinks, tree.Accepted, listing, markdown, estimate, derivation?.Previous, ct);
 
         // The executable resources of every §10 concept are read and hashed now (spec §5.1),
         // inside the load's scope, so that an execution can later be pinned to the version
         // this image was loaded with. A resource's own problem is a state, never a load failure.
-        await bundle.SurveyExecutableResourcesAsync(chunk, ct).ConfigureAwait(false);
+        await bundle.SurveyExecutableResourcesAsync(chunk, derivation, ct).ConfigureAwait(false);
+        bundle.EstimatedMemoryBytes += SnapshotMemory.OfExecutableSurvey(bundle._surveyProbes.Count, bundle._surveyReads.Count);
+        CheckMemoryCeiling(ceiling, bundle.EstimatedMemoryBytes);
         return bundle;
+    }
+
+    private static void CheckMemoryCeiling(long? ceiling, long estimate)
+    {
+        if (ceiling is { } limit && estimate > limit)
+        {
+            throw Translate(new BundleMemoryCeilingExceededException(limit, estimate), null);
+        }
+    }
+
+    private static async ValueTask<LoadedMarkdown> ReadMarkdownAsync(
+        IBundleProvider provider, BundleKey key, BundleLoadOptions options, byte[] chunk,
+        Dictionary<BundleKey, PrefetchedRead> prefetched, long estimate, CancellationToken ct)
+    {
+        try
+        {
+            (string Text, BundleObjectVersion Version) read;
+            if (prefetched.TryGetValue(key, out var ahead))
+            {
+                ahead.Failure?.Throw(); // the lowest-ranked failure is observed first
+                read = (ahead.Text!, ahead.Version);
+            }
+            else
+            {
+                read = await ReadTextAtAsync(provider, key, options.Limits, chunk, null, ct, classifyMarkdownEncoding: true).ConfigureAwait(false);
+            }
+
+            return ParseMarkdown(provider, key, read.Text, read.Version, estimate, options.MemoryCeilingBytes);
+        }
+        catch (BundleObjectTooLargeException e)
+        {
+            return new(null, 0, Problem: new BundleParseError(key.ToString(), key, e.Message));
+        }
+        catch (BundleProviderException e)
+        {
+            throw Translate(e, key);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new BundleLoadException($"I/O error reading '{key}' ({e.GetType().Name})", e);
+        }
+        catch (MarkdownEncodingException e)
+        {
+            // OKF v0.3 §4 and §11.1: an opened frontmatter block must parse.
+            var problem = e.HasOpeningFence
+                ? new BundleParseError(key.ToString(), key, "file is not valid UTF-8") { Code = DiagnosticCode.NotUtf8 }
+                : null;
+            var bytes = SnapshotMemory.OfObject(e.ByteCount) + SnapshotMemory.OfName(key, provider.Location)
+                + SnapshotMemory.OfNonConceptFiles(1);
+            return new(e.Version, bytes, NonConcept: new NonConceptFile(key, NonConceptReason.NotUtf8), Problem: problem);
+        }
+        catch (System.Text.DecoderFallbackException)
+        {
+            throw new BundleLoadException("I/O error: stream did not contain valid UTF-8");
+        }
+    }
+
+    private static LoadedMarkdown ParseMarkdown(
+        IBundleProvider provider, BundleKey key, string text, BundleObjectVersion version, long estimate, long? ceiling)
+    {
+        var bytes = SnapshotMemory.OfText(text) + SnapshotMemory.OfName(key, provider.Location);
+        CheckMemoryCeiling(ceiling, estimate + bytes);
+        try
+        {
+            var document = OkfDocument.Parse(text);
+            // OKF v0.3 §3.2: classify membership before building the id.
+            if (!document.HasConformantType)
+            {
+                return new(version, bytes + SnapshotMemory.OfNonConceptFiles(1),
+                    NonConcept: new NonConceptFile(key, document.HasFrontmatterBlock ? NonConceptReason.NoType : NonConceptReason.NoFrontmatter)
+                    {
+                        DisplacedFenceCause = document.DisplacedFirstLineFenceCause(),
+                        FenceHasTrailingBlanks = document.FirstLineIsFenceWithTrailingBlanks(),
+                    });
+            }
+
+            var id = ConceptId.FromKey(key);
+            document.SealForSnapshot();
+            var concept = new Concept(id, BundleDisplayPath.Compose(provider.Location, key), document) { Key = key };
+            var links = document.Links();
+            return new(version, bytes + SnapshotMemory.OfLinks(links.Count) + SnapshotMemory.OfFrontmatter(document), concept, links);
+        }
+        catch (Exception e) when (e is DocumentParseException or ConceptIdException)
+        {
+            return new(version, bytes, Problem: new BundleParseError(key.ToString(), key, e.Message));
+        }
     }
 
     /// <summary>
@@ -754,12 +883,12 @@ public sealed class Bundle
     /// provider refusal that is not the resource's own path) still fails the load, as it would
     /// without the survey (spec §5.1, revision 6).
     /// </summary>
-    private async ValueTask SurveyExecutableResourcesAsync(byte[] chunk, CancellationToken ct)
+    private async ValueTask SurveyExecutableResourcesAsync(byte[] chunk, Derivation? derivation, CancellationToken ct)
     {
         // One read per KEY per load (design decision 17): N concepts sharing one file cost one read.
-        var readKeys = new Dictionary<BundleKey, (ExecutableResourceState State, BundleObjectVersion? Version)>();
         foreach (var concept in Concepts)
         {
+            ct.ThrowIfCancellationRequested();
             var frontmatter = concept.Document.StoredFrontmatter;
             if (!frontmatter.IsAttestedComputation)
             {
@@ -768,19 +897,19 @@ public sealed class Bundle
 
             var contract = frontmatter.ComputationContract;
             _executableResources[concept.Id] = new ExecutableResourceSurvey(
-                await SurveyResourceAsync(concept, "computation", contract.ComputationPath, chunk, readKeys, ct).ConfigureAwait(false),
-                await SurveyResourceAsync(concept, "attester.resource", contract.Attester?.Resource, chunk, readKeys, ct).ConfigureAwait(false));
+                await SurveyResourceAsync(concept, "computation", contract.ComputationPath, chunk, derivation, ct).ConfigureAwait(false),
+                await SurveyResourceAsync(concept, "attester.resource", contract.Attester?.Resource, chunk, derivation, ct).ConfigureAwait(false));
         }
     }
 
-    private async ValueTask<ExecutableResource> SurveyResourceAsync(Concept concept, string field, string? rawPath, byte[] chunk, Dictionary<BundleKey, (ExecutableResourceState State, BundleObjectVersion? Version)> readKeys, CancellationToken ct)
+    private async ValueTask<ExecutableResource> SurveyResourceAsync(Concept concept, string field, string? rawPath, byte[] chunk, Derivation? derivation, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(rawPath))
         {
             return new ExecutableResource(field, null, ExecutableResourceState.Undeclared, null, null);
         }
 
-        var (path, status) = await ResolveResourceAsync(concept, rawPath, ProbeResourceKeyAsync, ct, _declaredComputationKeys).ConfigureAwait(false);
+        var (path, status) = await ResolveResourceAsync(concept, rawPath, ProbeAsync, ct, _declaredComputationKeys).ConfigureAwait(false);
         var key = path.Key;
         switch (status)
         {
@@ -792,14 +921,69 @@ public sealed class Bundle
                 return new ExecutableResource(field, rawPath, ExecutableResourceState.Missing, null, null);
         }
 
-        if (readKeys.TryGetValue(key!, out var known))
+        if (!_surveyReads.TryGetValue(key!, out var result))
         {
-            return new ExecutableResource(field, rawPath, known.State, key, known.Version);
+            if (derivation is null)
+            {
+                result = await ReadForSurveyAsync(key!, chunk, ct).ConfigureAwait(false);
+            }
+            else if (derivation.Write.Key.Equals(key))
+            {
+                if (!derivation.Previous._surveyReads.TryGetValue(key!, out var previous) || previous.State != ExecutableResourceState.Pinned)
+                {
+                    throw new InvalidOperationException("The written executable resource needs a fresh read.");
+                }
+
+                result = derivation.Write.ByteCount > Options.Limits.MaxObjectBytes
+                    ? (ExecutableResourceState.TooLarge, null)
+                    : (ExecutableResourceState.Pinned, derivation.Write.ObjectVersion);
+            }
+            else if (!derivation.Previous._surveyReads.TryGetValue(key!, out result))
+            {
+                throw new InvalidOperationException("The executable resource needs a fresh read.");
+            }
+
+            _surveyReads.Add(key!, result);
         }
 
-        var result = await ReadForSurveyAsync(key!, chunk, ct).ConfigureAwait(false);
-        readKeys[key!] = (result.State, result.Version);
         return new ExecutableResource(field, rawPath, result.State, key, result.Version);
+
+        async ValueTask<ResourceResolutionStatus> ProbeAsync(BundleKey candidate, CancellationToken token)
+        {
+            if (!IsKeyAllowed(candidate, out _))
+            {
+                return ResourceResolutionStatus.Unsafe;
+            }
+
+            if (derivation is null)
+            {
+                var current = await ProbeAllowedResourceKeyAsync(candidate, token).ConfigureAwait(false);
+                _surveyProbes[candidate] = current;
+                return current;
+            }
+
+            ResourceResolutionStatus known;
+            var writtenKey = derivation.Write.Key;
+            if (writtenKey.Equals(candidate))
+            {
+                known = derivation.Write.Text is null ? ResourceResolutionStatus.Missing : ResourceResolutionStatus.Resolved;
+            }
+            else
+            {
+                // A file/directory transition can affect a probe even when the candidate was not written.
+                var folded = _validator.FoldKeyText(candidate);
+                var written = _validator.FoldKeyText(writtenKey);
+                if (folded == written || folded.StartsWith(written + "/", StringComparison.Ordinal)
+                    || written.StartsWith(folded + "/", StringComparison.Ordinal)
+                    || !derivation.Previous._surveyProbes.TryGetValue(candidate, out known))
+                {
+                    throw new InvalidOperationException("The executable resource needs a fresh probe.");
+                }
+            }
+
+            _surveyProbes[candidate] = known;
+            return known;
+        }
     }
 
     private async ValueTask<(ExecutableResourceState State, BundleObjectVersion? Version)> ReadForSurveyAsync(BundleKey key, byte[] chunk, CancellationToken ct)
@@ -911,7 +1095,7 @@ public sealed class Bundle
     /// bounds. <paramref name="includeDotNames"/> requests the raw storage listing for scope
     /// erasure: temporaries and dot directories may contain memory and must remain visible.</para>
     /// </summary>
-    internal static async ValueTask<(List<string> TreeInput, List<string> OverLength)> ListNamesAsync(IBundleProvider provider, BundleLimits limits, CancellationToken ct, BundleKey? under = null, Dictionary<string, long>? declaredLengths = null, bool includeDotNames = false)
+    internal static async ValueTask<(List<string> TreeInput, List<string> OverLength)> ListNamesAsync(IBundleProvider provider, BundleLimits limits, CancellationToken ct, BundleKey? under = null, Dictionary<string, long>? declaredLengths = null, bool includeDotNames = false, List<BundleListing>? listingFacts = null)
     {
         var treeInput = new List<string>();
         var overLength = new List<string>();
@@ -945,6 +1129,7 @@ public sealed class Bundle
                 throw new BundleLimitExceededException(BundleBound.Depth, limits.MaxDepth);
             }
 
+            listingFacts?.Add(listing);
             if (System.Text.Encoding.UTF8.GetByteCount(raw) > keyByteBound)
             {
                 overLength.Add(raw);
@@ -1082,7 +1267,7 @@ public sealed class Bundle
     /// <summary>The options the bundle was loaded with.</summary>
     public BundleLoadOptions Options { get; }
 
-    /// <summary>The provider's bundle token at load time (spec §5.1).</summary>
+    /// <summary>The provider's bundle token when the image was loaded or verified after a host write (spec §5.1).</summary>
     public BundleVersion Version { get; }
 
     /// <summary>
@@ -1097,10 +1282,11 @@ public sealed class Bundle
     /// <see cref="BundleLoadOptions.MemoryCeilingBytes"/> is enforced against. The root index's retained
     /// metadata is charged for its YAML block and parsed values. Index bodies, <c>log.md</c> and the
     /// executable resources surveyed at the load are discarded, so their contents are not counted.
+    /// Listing facts, reusable Markdown state and executable resource observations are charged.
     /// Non-concepts are charged only for their text (or byte count when not UTF-8) and name;
     /// their documents are discarded, so that part of the estimate is deliberately conservative.
     /// </summary>
-    public long EstimatedMemoryBytes { get; }
+    public long EstimatedMemoryBytes { get; private set; }
 
     /// <summary>The keys of every <c>index.md</c>, in load order; <see cref="BundleDisplayPath.Compose"/> with <see cref="Location"/> gives their display paths (the obsolete <c>IndexFiles</c>).</summary>
     public IReadOnlyList<BundleKey> IndexKeys { get; }
@@ -1132,6 +1318,8 @@ public sealed class Bundle
 
     private readonly Dictionary<ConceptId, ExecutableResourceSurvey> _executableResources = [];
     private readonly HashSet<BundleKey> _declaredComputationKeys = [];
+    private readonly Dictionary<BundleKey, ResourceResolutionStatus> _surveyProbes = [];
+    private readonly Dictionary<BundleKey, (ExecutableResourceState State, BundleObjectVersion? Version)> _surveyReads = [];
 
     /// <summary>Whether a §10.2 declaration names this key, including a candidate with no stored object.</summary>
     internal bool IsDeclaredComputationResource(BundleKey key) => _declaredComputationKeys.Contains(key);
@@ -1372,6 +1560,11 @@ public sealed class Bundle
             throw Translate(e, key);
         }
 
+        return ParseMetadata(text);
+    }
+
+    private static (BundleMetadata Metadata, bool AllowsLegacyPathFallback, long Estimate) ParseMetadata(string text)
+    {
         OkfDocument doc;
         try
         {
@@ -1617,6 +1810,11 @@ public sealed class Bundle
             return ResourceResolutionStatus.Unsafe;
         }
 
+        return await ProbeAllowedResourceKeyAsync(candidate, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<ResourceResolutionStatus> ProbeAllowedResourceKeyAsync(BundleKey candidate, CancellationToken ct)
+    {
         try
         {
             return await Provider.ExistsAsync(candidate, ct).ConfigureAwait(false)

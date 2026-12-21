@@ -23,6 +23,13 @@ and this project adheres to
 
 ### Changed
 
+- **Bundle refresh after host writes (#179).** A writer sharing a
+  `BundleHandle` can update its snapshot after a commit without rereading
+  the bundle, reusing unchanged concepts. The next access reloads when
+  storage evidence differs, the update needs additional object reads, or an
+  invalidation intervenes. As with token-based refresh, an external edit
+  that preserves the provider's reported name, size and modification time
+  can go unnoticed until a forced reload.
 - **Concurrent filesystem writes (#178).** The filesystem provider uses a
   per-bundle OS lock during the final condition check and commit. It helps
   prevent lost updates between cooperating processes that can open the same

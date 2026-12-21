@@ -326,10 +326,8 @@ public sealed class OkfBundleTools
 
     /// <summary>
     /// A write tool's result, passed on: an <c>Error:</c> text invalidates the handle's image. The
-    /// writer's notification (which does that after a committed write) never runs for a write
-    /// whose outcome is unknown — the content may have landed all the same — so a failed write
-    /// must not leave the handle serving what the file no longer holds. A refused write costs one
-    /// reload at the next read.
+    /// writer updates the snapshot after a confirmed commit. A write with an unknown outcome
+    /// may have changed storage, so this path requires a reload at the next read.
     /// </summary>
     private string DropBundleOnError(string result)
     {

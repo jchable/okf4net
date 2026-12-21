@@ -33,7 +33,8 @@ public class OkfBundleToolsHandleTests
         var a = new OkfBundleTools(handle);
         var b = new OkfBundleTools(handle);
 
-        Assert.Same(a.GetBundle(), b.GetBundle());
+        var original = a.GetBundle();
+        Assert.Same(original, b.GetBundle());
         Assert.Same(handle, a.Handle);
         Assert.Equal("memory://memory", a.Location);
         Assert.Throws<NotSupportedException>(() => a.BundleRoot);
@@ -41,8 +42,9 @@ public class OkfBundleToolsHandleTests
         var written = a.WriteConcept("notes/b", "type: Note\ntitle: B\ndescription: b.\n", "B.\n");
 
         Assert.StartsWith("Written", written, StringComparison.Ordinal);
-        Assert.True(handle.IsStale);
+        Assert.False(handle.IsStale);
         Assert.Equal(3, b.GetBundle().Count);
+        Assert.Same(original.Get(ConceptId.Parse("notes/a")), b.GetBundle().Get(ConceptId.Parse("notes/a")));
         Assert.Same(a.GetBundle(), b.GetBundle());
     }
 

@@ -325,7 +325,10 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
 
             long? length = entry.Length < 0 ? null : entry.Length; // unknown when it could not be read (Examine)
             var raw = prefix is null ? entry.RawName : prefix + "/" + entry.RawName;
-            result.Add(new BundleListing(raw, length, null));
+            result.Add(new BundleListing(raw, length, null)
+            {
+                ModifiedTicks = entry.ModifiedTicks < 0 ? null : entry.ModifiedTicks,
+            });
         }, isStart: true, includeDotNames: includeDotNames);
 
         return result;
@@ -629,10 +632,21 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
             }
 
             var temporary = WriteTemporary(parent, existing, content, out var preparedAsReplacement);
+            long? modifiedTicks = null;
+            try
+            {
+                // A rename or replace carries the new file's last-write time to the destination.
+                modifiedTicks = File.GetLastWriteTimeUtc(temporary).Ticks;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The commit does not depend on obtaining a timestamp for verification.
+            }
+
             if (CommitTemporary(key, parent, temporary, preparedAsReplacement, written, condition, ct))
             {
                 ForgetListings(key);
-                return written;
+                return written with { CommittedModifiedTicks = modifiedTicks };
             }
 
             if (attempt == MaxPreparations)

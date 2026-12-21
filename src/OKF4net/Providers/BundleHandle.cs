@@ -21,6 +21,9 @@ namespace OKF4net.Providers;
 /// started after it — a load already running when it is made, or a load that fails, leaves it
 /// pending. The obligation is a generation counter: every load records the generation it
 /// started at, and an image whose generation is behind the required one is reloaded.</para>
+/// <para>Writes made through a <see cref="BundleConceptWriter"/> built over this handle can
+/// publish an updated image under the writer lease. A write that cannot be verified against
+/// the provider's listing and tokens leaves a reload pending (#179).</para>
 /// <para><b>Snapshot isolation.</b> The image is replaced as a whole. Its collections,
 /// including the link graph, load diagnostics and object versions, are read-only.
 /// A loaded document's <see cref="OkfDocument.Frontmatter"/> returns an isolated instance.
@@ -30,7 +33,10 @@ namespace OKF4net.Providers;
 /// </summary>
 public sealed class BundleHandle : IDisposable
 {
-    private sealed record Image(Bundle Bundle, long Generation);
+    internal sealed record Image(Bundle Bundle, long Generation);
+
+    // One atomic reference makes publication conditional on both the base image and its generation.
+    internal sealed record State(Image? Image, long Required);
 
     /// <summary>What one operation ended with: the image it serves and, when its reload failed and the previous image is served, that failure (so a refresh reports its OWN failure, not whatever another caller's operation left in <see cref="LastLoadError"/>).</summary>
     private sealed record Outcome(Image Image, Exception? Failure);
@@ -41,8 +47,7 @@ public sealed class BundleHandle : IDisposable
     private readonly IDisposable? _subscription;
     private Task<Outcome>? _inflight;
     private long _inflightRequired;
-    private Image? _image;
-    private long _required;
+    private State _state = new(null, 0);
     private bool _checkRequested;
     private long _lastCheck;
     private bool _stale;
@@ -89,7 +94,14 @@ public sealed class BundleHandle : IDisposable
     /// failed (<see cref="LastLoadError"/>), or an obligation to reload is pending. Reset by a
     /// successful load.
     /// </summary>
-    public bool IsStale => Volatile.Read(ref _stale) || (Volatile.Read(ref _image) is { } image && image.Generation < Volatile.Read(ref _required));
+    public bool IsStale
+    {
+        get
+        {
+            var state = Volatile.Read(ref _state);
+            return Volatile.Read(ref _stale) || (state.Image is { } image && image.Generation < state.Required);
+        }
+    }
 
     /// <summary>The failure of the last load, or <see langword="null"/>: a reload that kept the previous image served (then <see cref="IsStale"/> is set), or a failed first load (then there is no image and <see cref="IsStale"/> stays <see langword="false"/>). Cleared by a successful load, or by a comparison that finds the image current.</summary>
     public Exception? LastLoadError => Volatile.Read(ref _lastLoadError);
@@ -103,8 +115,8 @@ public sealed class BundleHandle : IDisposable
     /// <exception cref="BundleLoadException">No image could ever be loaded (the first load failed).</exception>
     public async Task<Bundle> GetCurrentAsync(CancellationToken ct = default)
     {
-        var image = Volatile.Read(ref _image);
-        if (image is not null && RefreshPolicy.Mode == BundleRefreshMode.Manual && image.Generation >= Volatile.Read(ref _required))
+        var state = Volatile.Read(ref _state);
+        if (state.Image is { } image && RefreshPolicy.Mode == BundleRefreshMode.Manual && image.Generation >= state.Required)
         {
             return image.Bundle; // the fast path: nothing to compare under Manual
         }
@@ -112,7 +124,7 @@ public sealed class BundleHandle : IDisposable
         ct.ThrowIfCancellationRequested();
         while (true)
         {
-            var required = Volatile.Read(ref _required);
+            var required = Volatile.Read(ref _state).Required;
             var (operation, blocker) = JoinOrStart(required, force: false);
             if (operation is not null)
             {
@@ -133,7 +145,7 @@ public sealed class BundleHandle : IDisposable
         ct.ThrowIfCancellationRequested();
         while (true)
         {
-            var (operation, blocker) = JoinOrStart(Volatile.Read(ref _required), force: true);
+            var (operation, blocker) = JoinOrStart(Volatile.Read(ref _state).Required, force: true);
             if (operation is null)
             {
                 await WaitForEndAsync(blocker!, ct).ConfigureAwait(false);
@@ -161,8 +173,8 @@ public sealed class BundleHandle : IDisposable
     {
         get
         {
-            var image = Volatile.Read(ref _image);
-            if (image is not null && RefreshPolicy.Mode == BundleRefreshMode.Manual && image.Generation >= Volatile.Read(ref _required))
+            var state = Volatile.Read(ref _state);
+            if (state.Image is { } image && RefreshPolicy.Mode == BundleRefreshMode.Manual && image.Generation >= state.Required)
             {
                 return image.Bundle;
             }
@@ -180,12 +192,92 @@ public sealed class BundleHandle : IDisposable
     }
 
     /// <summary>
-    /// Obliges the next use to reload (spec §5.1, §5.2): after this handle's own writes, or
-    /// whenever a host calls it (for instance on a write conflict or a refused pin of sanctioned
-    /// code). Never blocks and never throws; the
+    /// Obliges the next use to reload (spec §5.1, §5.2), for instance on a write conflict or a refused pin of sanctioned
+    /// code. Never blocks and never throws; the
     /// obligation is acknowledged only by a successful load started after this call.
     /// </summary>
-    public void Invalidate() => Interlocked.Increment(ref _required);
+    public void Invalidate()
+    {
+        State current;
+        do
+        {
+            current = Volatile.Read(ref _state);
+        }
+        while (!ReferenceEquals(Interlocked.CompareExchange(ref _state, current with { Required = current.Required + 1 }, current), current));
+    }
+
+    /// <summary>Under the writer lease, checks that the resident base image is current before committing.</summary>
+    internal async ValueTask<State?> PrepareWriteAsync(CancellationToken ct)
+    {
+        var state = Volatile.Read(ref _state);
+        if (Options != BundleLoadOptions.Default || state.Image is not { } image || image.Generation != state.Required
+            || image.Bundle.Version.Token is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await Provider.GetVersionAsync(Options.Limits, ct).ConfigureAwait(false) == image.Bundle.Version
+                ? state
+                : null;
+        }
+        catch (Exception)
+        {
+            return null; // a token failure can only disable the optimization
+        }
+    }
+
+    /// <summary>Under the writer lease, verifies and publishes a committed change or leaves a reload pending (#179).</summary>
+    internal async ValueTask ApplyCommittedWriteAsync(State? before, Bundle.SnapshotWrite write, CancellationToken ct)
+    {
+        if (before?.Image is not { } previous || ct.IsCancellationRequested)
+        {
+            Invalidate();
+            return;
+        }
+
+        var pending = before with { Required = before.Required + 1 };
+        var slot = new TaskCompletionSource<Outcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            if (_inflight is not null || !ReferenceEquals(Interlocked.CompareExchange(ref _state, pending, before), before))
+            {
+                Invalidate();
+                return;
+            }
+
+            _inflight = slot.Task;
+            _inflightRequired = -1; // callers wait, then either see the derived image or load the pending generation
+        }
+
+        try
+        {
+            var bundle = await previous.Bundle.DeriveAfterWriteAsync(write, ct).ConfigureAwait(false);
+            if (bundle is not null && !ct.IsCancellationRequested)
+            {
+                var next = new Image(bundle, pending.Required);
+                if (ReferenceEquals(Interlocked.CompareExchange(ref _state, pending with { Image = next }, pending), pending))
+                {
+                    Volatile.Write(ref _lastLoadError, null);
+                    Volatile.Write(ref _stale, false);
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // The write already landed. The pending generation requires a full load on the next access.
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _inflight = null;
+            }
+
+            slot.SetResult(new Outcome(previous, null));
+        }
+    }
 
     /// <summary>
     /// Ends the subscription to the provider's change signals. A <see cref="BundleRefreshMode.Notify"/>
@@ -272,7 +364,7 @@ public sealed class BundleHandle : IDisposable
     /// <summary>The body of one operation: the token comparison the policy asks for, then the load if the image is behind (or always, when forced).</summary>
     private async Task<Outcome> ObtainAsync(bool force)
     {
-        var image = _image;
+        var image = Volatile.Read(ref _state).Image;
         if (!force && image is not null && !await NeedsReloadAsync(image).ConfigureAwait(false))
         {
             return new Outcome(image, null);
@@ -283,7 +375,7 @@ public sealed class BundleHandle : IDisposable
 
     private async ValueTask<bool> NeedsReloadAsync(Image image)
     {
-        if (image.Generation < Volatile.Read(ref _required))
+        if (image.Generation < Volatile.Read(ref _state).Required)
         {
             return true;
         }
@@ -351,12 +443,17 @@ public sealed class BundleHandle : IDisposable
 
     private async Task<Outcome> LoadAsync()
     {
-        var startedAt = Volatile.Read(ref _required);
+        var startedAt = Volatile.Read(ref _state).Required;
         try
         {
             var bundle = await Bundle.LoadAsync(Provider, Options, CancellationToken.None).ConfigureAwait(false);
             var image = new Image(bundle, startedAt);
-            Volatile.Write(ref _image, image);
+            State current;
+            do
+            {
+                current = Volatile.Read(ref _state);
+            }
+            while (!ReferenceEquals(Interlocked.CompareExchange(ref _state, current with { Image = image }, current), current));
             Volatile.Write(ref _lastLoadError, null);
             Volatile.Write(ref _stale, false);
             _lastCheck = _time.GetTimestamp();
@@ -370,7 +467,7 @@ public sealed class BundleHandle : IDisposable
             // message built from its type alone (spec §7, never its text) and kept as the cause.
             var failure = e as BundleLoadException ?? new BundleLoadException($"provider failure ({e.GetType().Name})", e);
             Volatile.Write(ref _lastLoadError, failure);
-            if (_image is not { } previous)
+            if (Volatile.Read(ref _state).Image is not { } previous)
             {
                 if (ReferenceEquals(failure, e))
                 {

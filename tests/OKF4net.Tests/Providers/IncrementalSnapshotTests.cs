@@ -1,0 +1,467 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Reflection;
+using System.Text;
+using OKF4net.Providers;
+
+namespace OKF4net.Tests.Providers;
+
+public sealed class IncrementalSnapshotTests
+{
+    private const string Frontmatter = "type: Note\ntitle: Note\ndescription: A note.\n";
+    private static readonly FixedClock Clock = new(new DateOnly(2026, 12, 21));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Seeded_writes_match_a_full_load_after_every_commit(bool counting)
+    {
+        for (var seed = 0; seed < 100; seed++)
+        {
+            using var root = new TempDir();
+            root.Write("stable.md", Doc("stable\n"));
+            root.Write("notes/from.md", Doc("[target](../target%20%23.md)\n", "status: deprecated\nsuperseded_by: ../target%20%23.md\n"));
+            root.Write("first.sql", "select 1\n");
+            root.Write("second.sql", "select 2\n");
+            root.Write("check.py", "pass\n");
+            root.Write("second.py", "pass\n");
+            root.Write("compute.md", Computation("first.sql", "check.py"));
+            root.Write("other.md", Computation("second.sql", "second.py"));
+            var fileSystem = new FileSystemBundleProvider(root.Path);
+            var counter = counting ? new CountingProvider(fileSystem) : null;
+            IBundleProvider storage = counter is null ? fileSystem : counter;
+            using var handle = new BundleHandle(storage);
+            var writer = new BundleConceptWriter(handle);
+            var previous = await handle.GetCurrentAsync();
+
+            var random = new Random(seed);
+            var caseName = random.Next(2) == 0 ? "Case.md" : "case.md";
+            var renamed = caseName == "Case.md" ? "case.md" : "Case.md";
+            var target = "target #.md";
+            (string Name, string? Text)[] edits =
+            [
+                (target, Doc($"target {random.Next()}\n", "tags: [target]\n")),
+                (caseName, Doc(random.Next(2) == 0 ? "[target](target%20%23.md)\n" : "[from](notes/from.md)\n")),
+                ("index.md", $"---\nokf_version: '0.{random.Next(2, 4)}'\ntitle: Bundle\ncustom: ['{seed}', true]\n---\n\n# Index\n"),
+                ("notes/index.md", "# Notes\n\n## Notes\n\n- [From](from.md) - From.\n"),
+                ("notes/log.md", "## 2026-12-21\n\n- changed: something\n"),
+                ("notes/from.md", Doc("[link](../" + caseName + ")\n", $"status: deprecated\nsuperseded_by: ../{caseName}\nsources: [{{ resource: /target%20%23.md }}]\n")),
+                ("compute.md", Computation("second.sql", "second.py")),
+                ("second.sql", $"select {random.Next()}\n"),
+                (caseName, "---\ntype: [\n---\n"),
+                (caseName, "Untyped\n"),
+                (caseName, Doc("Concept again.\n")),
+                (caseName, null),
+                (renamed, Doc("Renamed\n")),
+                (target, null),
+                ("notes/from.md", Doc("No links.\n")),
+                ("index.md", null),
+            ];
+
+            // The first reserved-file creations are independent, so each seed selects their order.
+            random.Shuffle(edits.AsSpan(2, 3));
+            foreach (var (name, content) in edits)
+            {
+                var key = BundleKey.Parse(name);
+                using (await writer.EnterWriteLockAsync(CancellationToken.None))
+                {
+                    var before = await handle.PrepareWriteAsync(CancellationToken.None);
+                    Assert.NotNull(before);
+                    counter?.ResetCounts();
+                    await CommitAsync(handle, before, key, content);
+                }
+                Assert.False(handle.IsStale, $"seed {seed}, key {name}");
+                var derived = await handle.GetCurrentAsync();
+                Assert.Equal(0, counter?.Reads ?? 0);
+                Assert.Equal(counting ? 1 : 0, counter?.Listings ?? 0);
+                foreach (var concept in previous.Concepts.Where(c => !key.Equals(c.Key)))
+                {
+                    Assert.Same(concept, derived.Get(concept.Id));
+                }
+
+                await AssertEquivalentAsync(await Bundle.LoadAsync(storage), derived, edits.Select(edit => BundleKey.Parse(edit.Name)));
+                previous = derived;
+            }
+        }
+    }
+
+    private static string Doc(string body, string fields = "") => $"---\n{Frontmatter}{fields}---\n{body}";
+
+    private static string Computation(string sql, string attester) =>
+        $"---\ntype: Attested Computation\ntitle: Query\ndescription: Test query.\nruntime: bigquery\ncomputation: {sql}\nattester: {{ resource: {attester} }}\n---\n";
+
+    private static async Task CommitAsync(BundleHandle handle, BundleHandle.State? before, BundleKey key, string? content)
+    {
+        BundleObjectVersion? version = null;
+        var bytes = Array.Empty<byte>();
+        if (content is null)
+        {
+            await handle.Provider.DeleteAsync(key, BundleWriteCondition.None, CancellationToken.None);
+        }
+        else
+        {
+            bytes = Encoding.UTF8.GetBytes(content);
+            version = await handle.Provider.WriteAsync(key, bytes, BundleWriteCondition.None, CancellationToken.None);
+        }
+
+        await handle.ApplyCommittedWriteAsync(before, new Bundle.SnapshotWrite(key, version, content, bytes.Length), CancellationToken.None);
+    }
+
+    private static async Task AssertEquivalentAsync(Bundle loaded, Bundle derived, IEnumerable<BundleKey> editedKeys)
+    {
+        Assert.Same(loaded.Provider, derived.Provider);
+        Assert.Equal(loaded.Options, derived.Options);
+        Assert.Equal(loaded.Location, derived.Location);
+        Assert.Equal(loaded.Version, derived.Version);
+        Assert.Equal(loaded.EstimatedMemoryBytes, derived.EstimatedMemoryBytes);
+        Assert.Equal(loaded.Count, derived.Count);
+        Assert.Equal(loaded.IsEmpty, derived.IsEmpty);
+        Assert.Equal(loaded.IndexKeys, derived.IndexKeys);
+        Assert.Equal(loaded.LogKeys, derived.LogKeys);
+        Assert.Equal(loaded.ParseProblems, derived.ParseProblems);
+        Assert.True(loaded.RejectedKeys.SetEquals(derived.RejectedKeys));
+        Assert.Equal(loaded.RejectedPrefixes, derived.RejectedPrefixes);
+        Assert.Equal(loaded.PortabilityIssues, derived.PortabilityIssues);
+        Assert.Equal(loaded.NonConceptFiles, derived.NonConceptFiles);
+        Assert.Equal(loaded.ObjectVersions.ToArray(), derived.ObjectVersions.ToArray());
+        Assert.Equal(loaded.ExecutableResources.ToArray(), derived.ExecutableResources.ToArray());
+        Assert.Equal(loaded.OkfVersion, derived.OkfVersion);
+        Assert.Equal(loaded.Metadata.OkfVersion, derived.Metadata.OkfVersion);
+        Assert.Equal(loaded.Metadata.Title, derived.Metadata.Title);
+        Assert.Equal(loaded.Metadata.Description, derived.Metadata.Description);
+        Assert.Equal(loaded.Metadata.License, derived.Metadata.License);
+        Assert.Equal(loaded.Metadata.Extensions, derived.Metadata.Extensions);
+#pragma warning disable CS0618 // Compare the snapshot's legacy projections too.
+        Assert.Equal(loaded.Root, derived.Root);
+        Assert.Equal(loaded.IndexFiles, derived.IndexFiles);
+        Assert.Equal(loaded.LogFiles, derived.LogFiles);
+        Assert.Equal(loaded.ParseErrors, derived.ParseErrors);
+#pragma warning restore CS0618
+
+        Assert.Equal(loaded.Concepts.Select(c => c.Id), derived.Concepts.Select(c => c.Id));
+        foreach (var concept in loaded.Concepts)
+        {
+            var other = Assert.IsType<Concept>(derived.Get(concept.Id));
+            Assert.Equal(concept.Id, other.Id);
+            Assert.Equal(concept.Key, other.Key);
+            Assert.Equal(concept.Path, other.Path);
+            Assert.Equal(concept.Document.Body, other.Document.Body);
+            Assert.Equal(concept.Document.Frontmatter, other.Document.Frontmatter);
+            Assert.Equal(concept.Document.YamlVersionDirective, other.Document.YamlVersionDirective);
+            Assert.Equal(concept.Document.HasFrontmatterBlock, other.Document.HasFrontmatterBlock);
+            Assert.Equal(loaded.HasMalformedReplacementPath(concept), derived.HasMalformedReplacementPath(other));
+        }
+
+        foreach (var key in editedKeys.Concat(loaded.ObjectVersions.Keys).Concat(loaded.IndexKeys).Concat(loaded.LogKeys).Distinct())
+        {
+            Assert.Equal(loaded.IsKeyAllowed(key, out var expectedReason), derived.IsKeyAllowed(key, out var reason));
+            Assert.Equal(expectedReason, reason);
+            Assert.Equal(loaded.IsDeclaredComputationResource(key), derived.IsDeclaredComputationResource(key));
+            if (!key.IsMarkdown)
+            {
+                continue;
+            }
+
+            var id = ConceptId.FromKey(key);
+            Assert.Equal(loaded.Contains(id), derived.Contains(id));
+            Assert.Equal(loaded.LinksFrom(id), derived.LinksFrom(id));
+            Assert.Equal(loaded.Backlinks(id), derived.Backlinks(id));
+            Assert.Equal(loaded.ReplacementOf(id), derived.ReplacementOf(id));
+        }
+
+        foreach (var problem in loaded.ParseProblems)
+        {
+            Assert.Equal(loaded.DisplayPath(problem), derived.DisplayPath(problem));
+        }
+
+        Assert.Equal(loaded.BrokenLinks(), derived.BrokenLinks());
+        foreach (var query in new[] { "note", "target", "query" })
+        {
+            Assert.Equal(ConceptSearch.Search(loaded.Concepts, query), ConceptSearch.Search(derived.Concepts, query));
+        }
+
+        var expectedAudit = ConceptAudit.Run(loaded, clock: Clock);
+        var audit = ConceptAudit.Run(derived, clock: Clock);
+        Assert.Equal(expectedAudit.EvaluatedAt, audit.EvaluatedAt);
+        Assert.Equal(expectedAudit.AsOf, audit.AsOf);
+        Assert.Equal(expectedAudit.ConceptCount, audit.ConceptCount);
+        Assert.Equal(expectedAudit.NonConceptFileCount, audit.NonConceptFileCount);
+        Assert.Equal(expectedAudit.StaleCount, audit.StaleCount);
+        Assert.Equal(expectedAudit.UnreadableStaleAfterCount, audit.UnreadableStaleAfterCount);
+        Assert.Equal(expectedAudit.TrustCounts.ToArray(), audit.TrustCounts.ToArray());
+        Assert.Equal(expectedAudit.StatusCounts.ToArray(), audit.StatusCounts.ToArray());
+        Assert.Equal(expectedAudit.Findings, audit.Findings);
+        Assert.Equal((await BundleValidator.ValidateAsync(loaded, Clock)).Diagnostics,
+            (await BundleValidator.ValidateAsync(derived, Clock)).Diagnostics);
+    }
+
+    [Fact]
+    public void Bundle_member_inventory_requires_explicit_review_of_the_equivalence_helper()
+    {
+        // Reflection checks the inventory only. All comparison values above are read explicitly.
+        string[] compared =
+        [
+            "Backlinks", "BrokenLinks", "Concepts", "Contains", "Count", "DisplayPath",
+            "EstimatedMemoryBytes", "ExecutableResources", "Get", "HasMalformedReplacementPath",
+            "IndexFiles", "IndexKeys", "IsDeclaredComputationResource", "IsEmpty", "IsKeyAllowed", "LinksFrom",
+            "Location", "LogFiles", "LogKeys", "Metadata", "NonConceptFiles", "ObjectVersions", "OkfVersion",
+            "Options", "ParseErrors", "ParseProblems", "PortabilityIssues", "Provider", "RejectedKeys",
+            "RejectedPrefixes", "ReplacementOf", "Root", "Version",
+        ];
+        string[] operations =
+        [
+            "BuildGraph", "DeriveAfterWriteAsync", "EnumerateForBundle", "KeyByteBound", "ListNames", "ListNamesAsync",
+            "Load", "Load", "LoadAsync", "MarkdownEncodingException", "ReadChunkBytes", "ReadResourceText", "ReadResourceText", "ReadResourceText",
+            "ReadResourceTextAsync", "ReadResourceTextBoundedAsync", "ReadText", "ReadTextAt", "ReadTextAtAsync",
+            "ReservedFilenames", "ResolveResourceKeyAsync", "ResolveRootIndexResourceAsync", "SnapshotWrite",
+            "TryResolveResource", "TryResolveResourceKey",
+        ];
+        var actual = typeof(Bundle).GetMembers(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+            .Where(member => member switch
+            {
+                MethodBase method => !method.IsSpecialName && (method.IsPublic || method.IsAssembly),
+                FieldInfo field => field.IsPublic || field.IsAssembly,
+                PropertyInfo property => property.GetMethod is { IsPublic: true } or { IsAssembly: true },
+                Type type => type.IsNestedPublic || type.IsNestedAssembly,
+                _ => false,
+            })
+            .Select(member => member.Name);
+        Assert.Equal(compared.Concat(operations).Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task Repeated_host_writes_read_only_the_written_concept_and_share_unchanged_concepts()
+    {
+        using var root = new TempDir();
+        for (var i = 0; i < 32; i++)
+        {
+            root.Write($"note-{i}.md", $"---\n{Frontmatter}---\nbody\n");
+        }
+
+        var storage = new CountingProvider(new FileSystemBundleProvider(root.Path));
+        using var handle = new BundleHandle(storage, refreshPolicy: BundleRefreshPolicy.OnAccess);
+        var writer = new BundleConceptWriter(handle);
+        var original = await handle.GetCurrentAsync();
+        storage.Reads = 0;
+        storage.Listings = 0;
+
+        const int writes = 8;
+        for (var i = 0; i < writes; i++)
+        {
+            Assert.StartsWith("Written", await writer.WriteConceptAsync("note-0", Frontmatter, $"body {i}\n"));
+            var current = await handle.GetCurrentAsync();
+            Assert.Contains($"body {i}", current.Get(ConceptId.Parse("note-0"))!.Document.Body);
+        }
+
+        Assert.Equal(writes, storage.Reads);
+        Assert.Equal(writes, storage.Listings);
+        Assert.Same(original.Get(ConceptId.Parse("note-1")), (await handle.GetCurrentAsync()).Get(ConceptId.Parse("note-1")));
+        Assert.Equal("body", original.Get(ConceptId.Parse("note-0"))!.Document.Body);
+    }
+
+    [Fact]
+    public async Task Append_log_updates_the_handle_without_reopening_its_concepts()
+    {
+        using var root = new TempDir();
+        root.Write("stable.md", Doc("stable\n"));
+        var storage = new CountingProvider(new FileSystemBundleProvider(root.Path));
+        using var handle = new BundleHandle(storage);
+        var original = await handle.GetCurrentAsync();
+        var writer = new BundleConceptWriter(handle);
+
+        Assert.StartsWith("Appended", await writer.AppendLogAsync("Update", "First.", Clock.Today));
+        storage.ResetCounts();
+        Assert.StartsWith("Appended", await writer.AppendLogAsync("Update", "Second.", Clock.Today));
+
+        var derived = await handle.GetCurrentAsync();
+        Assert.Equal(BundleKey.Parse("log.md"), Assert.Single(derived.LogKeys));
+        Assert.Same(original.Concepts[0], derived.Concepts[0]);
+        Assert.Equal(1, storage.Reads);
+        Assert.Equal(1, storage.Listings);
+        await AssertEquivalentAsync(await Bundle.LoadAsync(storage), derived, []);
+    }
+
+    [Theory]
+    [InlineData("added object")]
+    [InlineData("modified time")]
+    [InlineData("written key replaced")]
+    [InlineData("preexisting change")]
+    [InlineData("listing exception")]
+    [InlineData("non-default options")]
+    [InlineData("invalidation")]
+    [InlineData("cancellation")]
+    public async Task A_committed_write_leaves_a_reload_pending_when_derivation_cannot_publish(string reason)
+    {
+        using var root = new TempDir();
+        root.Write("a.md", Doc("old a\n"));
+        var path = root.Write("b.md", Doc("old b\n"));
+        var storage = new CountingProvider(new FileSystemBundleProvider(root.Path));
+        using var handle = new BundleHandle(storage, reason == "non-default options"
+            ? new BundleLoadOptions { MemoryCeilingBytes = 1_000_000 }
+            : null);
+        using var cancellation = new CancellationTokenSource();
+        var original = await handle.GetCurrentAsync();
+
+        switch (reason)
+        {
+            case "added object":
+                storage.AfterWrite = () => root.Write("external.md", Doc("external\n"));
+                break;
+            case "modified time":
+                storage.AfterWrite = () =>
+                {
+                    var modified = File.GetLastWriteTimeUtc(path);
+                    root.Write("b.md", Doc("new b\n")); // same length, distinct mtime
+                    File.SetLastWriteTimeUtc(path, modified.AddSeconds(5));
+                };
+                break;
+            case "preexisting change":
+                root.Write("external.md", Doc("external\n"));
+                break;
+            case "written key replaced":
+                storage.AfterWrite = () =>
+                {
+                    var written = System.IO.Path.Combine(root.Path, "a.md");
+                    var modified = File.GetLastWriteTimeUtc(written);
+                    root.Write("a.md", File.ReadAllText(written).Replace("new a", "ext a", StringComparison.Ordinal));
+                    File.SetLastWriteTimeUtc(written, modified.AddSeconds(5));
+                };
+                break;
+            case "listing exception":
+                storage.OnListing = () => throw new InvalidOperationException("one failed verification listing");
+                break;
+            case "invalidation":
+                storage.OnListing = handle.Invalidate;
+                break;
+            case "cancellation":
+                storage.OnListing = cancellation.Cancel;
+                break;
+        }
+
+        var writer = new BundleConceptWriter(handle);
+        Assert.StartsWith("Written", await writer.WriteConceptAsync("a", Frontmatter, "new a\n", cancellation.Token));
+        Assert.True(handle.IsStale);
+        storage.OnListing = null;
+        var current = await handle.GetCurrentAsync();
+        Assert.False(handle.IsStale);
+        Assert.NotSame(original.Get(ConceptId.Parse("b")), current.Get(ConceptId.Parse("b")));
+        await AssertEquivalentAsync(await Bundle.LoadAsync(storage, handle.Options), current, []);
+    }
+
+    [Fact]
+    public async Task A_new_executable_resource_without_saved_probe_evidence_requires_a_reload()
+    {
+        using var root = new TempDir();
+        root.Write("compute.md", Computation("first.sql", "check.py"));
+        root.Write("first.sql", "select 1\n");
+        root.Write("second.sql", "select 2\n");
+        root.Write("check.py", "pass\n");
+        var storage = new CountingProvider(new FileSystemBundleProvider(root.Path));
+        using var handle = new BundleHandle(storage);
+        _ = await handle.GetCurrentAsync();
+        var before = await handle.PrepareWriteAsync(CancellationToken.None);
+        storage.ResetCounts();
+
+        await CommitAsync(handle, before, BundleKey.Parse("compute.md"), Computation("second.sql", "check.py"));
+
+        Assert.True(handle.IsStale);
+        Assert.Equal(0, storage.Reads);
+        var current = await handle.GetCurrentAsync();
+        Assert.Equal(BundleKey.Parse("second.sql"), current.ExecutableResources[ConceptId.Parse("compute")].Computation.Key);
+        Assert.True(storage.Reads > 0);
+    }
+
+    [Fact]
+    public async Task A_writer_without_a_handle_leaves_existing_images_to_their_refresh_policy()
+    {
+        using var root = new TempDir();
+        root.Write("a.md", Doc("old a\n"));
+        var storage = new CountingProvider(new FileSystemBundleProvider(root.Path));
+        using var handle = new BundleHandle(storage);
+        var original = await handle.GetCurrentAsync();
+        storage.ResetCounts();
+        var notifications = 0;
+        var writer = new BundleConceptWriter(storage, () => notifications++);
+
+        Assert.StartsWith("Written", await writer.WriteConceptAsync("a", Frontmatter, "new a\n"));
+
+        Assert.Equal(1, notifications);
+        Assert.Equal(0, storage.Listings);
+        Assert.Same(original, await handle.GetCurrentAsync());
+        Assert.Contains("new a", (await handle.RefreshAsync()).Concepts.Single().Document.Body);
+    }
+
+    [Fact]
+    public async Task An_external_edit_that_preserves_listing_facts_is_visible_after_forced_reload()
+    {
+        using var root = new TempDir();
+        root.Write("a.md", Doc("old a\n"));
+        var path = root.Write("b.md", Doc("old b\n"));
+        var storage = new CountingProvider(new FileSystemBundleProvider(root.Path));
+        using var handle = new BundleHandle(storage, refreshPolicy: BundleRefreshPolicy.OnAccess);
+        var original = await handle.GetCurrentAsync();
+        var modified = File.GetLastWriteTimeUtc(path);
+        storage.AfterWrite = () =>
+        {
+            root.Write("b.md", Doc("new b\n"));
+            File.SetLastWriteTimeUtc(path, modified);
+        };
+        var writer = new BundleConceptWriter(handle);
+
+        Assert.StartsWith("Written", await writer.WriteConceptAsync("a", Frontmatter, "new a\n"));
+
+        var derived = await handle.GetCurrentAsync();
+        var b = ConceptId.Parse("b");
+        Assert.False(handle.IsStale);
+        Assert.Same(original.Get(b), derived.Get(b));
+        Assert.Equal("old b", derived.Get(b)!.Document.Body);
+        var forced = await handle.RefreshAsync();
+        Assert.Equal(derived.Version, forced.Version);
+        Assert.Equal("new b", forced.Get(b)!.Document.Body);
+    }
+
+    private sealed class CountingProvider(IBundleProvider inner) : SyncTestProvider
+    {
+        private int _reads;
+
+        public override string Id => inner.Id;
+        public override string Location => inner.Location;
+        public override BundleProviderCapabilities Capabilities => inner.Capabilities;
+        public override BundleKeyConstraints NativeConstraints => inner.NativeConstraints;
+        internal int Reads { get => _reads; set => _reads = value; }
+        internal int Listings { get; set; }
+        internal Action? AfterWrite { get; set; }
+        internal Action? OnListing { get; set; }
+
+        internal void ResetCounts()
+        {
+            Reads = 0;
+            Listings = 0;
+        }
+
+        protected override BundleVersion GetVersionSync(BundleLimits limits) => inner.GetVersion(limits);
+
+        protected override IEnumerable<BundleListing> EnumerateSync(BundleKey? prefix, BundleLimits limits)
+        {
+            Listings++;
+            OnListing?.Invoke();
+            return inner.Enumerate(prefix, limits);
+        }
+
+        protected override BundleObject ReadSync(BundleKey key, BundleObjectVersion? expected)
+        {
+            Interlocked.Increment(ref _reads);
+            return inner.Read(key, expected);
+        }
+
+        protected override bool ExistsSync(BundleKey key) => inner.Exists(key);
+
+        protected override BundleObjectVersion WriteSync(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition)
+        {
+            var version = inner.Write(key, content, condition);
+            AfterWrite?.Invoke();
+            return version;
+        }
+
+        protected override void DeleteSync(BundleKey key, BundleWriteCondition condition) => inner.Delete(key, condition);
+    }
+}

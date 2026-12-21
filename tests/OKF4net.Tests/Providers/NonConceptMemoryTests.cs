@@ -24,7 +24,8 @@ public class NonConceptMemoryTests
             _ => [0xff],
         };
         provider.Add("a.md", bytes);
-        var lowerBound = SnapshotMemory.OfObject(bytes.Length) + SnapshotMemory.OfName(BundleKey.Parse("a.md"), provider.Location);
+        var lowerBound = SnapshotMemory.OfObject(bytes.Length) + SnapshotMemory.OfName(BundleKey.Parse("a.md"), provider.Location)
+            + SnapshotMemory.OfListing(provider.Enumerate(null, BundleLimits.Default).ToArray(), 1);
         var options = new BundleLoadOptions { Limits = BundleLimits.Default with { MaxConcurrentRequests = degree } };
         var bundle = await Bundle.LoadAsync(provider, options);
         Assert.True(bundle.EstimatedMemoryBytes > lowerBound, "the retained classification needs its own charge");

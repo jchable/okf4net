@@ -2,13 +2,34 @@
 namespace OKF4net.Providers;
 
 /// <summary>An opaque version token for one object; only the provider knows how it is built. Compared ordinally.</summary>
-public readonly record struct BundleObjectVersion(string Token);
+public readonly record struct BundleObjectVersion(string Token)
+{
+    // Filesystem write evidence, outside the opaque content token's identity.
+    internal long? CommittedModifiedTicks { get; init; }
+
+    /// <summary>Compares the provider's opaque tokens.</summary>
+    public bool Equals(BundleObjectVersion other) => Token == other.Token;
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => Token is null ? 0 : StringComparer.Ordinal.GetHashCode(Token);
+}
 
 /// <summary>An opaque version token for a whole bundle, cheap to obtain; drives refresh decisions. Compared ordinally.</summary>
 public readonly record struct BundleVersion(string Token);
 
 /// <summary>One entry of a provider listing: the raw name (relative to the root, <c>/</c>-separated, not yet validated), its length and version when the backend gives them for free.</summary>
-public sealed record BundleListing(string RawName, long? Length, BundleObjectVersion? Version);
+public sealed record BundleListing(string RawName, long? Length, BundleObjectVersion? Version)
+{
+    // Filesystem listing evidence. Its object version is a content hash and is not known at listing time.
+    internal long? ModifiedTicks { get; init; }
+
+    /// <summary>Compares the provider's public listing fields.</summary>
+    public bool Equals(BundleListing? other) =>
+        other is not null && RawName == other.RawName && Length == other.Length && Version == other.Version;
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => HashCode.Combine(RawName, Length, Version);
+}
 
 /// <summary>An object read from a provider: its content stream (owned by this instance) and its version. The core reads the stream counting bytes (spec §6).</summary>
 public sealed class BundleObject : IDisposable, IAsyncDisposable

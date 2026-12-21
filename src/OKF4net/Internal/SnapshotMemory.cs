@@ -188,4 +188,12 @@ internal static class SnapshotMemory
 
     /// <summary>The estimate for one concept object whose decoded text is <paramref name="text"/>.</summary>
     internal static long OfText(string text) => OfObject(System.Text.Encoding.UTF8.GetByteCount(text));
+
+    /// <summary>The listing records, their names and slots, and the per-object state reused after a write.</summary>
+    internal static long OfListing(IReadOnlyList<BundleListing> listing, int markdownCount) =>
+        listing.Sum(entry => 80L + 2L * entry.RawName.Length + 2L * (entry.Version?.Token?.Length ?? 0))
+        + 112L * markdownCount;
+
+    /// <summary>The saved probe and read results of executable resource keys.</summary>
+    internal static long OfExecutableSurvey(int probes, int reads) => 64L * probes + 72L * reads;
 }

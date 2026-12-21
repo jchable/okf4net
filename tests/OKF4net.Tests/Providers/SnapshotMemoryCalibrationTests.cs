@@ -42,6 +42,8 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
             baseline += SnapshotMemory.OfText("Body.\n") + SnapshotMemory.OfName(BundleKey.Parse(name), provider.Location);
         }
 
+        // The helper drops the image before measuring, so exclude the listing and object state it held.
+        baseline += SnapshotMemory.OfListing(provider.Enumerate(null, BundleLimits.Default).ToArray(), Count);
         _ = LoadClassificationsHeld(provider, out _, out _, out _);
         var smallest = long.MaxValue;
         var estimate = 0L;
@@ -116,7 +118,7 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
         var bundle = Bundle.Load(provider);
         Assert.Empty(bundle.Concepts);
         Assert.Equal(5_000, bundle.NonConceptFiles.Count);
-        Assert.Equal(expected, bundle.EstimatedMemoryBytes);
+        Assert.Equal(expected + SnapshotMemory.OfListing(provider.Enumerate(null, BundleLimits.Default).ToArray(), 5_000), bundle.EstimatedMemoryBytes);
         Assert.True(Ratio("non-concepts", provider, null) >= 1 / Tolerance);
     }
 
