@@ -601,13 +601,12 @@ public class BundleConceptWriterProviderTests
     /// D1: a write needs the right to create files in the target's directory (its temporary is
     /// created beside it and renamed over it). Where the process may write the object but not
     /// create files beside it (directory 0555, object 0666; Unix, unprivileged), the writer
-    /// reports the raw access error as the <c>Error:</c> text, which names the temporary under
-    /// the host path — a raw I/O text is not path-free (issue #211) — and the object keeps its
-    /// content. Skipped as root and on Windows.
+    /// reports the concept and exception type and the object keeps its content. Skipped as
+    /// root and on Windows.
     /// </summary>
     [SkippableFact]
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
-    public void A_concept_in_a_directory_the_process_may_not_create_files_in_is_reported_with_the_raw_access_error()
+    public void A_concept_in_a_directory_the_process_may_not_create_files_in_gets_a_path_free_error()
     {
         Skip.If(OperatingSystem.IsWindows(), "POSIX modes");
         using var tmp = new TempDir();
@@ -638,9 +637,7 @@ public class BundleConceptWriterProviderTests
 
             foreach (var result in new[] { written, appended })
             {
-                Assert.StartsWith("Error: Access to the path '", result, StringComparison.Ordinal);
-                Assert.Contains(Path.Combine(tmp.Path, "t", FileSystemBundleProvider.TemporaryPrefix), result, StringComparison.Ordinal);
-                Assert.EndsWith("' is denied.", result, StringComparison.Ordinal);
+                Assert.Equal("Error: 't/orders' could not be written (UnauthorizedAccessException)", result);
             }
 
             Assert.Equal(Doc, File.ReadAllText(file));

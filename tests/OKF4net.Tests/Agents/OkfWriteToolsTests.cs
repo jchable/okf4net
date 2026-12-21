@@ -945,21 +945,14 @@ public class OkfWriteToolsTests
     }
 
     /// <summary>
-    /// <c>okf_append_log</c> reports a raw I/O failure as one line. Since lot B the log is
-    /// written by <c>BundleConceptWriter.AppendLog</c>, whose <c>Error: {message}</c> is
-    /// the exception's own text, and a .NET I/O message names the path: a bundle root whose
-    /// directory name carries a soft line terminator (NTFS and POSIX both accept them in a
-    /// name) would split the result in two lines, so the tool folds the writer's text, as
-    /// its own <c>RunTool</c> did before the delegation. Here <c>log.md</c> is held open
-    /// with <see cref="FileShare.None"/>, so the write fails with an I/O error that names
-    /// the root. The terminators are numeric
-    /// constants on purpose, like <see cref="LineSeparator"/>.
+    /// <c>okf_append_log</c> reports the log key and exception type when an exclusive lock
+    /// prevents reading. The simulated bundle root contains a soft line terminator.
     /// </summary>
     [SkippableTheory]
     [InlineData(0x2028)]
     [InlineData(0x2029)]
     [InlineData(0x0085)]
-    public void AppendLog_reports_an_io_failure_naming_a_path_with_a_soft_terminator_as_one_line(int separator)
+    public void AppendLog_omits_the_host_path_with_a_soft_terminator_from_io_errors(int separator)
     {
         using var tmp = new TempDir();
         var root = Path.Combine(tmp.Path, "a" + (char)separator + "b");
@@ -981,8 +974,7 @@ public class OkfWriteToolsTests
             result = new OkfBundleTools(root).AppendLog("Update", "entry");
         }
 
-        Assert.StartsWith("Error: ", result, StringComparison.Ordinal);
-        Assert.Contains("a b", result, StringComparison.Ordinal);
+        Assert.Equal("Error: 'log.md' could not be read (IOException)", result);
         Assert.Empty(result.Split(EveryLineTerminator).Skip(1));
     }
 

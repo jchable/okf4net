@@ -379,9 +379,11 @@ public static class IndexGenerator
     /// mode, <paramref name="onRootLeft"/> receives the reason a root <c>index.md</c> that could not be
     /// read, parsed or edited, or whose first non-blank line only looks like a fence, was skipped
     /// (the report does not carry it).
+    /// <paramref name="pathFreeStorageErrors"/> translates raw provider failures before they reach
+    /// the tool while retaining the legacy skip and stop rules.
     /// </summary>
     internal static async ValueTask<BundleWriteReport> RegenerateAsync(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions options, bool legacy, bool synchronous, CancellationToken ct, Action<string>? onRootLeft = null, string? okfVersionWhenAbsent = null,
-        Action<BundleKey>? guardWrite = null)
+        Action<BundleKey>? guardWrite = null, bool pathFreeStorageErrors = false)
     {
         var limits = options.Limits;
         var validator = new BundleKeyValidator(provider.NativeConstraints, options.KeyPolicy, options.ExtraKeyValidators);
@@ -395,7 +397,8 @@ public static class IndexGenerator
         // keys a load would accept, then every .md child's entry. Nothing is written yet.
         using (ProviderScopes.Begin(provider))
         {
-            var (treeInput, overLength) = await Bundle.ListNamesAsync(provider, limits, ct).ConfigureAwait(false);
+            var (treeInput, overLength) = await StorageFailureException.TranslateAsync(
+                () => Bundle.ListNamesAsync(provider, limits, ct), "the bundle", read: true, pathFreeStorageErrors).ConfigureAwait(false);
             var chunk = new byte[Bundle.ReadChunkBytes];
             foreach (var key in validator.ValidateTree(treeInput, overLength).Accepted)
             {
@@ -403,7 +406,8 @@ public static class IndexGenerator
                 // OKF v0.3 §3.1–§3.2: reserved files never become entries, and the
                 // shared type predicate decides whether a readable document is a concept.
                 var entry = key.IsMarkdown && key.Name is not (IndexFile or "log.md")
-                    ? await ReadEntryAsync(provider, key, limits, chunk, ct).ConfigureAwait(false)
+                    ? await StorageFailureException.TranslateAsync(() => ReadEntryAsync(provider, key, limits, chunk, ct),
+                        $"'{key}'", read: true, pathFreeStorageErrors).ConfigureAwait(false)
                     : null;
                 if (entry is not null)
                 {
@@ -521,7 +525,7 @@ public static class IndexGenerator
             BeforeLateReparseCheckForTest?.Invoke(directory.Length == 0 ? provider.Location : BundleDisplayPath.Compose(provider.Location, BundleKey.Parse(directory)));
 
             var indexKey = IndexKey(directory);
-            var (writtenEntries, failure) = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, entries, computedDescriptions, legacy, synchronous, onRootLeft, okfVersionWhenAbsent, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
+            var (writtenEntries, failure) = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, entries, computedDescriptions, legacy, synchronous, onRootLeft, okfVersionWhenAbsent, written.Count > 0 ? CancellationToken.None : ct, pathFreeStorageErrors).ConfigureAwait(false);
             if (failure is not null)
             {
                 if (failure.Length > 0)
@@ -574,7 +578,7 @@ public static class IndexGenerator
     /// mode every other failure is thrown. A root skipped because of a read, parse or edit
     /// refusal, or a first non-blank line that only looks like a fence, is reported to <paramref name="onRootLeft"/>.
     /// </summary>
-    private static async ValueTask<(IReadOnlyList<IndexEntry> Entries, string? Failure)> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, IReadOnlyList<IndexEntry> entries, Dictionary<string, Lazy<string>>? computedDescriptions, bool legacy, bool synchronous, Action<string>? onRootLeft, string? okfVersionWhenAbsent, CancellationToken ct)
+    private static async ValueTask<(IReadOnlyList<IndexEntry> Entries, string? Failure)> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, IReadOnlyList<IndexEntry> entries, Dictionary<string, Lazy<string>>? computedDescriptions, bool legacy, bool synchronous, Action<string>? onRootLeft, string? okfVersionWhenAbsent, CancellationToken ct, bool pathFreeStorageErrors)
     {
         // The run's key policy covers the index keys it produces, as it covers every concept the
         // writer writes (spec §2, decision B2): an index.md the validator refuses — a host's own
@@ -586,11 +590,13 @@ public static class IndexGenerator
 
         // Concept links consist of a single encoded segment.
         var hasSubdirectories = entries.Any(entry => entry.Link.Contains('/'));
+        var subject = $"'{key}'";
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                var (current, unreadable) = await ReadCurrentIndexAsync(provider, key, isRoot, hasSubdirectories, limits, ct).ConfigureAwait(false);
+                var (current, unreadable) = await StorageFailureException.TranslateAsync(
+                    () => ReadCurrentIndexAsync(provider, key, isRoot, hasSubdirectories, limits, ct), subject, read: true, pathFreeStorageErrors).ConfigureAwait(false);
                 if (unreadable is not null)
                 {
                     // A pre-existing root index.md that fails to read or parse (locked by
@@ -650,12 +656,15 @@ public static class IndexGenerator
                     }
                 }
 
-                if (current is null && await BundleTreeCheck.CheckCreationAsync(provider, validator, key, limits, ct).ConfigureAwait(false) is { } conflict)
+                if (current is null && await StorageFailureException.TranslateAsync(() => BundleTreeCheck.CheckCreationAsync(provider, validator, key, limits, ct),
+                    subject, read: false, pathFreeStorageErrors).ConfigureAwait(false) is { } conflict)
                 {
                     return ([], legacy ? throw new BundleWriteConflictException(key, BundleWriteConflictReason.NameUnavailable) : conflict);
                 }
 
-                await provider.WriteAsync(key, OkfEncodings.NoBom.GetBytes(content), current is { } c ? BundleWriteCondition.IfMatch(c.Version) : BundleWriteCondition.MustNotExist, ct).ConfigureAwait(false);
+                var bytes = OkfEncodings.NoBom.GetBytes(content);
+                var condition = current is { } c ? BundleWriteCondition.IfMatch(c.Version) : BundleWriteCondition.MustNotExist;
+                await StorageFailureException.TranslateAsync(() => provider.WriteAsync(key, bytes, condition, ct), subject, read: false, pathFreeStorageErrors).ConfigureAwait(false);
                 return (resolvedEntries, null);
             }
             catch (BundleProviderException e) when (attempt < BundleConceptWriter.MaxAttempts

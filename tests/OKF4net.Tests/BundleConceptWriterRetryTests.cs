@@ -19,6 +19,8 @@ public class BundleConceptWriterRetryTests
     private const string Doc = "---\ntype: Metric\ntitle: DAU\ndescription: Daily active users.\n---\n\nbody\n";
     private const string Changed = "---\ntype: Metric\ntitle: DAU\ndescription: Daily active users.\nowner: elsewhere\n---\n\nchanged elsewhere\n";
 
+    private static byte[] InvalidUtf8() => [.. Encoding.UTF8.GetBytes("---\ntype: Metric\ntitle: D"), 0xFF, .. Encoding.UTF8.GetBytes("\ndescription: d\n---\n\nbody\n")];
+
     private static BundleKey K(string s) => BundleKey.Parse(s);
 
     private static string Text(IBundleProvider p, string key)
@@ -152,6 +154,78 @@ public class BundleConceptWriterRetryTests
     private static string Emitted(string fm, string body) => new OkfDocument(Frontmatter.FromMapping((YamlMapping)YamlValue.Parse(fm)), body).Serialize();
 
     private static BundleObjectVersion VersionOfBytes(byte[] bytes) => new(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)));
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task A_transient_read_failure_leaves_the_existing_bytes_for_a_targeted_retry(bool asynchronous, bool ifMatch)
+    {
+        const string hostPath = @"C:\private\bundle\metrics\dau.md";
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Hand);
+        var provider = new HookedReads(storage)
+        {
+            BeforeRead = n =>
+            {
+                if (n == 1)
+                {
+                    throw new IOException(hostPath);
+                }
+            },
+        };
+        var writer = new BundleConceptWriter(provider);
+        var condition = ifMatch ? BundleWriteCondition.IfMatch(VersionOf(storage, "metrics/dau.md")) : BundleWriteCondition.None;
+        storage.ClearCalls();
+
+        async Task<string> WriteAsync() => asynchronous
+            ? await writer.WriteConceptAsync("metrics/dau", FmMau, "body\n", condition)
+            : writer.WriteConcept("metrics/dau", FmMau, "body\n", condition);
+
+        Assert.Equal("Error: 'metrics/dau' could not be read (IOException)", await WriteAsync());
+        Assert.Empty(Writes(storage));
+        using (var current = storage.Read(K("metrics/dau.md")))
+        using (var bytes = new MemoryStream())
+        {
+            current.Content.CopyTo(bytes);
+            Assert.Equal(Encoding.UTF8.GetBytes(Hand), bytes.ToArray());
+        }
+
+        Assert.StartsWith("Written metrics/dau (updated,", await WriteAsync(), StringComparison.Ordinal);
+        Assert.Equal(Hand.Replace("'DAU'", "MAU", StringComparison.Ordinal), Text(storage, "metrics/dau.md"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_absent_key_is_created_even_if_the_read_failed(bool failRead)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true);
+        var provider = new HookedReads(storage)
+        {
+            BeforeRead = failRead ? _ => throw new IOException("read failed") : null,
+        };
+        var writer = new BundleConceptWriter(provider);
+
+        Assert.StartsWith("Written metrics/dau (new,", await writer.WriteConceptAsync("metrics/dau", FmMau, "body\n"), StringComparison.Ordinal);
+        Assert.Equal(Emitted(FmMau, "body\n"), Text(storage, "metrics/dau.md"));
+    }
+
+    [Fact]
+    public async Task An_unreadable_key_with_a_failed_existence_check_is_not_written()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Hand);
+        var provider = new HookedReads(storage)
+        {
+            BeforeRead = _ => throw new IOException("read failed"),
+            BeforeExists = () => throw new UnauthorizedAccessException(@"C:\private\bundle\metrics\dau.md"),
+        };
+        var writer = new BundleConceptWriter(provider);
+
+        Assert.Equal("Error: 'metrics/dau' could not be read (UnauthorizedAccessException)", await writer.WriteConceptAsync("metrics/dau", FmMau, "body\n"));
+        Assert.Empty(Writes(storage));
+        Assert.Equal(Hand, Text(storage, "metrics/dau.md"));
+    }
 
     /// <summary>
     /// An unconditional write over a concept that keeps changing: each attempt reads, edits and
@@ -296,25 +370,16 @@ public class BundleConceptWriterRetryTests
     }
 
     /// <summary>
-    /// A file that gives no base — it does not read as a concept, or reading it fails — never turns
-    /// a write that would have succeeded into a failure (design §6.5): the whole emitted document
-    /// is written under the caller's condition, none or <c>IfMatch</c> of the file's version.
+    /// When the file can be read but its encoding or frontmatter gives no base (design §6.5), the
+    /// whole emitted document is written under the caller's condition.
     /// </summary>
     [Theory]
     [InlineData("duplicate-key", false)]
     [InlineData("invalid-yaml", false)]
     [InlineData("invalid-utf8", false)]
-    [InlineData("too-large", false)]
-    [InlineData("read-throws", false)]
-    [InlineData("read-refused", false)]
-    [InlineData("provider-bug", false)]
     [InlineData("duplicate-key", true)]
     [InlineData("invalid-yaml", true)]
     [InlineData("invalid-utf8", true)]
-    [InlineData("too-large", true)]
-    [InlineData("read-throws", true)]
-    [InlineData("read-refused", true)]
-    [InlineData("provider-bug", true)]
     [InlineData("too-deep", false)]
     [InlineData("too-deep", true)]
     [InlineData("no-frontmatter", false)]
@@ -327,20 +392,11 @@ public class BundleConceptWriterRetryTests
             "no-frontmatter" => Encoding.UTF8.GetBytes("# just a body\n"),
             "duplicate-key" => Encoding.UTF8.GetBytes("---\ntype: Metric\ntype: Other\ntitle: DAU\ndescription: d\n---\n\nbody\n"),
             "invalid-yaml" => Encoding.UTF8.GetBytes("---\ntype: [Metric\ntitle: DAU\n---\n\nbody\n"),
-            "invalid-utf8" => [.. Encoding.UTF8.GetBytes("---\ntype: Metric\ntitle: D"), 0xFF, .. Encoding.UTF8.GetBytes("\ndescription: d\n---\n\nbody\n")],
-            "too-large" => Encoding.UTF8.GetBytes(Doc + new string('x', 600) + "\n"),
-            _ => Encoding.UTF8.GetBytes(Hand),
+            "invalid-utf8" => InvalidUtf8(),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
         var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", bytes);
-        Exception? readFailure = kind switch
-        {
-            "read-throws" => new IOException("disk"),
-            "read-refused" => new BundleAccessRefusedException(K("metrics/dau.md"), "a link"),
-            "provider-bug" => new InvalidOperationException("a host provider's own failure"),
-            _ => null,
-        };
-        IBundleProvider target = readFailure is null ? storage : new HookedReads(storage) { BeforeRead = _ => throw readFailure };
-        var writer = new BundleConceptWriter(target, options: new BundleLoadOptions { Limits = new BundleLimits { MaxObjectBytes = 300 } });
+        var writer = new BundleConceptWriter(storage);
         var condition = ifMatch ? BundleWriteCondition.IfMatch(VersionOfBytes(bytes)) : BundleWriteCondition.None;
         storage.ClearCalls();
 
@@ -349,6 +405,76 @@ public class BundleConceptWriterRetryTests
         Assert.StartsWith("Written metrics/dau (updated,", result, StringComparison.Ordinal);
         Assert.Equal([ifMatch ? "write metrics/dau.md IfMatch" : "write metrics/dau.md None"], Writes(storage));
         Assert.Equal(Emitted(FmMau, "mine\n"), Text(storage, "metrics/dau.md"));
+    }
+
+    [Fact]
+    public async Task An_async_write_repairs_invalid_utf8_with_the_whole_document()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", InvalidUtf8());
+        var writer = new BundleConceptWriter(storage);
+
+        var result = await writer.WriteConceptAsync("metrics/dau", FmMau, "mine\n");
+
+        Assert.StartsWith("Written metrics/dau (updated,", result, StringComparison.Ordinal);
+        Assert.Equal(["write metrics/dau.md None"], Writes(storage));
+        Assert.Equal(Emitted(FmMau, "mine\n"), Text(storage, "metrics/dau.md"));
+    }
+
+    [Fact]
+    public void Invalid_utf8_is_a_parse_failure_for_verification()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", InvalidUtf8());
+        var writer = new BundleConceptWriter(storage);
+
+        var outcome = writer.RecordVerifications(["metrics/dau"], "human:ada");
+
+        Assert.False(outcome.Recorded);
+        Assert.Equal(VerificationTargetProblemKind.ParseFailure, writer.CheckVerificationTargets(["metrics/dau"])?.Kind);
+        Assert.StartsWith("Error: concept \"metrics/dau\" could not be parsed as a valid OKF document: ", outcome.Message, StringComparison.Ordinal);
+        Assert.Empty(Writes(storage));
+    }
+
+    [Fact]
+    public void Invalid_utf8_is_refused_as_invalid_content_when_appending()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", InvalidUtf8());
+        var writer = new BundleConceptWriter(storage);
+
+        var result = writer.TryAppendToConceptAtomic("metrics/dau", Fm, body => body + "appended\n");
+
+        Assert.Equal(ConceptWriteOutcome.Refused, result.Outcome);
+        Assert.Equal(ConceptWriteReason.InvalidContent, result.Reason);
+        Assert.Empty(Writes(storage));
+    }
+
+    [Theory]
+    [InlineData("too-large", "300-byte bound")]
+    [InlineData("read-refused", "could not be inspected")]
+    [InlineData("provider-bug", "InvalidOperationException")]
+    public void An_existing_file_that_cannot_be_read_is_left_untouched(string kind, string diagnostic)
+    {
+        var bytes = kind switch
+        {
+            "too-large" => Encoding.UTF8.GetBytes(Doc + new string('x', 600)),
+            _ => Encoding.UTF8.GetBytes(Hand),
+        };
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", bytes);
+        if (kind == "read-refused")
+        {
+            storage.FailReadsWith = new BundleAccessRefusedException(K("metrics/dau.md"), "a link");
+        }
+        else if (kind == "provider-bug")
+        {
+            storage.FailReadsWith = new InvalidOperationException(@"C:\private\bundle\metrics\dau.md");
+        }
+
+        var writer = new BundleConceptWriter(storage, options: new BundleLoadOptions { Limits = new BundleLimits { MaxObjectBytes = 300 } });
+        var result = writer.WriteConcept("metrics/dau", FmMau, "mine\n");
+
+        Assert.StartsWith("Error: ", result, StringComparison.Ordinal);
+        Assert.Contains(diagnostic, result, StringComparison.Ordinal);
+        Assert.DoesNotContain(@"C:\private", result, StringComparison.Ordinal);
+        Assert.Empty(Writes(storage));
     }
 
     /// <summary>A cancellation while the current file is read stops the write: nothing is written, the cancellation propagates.</summary>
@@ -379,8 +505,7 @@ public class BundleConceptWriterRetryTests
 
     /// <summary>
     /// R30: a cancellation the provider raises on the read while the caller's token is not
-    /// cancelled (a timeout of its own, say) is a read failure like any other: no base, and the
-    /// whole emitted document is written under the caller's condition, sync and async.
+    /// cancelled (a timeout of its own, say) leaves the existing file untouched, sync and async.
     /// </summary>
     [Theory]
     [InlineData(false, false)]
@@ -400,9 +525,9 @@ public class BundleConceptWriterRetryTests
             ? await writer.WriteConceptAsync("metrics/dau", FmMau, "mine\n", condition, notCancelled.Token)
             : writer.WriteConcept("metrics/dau", FmMau, "mine\n", condition);
 
-        Assert.StartsWith("Written metrics/dau (updated,", result, StringComparison.Ordinal);
-        Assert.Equal([ifMatch ? "write metrics/dau.md IfMatch" : "write metrics/dau.md None"], Writes(storage));
-        Assert.Equal(Emitted(FmMau, "mine\n"), Text(storage, "metrics/dau.md"));
+        Assert.Equal("Error: 'metrics/dau' could not be read (OperationCanceledException)", result);
+        Assert.Empty(Writes(storage));
+        Assert.Equal(Hand, Text(storage, "metrics/dau.md"));
     }
 
     /// <summary>The refusal of an append or a stamp whose read the provider cancelled on its own.</summary>
@@ -856,6 +981,8 @@ public class BundleConceptWriterRetryTests
     {
         public Action<int>? BeforeRead { get; init; }
 
+        public Action? BeforeExists { get; init; }
+
         public Action<int>? AfterRead { get; init; }
 
         public int Reads { get; private set; }
@@ -881,7 +1008,11 @@ public class BundleConceptWriterRetryTests
             return read;
         }
 
-        protected override bool ExistsSync(BundleKey key) => inner.Exists(key);
+        protected override bool ExistsSync(BundleKey key)
+        {
+            BeforeExists?.Invoke();
+            return inner.Exists(key);
+        }
 
         protected override BundleObjectVersion WriteSync(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition) => inner.Write(key, content, condition);
 

@@ -811,7 +811,7 @@ public static class OkfCli
                 VerificationTargetProblemKind.ParseFailure =>
                     $"concept {DebugQuote.Quote(p.ConceptId)} could not be parsed as a valid OKF document: {p.Detail}",
                 VerificationTargetProblemKind.Unreadable =>
-                    $"concept {DebugQuote.Quote(p.ConceptId)} could not be read: {p.Detail}",
+                    p.HasStorageDiagnostic ? p.Detail! : $"concept {DebugQuote.Quote(p.ConceptId)} could not be read: {p.Detail}",
                 // Already a complete sentence naming the id (ValidateConceptTarget's
                 // own return value, captured once by CheckVerificationTargets), so
                 // it is rendered as-is minus the "Error: " prefix the CLI supplies

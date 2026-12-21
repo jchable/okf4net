@@ -125,15 +125,21 @@ internal enum VerificationTargetProblemKind
 /// <param name="ConceptId">The offending id, exactly as given by the caller (not normalized).</param>
 /// <param name="Detail">
 /// The specific reason, for kinds whose wording varies by cause: <c>BundleConceptWriter</c>'s
-/// private <c>ValidateConceptTarget</c>'s own message, or its message for a path the provider refuses, for <see cref="VerificationTargetProblemKind.InvalidId"/>, or the underlying
-/// exception's message for <see cref="VerificationTargetProblemKind.ParseFailure"/> and
-/// <see cref="VerificationTargetProblemKind.Unreadable"/>. Captured once, here, rather than
+/// private <c>ValidateConceptTarget</c>'s own message, or its message for a path the provider refuses, for <see cref="VerificationTargetProblemKind.InvalidId"/>.
+/// A parse failure carries the parser diagnostic. An unreadable target carries a path-free
+/// storage diagnostic or a library-authored reason. Captured once, here, rather than
 /// re-derived by a renderer — re-running a disk check a second time to recover a string it already
 /// had is both wasted I/O and, for a reparse-point check, a second window for the answer to change
 /// underneath it. <see langword="null"/> for every other kind.
 /// </param>
 internal readonly record struct VerificationTargetProblem(VerificationTargetProblemKind Kind, string ConceptId, string? Detail = null)
 {
+    internal bool HasStorageDiagnostic { get; init; }
+
+    internal string UnreadableMessage() => HasStorageDiagnostic
+        ? ConceptWriteResultFormatter.Error(Detail!)
+        : $"Error: concept {DebugQuote.Quote(ConceptId)} could not be read: {DetailAsSentence()}";
+
     /// <summary>
     /// <see cref="Detail"/> terminated by EXACTLY ONE period — the single rule
     /// for the two renderers whose house style is a period-ended sentence
@@ -141,12 +147,7 @@ internal readonly record struct VerificationTargetProblem(VerificationTargetProb
     /// and the <c>okf_verify</c> tool; the <c>okf verify</c> CLI verb terminates
     /// nothing and interpolates <see cref="Detail"/> directly).
     ///
-    /// Neither "always append" nor "never append" is right, which is why this
-    /// exists rather than a literal <c>.</c> at each call site: an
-    /// <see cref="IOException"/>'s message always ends in a period already, so
-    /// appending one produced a doubled <c>..</c> on every unreadable-concept
-    /// refusal, while a library-authored reader message (<c>"… more than one
-    /// YAML document"</c>) never ends in one and needs it.
+    /// The parser or provider diagnostic can already include the final period.
     /// </summary>
     internal string DetailAsSentence() =>
         Detail is null or "" ? string.Empty
@@ -540,11 +541,12 @@ public sealed class BundleConceptWriter
     /// do not count): an equal body keeps its bytes, a body that continues it keeps them and adds
     /// the new lines in the file's line break, any other replaces everything after the closing
     /// fence. A Trivial write equal to the file changes no byte and is still a write (provider, result,
-    /// notification). The whole emitted document is written instead to a file that gives no base
-    /// (no frontmatter block, a frontmatter that does not read, a file that cannot be read), and
-    /// by an unconditional write over a file that kept changing for <see cref="MaxAttempts"/>
+    /// notification). The whole emitted document is written when the stored bytes are invalid UTF-8,
+    /// the text has no usable frontmatter, or an unconditional write encounters conflicts for <see cref="MaxAttempts"/>
     /// attempts. An edit that cannot be made without changing a value writes nothing and returns
-    /// an error.
+    /// an error. When a read fails, the writer checks whether the file exists. It returns an error
+    /// and writes nothing if the file exists or the check fails. Confirmed absence follows the
+    /// usual creation rules (OKF v0.3 §4).
     /// Meaningful writes advance generated.at even if the caller resends the old stamp (OKF v0.3 §5.2).
     /// </summary>
     /// <param name="conceptId">The concept id (path without <c>.md</c>), e.g. <c>tables/refunds</c>.</param>
@@ -565,8 +567,10 @@ public sealed class BundleConceptWriter
     /// A condition that does not hold writes nothing and returns an <c>Error: …</c> that tells the caller
     /// to read the concept (again). Never retried: a retry would overwrite what the caller has not seen.
     /// The caller's condition is the condition of the write: under <see cref="BundleWriteCondition.IfMatch"/>
-    /// the targeted edit is made only when the file is read at that version (otherwise the write is
-    /// attempted as is and refused); <see cref="BundleWriteCondition.MustNotExist"/> reads nothing;
+    /// the targeted edit is made only when the file is read at that version. A different version or
+    /// an absent file is handled by the provider's condition. Invalid UTF-8 leaves no base for a
+    /// targeted edit and the whole document is attempted under that condition. A failed read of an
+    /// existing file or a failed existence check refuses the write. <see cref="BundleWriteCondition.MustNotExist"/> reads nothing;
     /// <see cref="BundleWriteCondition.None"/> writes the edit under the version it read and, on a
     /// conflict, reads and edits again (<see cref="MaxAttempts"/> attempts in all), then writes the whole
     /// document with no condition, so an unconditional write never fails on a conflict.
@@ -1058,13 +1062,11 @@ public sealed class BundleConceptWriter
                 // A conflict re-reads and runs buildBody again (WithRetries).
                 return await WriteThenNotifyAsync(committed => WithRetriesAsync(target.Key, $"'{target.Id}'", async () =>
                 {
-                    // Strict UTF-8: a non-UTF-8 concept file throws
-                    // DecoderFallbackException (caught by RunTool below)
-                    // rather than being silently re-decoded and rewritten.
+                    // Strict UTF-8 keeps an undecodable concept out of the edit path.
                     (string Text, BundleObjectVersion Version)? current;
                     try
                     {
-                        current = await ReadCurrentAsync(target.Key, run).ConfigureAwait(false);
+                        current = await ReadCurrentAsync(target.Key, $"'{target.Id}'", run).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException e) when (!run.Ct.IsCancellationRequested)
                     {
@@ -1628,7 +1630,7 @@ public sealed class BundleConceptWriter
         (string Text, BundleObjectVersion Version)? read;
         try
         {
-            read = await ReadCurrentAsync(target.Key, run).ConfigureAwait(false);
+            read = await ReadCurrentAsync(target.Key, $"concept {DebugQuote.Quote(conceptId)}", run).ConfigureAwait(false);
         }
         catch (OperationCanceledException e) when (!run.Ct.IsCancellationRequested)
         {
@@ -1850,13 +1852,10 @@ public sealed class BundleConceptWriter
 
                     return await WithRetriesAsync(key, LogKey, async () =>
                     {
-                        // Strict UTF-8, matching ChangesSince: a non-UTF-8
-                        // log.md throws DecoderFallbackException (caught by
-                        // RunTool) instead of being silently re-decoded with
-                        // U+FFFD replacement characters and rewritten that way.
-                        var current = await ReadCurrentAsync(key, run).ConfigureAwait(false);
+                        // Strict UTF-8 keeps an undecodable log out of the edit path.
+                        var current = await ReadCurrentAsync(key, $"'{LogKey}'", run, classifyMarkdownEncoding: false).ConfigureAwait(false);
 
-                        if (current is null && await BundleTreeCheck.CheckCreationAsync(_provider, _validator, key, _limits, run.Ct).ConfigureAwait(false) is { } conflict)
+                        if (current is null && await CheckCreationAsync(key, LogKey, run).ConfigureAwait(false) is { } conflict)
                         {
                             return Refuse(ConceptWriteReason.NameUnavailable, $"{conflict}.", key);
                         }
@@ -1874,7 +1873,7 @@ public sealed class BundleConceptWriter
                                 $"could not append under {DebugQuote.Quote(day)} in log.md and read back the entry with the existing history.", key);
                         }
 
-                        var (version, bytes) = await CommitContentAsync(key, updated, ConditionFor(current), committed, run.Ct).ConfigureAwait(false);
+                        var (version, bytes) = await CommitContentAsync(key, LogKey, updated, ConditionFor(current), committed, run.Ct).ConfigureAwait(false);
 
                         return WriteOperationResult.Committed(key, version, bytes, current is not null) with
                         {
@@ -2292,6 +2291,7 @@ public sealed class BundleConceptWriter
         for (var i = 0; i < targets.Count; i++)
         {
             var target = targets[i];
+            var subject = $"concept {DebugQuote.Quote(conceptIds[i])}";
             try
             {
                 // The provider matches every segment of the key EXACTLY
@@ -2299,14 +2299,15 @@ public sealed class BundleConceptWriter
                 // on-disk metrics/dau.md on any OS or volume, the same answer
                 // Bundle.Load gives — it builds each concept's id from the
                 // stored names, and ConceptId equality is ordinal.
-                if (!await _provider.ExistsAsync(target.Key, run.Ct).ConfigureAwait(false))
+                if (!await ExistsAsync(target.Key, subject, run).ConfigureAwait(false)
+                    || await ReadCurrentAsync(target.Key, subject, run).ConfigureAwait(false) is not { } current)
                 {
                     return new VerificationTargetProblem(VerificationTargetProblemKind.NotFound, conceptIds[i]);
                 }
 
                 // The concept eligibility check (§3.2) (OkfDocument.ValidateConformance
                 // itself), not a second hand-rolled `Get("type")` check beside it.
-                var document = OkfDocument.Parse((await Bundle.ReadTextAtAsync(_provider, target.Key, _limits, new byte[Bundle.ReadChunkBytes], null, run.Ct).ConfigureAwait(false)).Text);
+                var document = OkfDocument.Parse(current.Text);
                 document.ValidateConformance();
             }
             catch (BundleAccessRefusedException ex)
@@ -2324,14 +2325,12 @@ public sealed class BundleConceptWriter
             {
                 return new VerificationTargetProblem(VerificationTargetProblemKind.NotConformant, conceptIds[i]);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (StorageFailureException ex)
             {
-                // Never let an expected I/O condition (a file held open
-                // exclusively by another process, a permissions error)
-                // escape as an unhandled exception -- Bundle.Load wraps the
-                // same two exception types into BundleLoadException so
-                // `okf validate`/`info`/etc. report a clean `error:` line
-                // instead of a stack trace; this check owes verify the same.
+                return new VerificationTargetProblem(VerificationTargetProblemKind.Unreadable, conceptIds[i], ex.Message) { HasStorageDiagnostic = true };
+            }
+            catch (IOException ex) when (ex is BundleObjectTooLargeException or PathFreeIOException)
+            {
                 return new VerificationTargetProblem(VerificationTargetProblemKind.Unreadable, conceptIds[i], ex.Message);
             }
             catch (OperationCanceledException ex) when (!run.Ct.IsCancellationRequested)
@@ -2340,7 +2339,7 @@ public sealed class BundleConceptWriter
                 // cancelled) is a read that failed; only the caller's cancellation propagates.
                 return new VerificationTargetProblem(VerificationTargetProblemKind.Unreadable, conceptIds[i], ProviderCancelledReadDetail(ex));
             }
-            catch (Exception ex) when (ex is OkfException or System.Text.DecoderFallbackException)
+            catch (OkfException ex)
             {
                 return new VerificationTargetProblem(VerificationTargetProblemKind.ParseFailure, conceptIds[i], ex.Message);
             }
@@ -2357,11 +2356,8 @@ public sealed class BundleConceptWriter
     /// phrased the same way for the first time HERE (it used to reach a caller only as the bare,
     /// unattributed <see cref="DocumentValidationException"/> message); so is
     /// <see cref="VerificationTargetProblemKind.ParseFailure"/> and
-    /// <see cref="VerificationTargetProblemKind.Unreadable"/>, both of which append
-    /// <see cref="VerificationTargetProblem.Detail"/> — the underlying exception's own message —
-    /// since a bare "could not be parsed"/"could not be read" with no cause is a worse diagnostic
-    /// than the writer already had before this method existed (the unattributed message at least
-    /// carried the parser's own detail). <see cref="VerificationTargetProblemKind.InvalidId"/>
+    /// <see cref="VerificationTargetProblemKind.Unreadable"/>, which include the parser's detail
+    /// or the path-free storage diagnostic. <see cref="VerificationTargetProblemKind.InvalidId"/>
     /// returns <see cref="VerificationTargetProblem.Detail"/> as captured by
     /// <see cref="CheckVerificationTargets"/> from <see cref="ValidateConceptTarget"/>'s own return
     /// value, or from the provider's refusal of the path — not re-derived here, since asking the
@@ -2373,12 +2369,9 @@ public sealed class BundleConceptWriter
         VerificationTargetProblemKind.InvalidId => problem.Detail!,
         VerificationTargetProblemKind.NotFound =>
             $"Error: concept {DebugQuote.Quote(problem.ConceptId)} does not exist.",
-        // DetailAsSentence, not "{Detail}.": an IOException's message already
-        // ends in a period, and appending one doubled it (see that method).
         VerificationTargetProblemKind.ParseFailure =>
             $"Error: concept {DebugQuote.Quote(problem.ConceptId)} could not be parsed as a valid OKF document: {problem.DetailAsSentence()}",
-        VerificationTargetProblemKind.Unreadable =>
-            $"Error: concept {DebugQuote.Quote(problem.ConceptId)} could not be read: {problem.DetailAsSentence()}",
+        VerificationTargetProblemKind.Unreadable => problem.UnreadableMessage(),
         VerificationTargetProblemKind.NotConformant =>
             $"Error: concept {DebugQuote.Quote(problem.ConceptId)} has no `type` and does not qualify as a concept (§3.2).",
         VerificationTargetProblemKind.DuplicateName =>
@@ -2542,25 +2535,26 @@ public sealed class BundleConceptWriter
     /// <param name="run">How the operation runs (token, synchronous or not).</param>
     private async ValueTask<WriteOperationResult> WriteValidatedContentLockedAsync(ConceptTarget target, string content, BundleWriteCondition condition, Action committed, WriteRun run, bool? existedBefore = null)
     {
-        var existed = existedBefore ?? await _provider.ExistsAsync(target.Key, run.Ct).ConfigureAwait(false);
+        var subject = $"'{target.Id}'";
+        var existed = existedBefore ?? await ExistsAsync(target.Key, subject, run).ConfigureAwait(false);
         if (!existed
             && condition.Kind != BundleWriteConditionKind.IfMatch // never a creation
-            && await BundleTreeCheck.CheckCreationAsync(_provider, _validator, target.Key, _limits, run.Ct).ConfigureAwait(false) is { } conflict)
+            && await CheckCreationAsync(target.Key, subject, run).ConfigureAwait(false) is { } conflict)
         {
             return Refuse(ConceptWriteReason.NameUnavailable, $"{conflict}.", target.Key);
         }
 
-        var (version, bytes) = await CommitContentAsync(target.Key, content, condition, committed, run.Ct).ConfigureAwait(false);
+        var (version, bytes) = await CommitContentAsync(target.Key, subject, content, condition, committed, run.Ct).ConfigureAwait(false);
         return WriteOperationResult.Committed(target.Key, version, bytes, existed, condition.Kind);
     }
 
     /// <summary>Commits the bytes under the writer lease and gives the handle the exact text stored.</summary>
     private async ValueTask<(BundleObjectVersion Version, int Bytes)> CommitContentAsync(
-        BundleKey key, string content, BundleWriteCondition condition, Action committed, CancellationToken ct)
+        BundleKey key, string subject, string content, BundleWriteCondition condition, Action committed, CancellationToken ct)
     {
         var before = _handle is null ? null : await _handle.PrepareWriteAsync(ct).ConfigureAwait(false);
         var bytes = OkfEncodings.NoBom.GetBytes(content);
-        var version = await _provider.WriteAsync(key, bytes, condition, ct).ConfigureAwait(false);
+        var version = await StorageFailureException.TranslateAsync(() => _provider.WriteAsync(key, bytes, condition, ct), subject, read: false).ConfigureAwait(false);
         committed();
         if (_handle is not null)
         {
@@ -2575,6 +2569,12 @@ public sealed class BundleConceptWriter
 
         return (version, bytes.Length);
     }
+
+    private ValueTask<bool> ExistsAsync(BundleKey key, string subject, WriteRun run) =>
+        StorageFailureException.TranslateAsync(() => _provider.ExistsAsync(key, run.Ct), subject, read: true);
+
+    private ValueTask<string?> CheckCreationAsync(BundleKey key, string subject, WriteRun run) =>
+        StorageFailureException.TranslateAsync(() => BundleTreeCheck.CheckCreationAsync(_provider, _validator, key, _limits, run.Ct), subject, read: false);
 
     /// <summary>
     /// Runs one write operation — a single write, or every attempt
@@ -2631,15 +2631,17 @@ public sealed class BundleConceptWriter
     /// <summary>
     /// The current text and version of <paramref name="key"/>, read through the provider as
     /// strict UTF-8 within the writer's bounds (<see cref="Bundle.ReadText"/>, the core's one
-    /// bounded reader), or <see langword="null"/> when no object exists under it. A non-UTF-8
-    /// object throws <see cref="System.Text.DecoderFallbackException"/> rather than being
-    /// silently re-decoded and rewritten.
+    /// bounded reader), or <see langword="null"/> when no object exists under it. When encoding is
+    /// classified, <see cref="Bundle.MarkdownEncodingException"/> identifies invalid stored bytes.
     /// </summary>
-    private async ValueTask<(string Text, BundleObjectVersion Version)?> ReadCurrentAsync(BundleKey key, WriteRun run)
+    private async ValueTask<(string Text, BundleObjectVersion Version)?> ReadCurrentAsync(
+        BundleKey key, string subject, WriteRun run, bool classifyMarkdownEncoding = true)
     {
         try
         {
-            var read = await Bundle.ReadTextAtAsync(_provider, key, _limits, new byte[Bundle.ReadChunkBytes], null, run.Ct).ConfigureAwait(false);
+            var chunk = new byte[Bundle.ReadChunkBytes];
+            var read = await StorageFailureException.TranslateAsync(
+                () => Bundle.ReadTextAtAsync(_provider, key, _limits, chunk, null, run.Ct, classifyMarkdownEncoding), subject, read: true).ConfigureAwait(false);
             return (read.Text, read.Version);
         }
         catch (BundleObjectNotFoundException)
@@ -2652,53 +2654,43 @@ public sealed class BundleConceptWriter
     private static BundleWriteCondition ConditionFor((string Text, BundleObjectVersion Version)? current) =>
         current is { } c ? BundleWriteCondition.IfMatch(c.Version) : BundleWriteCondition.MustNotExist;
 
-    /// <summary>What <see cref="ReadBaseAsync"/> found under a concept's key.</summary>
-    private enum CurrentState
-    {
-        /// <summary>No object.</summary>
-        Absent,
-
-        /// <summary>An object whose text was read; whether it reads as a concept is the edit's question.</summary>
-        Read,
-
-        /// <summary>An object, or something, that could not be read: no base.</summary>
-        Unreadable,
-    }
-
-    /// <summary>The current object of a <see cref="WriteConcept(string, string, string, BundleWriteCondition, ContentChange)"/>.</summary>
-    private readonly record struct CurrentObject(CurrentState State, string? Text, BundleObjectVersion Version)
-    {
-        /// <summary>Whether the object existed, as <see cref="WriteValidatedContentLockedAsync"/> takes it: unknown after a failed read, so the provider is asked.</summary>
-        public bool? Existed => State switch
-        {
-            CurrentState.Absent => false,
-            CurrentState.Read => true,
-            _ => null,
-        };
-    }
-
     /// <summary>
-    /// The current text of <paramref name="key"/> as a base for <see cref="WriteConcept(string, string, string, BundleWriteCondition, ContentChange)"/>
-    /// (design §6.5, "Conditions d'écriture"): every failure of the read — a decode error, an object
-    /// above <see cref="BundleLimits.MaxObjectBytes"/>, an access the provider refuses, an I/O error,
-    /// whatever a host's provider throws — is <see cref="CurrentState.Unreadable"/>, so a read never
-    /// turns a write that would have succeeded into a failure: the write is attempted and its own
-    /// result returned. Only the caller's cancellation propagates (R30): a cancellation the
-    /// provider raises while the caller's token is not cancelled (a timeout of its own) is a read
-    /// failure like the others. An <see cref="OutOfMemoryException"/> propagates, as everywhere in
-    /// the core.
+    /// Reads the base for a targeted edit (OKF v0.3 §4). Invalid UTF-8 yields the version with no
+    /// text. An absent object yields null.
+    /// If the read fails, only a successful check confirming absence allows the write to continue.
+    /// The caller's cancellation propagates (R30).
     /// </summary>
-    private async ValueTask<CurrentObject> ReadBaseAsync(BundleKey key, WriteRun run)
+    private async ValueTask<(string? Text, BundleObjectVersion Version)?> ReadBaseAsync(ConceptTarget target, WriteRun run)
     {
+        var subject = $"'{target.Id}'";
         try
         {
-            return await ReadCurrentAsync(key, run).ConfigureAwait(false) is { } current
-                ? new CurrentObject(CurrentState.Read, current.Text, current.Version)
-                : new CurrentObject(CurrentState.Absent, null, default);
+            return await ReadCurrentAsync(target.Key, subject, run).ConfigureAwait(false);
+        }
+        catch (Bundle.MarkdownEncodingException e)
+        {
+            return (null, e.Version);
         }
         catch (Exception e) when (e is not OutOfMemoryException && !(e is OperationCanceledException && run.Ct.IsCancellationRequested))
         {
-            return new CurrentObject(CurrentState.Unreadable, null, default);
+            try
+            {
+                if (!await ExistsAsync(target.Key, subject, run).ConfigureAwait(false))
+                {
+                    return null;
+                }
+            }
+            catch (OperationCanceledException checkFailure) when (!run.Ct.IsCancellationRequested)
+            {
+                throw new StorageFailureException(subject, read: true, checkFailure);
+            }
+
+            if (e is OperationCanceledException)
+            {
+                throw new StorageFailureException(subject, read: true, e);
+            }
+
+            throw;
         }
     }
 
@@ -2711,15 +2703,16 @@ public sealed class BundleConceptWriter
     /// written under that condition: a creation, or the condition fails as before.</item>
     /// <item><see cref="BundleWriteCondition.IfMatch"/> of <c>v</c>: a file read at version <c>v</c> gets the
     /// targeted edit, written under <c>IfMatch(v)</c>. Absent, at another version, or without a base,
-    /// the whole document is written under <c>IfMatch(v)</c> and the provider decides, with the
+    /// the whole document is attempted under <c>IfMatch(v)</c> and the provider decides, with the
     /// message of before. Never retried.</item>
-    /// <item><see cref="BundleWriteCondition.None"/>: absent, the document is created; without a
-    /// base, it is written with no condition, as before; read, the targeted edit is written under the
+    /// <item><see cref="BundleWriteCondition.None"/>: absent, the document is created; invalid UTF-8
+    /// or no usable frontmatter allows a whole-document write; the targeted edit is written under the
     /// version read. A conflict or commit-lock timeout reads and edits again (OKF v0.3 §4),
     /// up to <see cref="MaxAttempts"/> attempts in all. A conflict on the last attempt falls
     /// back to writing the whole document with no condition. A final timeout is a storage failure,
     /// including on the unconditional fallback.</item>
     /// </list>
+    /// A failed read allows the write to proceed only after the provider confirms absence.
     /// An edit equal to the file is still written (the same bytes, the same version), reported
     /// "updated" and notified, as a write always was. An edit the engine cannot make — nothing it
     /// writes reads back as the wanted document (design §6.5, point 8) — writes nothing and returns
@@ -2763,11 +2756,11 @@ public sealed class BundleConceptWriter
 
         if (condition.Kind == BundleWriteConditionKind.IfMatch)
         {
-            var current = await ReadBaseAsync(target.Key, run).ConfigureAwait(false);
+            var current = await ReadBaseAsync(target, run).ConfigureAwait(false);
             string content;
-            if (current.State == CurrentState.Read && current.Version == condition.Expected)
+            if (current is { Text: not null } existing && existing.Version == condition.Expected)
             {
-                var (edited, error) = EditWrittenContent(target.Id, current.Text!, mapping, wanted.Body, Prepare);
+                var (edited, error) = EditWrittenContent(target.Id, existing.Text, mapping, wanted.Body, Prepare);
                 if (error is not null)
                 {
                     return WriteOperationResult.Rejected(ConceptWriteOutcome.Refused, ConceptWriteReason.InvalidContent, error, target.Key);
@@ -2780,18 +2773,18 @@ public sealed class BundleConceptWriter
                 content = Emit();
             }
 
-            return await WriteConditionedLockedAsync(target, content, condition, committed, run, current.Existed).ConfigureAwait(false);
+            return await WriteConditionedLockedAsync(target, content, condition, committed, run, current is not null).ConfigureAwait(false);
         }
 
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
-            var current = await ReadBaseAsync(target.Key, run).ConfigureAwait(false);
-            if (current.State != CurrentState.Read)
+            var current = await ReadBaseAsync(target, run).ConfigureAwait(false);
+            if (current is not { Text: not null } existing)
             {
-                return await WriteValidatedContentLockedAsync(target, Emit(), BundleWriteCondition.None, committed, run, current.Existed).ConfigureAwait(false);
+                return await WriteValidatedContentLockedAsync(target, Emit(), BundleWriteCondition.None, committed, run, current is not null).ConfigureAwait(false);
             }
 
-            var (edited, error) = EditWrittenContent(target.Id, current.Text!, mapping, wanted.Body, Prepare);
+            var (edited, error) = EditWrittenContent(target.Id, existing.Text, mapping, wanted.Body, Prepare);
             if (error is not null)
             {
                 return WriteOperationResult.Rejected(ConceptWriteOutcome.Refused, ConceptWriteReason.InvalidContent, error, target.Key);
@@ -2805,7 +2798,7 @@ public sealed class BundleConceptWriter
 
             try
             {
-                return await WriteValidatedContentLockedAsync(target, edit.Text, BundleWriteCondition.IfMatch(current.Version), committed, run, existedBefore: true).ConfigureAwait(false);
+                return await WriteValidatedContentLockedAsync(target, edit.Text, BundleWriteCondition.IfMatch(existing.Version), committed, run, existedBefore: true).ConfigureAwait(false);
             }
             catch (BundleProviderException e) when (e is BundleWriteConflictException { Reason: BundleWriteConflictReason.ConditionFailed }
                 || (attempt < MaxAttempts && e is BundleWriteNotCommittedException { InnerException: TimeoutException }))
@@ -3002,7 +2995,7 @@ public sealed class BundleConceptWriter
             BundleWriteConflictException => (ConceptWriteOutcome.Conflict, ConceptWriteReason.ConditionFailed),
             BundleAccessRefusedException => (ConceptWriteOutcome.Refused, ConceptWriteReason.AccessRefused),
             BundleWriteOutcomeUnknownException => (ConceptWriteOutcome.Failed, ConceptWriteReason.OutcomeUnknown),
-            BundleProviderException or IOException or UnauthorizedAccessException =>
+            BundleProviderException or StorageFailureException or IOException or UnauthorizedAccessException =>
                 (ConceptWriteOutcome.Failed, ConceptWriteReason.StorageFailure),
             _ => (ConceptWriteOutcome.Refused, ConceptWriteReason.InvalidContent),
         };
@@ -3019,11 +3012,8 @@ public sealed class BundleConceptWriter
     /// typed provider exceptions, built from the exception's type and fields, never from the
     /// provider's own text). A path the provider refuses keeps the message the writer gave its own
     /// reparse-point guard before the write moved behind the provider (decision B15); a name the
-    /// storage cannot hold gets a library-authored one. Anything else is the exception's message
-    /// unchanged — including a raw <see cref="IOException"/> or
-    /// <see cref="UnauthorizedAccessException"/>, whose .NET message may name a host path, exactly
-    /// as the writer reported a <see cref="File.WriteAllText(string, string)"/> failure before
-    /// (issue #211 tracks path-free I/O texts).
+    /// storage cannot hold gets a library-authored one. Storage failures are translated at their
+    /// call sites before reaching this formatter (#211).
     /// </summary>
     private static string Translate(Exception ex, string? subject) =>
         ConceptWriteResultFormatter.Error(ConceptWriteResultFormatter.ExceptionDetail(ex, subject));

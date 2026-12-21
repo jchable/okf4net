@@ -1260,7 +1260,7 @@ public sealed class OkfBundleTools
     // Called with the writer's lease already held (OKF v0.3 §10.3).
     private async ValueTask<string?> RefuseComputationWriteAsync(ConceptId id, BundleKey key, BundleWriteCondition condition, Frontmatter wanted, CancellationToken ct)
     {
-        var bundle = await _handle.RefreshAsync(ct).ConfigureAwait(false);
+        var bundle = await RefreshForWriteAsync($"'{id}'", ct).ConfigureAwait(false);
         if (wanted.IsAttestedComputation
             || bundle.Get(id)?.Document.StoredFrontmatter.IsAttestedComputation == true
             || bundle.IsDeclaredComputationResource(key))
@@ -1278,6 +1278,9 @@ public sealed class OkfBundleTools
 
         return null;
     }
+
+    private ValueTask<Bundle> RefreshForWriteAsync(string subject, CancellationToken ct) =>
+        StorageFailureException.TranslateAsync(() => new ValueTask<Bundle>(_handle.RefreshAsync(ct)), subject, read: true);
 
     /// <summary>
     /// Records a review of one or more concepts: appends the
@@ -1371,15 +1374,12 @@ public sealed class OkfBundleTools
                     // The file exists and names its own parse error: falling
                     // through to "does not exist" (which this did until now)
                     // told the model to go and create a concept that is
-                    // already there. Rendered through DetailAsSentence, not
-                    // "{Detail}.", which doubled the period on every
-                    // unreadable-concept refusal. The detail is an exception's
-                    // own message (a parser's, or an I/O failure naming a path),
-                    // so it is folded like every hole (#122, defect 5).
+                    // already there. Parser diagnostics and path-free storage
+                    // diagnostics are folded like every hole (#122, defect 5).
                     VerificationTargetProblemKind.ParseFailure =>
                         ModelTextBuilder.Message($"Error: concept {DebugQuote.Quote(problem.ConceptId)} could not be parsed as a valid OKF document: {problem.DetailAsSentence()}"),
                     VerificationTargetProblemKind.Unreadable =>
-                        ModelTextBuilder.Message($"Error: concept {DebugQuote.Quote(problem.ConceptId)} could not be read: {problem.DetailAsSentence()}"),
+                        ModelTextBuilder.Message(problem.UnreadableMessage()),
                     // Already a complete "Error: "-prefixed sentence naming the
                     // id (ValidateConceptTarget's own return value, captured
                     // once by CheckVerificationTargets), so it is returned
@@ -1582,7 +1582,7 @@ public sealed class OkfBundleTools
 
         var result = await _writer.AppendLogGuardedAsync(kind, text, async (key, token) =>
         {
-            var bundle = await _handle.RefreshAsync(token).ConfigureAwait(false);
+            var bundle = await RefreshForWriteAsync(BundleConceptWriter.LogKey, token).ConfigureAwait(false);
             return bundle.IsDeclaredComputationResource(key)
                 ? ModelTextBuilder.Message($"Error: {ComputationWriteRefusal}")
                 : null;
@@ -1637,7 +1637,7 @@ public sealed class OkfBundleTools
                     Action<BundleKey>? guardWrite = null;
                     if (guardComputationWrites)
                     {
-                        var bundle = await _handle.RefreshAsync(ct).ConfigureAwait(false);
+                        var bundle = await RefreshForWriteAsync("the bundle", ct).ConfigureAwait(false);
                         guardWrite = key =>
                         {
                             if (bundle.IsDeclaredComputationResource(key))
@@ -1653,7 +1653,7 @@ public sealed class OkfBundleTools
                     // not change, and a confinement boundary the host gave the provider
                     // still applies.
                     written = (await IndexGenerator.RegenerateAsync(_handle.Provider, IndexGenerator.DefaultSynthesize, _handle.Options, legacy: true, synchronous: false, ct,
-                        onRootLeft: reason => rootLeft = reason, guardWrite: guardWrite).ConfigureAwait(false)).Written;
+                        onRootLeft: reason => rootLeft = reason, guardWrite: guardWrite, pathFreeStorageErrors: true).ConfigureAwait(false)).Written;
                 }
                 finally
                 {

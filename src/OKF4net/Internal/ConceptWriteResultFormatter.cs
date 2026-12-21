@@ -3,7 +3,7 @@ using OKF4net.Providers;
 
 namespace OKF4net.Internal;
 
-// Keep compatibility text (including exception details tracked by #211) out of the public record.
+// Keep compatibility text out of the public record.
 internal readonly record struct WriteOperationResult(ConceptWriteResult Result, string? FailureDetail = null,
     string? LogKind = null, string? LogDay = null, string? LegacyText = null, bool ExistedBeforeWrite = false)
 {
@@ -87,7 +87,7 @@ internal static class ConceptWriteResultFormatter
     internal static string KeptChangingDetail(string subject, int attempts) =>
         $"{subject} kept changing while it was being written; the write was refused after {attempts} attempts.";
 
-    // The fallback preserves the exception text for legacy callers (#211).
+    // Storage calls translate raw exceptions before formatting (#211).
     internal static string ExceptionDetail(Exception error, string? subject) => (error, subject) switch
     {
         (BundleAccessRefusedException { Key: not null }, not null) =>

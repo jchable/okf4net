@@ -1379,9 +1379,9 @@ public sealed class Bundle
             {
                 return (OkfEncodings.Strict.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), obj.Version);
             }
-            catch (System.Text.DecoderFallbackException) when (classifyMarkdownEncoding)
+            catch (System.Text.DecoderFallbackException e) when (classifyMarkdownEncoding)
             {
-                throw new MarkdownEncodingException(buffer.Length, obj.Version, HasOpeningFence(buffer));
+                throw new MarkdownEncodingException(buffer.Length, obj.Version, HasOpeningFence(buffer), e);
             }
         }
         finally
@@ -1396,7 +1396,8 @@ public sealed class Bundle
         return buffer.Length >= 4 && bytes[0] == '-' && bytes[1] == '-' && bytes[2] == '-' && bytes[3] is (byte)'\r' or (byte)'\n';
     }
 
-    internal sealed class MarkdownEncodingException(long byteCount, BundleObjectVersion version, bool hasOpeningFence) : Exception
+    internal sealed class MarkdownEncodingException(long byteCount, BundleObjectVersion version, bool hasOpeningFence, System.Text.DecoderFallbackException cause)
+        : OkfException(cause.Message, cause)
     {
         internal long ByteCount { get; } = byteCount;
 
