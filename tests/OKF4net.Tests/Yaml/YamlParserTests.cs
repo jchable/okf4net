@@ -160,6 +160,40 @@ public class YamlParserTests
         Assert.Equal("line one line two\n", v.AsMapping()!.Get("body")!.AsString());
     }
 
+    // #335: at the root of a document YAML 1.2.2 (8.1.1.1) puts the content at n+m with n = -1, so an explicit
+    // indentation indicator m means column m-1 there. libyaml reads it as m; we keep the reading of the
+    // specification (docs/spec-conformance/2026-12-21-yaml-root-block-scalar-indentation.md), which refuses nothing
+    // the grammar accepts. These cases pin it.
+    [Theory]
+    [InlineData("|2-\n  a", " a")]
+    [InlineData("|-2\n  a", " a")]
+    [InlineData("|2\n  a\n", " a\n")]
+    [InlineData(">2-\n  a\n  b", " a\n b")]
+    [InlineData("--- |2-\n  a", " a")]
+    [InlineData("|2-\n a", "a")]
+    [InlineData("|1\na", "a\n")]
+    [InlineData("|2-\n    a", "   a")]
+    public void Root_block_scalar_indicator_counts_from_minus_one_as_in_YAML_1_2(string yaml, string expected)
+    {
+        Assert.Equal(expected, YamlValue.Parse(yaml).AsString());
+    }
+
+    [Fact]
+    public void Nested_block_scalar_indicators_are_relative_to_the_collection_indent()
+    {
+        var mapping = YamlValue.Parse("outer:\n  key: |2-\n     a").AsMapping()!;
+        Assert.Equal(" a", mapping.Get("outer")!.AsMapping()!.Get("key")!.AsString());
+
+        var sequence = YamlValue.Parse("items:\n  - |2-\n     a").AsMapping()!.Get("items")!.AsSequence()!;
+        Assert.Equal(" a", sequence[0].AsString());
+    }
+
+    [Fact]
+    public void Root_block_scalar_detects_indentation_without_an_indicator()
+    {
+        Assert.Equal("a\n  b", YamlValue.Parse("|-\n  a\n    b").AsString());
+    }
+
     [Fact]
     public void Block_sequence_at_parent_indent()
     {
