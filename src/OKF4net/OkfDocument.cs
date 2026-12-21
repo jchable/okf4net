@@ -61,7 +61,69 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// the blank separator line is removed and the last line's line break is dropped (a body
     /// that ends with blank lines keeps the line breaks before them).
     /// </summary>
-    public string Body { get; }
+    public string Body
+    {
+        get
+        {
+            if (_body is not byte[])
+            {
+                return (string)_body;
+            }
+
+            using var body = ReadBody();
+            return new string(body.Text);
+        }
+    }
+
+    private object _body;
+    private int _compactBodyHash;
+
+    /// <summary>Encodes the already parsed §4 body before the loader publishes the document.</summary>
+    internal void CompactBody()
+    {
+        var body = (string)_body;
+        _compactBodyHash = body.GetHashCode(StringComparison.Ordinal);
+        _body = OkfEncodings.Strict.GetBytes(body);
+    }
+
+    internal int CompactBodyByteCount => ((byte[])_body).Length;
+
+    /// <summary>Conservative source-text charge for the retained frontmatter's scalar text.</summary>
+    internal int FrontmatterTextLength { get; private init; }
+
+    /// <summary>Reads the body for a synchronous scan. Dispose before releasing or awaiting.</summary>
+    internal BodyBuffer ReadBody() => new(_body);
+
+    internal readonly ref struct BodyBuffer
+    {
+        private readonly char[]? _rental;
+
+        internal ReadOnlySpan<char> Text { get; }
+
+        internal BodyBuffer(object body)
+        {
+            if (body is byte[] bytes && bytes.Length != 0)
+            {
+                // A strict UTF-8 body never needs more UTF-16 code units than bytes.
+                _rental = System.Buffers.ArrayPool<char>.Shared.Rent(bytes.Length);
+                var length = OkfEncodings.Strict.GetChars(bytes.AsSpan(), _rental.AsSpan());
+                Text = _rental.AsSpan(0, length);
+            }
+            else
+            {
+                Text = (body as string).AsSpan();
+            }
+        }
+
+        /// <summary>Returns the rented buffer, if any, to the shared pool.</summary>
+        public void Dispose()
+        {
+            if (_rental is not null)
+            {
+                System.Buffers.ArrayPool<char>.Shared.Return(_rental);
+            }
+        }
+    }
 
     /// <summary>
     /// Whether <see cref="Parse"/> read a fenced frontmatter mapping, even an empty
@@ -394,7 +456,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     public OkfDocument(Frontmatter frontmatter, string body)
     {
         StoredFrontmatter = frontmatter;
-        Body = body;
+        _body = body;
     }
 
     /// <summary>
@@ -465,6 +527,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         return new OkfDocument(frontmatter, body)
         {
             HasFrontmatterBlock = true,
+            FrontmatterTextLength = envelope.BlockEnd - envelope.BlockStart,
             YamlVersionDirective = read.VersionDirective,
             AliasCopiedNodes = read.AliasCopiedNodes,
             AliasCopiedCollections = read.AliasCopiedCollections,
@@ -527,7 +590,11 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
         // A lone LF after a final CR would make a CRLF, which Parse reads as one line
         // break and drops, CR included.
-        var body = Body.EndsWith('\n') ? Body : Body + (Body.EndsWith('\r') ? "\r\n" : "\n");
+        var body = Body;
+        if (!body.EndsWith('\n'))
+        {
+            body += body.EndsWith('\r') ? "\r\n" : "\n";
+        }
         return $"{FrontmatterDelim}\n{fmText}\n{FrontmatterDelim}\n\n{body}";
     }
 
@@ -581,16 +648,24 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// <summary>
     /// Extracts all inline markdown links from <see cref="Body"/>, skipping
     /// fenced code blocks and inline code spans. Delegates to
-    /// <see cref="LinkScanner.ExtractLinks"/>.
+    /// <see cref="LinkScanner.ExtractLinks(string)"/>.
     /// </summary>
-    public IReadOnlyList<ConceptLink> Links() => LinkScanner.ExtractLinks(Body);
+    public IReadOnlyList<ConceptLink> Links()
+    {
+        using var body = ReadBody();
+        return LinkScanner.ExtractLinks(body.Text);
+    }
 
     /// <summary>
     /// Extracts numbered citation entries from the <c># Citations</c>
     /// section of <see cref="Body"/> (Appendix B.1, legacy). Delegates to
-    /// <see cref="LinkScanner.ExtractCitations"/>.
+    /// <see cref="LinkScanner.ExtractCitations(string)"/>.
     /// </summary>
-    public IReadOnlyList<Citation> Citations() => LinkScanner.ExtractCitations(Body);
+    public IReadOnlyList<Citation> Citations()
+    {
+        using var body = ReadBody();
+        return LinkScanner.ExtractCitations(body.Text);
+    }
 
     /// <summary>
     /// The concept's provenance sources with v0.2 consumer semantics: the
@@ -634,7 +709,14 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// flag documents still using the pre-v0.2 citation form instead of the
     /// <c>sources</c> field.
     /// </summary>
-    public bool UsesLegacyCitations() => StoredFrontmatter.Sources.Count == 0 && Citations().Count > 0;
+    public bool UsesLegacyCitations()
+    {
+        using var body = ReadBody();
+        return UsesLegacyCitations(body.Text);
+    }
+
+    internal bool UsesLegacyCitations(ReadOnlySpan<char> body) =>
+        StoredFrontmatter.Sources.Count == 0 && LinkScanner.ExtractCitations(body).Count > 0;
 
     /// <summary>
     /// Resolves the OKF v0.3 §10.3 sanctioned computation: the frontmatter
@@ -659,7 +741,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             return new SanctionedComputation(ComputationSource.File, null, path);
         }
 
-        return new SanctionedComputation(ComputationSource.Inline, ComputationExtractor.ExtractInline(Body), null);
+        using var body = ReadBody();
+        return new SanctionedComputation(ComputationSource.Inline, ComputationExtractor.ExtractInline(body.Text), null);
     }
 
     /// <summary>
@@ -713,13 +796,37 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     public bool Equals(OkfDocument? other) =>
         other is not null
         && (ReferenceEquals(this, other)
-            || (StoredFrontmatter.Equals(other.StoredFrontmatter) && string.Equals(Body, other.Body, StringComparison.Ordinal)));
+            || (StoredFrontmatter.Equals(other.StoredFrontmatter) && BodyEquals(other)));
+
+    private bool BodyEquals(OkfDocument other)
+    {
+        if (_body is byte[] left && other._body is byte[] right)
+        {
+            return left.AsSpan().SequenceEqual(right);
+        }
+
+        if (_body is string && other._body is string)
+        {
+            return string.Equals((string)_body, (string)other._body, StringComparison.Ordinal);
+        }
+
+        if (_body is null || other._body is null)
+        {
+            return _body == other._body;
+        }
+
+        using var leftBody = ReadBody();
+        using var rightBody = other.ReadBody();
+        return leftBody.Text.SequenceEqual(rightBody.Text);
+    }
 
     /// <inheritdoc/>
     public override bool Equals(object? obj) => Equals(obj as OkfDocument);
 
     /// <inheritdoc/>
-    public override int GetHashCode() => HashCode.Combine(StoredFrontmatter.GetHashCode(), Body);
+    public override int GetHashCode() => HashCode.Combine(
+        StoredFrontmatter.GetHashCode(),
+        _body is string body ? body.GetHashCode(StringComparison.Ordinal) : _compactBodyHash);
 }
 
 /// <summary>

@@ -750,139 +750,143 @@ public static class BundleValidator
                 .Select(s => s.Id)
                 .Where(id => !string.IsNullOrEmpty(id))
                 .ToHashSet(StringComparer.Ordinal);
-            foreach (var key in LinkScanner.ExtractFootnoteReferences(concept.Document.Body))
+            using (var body = concept.Document.ReadBody())
             {
-                if (!sourceIds.Contains(key))
+                foreach (var key in LinkScanner.ExtractFootnoteReferences(body.Text))
                 {
-                    diagnostics.Add(new Diagnostic(
-                        Severity.Warning,
-                        concept.Path,
-                        concept.Id,
-                        $"body cites footnote [^{key}] but no `sources` entry has id \"{key}\" (§5.1)",
-                        DiagnosticCode.CitationMissingSourceId,
-                        "sources.id"));
-                }
-            }
-
-            CheckConventionalHeadings(concept, diagnostics);
-
-            if (fm.UsageWindow is { } uw)
-            {
-                if (uw.From is { } uf)
-                {
-                    CheckTemporal(diagnostics, concept, uf, "usage_window from", "usage_window.from", DiagnosticCode.UsageWindowInvalidFrom);
-                }
-
-                if (uw.To is { } ut)
-                {
-                    CheckTemporal(diagnostics, concept, ut, "usage_window to", "usage_window.to", DiagnosticCode.UsageWindowInvalidTo);
-                }
-            }
-
-            var statusRaw = Frontmatter.Present(fm.Get("status"));
-            if (statusRaw is not null && statusRaw.AsDisplayString() is null)
-            {
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "status is not a scalar `draft|stable|deprecated`", DiagnosticCode.StatusNotScalar, "status"));
-            }
-
-            var lc = fm.Lifecycle;
-            if (!lc.StatusIsKnown && lc.StatusRaw is { } unknownStatus)
-            {
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"unknown status {DebugQuote.Quote(unknownStatus)}; excluded from current knowledge filters (§5.4)", DiagnosticCode.StatusUnknown, "status"));
-            }
-
-            if (lc.StaleAfterRaw is { } staleAfterRaw)
-            {
-                CheckTemporal(diagnostics, concept, staleAfterRaw, "stale_after", "stale_after", DiagnosticCode.StaleAfterInvalid);
-            }
-            else if (lc.StaleAfterIsNotScalar)
-            {
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "stale_after is not a scalar RFC 3339 date-time with an offset or a full date (§5)", DiagnosticCode.StaleAfterInvalid, "stale_after"));
-            }
-
-            if (lc.IsStale(now))
-            {
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"concept is stale (stale_after {lc.StaleAfterRaw})", DiagnosticCode.ConceptStale, "stale_after"));
-            }
-
-            if (concept.Document.UsesLegacyCitations())
-            {
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "body `# Citations` is legacy; move provenance to the `sources` frontmatter field", DiagnosticCode.LegacyCitations));
-            }
-
-            if (fm.Generated is null && fm.Timestamp is not null)
-            {
-                diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "`timestamp` is a legacy field; prefer `generated.at`", DiagnosticCode.LegacyTimestamp, "timestamp"));
-            }
-
-            // §10 Attested Computation: soft guidance only -- §10 is not part
-            // of the §11.1 conformance floor, so a malformed Attested
-            // Computation concept still stays conformant (Warning, never
-            // Error).
-            if (fm.IsAttestedComputation)
-            {
-                var contract = fm.ComputationContract;
-                if (string.IsNullOrEmpty(contract.Runtime))
-                {
-                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation missing required 'runtime'", DiagnosticCode.ComputationMissingRuntime, "runtime"));
-                }
-
-                foreach (var item in YamlValue.AsList(fm.Get("parameters")))
-                {
-                    // v0.3 §11.2: a non-mapping entry lacks both required fields,
-                    // and must explain why HasIgnoredParameters prevents execution.
-                    var parameter = item as YamlMapping;
-                    if (Frontmatter.Present(parameter?.Get("name"))?.AsDisplayString() is null)
+                    if (!sourceIds.Contains(key))
                     {
-                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter entry missing 'name'", DiagnosticCode.ComputationParameterMissingName, "parameters"));
-                    }
-
-                    if (Frontmatter.Present(parameter?.Get("type"))?.AsDisplayString() is null)
-                    {
-                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter entry missing 'type'", DiagnosticCode.ComputationParameterMissingType, "parameters"));
-                    }
-
-                    if (Frontmatter.Present(parameter?.Get("required")) is not null and not YamlBool)
-                    {
-                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter 'required' is not a boolean; treated as required", DiagnosticCode.ComputationParameterRequiredNotBoolean, "parameters.required"));
+                        diagnostics.Add(new Diagnostic(
+                            Severity.Warning,
+                            concept.Path,
+                            concept.Id,
+                            $"body cites footnote [^{key}] but no `sources` entry has id \"{key}\" (§5.1)",
+                            DiagnosticCode.CitationMissingSourceId,
+                            "sources.id"));
                     }
                 }
 
-                if (contract.HasMalformedComputation)
+                CheckConventionalHeadings(concept, body.Text, diagnostics);
+
+                if (fm.UsageWindow is { } uw)
                 {
-                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "'computation' must name a file when present", DiagnosticCode.ComputationMalformed, "computation"));
-                }
-                else
-                {
-                    // v0.3 §10.3: inspect the body independently to warn about both forms being present.
-                    var inlineCode = ComputationExtractor.ExtractInline(concept.Document.Body, out var containerLimitReached);
-                    if (containerLimitReached && contract.ComputationPath is null)
+                    if (uw.From is { } uf)
                     {
-                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id,
-                            "Markdown container nesting limit exceeded; cannot identify the inline computation", DiagnosticCode.ComputationOutlineLimitReached));
+                        CheckTemporal(diagnostics, concept, uf, "usage_window from", "usage_window.from", DiagnosticCode.UsageWindowInvalidFrom);
                     }
-                    else if (contract.ComputationPath is null && inlineCode is null)
+
+                    if (uw.To is { } ut)
                     {
-                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation has no computation (inline Computation section or 'computation:' path)", DiagnosticCode.ComputationMissingBody));
-                    }
-                    else if (contract.ComputationPath is not null && inlineCode is not null)
-                    {
-                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "computation specified both inline and via 'computation:'", DiagnosticCode.ComputationAmbiguous, "computation"));
+                        CheckTemporal(diagnostics, concept, ut, "usage_window to", "usage_window.to", DiagnosticCode.UsageWindowInvalidTo);
                     }
                 }
 
-                if (contract.Executor is { HasIgnoredReceiptItems: true }
-                    && fm.Get("executor") is YamlMapping executorMap)
+                var statusRaw = Frontmatter.Present(fm.Get("status"));
+                if (statusRaw is not null && statusRaw.AsDisplayString() is null)
                 {
-                    diagnostics.Add(executorMap.Get("receipt") is YamlSequence
-                        ? new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt has an ignored non-scalar item", DiagnosticCode.ExecutorReceiptItemIgnored, "executor.receipt")
-                        : new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt is not a list of receipt field names or a single field name", DiagnosticCode.ExecutorReceiptInvalid, "executor.receipt"));
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "status is not a scalar `draft|stable|deprecated`", DiagnosticCode.StatusNotScalar, "status"));
                 }
 
-                if (contract.Attester is { } attester && string.IsNullOrEmpty(attester.Resource))
+                var lc = fm.Lifecycle;
+                if (!lc.StatusIsKnown && lc.StatusRaw is { } unknownStatus)
                 {
-                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attester.resource is empty", DiagnosticCode.AttesterResourceEmpty, "attester.resource"));
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"unknown status {DebugQuote.Quote(unknownStatus)}; excluded from current knowledge filters (§5.4)", DiagnosticCode.StatusUnknown, "status"));
                 }
+
+                if (lc.StaleAfterRaw is { } staleAfterRaw)
+                {
+                    CheckTemporal(diagnostics, concept, staleAfterRaw, "stale_after", "stale_after", DiagnosticCode.StaleAfterInvalid);
+                }
+                else if (lc.StaleAfterIsNotScalar)
+                {
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "stale_after is not a scalar RFC 3339 date-time with an offset or a full date (§5)", DiagnosticCode.StaleAfterInvalid, "stale_after"));
+                }
+
+                if (lc.IsStale(now))
+                {
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, $"concept is stale (stale_after {lc.StaleAfterRaw})", DiagnosticCode.ConceptStale, "stale_after"));
+                }
+
+                if (concept.Document.UsesLegacyCitations(body.Text))
+                {
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "body `# Citations` is legacy; move provenance to the `sources` frontmatter field", DiagnosticCode.LegacyCitations));
+                }
+
+                if (fm.Generated is null && fm.Timestamp is not null)
+                {
+                    diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "`timestamp` is a legacy field; prefer `generated.at`", DiagnosticCode.LegacyTimestamp, "timestamp"));
+                }
+
+                // §10 Attested Computation: soft guidance only -- §10 is not part
+                // of the §11.1 conformance floor, so a malformed Attested
+                // Computation concept still stays conformant (Warning, never
+                // Error).
+                if (fm.IsAttestedComputation)
+                {
+                    var contract = fm.ComputationContract;
+                    if (string.IsNullOrEmpty(contract.Runtime))
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation missing required 'runtime'", DiagnosticCode.ComputationMissingRuntime, "runtime"));
+                    }
+
+                    foreach (var item in YamlValue.AsList(fm.Get("parameters")))
+                    {
+                        // v0.3 §11.2: a non-mapping entry lacks both required fields,
+                        // and must explain why HasIgnoredParameters prevents execution.
+                        var parameter = item as YamlMapping;
+                        if (Frontmatter.Present(parameter?.Get("name"))?.AsDisplayString() is null)
+                        {
+                            diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter entry missing 'name'", DiagnosticCode.ComputationParameterMissingName, "parameters"));
+                        }
+
+                        if (Frontmatter.Present(parameter?.Get("type"))?.AsDisplayString() is null)
+                        {
+                            diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter entry missing 'type'", DiagnosticCode.ComputationParameterMissingType, "parameters"));
+                        }
+
+                        if (Frontmatter.Present(parameter?.Get("required")) is not null and not YamlBool)
+                        {
+                            diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "parameter 'required' is not a boolean; treated as required", DiagnosticCode.ComputationParameterRequiredNotBoolean, "parameters.required"));
+                        }
+                    }
+
+                    if (contract.HasMalformedComputation)
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "'computation' must name a file when present", DiagnosticCode.ComputationMalformed, "computation"));
+                    }
+                    else
+                    {
+                        // v0.3 §10.3: inspect the body independently to warn about both forms being present.
+                        var inlineCode = ComputationExtractor.ExtractInline(body.Text, out var containerLimitReached);
+                        if (containerLimitReached && contract.ComputationPath is null)
+                        {
+                            diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id,
+                                "Markdown container nesting limit exceeded; cannot identify the inline computation", DiagnosticCode.ComputationOutlineLimitReached));
+                        }
+                        else if (contract.ComputationPath is null && inlineCode is null)
+                        {
+                            diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attested computation has no computation (inline Computation section or 'computation:' path)", DiagnosticCode.ComputationMissingBody));
+                        }
+                        else if (contract.ComputationPath is not null && inlineCode is not null)
+                        {
+                            diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "computation specified both inline and via 'computation:'", DiagnosticCode.ComputationAmbiguous, "computation"));
+                        }
+                    }
+
+                    if (contract.Executor is { HasIgnoredReceiptItems: true }
+                        && fm.Get("executor") is YamlMapping executorMap)
+                    {
+                        diagnostics.Add(executorMap.Get("receipt") is YamlSequence
+                            ? new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt has an ignored non-scalar item", DiagnosticCode.ExecutorReceiptItemIgnored, "executor.receipt")
+                            : new Diagnostic(Severity.Warning, concept.Path, concept.Id, "executor.receipt is not a list of receipt field names or a single field name", DiagnosticCode.ExecutorReceiptInvalid, "executor.receipt"));
+                    }
+
+                    if (contract.Attester is { } attester && string.IsNullOrEmpty(attester.Resource))
+                    {
+                        diagnostics.Add(new Diagnostic(Severity.Warning, concept.Path, concept.Id, "attester.resource is empty", DiagnosticCode.AttesterResourceEmpty, "attester.resource"));
+                    }
+                }
+
             }
 
             // §6.2 path-valued frontmatter fields: a broken or bundle-escaping
@@ -1031,9 +1035,9 @@ public static class BundleValidator
     /// <c># Examples</c>/<c># Schema</c> heading (§4.2) — unless the document already
     /// carries that heading, in which case a related one is a subsection of it.
     /// </summary>
-    private static void CheckConventionalHeadings(Concept concept, List<Diagnostic> diagnostics)
+    private static void CheckConventionalHeadings(Concept concept, ReadOnlySpan<char> body, List<Diagnostic> diagnostics)
     {
-        var headings = LinkScanner.ExtractAtxHeadings(concept.Document.Body);
+        var headings = LinkScanner.ExtractAtxHeadings(body);
         foreach (var (conventional, words) in ConventionalHeadings)
         {
             if (headings.Any(h => h.Level == 1 && string.Equals(h.Visible, conventional, StringComparison.Ordinal)))

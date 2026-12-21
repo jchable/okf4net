@@ -241,3 +241,48 @@ The review of this design (code-checked at 080a5fd5) found one blocking and seve
 - **Stage B — Evictable bodies, EXACT search (M3).** `Evictable`, cache (LRU under the residual ceiling), per-key flights, `GetBodyAsync`/`MaterializeAsync`, mismatch exception and handle invalidation (ruling 2), `ValidateAsync` over evictable images (ruling 3), EXACT `SearchAsync` consumed by `okf_search`, `OkfContextProvider`, `OkfBundleKnowledgeSource`/`FileMemoryStore`, `okf_read_concept` and computation reads, viewer `BuildAsync`, `KnowledgeCatalogOptions.BodyOptionsFor` and catalog coverage diagnostics.
 - **Stage C — FAST search.** `BundleBodySearchMode.Fast`, the residency-view scorer (ruling 5), coverage reporting and the model-text lines, consumers' wording, measured gate effect.
 Each stage ends with the release gate (Release build with zero warnings, format, the affected test classes, the CI-filtered suite, `SnapshotMemoryCalibrationTests` alone, producers solution) and must leave defaults byte-identical. If stage B proves unsafe or too costly, ship stage A alone and defer B/C with the CHANGELOG saying so.
+
+## Stage A measurements
+
+Windows x64, .NET 10.0.16, Release. Set `OKF_MEASURE_COMPACT=1` and run
+`dotnet test OKF4net.sln -c Release --filter FullyQualifiedName~CompactBodyMeasurements --logger "console;verbosity=detailed"`.
+The benchmark replicates the existing bundles in memory and runs the same queries
+against both representations. The ASCII projection replaces non-ASCII characters
+in the Acme Retail Markdown with question marks. Each time and allocation is a
+per-operation median across seven warmed batches. Allocations come from
+`GC.GetAllocatedBytesForCurrentThread` and include the search results and the
+live validator's provider work. Estimated bytes are for one loaded image.
+
+| Corpus | Concepts | Storage | Search (ms) | Search (B) | Validate (ms) | Validate (B) | EstimatedMemoryBytes |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Acme Retail | 1800 | Default | 1.601 | 1708176 | 97.569 | 352176880 | 19886400 |
+| Acme Retail | 1800 | Compact | 1.339 | 1708176 | 104.512 | 352180396 | 19244400 |
+| Acme Retail (ASCII) | 1800 | Default | 1.701 | 1708176 | 88.320 | 352176816 | 19870000 |
+| Acme Retail (ASCII) | 1800 | Compact | 1.764 | 1708176 | 88.910 | 352176852 | 19236400 |
+| GA4 | 1800 | Default | 1.423 | 1567392 | 65.754 | 283084784 | 18864400 |
+| GA4 | 1800 | Compact | 1.379 | 1567392 | 68.418 | 283084784 | 16514000 |
+| v0.2 fixture | 2000 | Default | 0.853 | 1202576 | 23.757 | 130018256 | 10808000 |
+| v0.2 fixture | 2000 | Compact | 0.788 | 1202576 | 23.542 | 130018256 | 12086000 |
+| v0.3 fixture | 2000 | Default | 1.058 | 1222568 | 29.693 | 135240864 | 10392000 |
+| v0.3 fixture | 2000 | Compact | 0.963 | 1222568 | 30.801 | 135244376 | 11689000 |
+
+Compact search took 3.7% longer on the all-ASCII projection, within the 25%
+gate, and allocated the same number of bytes. The two replicated fixture
+bundles have short bodies and many replicated reserved-file entries. Their
+compact estimates also charge those entries and retained graph link text,
+which outweigh the body savings.
+
+`SnapshotMemoryCalibrationTests` ran in isolation with 1,000 documents per
+new shape. The empty-body difference was 24,000 bytes for the compact arrays.
+The short and long links added 11,984 retained bytes per document, including
+3,992 bytes of body array growth. The remaining 7,992 bytes over 3,996
+added link characters yielded 2.00 bytes per character.
+
+| Shape | Default measured (B) | Compact measured (B) | Compact estimate (B) |
+| --- | ---: | ---: | ---: |
+| Empty bodies | 1324600 | 1348600 | 1556000 |
+| ASCII bodies | 17348576 | 9348576 | 9556000 |
+| CJK bodies | 9348576 | 11328192 | 11556000 |
+| Supplementary-character bodies | 11348576 | 10348576 | 10556000 |
+| Short retained links | 1964600 | 1948576 | 1958000 |
+| Long retained links | 17943712 | 13932576 | 13942000 |

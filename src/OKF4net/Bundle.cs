@@ -237,7 +237,9 @@ public sealed class Bundle
         ObjectVersions = new SnapshotDictionary<BundleKey, BundleObjectVersion>(objectVersions);
         ExecutableResources = new SnapshotDictionary<ConceptId, ExecutableResourceSurvey>(_executableResources);
         (_outbound, _backlinks) = BuildGraph(concepts, index, scannedLinks, listedKeys, this, ct);
-        EstimatedMemoryBytes = estimatedMemoryBytes + SnapshotMemory.OfLinks(_outbound.Values.Sum(links => links.Count(link => link.Field is not null)));
+        EstimatedMemoryBytes = estimatedMemoryBytes + (options.BodyOptions is null
+            ? SnapshotMemory.OfLinks(_outbound.Values.Sum(links => links.Count(link => link.Field is not null)))
+            : _outbound.Values.Sum(links => SnapshotMemory.OfCompactGraphLinks(links)));
         if (Options.MemoryCeilingBytes is { } ceiling && EstimatedMemoryBytes > ceiling)
         {
             throw Translate(new BundleMemoryCeilingExceededException(ceiling, EstimatedMemoryBytes), null);
@@ -312,10 +314,13 @@ public sealed class Bundle
     /// <param name="options">The key policy, extra validators and bounds, or <see langword="null"/> for <see cref="BundleLoadOptions.Default"/>.</param>
     /// <param name="ct">Cancels the load: it ends with an <see cref="OperationCanceledException"/>, never a <see cref="BundleLoadException"/>.</param>
     /// <exception cref="BundleLoadException">The provider failed, refused the access, or a global bound was exceeded. The raw cause is the inner exception.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> specifies an unknown body storage mode.</exception>
     public static ValueTask<Bundle> LoadAsync(IBundleProvider provider, BundleLoadOptions? options = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        return LoadCoreAsync(provider, options, ct, (options ?? BundleLoadOptions.Default).Limits.MaxConcurrentRequests);
+        options ??= BundleLoadOptions.Default;
+        options.ValidateBodyOptions();
+        return LoadCoreAsync(provider, options, ct, options.Limits.MaxConcurrentRequests);
     }
 
     /// <summary>
@@ -328,6 +333,7 @@ public sealed class Bundle
     private static async ValueTask<Bundle> LoadCoreAsync(IBundleProvider provider, BundleLoadOptions? options, CancellationToken ct, int readDegree)
     {
         options ??= BundleLoadOptions.Default;
+        var compact = options.BodyOptions is not null;
         if (options.ExtraKeyValidators is { } validators)
         {
             options = options with { ExtraKeyValidators = new SnapshotList<Func<BundleKey, string?>>(validators.ToArray()) };
@@ -361,7 +367,7 @@ public sealed class Bundle
         List<string> treeInput;
         List<string> overLength;
         var ceiling = options.MemoryCeilingBytes;
-        var declaredLengths = ceiling is null ? null : new Dictionary<string, long>(StringComparer.Ordinal);
+        var declaredLengths = ceiling is null || compact ? null : new Dictionary<string, long>(StringComparer.Ordinal);
         try
         {
             (treeInput, overLength) = await ListNamesAsync(provider, limits, ct, declaredLengths: declaredLengths).ConfigureAwait(false);
@@ -445,11 +451,14 @@ public sealed class Bundle
         // expanded tags, which count toward the ceiling, are known only once it is parsed, so reading everything first
         // would download a bundle the first concepts already refuse. A window is still read in parallel, and the loop still
         // meets the keys in order.
-        var prefetched = ceiling is null
+        var prefetched = ceiling is null && !compact
             ? await PrefetchConceptsAsync(provider, conceptKeys, limits, readDegree, null, ct).ConfigureAwait(false)
             : new Dictionary<BundleKey, PrefetchedRead>();
         var conceptRank = 0;
-        var estimate = 0L;
+        var estimate = compact ? SnapshotMemory.OfCompactLoadSkeleton(
+            mdKeys.Where(key => key.Name is IndexFilename or LogFilename), parseProblems, rejectedKeys,
+            tree.RejectedPrefixes, portabilityIssues, provider.Location) : 0L;
+        CheckCompactCeiling();
         var scannedLinks = new List<IReadOnlyList<ConceptLink>>();
 
         foreach (var key in mdKeys)
@@ -464,10 +473,10 @@ public sealed class Bundle
                     break;
                 default:
                     {
-                        if (ceiling is { } remaining && readDegree > 1 && !prefetched.ContainsKey(key))
+                        if ((compact || ceiling is not null) && readDegree > 1 && !prefetched.ContainsKey(key))
                         {
-                            // The next window, bounded by what the ceiling still allows after what was parsed so far.
-                            var window = await PrefetchConceptsAsync(provider, conceptKeys.GetRange(conceptRank, Math.Min(readDegree, conceptKeys.Count - conceptRank)), limits, readDegree, remaining - estimate, ct).ConfigureAwait(false);
+                            // Compact accounts for retained objects after parsing, never for these read buffers.
+                            var window = await PrefetchConceptsAsync(provider, conceptKeys.GetRange(conceptRank, Math.Min(readDegree, conceptKeys.Count - conceptRank)), limits, readDegree, compact ? null : ceiling - estimate, ct).ConfigureAwait(false);
                             foreach (var (windowKey, windowRead) in window)
                             {
                                 prefetched[windowKey] = windowRead;
@@ -482,6 +491,11 @@ public sealed class Bundle
                             (string Text, BundleObjectVersion Version) read;
                             if (prefetched.TryGetValue(key, out var ahead))
                             {
+                                if (compact)
+                                {
+                                    prefetched.Remove(key);
+                                }
+
                                 ahead.Failure?.Throw(); // the failure of this object, at its own rank: the loop meets the lowest first
                                 read = (ahead.Text!, ahead.Version);
                             }
@@ -495,7 +509,7 @@ public sealed class Bundle
                         }
                         catch (BundleObjectTooLargeException e)
                         {
-                            parseProblems.Add(new BundleParseError(key.ToString(), key, e.Message));
+                            AddParseProblem(key, e.Message);
                             break;
                         }
                         catch (BundleProviderException e)
@@ -519,8 +533,12 @@ public sealed class Bundle
                             }
 
                             objectVersions[key] = e.Version;
-                            estimate += SnapshotMemory.OfObject(e.ByteCount) + SnapshotMemory.OfName(key, provider.Location)
+                            estimate += SnapshotMemory.OfObject(compact ? 0 : e.ByteCount) + SnapshotMemory.OfName(key, provider.Location)
                                 + SnapshotMemory.OfNonConceptFiles(1);
+                            if (compact && e.HasOpeningFence)
+                            {
+                                estimate += SnapshotMemory.OfParseProblem(parseProblems[^1], provider.Location);
+                            }
                             if (ceiling is { } unreadable && estimate > unreadable)
                             {
                                 throw Translate(new BundleMemoryCeilingExceededException(unreadable, estimate), null);
@@ -535,7 +553,8 @@ public sealed class Bundle
 
                         // Then as the reads go, in key order: the load stops at the first object that takes the
                         // running estimate over the ceiling, never after reading everything.
-                        estimate += SnapshotMemory.OfText(text) + SnapshotMemory.OfName(key, provider.Location);
+                        estimate += (compact ? SnapshotMemory.PerObjectBytes : SnapshotMemory.OfText(text))
+                            + SnapshotMemory.OfName(key, provider.Location);
                         if (ceiling is { } during && estimate > during)
                         {
                             throw Translate(new BundleMemoryCeilingExceededException(during, estimate), null);
@@ -548,7 +567,7 @@ public sealed class Bundle
                         }
                         catch (DocumentParseException e)
                         {
-                            parseProblems.Add(new BundleParseError(key.ToString(), key, e.Message));
+                            AddParseProblem(key, e.Message);
                             break;
                         }
 
@@ -574,24 +593,29 @@ public sealed class Bundle
                         try
                         {
                             var id = ConceptId.FromKey(key);
-                            document.SealForSnapshot();
-                            concepts.Add(new Concept(id, BundleDisplayPath.Compose(provider.Location, key), document) { Key = key });
-
                             // The links are scanned once, here, for the estimate and for the graph built below.
                             var links = document.Links();
-                            scannedLinks.Add(links);
 
                             // What only the parse knows: the links, and the frontmatter's values (the nodes written
                             // out and those aliases copied, the tags kept).
                             estimate += SnapshotMemory.OfLinks(links.Count) + SnapshotMemory.OfFrontmatter(document);
+                            if (compact)
+                            {
+                                document.CompactBody();
+                                estimate += SnapshotMemory.OfCompactDocument(document);
+                            }
                             if (ceiling is { } parsed && estimate > parsed)
                             {
                                 throw Translate(new BundleMemoryCeilingExceededException(parsed, estimate), null);
                             }
+
+                            document.SealForSnapshot();
+                            concepts.Add(new Concept(id, BundleDisplayPath.Compose(provider.Location, key), document) { Key = key });
+                            scannedLinks.Add(links);
                         }
                         catch (ConceptIdException e)
                         {
-                            parseProblems.Add(new BundleParseError(key.ToString(), key, e.Message));
+                            AddParseProblem(key, e.Message);
                         }
 
                         break;
@@ -626,6 +650,26 @@ public sealed class Bundle
         // this image was loaded with. A resource's own problem is a state, never a load failure.
         await bundle.SurveyExecutableResourcesAsync(chunk, ct).ConfigureAwait(false);
         return bundle;
+
+        void CheckCompactCeiling()
+        {
+            if (compact && ceiling is { } maximum && estimate > maximum)
+            {
+                throw Translate(new BundleMemoryCeilingExceededException(maximum, estimate), null);
+            }
+        }
+
+        void AddParseProblem(BundleKey key, string message)
+        {
+            var problem = new BundleParseError(key.ToString(), key, message);
+            if (compact)
+            {
+                estimate += SnapshotMemory.OfParseProblem(problem, provider.Location);
+                CheckCompactCeiling();
+            }
+
+            parseProblems.Add(problem);
+        }
     }
 
     /// <summary>
@@ -638,6 +682,7 @@ public sealed class Bundle
     internal static Bundle Load(IBundleProvider provider, BundleLoadOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
+        options?.ValidateBodyOptions();
         return SyncBridge.RunCancellable(ct => LoadCoreAsync(provider, options, ct, readDegree: 1));
     }
 
@@ -1099,6 +1144,9 @@ public sealed class Bundle
     /// executable resources surveyed at the load are discarded, so their contents are not counted.
     /// Non-concepts are charged only for their text (or byte count when not UTF-8) and name;
     /// their documents are discarded, so that part of the estimate is deliberately conservative.
+    /// With compact storage, the estimate counts the resident UTF-8 body arrays, frontmatter text
+    /// and retained link text. Discarded concept source text and transient read and decode buffers
+    /// are outside the compact estimate.
     /// </summary>
     public long EstimatedMemoryBytes { get; }
 

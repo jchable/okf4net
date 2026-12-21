@@ -15,6 +15,26 @@ public sealed record ScoredConcept(Concept Concept, int Score);
 /// </summary>
 public static class ConceptSearch
 {
+    private static readonly ConceptSearchCoverage ResidentCoverage = new(false, 0, []);
+
+    /// <summary>Searches a loaded bundle and optionally returns a matching body line per hit.</summary>
+    /// <param name="bundle">The loaded image to search.</param>
+    /// <param name="query">Whitespace-separated, case-insensitive substring terms.</param>
+    /// <param name="tag">An optional exact, case-insensitive tag filter.</param>
+    /// <param name="includeExcerpts">Whether to include excerpts from matching bodies.</param>
+    /// <param name="ct">Cancellation for the search.</param>
+    /// <returns>The ordered hits and their body coverage.</returns>
+    public static ValueTask<ConceptSearchResult> SearchAsync(
+        Bundle bundle, string query, string? tag = null, bool includeExcerpts = false, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(bundle);
+        ct.ThrowIfCancellationRequested();
+        var hits = SearchCore(bundle.Concepts, query, tag, includeExcerpts, ct,
+            static (match, excerpt) => new ConceptSearchHit(match, excerpt));
+        ct.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(new ConceptSearchResult(hits, ResidentCoverage));
+    }
+
     /// <summary>
     /// Scores <paramref name="concepts"/> against <paramref name="query"/>,
     /// optionally pre-filtered to those carrying <paramref name="tag"/>
@@ -31,7 +51,12 @@ public static class ConceptSearch
     /// <param name="concepts">The candidate concepts to score.</param>
     /// <param name="query">The search query (whitespace-separated, case-insensitive substring terms).</param>
     /// <param name="tag">Optional tag filter: only concepts carrying this tag (OrdinalIgnoreCase).</param>
-    public static IReadOnlyList<ScoredConcept> Search(IEnumerable<Concept> concepts, string query, string? tag = null)
+    public static IReadOnlyList<ScoredConcept> Search(IEnumerable<Concept> concepts, string query, string? tag = null) =>
+        SearchCore(concepts, query, tag, includeExcerpts: false, CancellationToken.None, static (match, _) => match);
+
+    private static IReadOnlyList<T> SearchCore<T>(
+        IEnumerable<Concept> concepts, string query, string? tag, bool includeExcerpts, CancellationToken ct,
+        Func<ScoredConcept, string?, T> project)
     {
         var terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (terms.Length == 0)
@@ -45,11 +70,23 @@ public static class ConceptSearch
             ? concepts
             : concepts.Where(c => c.Document.StoredFrontmatter.Tags.Any(t => string.Equals(t, effectiveTag, StringComparison.OrdinalIgnoreCase)));
 
-        return candidates
-            .Select(c => new ScoredConcept(c, ScoreConcept(c, terms)))
-            .Where(x => x.Score > 0)
-            .OrderByDescending(x => x.Score)
-            .ThenBy(x => x.Concept.Id)
+        var matches = new List<(ScoredConcept Match, string? Excerpt)>();
+        foreach (var concept in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            using var body = concept.Document.ReadBody();
+            var score = ScoreConcept(concept, terms, body.Text);
+            if (score > 0)
+            {
+                var excerpt = includeExcerpts ? Excerpt(body.Text, terms) : null;
+                matches.Add((new ScoredConcept(concept, score), excerpt));
+            }
+        }
+
+        return matches
+            .OrderByDescending(x => x.Match.Score)
+            .ThenBy(x => x.Match.Concept.Id)
+            .Select(x => project(x.Match, x.Excerpt))
             .ToList();
     }
 
@@ -66,28 +103,33 @@ public static class ConceptSearch
     /// </summary>
     /// <param name="body">The concept body to search for an excerpt line.</param>
     /// <param name="query">The search query (whitespace-separated, case-insensitive substring terms).</param>
-    public static string? Excerpt(string body, string query)
+    public static string? Excerpt(string body, string query) =>
+        Excerpt(body.AsSpan(), query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    private static string? Excerpt(ReadOnlySpan<char> body, string[] terms)
     {
-        var terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (terms.Length == 0)
         {
             return null;
         }
 
-        foreach (var rawLine in LfLines.Split(body))
+        foreach (var rawLine in LfLines.SplitSpans(body))
         {
             // Folded before anything else (#122): LfLines splits on LF only, so a lone CR,
             // NEL, VT, FF, U+2028 or U+2029 inside a body line used to survive into the
             // returned excerpt, which every consumer prints on one line of its own.
-            var line = ModelText.Fold(rawLine).Trim();
+            var line = ModelText.Fold(body[rawLine.Start..rawLine.ContentEnd].ToString()).Trim();
             if (line.Length == 0)
             {
                 continue;
             }
 
-            if (terms.Any(term => line.Contains(term, StringComparison.OrdinalIgnoreCase)))
+            foreach (var term in terms)
             {
-                return line;
+                if (line.Contains(term, StringComparison.OrdinalIgnoreCase))
+                {
+                    return line;
+                }
             }
         }
 
@@ -100,12 +142,11 @@ public static class ConceptSearch
     /// (<see cref="StringComparison.OrdinalIgnoreCase"/> substring match):
     /// title x3, tags/description x2, body x1.
     /// </summary>
-    private static int ScoreConcept(Concept concept, IReadOnlyList<string> terms)
+    private static int ScoreConcept(Concept concept, string[] terms, ReadOnlySpan<char> body)
     {
         var frontmatter = concept.Document.StoredFrontmatter;
         var title = frontmatter.Title ?? string.Empty;
         var tagsAndDescription = string.Join(' ', frontmatter.Tags) + ' ' + (frontmatter.Description ?? string.Empty);
-        var body = concept.Document.Body;
 
         var score = 0;
         foreach (var term in terms)

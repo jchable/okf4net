@@ -47,9 +47,11 @@ and this project adheres to
 
 ### Added
 
-- **Large-bundle design (#153).** Documents how hosts could opt into compact
-  and evictable concept bodies, with exact search or explicit reporting when
-  search skips a body.
+- **Compact resident concept bodies (#153).** Hosts can opt into UTF-8 body
+  storage when loading a bundle, with memory ceilings based on the retained
+  image. `ConceptSearch.SearchAsync` returns the existing ranking with optional
+  excerpts and complete body coverage. Evictable bodies are planned for a later
+  stage (M3).
 - **Typed bundle write results (#262).** `BundleConceptWriter` now offers synchronous
   and asynchronous typed methods for writing concepts, updating concept bodies
   atomically, and appending log entries. Callers get the outcome, target key,

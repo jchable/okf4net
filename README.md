@@ -486,8 +486,36 @@ comes before any read when the sizes the listing declares already exceed it,
 otherwise as soon as the running estimate crosses it, never after loading
 everything. The ceiling bounds one image: during a refresh the previous image is
 still held, so the peak can reach twice the ceiling. A `BundleHandle` whose reload
-is refused keeps serving its previous image, flagged stale. Keys are validated as a tree
-under the `Native` policy by default: the loader refuses only what the
+is refused keeps serving its previous image, flagged stale.
+
+Hosts can opt into compact resident bodies at load time.
+
+```csharp
+using OKF4net;
+using OKF4net.Providers;
+
+var provider = new FileSystemBundleProvider("/path/to/bundle");
+var options = new BundleLoadOptions
+{
+    MemoryCeilingBytes = 128L * 1024 * 1024,
+    BodyOptions = new BundleBodyOptions { Storage = BundleBodyStorageMode.Compact },
+};
+var bundle = await Bundle.LoadAsync(provider, options);
+```
+
+Compact mode keeps each parsed concept body (OKF v0.3 §4) resident as UTF-8.
+The ceiling accounts for retained storage as loading progresses, including
+the UTF-8 arrays, frontmatter and link text. The estimate excludes temporary
+read and decode buffers. Body-heavy ASCII bundles can see the largest savings.
+CJK-heavy or frontmatter-heavy bundles can have a similar or larger estimate.
+`OkfDocument.Body` decodes to a string on each access. Serialization, validation,
+search scores, ranking and output bytes follow the same rules in both modes.
+`ConceptSearch.SearchAsync` offers the same ranking with optional excerpts and
+reports complete body coverage for either resident representation.
+Omit `BodyOptions` to keep the default UTF-16 storage and its declared-size
+preflight. Evictable bodies are planned for a later stage.
+
+Keys are validated as a tree under the `Native` policy by default: the loader refuses only what the
 provider's storage itself cannot hold or would alias (OKF §11 imposes no naming
 constraint), so `Orders.md` beside `orders.md` (on any volume that holds
 both) or a decomposed `café.md` load as they always did, and so does `con.md`

@@ -180,6 +180,38 @@ internal static class SnapshotMemory
     /// <summary>The estimate for the links of one concept.</summary>
     internal static long OfLinks(int count) => PerLinkBytes * count;
 
+    // The short-body calibration holds 1,000 empty documents. Adding the compact
+    // slot (an empty array in the existing body reference) added 24,000 retained
+    // bytes. Larger bodies add their aligned payload on top of that slot charge.
+    private const long CompactBodySlotBytes = 24;
+
+    /// <summary>Compact storage replaces the full-source UTF-16 charge with its retained text and body array.</summary>
+    internal static long OfCompactDocument(OkfDocument document) =>
+        CompactBodySlotBytes + ((document.CompactBodyByteCount + 7L) & ~7L)
+        + OfUtf16(document.FrontmatterTextLength);
+
+    // The prospective graph's body links have already paid the per-link base charge.
+    // Only the graph's retained links keep their text and target strings.
+    // The short and long link shapes differ by 11,984 retained bytes per document.
+    // After 3,992 bytes of body array growth, that is 2.00 bytes per added link character.
+    internal static long OfCompactGraphLinks(IReadOnlyList<ResolvedLink> links) =>
+        links.Sum(link => (link.Field is null ? 0 : PerLinkBytes)
+            + OfUtf16(link.Text.Length) + OfUtf16(link.Raw.Length));
+
+    internal static long OfParseProblem(BundleParseError problem, string location) =>
+        PerObjectBytes + (PerKeyCharBytes * problem.RawName.Length) + OfUtf16(location.Length)
+        + OfUtf16(problem.Error.Length);
+
+    internal static long OfCompactLoadSkeleton(
+        IEnumerable<BundleKey> reserved, IEnumerable<BundleParseError> problems, IEnumerable<BundleKey> rejected,
+        IEnumerable<BundleKey> rejectedPrefixes, IEnumerable<BundlePortabilityIssue> portability, string location) =>
+        reserved.Sum(key => PerObjectBytes + OfName(key, location))
+        + problems.Sum(problem => OfParseProblem(problem, location))
+        + rejected.Concat(rejectedPrefixes).Sum(key => PerObjectBytes + OfName(key, location))
+        + portability.Sum(issue => PerObjectBytes + OfName(issue.Key, location) + OfUtf16(issue.Reason.Length));
+
+    private static long OfUtf16(int characters) => 2L * characters;
+
     /// <summary>The retained classifications of non-concepts (lot 3 design §8.5).</summary>
     internal static long OfNonConceptFiles(int count) => PerNonConceptFileBytes * count;
 

@@ -430,19 +430,20 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     /// <see cref="Repetitions"/> measures is kept: outside noise can only add to a measure (one macOS run read
     /// 24.6 MB for an image the other runs and platforms put at 6.2 MB), never take from it.
     /// </summary>
-    private static (long Estimate, long Measured) Measure(InMemoryBundleProvider provider)
+    private static (long Estimate, long Measured) Measure(InMemoryBundleProvider provider, BundleLoadOptions? options = null)
     {
-        _ = LoadHeld(provider, out _, out _); // warm-up: first-use allocations happen here, not in the measure
+        _ = LoadHeld(provider, out _, out _, options); // warm-up: first-use allocations happen here, not in the measure
         var estimate = 0L;
         var smallest = long.MaxValue;
         for (var i = 0; i < Repetitions; i++)
         {
-            var image = LoadHeld(provider, out estimate, out var held);
+            var image = LoadHeld(provider, out estimate, out var held, options);
             var released = GC.GetTotalMemory(forceFullCollection: true);
             Assert.False(image.IsAlive, "the image was still reachable when its release was measured");
             smallest = Math.Min(smallest, held - released);
         }
 
+        GC.KeepAlive(provider);
         return (estimate, smallest);
     }
 
@@ -451,13 +452,39 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
 
     /// <summary>Loads an image, measures the heap while it is alive, and returns it only weakly, so that it is unreachable once this returns.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference LoadHeld(InMemoryBundleProvider provider, out long estimate, out long held)
+    private static WeakReference LoadHeld(InMemoryBundleProvider provider, out long estimate, out long held, BundleLoadOptions? options)
     {
-        var bundle = Bundle.Load(provider);
+        var bundle = Bundle.Load(provider, options);
         estimate = bundle.EstimatedMemoryBytes;
         held = GC.GetTotalMemory(forceFullCollection: true);
         GC.KeepAlive(bundle);
         return new WeakReference(bundle);
+    }
+
+    [SkippableTheory]
+    [InlineData("short", "", 0)]
+    [InlineData("ASCII", "revenue ", 0)]
+    [InlineData("CJK", "売上高 ", 0)]
+    [InlineData("supplementary", "𐐀🙂 ", 0)]
+    [InlineData("short links", "", 2)]
+    [InlineData("long links", "", 2_000)]
+    public void The_compact_estimate_covers_retained_bodies_and_links(string shape, string unit, int linkLength)
+    {
+        SkipOnMacOS();
+        const int documents = 1_000;
+        var provider = new InMemoryBundleProvider();
+        var body = linkLength > 0
+            ? $"[{new string('x', linkLength)}](target.md#{new string('y', linkLength)})"
+            : string.Concat(Enumerable.Repeat(unit, 1_000));
+        for (var i = 0; i < documents; i++)
+        {
+            provider.Add($"c{i:D4}.md", "---\ntype: Note\n---\n\n" + body + "\n");
+        }
+
+        var (estimate, measured) = Measure(provider, CompactBodyTests.Compact);
+        var (_, legacyMeasured) = Measure(provider);
+        output.WriteLine($"Compact {shape}: estimate {estimate} B, measured {measured} B, legacy measured {legacyMeasured} B, delta/document {(double)(measured - estimate) / documents:F2} B");
+        Assert.InRange((double)estimate / measured, 1, Tolerance);
     }
 
     internal static InMemoryBundleProvider Build(int count, int bodyBytes, int linksPerConcept)

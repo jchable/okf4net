@@ -45,7 +45,7 @@ internal static class LfLines
     /// can keep the untouched text verbatim instead of re-joining every line
     /// under one chosen separator.
     /// </summary>
-    internal static List<LineSpan> SplitSpans(string text)
+    internal static List<LineSpan> SplitSpans(ReadOnlySpan<char> text)
     {
         var result = new List<LineSpan>();
         if (text.Length == 0)

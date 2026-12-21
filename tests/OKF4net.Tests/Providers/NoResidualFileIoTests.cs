@@ -81,6 +81,18 @@ public class NoResidualFileIoTests
         Add(t, "BundleValidator.Validate(Bundle,IOkfClock)", c => Assert.NotNull(BundleValidator.Validate(c.Bundle)));
         Add(t, "BundleValidator.ValidateAsync(Bundle,IOkfClock,CancellationToken)", async c => Assert.NotNull(await BundleValidator.ValidateAsync(c.Bundle)));
         Add(t, "ConceptAudit.Run(Bundle,AuditQuery,IOkfClock)", c => Assert.NotNull(ConceptAudit.Run(c.Bundle)));
+        Add(t, "ConceptSearch.SearchAsync(Bundle,String,String,Boolean,CancellationToken)", async c =>
+        {
+            var compact = await Bundle.LoadAsync(c.Mem, CompactBodyTests.Compact);
+            c.Mem.ClearCalls();
+            foreach (var image in new[] { c.Bundle, compact })
+            {
+                var result = await ConceptSearch.SearchAsync(image, "revenue", includeExcerpts: true);
+                Assert.NotEmpty(result.Hits);
+            }
+
+            Assert.Empty(c.Mem.Calls);
+        });
         Add(t, "SiteModel.Build(Bundle)", c => Assert.NotNull(SiteModel.Build(c.Bundle)));
         Add(t, "SiteIndex.Build(Bundle)", c => Assert.NotNull(SiteIndex.Build(c.Bundle)));
         Add(t, "BundleProviderExtensions.AsReadOnly(IBundleProvider)", c =>

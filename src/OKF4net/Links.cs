@@ -106,7 +106,9 @@ public static class LinkScanner
     /// text. A reference link's <see cref="ConceptLink.Target"/> is its definition's destination. A bracket
     /// starting with <c>^</c> is a footnote, never a reference link.
     /// </summary>
-    public static IReadOnlyList<ConceptLink> ExtractLinks(string body)
+    public static IReadOnlyList<ConceptLink> ExtractLinks(string body) => ExtractLinks(body.AsSpan());
+
+    internal static IReadOnlyList<ConceptLink> ExtractLinks(ReadOnlySpan<char> body)
     {
         var links = new List<LocatedLink>();
         CodeFreeLinePairs(body, links: links);
@@ -125,13 +127,15 @@ public static class LinkScanner
     /// Extracts numbered citation entries from the <c># Citations</c>
     /// section (Appendix B.1, legacy).
     /// </summary>
-    public static IReadOnlyList<Citation> ExtractCitations(string body)
+    public static IReadOnlyList<Citation> ExtractCitations(string body) => ExtractCitations(body.AsSpan());
+
+    internal static IReadOnlyList<Citation> ExtractCitations(ReadOnlySpan<char> body)
     {
         var result = new List<Citation>();
         var inSection = false;
-        foreach (var line in LfLines.Split(body))
+        foreach (var line in LfLines.SplitSpans(body))
         {
-            var trimmed = line.Trim();
+            var trimmed = body[line.Start..line.ContentEnd].Trim();
             if (trimmed.StartsWith('#'))
             {
                 if (inSection)
@@ -141,7 +145,7 @@ public static class LinkScanner
                 }
 
                 var title = trimmed[1..].TrimStart('#').Trim();
-                inSection = string.Equals(title, "citations", StringComparison.OrdinalIgnoreCase);
+                inSection = title.Equals("citations", StringComparison.OrdinalIgnoreCase);
                 continue;
             }
 
@@ -150,7 +154,7 @@ public static class LinkScanner
                 continue;
             }
 
-            var citation = ParseCitationLine(trimmed);
+            var citation = ParseCitationLine(trimmed.ToString());
             if (citation is not null)
             {
                 result.Add(citation);
@@ -172,7 +176,7 @@ public static class LinkScanner
     /// is a negated character class, ordinary inside a regex or a SQL pattern, and
     /// must never be read as a citation.
     /// </summary>
-    internal static IReadOnlyList<string> ExtractFootnoteReferences(string body)
+    internal static IReadOnlyList<string> ExtractFootnoteReferences(ReadOnlySpan<char> body)
     {
         var keys = new List<string>();
         // Membership for the de-duplication; the list keeps first-seen order. A
@@ -222,7 +226,7 @@ public static class LinkScanner
     /// heading. Setext headings (text underlined with <c>===</c>/<c>---</c>) are not
     /// recognized.
     /// </summary>
-    internal static IReadOnlyList<(int Level, string Text, string Visible)> ExtractAtxHeadings(string body)
+    internal static IReadOnlyList<(int Level, string Text, string Visible)> ExtractAtxHeadings(ReadOnlySpan<char> body)
     {
         var headings = new List<(int Level, string Text, string Visible)>();
         CodeFreeLinePairs(body, headings: headings);
@@ -230,7 +234,7 @@ public static class LinkScanner
     }
 
     /// <summary>Projects the headings and fences from the same CommonMark block pass as the link scanner.</summary>
-    internal static MarkdownOutline ExtractOutline(string body)
+    internal static MarkdownOutline ExtractOutline(ReadOnlySpan<char> body)
     {
         var headings = new List<OutlineHeading>();
         var fences = new List<OutlineFence>();
@@ -510,7 +514,7 @@ public static class LinkScanner
     /// Returns the body's lines with fenced code blocks removed and inline
     /// code spans blanked out.
     /// </summary>
-    private static List<string> CodeFreeLines(string body) =>
+    private static List<string> CodeFreeLines(ReadOnlySpan<char> body) =>
         CodeFreeLinePairs(body).ConvertAll(pair => pair.Blanked);
 
     /// <summary>
@@ -566,7 +570,7 @@ public static class LinkScanner
     /// heading forms and fenced code blocks as they are found by this pass.
     /// </summary>
     private static List<(string Raw, string Blanked)> CodeFreeLinePairs(
-        string body,
+        ReadOnlySpan<char> body,
         Dictionary<string, string>? definitions = null,
         List<LocatedLink>? links = null,
         List<(int Level, string Text, string Visible)>? headings = null,
@@ -715,7 +719,7 @@ public static class LinkScanner
 
         foreach (var span in spans)
         {
-            var line = body[span.Start..span.ContentEnd].Replace('\0', '\uFFFD');
+            var line = body[span.Start..span.ContentEnd].ToString().Replace('\0', '\uFFFD');
             var lastText = line.Length - 1;
             while (lastText >= 0 && line[lastText] is ' ' or '\t')
             {
