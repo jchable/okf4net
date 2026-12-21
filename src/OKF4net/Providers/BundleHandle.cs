@@ -60,10 +60,24 @@ public sealed class BundleHandle : IDisposable
     /// <param name="time">The clock of <see cref="BundleRefreshMode.Interval"/>; <see langword="null"/>: <see cref="TimeProvider.System"/>.</param>
     /// <exception cref="ArgumentException"><paramref name="refreshPolicy"/> is <see cref="BundleRefreshPolicy.Notify"/> and <paramref name="provider"/> is not an <see cref="IBundleChangeNotifier"/>: an explicit configuration error (spec §5.3).</exception>
     public BundleHandle(IBundleProvider provider, BundleLoadOptions? options = null, BundleRefreshPolicy? refreshPolicy = null, TimeProvider? time = null)
+        : this(provider, publishOwnWrites: false, options, refreshPolicy, time)
+    {
+    }
+
+    /// <summary>Creates a handle with optional publication of its writer's committed changes.</summary>
+    /// <param name="provider">Where the bundle is read.</param>
+    /// <param name="publishOwnWrites">Enable incremental publication for providers whose object reads are expensive relative to one listing.
+    /// With default load options and sufficient listing evidence, a write verifies one token before the commit, then reads a token
+    /// and lists the bundle after it, and derives the image under the writer lease.</param>
+    /// <param name="options">The options of every load (bounds, key policy); <see langword="null"/>: <see cref="BundleLoadOptions.Default"/>.</param>
+    /// <param name="refreshPolicy">When the image is reloaded; <see langword="null"/>: <see cref="BundleRefreshPolicy.Manual"/>.</param>
+    /// <param name="time">The clock of <see cref="BundleRefreshMode.Interval"/>; <see langword="null"/>: <see cref="TimeProvider.System"/>.</param>
+    public BundleHandle(IBundleProvider provider, bool publishOwnWrites, BundleLoadOptions? options = null, BundleRefreshPolicy? refreshPolicy = null, TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
         Provider = provider;
         Options = options ?? BundleLoadOptions.Default;
+        PublishOwnWrites = publishOwnWrites;
         RefreshPolicy = refreshPolicy ?? BundleRefreshPolicy.Manual;
         _time = time ?? TimeProvider.System;
         if (RefreshPolicy.Mode == BundleRefreshMode.Notify)
@@ -82,6 +96,11 @@ public sealed class BundleHandle : IDisposable
 
     /// <summary>The options of every load.</summary>
     public BundleLoadOptions Options { get; }
+
+    /// <summary>Whether to try publishing the next image from the handle's own writes.</summary>
+    public bool PublishOwnWrites { get; }
+
+    private bool RetainWriteState => PublishOwnWrites && Options == BundleLoadOptions.Default && Provider.Capabilities.CanWrite;
 
     /// <summary>When the image is reloaded.</summary>
     public BundleRefreshPolicy RefreshPolicy { get; }
@@ -210,8 +229,7 @@ public sealed class BundleHandle : IDisposable
     internal async ValueTask<State?> PrepareWriteAsync(CancellationToken ct)
     {
         var state = Volatile.Read(ref _state);
-        if (Options != BundleLoadOptions.Default || state.Image is not { } image || image.Generation != state.Required
-            || image.Bundle.Version.Token is null)
+        if (state.Image is not { } image || image.Generation != state.Required || !image.Bundle.CanDeriveAfterWrite)
         {
             return null;
         }
@@ -446,7 +464,7 @@ public sealed class BundleHandle : IDisposable
         var startedAt = Volatile.Read(ref _state).Required;
         try
         {
-            var bundle = await Bundle.LoadAsync(Provider, Options, CancellationToken.None).ConfigureAwait(false);
+            var bundle = await Bundle.LoadAsync(Provider, Options, CancellationToken.None, RetainWriteState).ConfigureAwait(false);
             var image = new Image(bundle, startedAt);
             State current;
             do

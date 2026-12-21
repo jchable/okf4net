@@ -281,8 +281,7 @@ public class NonConceptFileTests
         var expected = SnapshotMemory.OfObject(bytes.Length) + SnapshotMemory.OfName(BundleKey.Parse("a.md"), provider.Location)
             + SnapshotMemory.OfText(text) + SnapshotMemory.OfName(BundleKey.Parse("b.md"), provider.Location)
             + SnapshotMemory.OfText("---\ntype: T\n---\n") + SnapshotMemory.OfName(BundleKey.Parse("z.md"), provider.Location)
-            + SnapshotMemory.OfFrontmatter(concept.Document) + SnapshotMemory.OfNonConceptFiles(2)
-            + SnapshotMemory.OfListing(provider.Enumerate(null, BundleLimits.Default).ToArray(), 3);
+            + SnapshotMemory.OfFrontmatter(concept.Document) + SnapshotMemory.OfNonConceptFiles(2);
         Assert.Equal(expected, bundle.EstimatedMemoryBytes);
     }
 }

@@ -27,12 +27,6 @@ public class MemoryCeilingTests
 
     private static int Reads(InMemoryBundleProvider store) => store.Calls.Count(c => c.StartsWith("read ", StringComparison.Ordinal));
 
-    private static long ListingCost(InMemoryBundleProvider store)
-    {
-        var listing = store.Enumerate(null, BundleLimits.Default).ToArray();
-        return SnapshotMemory.OfListing(listing, listing.Length);
-    }
-
     /// <summary>The estimate of one of <see cref="Store"/>'s objects (no link): its bytes, then its frontmatter.</summary>
     private static long OneObject(int bodyChars = 1_000) => OneText(bodyChars) + DocFrontmatter;
 
@@ -58,7 +52,7 @@ public class MemoryCeilingTests
         var bundle = Bundle.Load(store);
 
         Assert.Equal(10, bundle.Count);
-        Assert.Equal(ListingCost(store) + (10 * OneObject()), bundle.EstimatedMemoryBytes);
+        Assert.Equal(10 * OneObject(), bundle.EstimatedMemoryBytes);
         Assert.Null(BundleLoadOptions.Default.MemoryCeilingBytes);
     }
 
@@ -67,11 +61,10 @@ public class MemoryCeilingTests
     {
         var store = Store(10);
 
-        var cost = ListingCost(store) + (10 * OneObject());
-        var bundle = Bundle.Load(store, new BundleLoadOptions { MemoryCeilingBytes = cost });
+        var bundle = Bundle.Load(store, new BundleLoadOptions { MemoryCeilingBytes = 10 * OneObject() });
 
         Assert.Equal(10, bundle.Count); // equal to the ceiling is not over it
-        Assert.Equal(cost, bundle.EstimatedMemoryBytes);
+        Assert.Equal(10 * OneObject(), bundle.EstimatedMemoryBytes);
     }
 
     [Fact]
@@ -95,13 +88,12 @@ public class MemoryCeilingTests
     {
         var store = Store(10);
         var hidden = new UndeclaredSizes(store);
-        var listing = ListingCost(store);
         store.ClearCalls();
 
-        var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(hidden, new BundleLoadOptions { MemoryCeilingBytes = listing + (3 * OneObject()) + 1 }));
+        var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(hidden, new BundleLoadOptions { MemoryCeilingBytes = (3 * OneObject()) + 1 }));
 
         var refusal = Assert.IsType<BundleMemoryCeilingExceededException>(failure.InnerException);
-        Assert.Equal(listing + (3 * OneObject()) + OneText(), refusal.EstimatedBytes); // the fourth object's bytes crossed it
+        Assert.Equal((3 * OneObject()) + OneText(), refusal.EstimatedBytes); // the fourth object's bytes crossed it
         Assert.Equal(4, Reads(store)); // and nothing after it was read
     }
 
@@ -110,14 +102,13 @@ public class MemoryCeilingTests
     {
         var store = Store(200);
         var hidden = new UndeclaredSizes(store);
-        var listing = ListingCost(store);
         store.ClearCalls();
-        var options = new BundleLoadOptions { MemoryCeilingBytes = listing + (3 * OneObject()) + 1, Limits = new BundleLimits { MaxConcurrentRequests = 4 } };
+        var options = new BundleLoadOptions { MemoryCeilingBytes = (3 * OneObject()) + 1, Limits = new BundleLimits { MaxConcurrentRequests = 4 } };
 
         var failure = await Assert.ThrowsAsync<BundleLoadException>(async () => await Bundle.LoadAsync(hidden, options));
 
         var refusal = Assert.IsType<BundleMemoryCeilingExceededException>(failure.InnerException);
-        Assert.Equal(listing + (3 * OneObject()) + OneText(), refusal.EstimatedBytes); // the same object, whatever finished first
+        Assert.Equal((3 * OneObject()) + OneText(), refusal.EstimatedBytes); // the same object, whatever finished first
         Assert.True(Reads(store) < 200, $"the parallel load read {Reads(store)} of 200 objects");
     }
 
@@ -138,14 +129,14 @@ public class MemoryCeilingTests
 
         var textOnly = keys.Sum(k => SnapshotMemory.OfText(ReadText(store, k)));
         var withNames = keys.Sum(k => Bytes(store, k));
-        Assert.Equal(ListingCost(store) + withNames + (10 * DocFrontmatter), Bundle.Load(store).EstimatedMemoryBytes);
+        Assert.Equal(withNames + (10 * DocFrontmatter), Bundle.Load(store).EstimatedMemoryBytes);
         Assert.True(withNames - textOnly == 10 * ((8 * 206) + (2 * store.Location.Length)), "8 bytes per key character, 2 per location character");
 
         store.ClearCalls();
         var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(store, new BundleLoadOptions { MemoryCeilingBytes = withNames - 1 }));
 
         var refusal = Assert.IsType<BundleMemoryCeilingExceededException>(failure.InnerException);
-        Assert.Equal(ListingCost(store) + withNames, refusal.EstimatedBytes);
+        Assert.Equal(withNames, refusal.EstimatedBytes);
         Assert.Equal(0, Reads(store));
     }
 
@@ -163,7 +154,7 @@ public class MemoryCeilingTests
         var unbounded = Bundle.Load(store);
 
         Assert.Equal(SnapshotMemory.OfObject(bytes.Length) + SnapshotMemory.OfName(BundleKey.Parse("n000.md"), store.Location)
-            + SnapshotMemory.OfNonConceptFiles(1) + ListingCost(store), unbounded.EstimatedMemoryBytes);
+            + SnapshotMemory.OfNonConceptFiles(1), unbounded.EstimatedMemoryBytes);
         var bounded = Bundle.Load(store, new BundleLoadOptions { MemoryCeilingBytes = unbounded.EstimatedMemoryBytes });
         Assert.Equal(0, bounded.Count);
         Assert.Single(bounded.NonConceptFiles);
@@ -180,7 +171,7 @@ public class MemoryCeilingTests
         var bundle = Bundle.Load(store);
 
         // The estimate is the bytes and the frontmatter of the three objects plus a.md's two links.
-        var withoutLinks = ListingCost(store) + new[] { "a.md", "b.md", "c.md" }.Sum(k => Bytes(store, k)) + (3 * DocFrontmatter);
+        var withoutLinks = new[] { "a.md", "b.md", "c.md" }.Sum(k => Bytes(store, k)) + (3 * DocFrontmatter);
         Assert.Equal(withoutLinks + SnapshotMemory.OfLinks(2), bundle.EstimatedMemoryBytes);
 
         // A ceiling the load fits under without the links is crossed by them.
@@ -204,14 +195,13 @@ public class MemoryCeilingTests
         // 2 collections, 4 entries, 1 tag string); the alias is not one of them.
         var writtenOut = SnapshotMemory.OfParsedNodes(10) + SnapshotMemory.OfParsedCollections(2) + SnapshotMemory.OfParsedMappingEntries(4) + SnapshotMemory.OfRetainedTagStrings(1);
         var parsed = SnapshotMemory.OfAliasCopies(3) + SnapshotMemory.OfAliasCopiedCollections(1) + SnapshotMemory.OfRetainedTags("tag:x,2000:t".Length);
-        var listing = ListingCost(store);
-        Assert.Equal(listing + bytesOnly + writtenOut + parsed + DocFrontmatter, bundle.EstimatedMemoryBytes);
+        Assert.Equal(bytesOnly + writtenOut + parsed + DocFrontmatter, bundle.EstimatedMemoryBytes);
 
         // a.md's bytes fit the ceiling and its parsed terms cross it: the load ends there, before b.md is read.
         var first = Bytes(store, "a.md");
         var second = Bytes(store, "b.md") + DocFrontmatter;
         store.ClearCalls();
-        var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(new UndeclaredSizes(store), new BundleLoadOptions { MemoryCeilingBytes = listing + first + 1 }));
+        var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(new UndeclaredSizes(store), new BundleLoadOptions { MemoryCeilingBytes = first + 1 }));
         var refusal = Assert.IsType<BundleMemoryCeilingExceededException>(failure.InnerException);
         Assert.Equal(bundle.EstimatedMemoryBytes - second, refusal.EstimatedBytes);
         Assert.Equal(1, Reads(store));
@@ -234,14 +224,13 @@ public class MemoryCeilingTests
         var first = Bytes(store, "a.md");
         var writtenOut = SnapshotMemory.OfParsedNodes(3_007) + SnapshotMemory.OfParsedCollections(3_002) + SnapshotMemory.OfParsedMappingEntries(3);
         var second = Bytes(store, "b.md") + DocFrontmatter;
-        var listing = ListingCost(store);
-        Assert.Equal(listing + first + writtenOut + second, bundle.EstimatedMemoryBytes);
+        Assert.Equal(first + writtenOut + second, bundle.EstimatedMemoryBytes);
 
         // A ceiling twice a.md's bytes: they fit, its nodes cross it, and the load ends there, before b.md is read.
         store.ClearCalls();
-        var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(new UndeclaredSizes(store), new BundleLoadOptions { MemoryCeilingBytes = listing + (2 * first) }));
+        var failure = Assert.Throws<BundleLoadException>(() => Bundle.Load(new UndeclaredSizes(store), new BundleLoadOptions { MemoryCeilingBytes = 2 * first }));
         var refusal = Assert.IsType<BundleMemoryCeilingExceededException>(failure.InnerException);
-        Assert.Equal(listing + first + writtenOut, refusal.EstimatedBytes);
+        Assert.Equal(first + writtenOut, refusal.EstimatedBytes);
         Assert.Equal(1, Reads(store));
     }
 
@@ -280,7 +269,7 @@ public class MemoryCeilingTests
             store.Add($"n{i:D3}.md", string.Format(null, Doc, new string('x', 1_000)));
         }
 
-        var withoutLinks = ListingCost(store) + (30 * OneObject()) + Bytes(store, "a.md") + DocFrontmatter;
+        var withoutLinks = (30 * OneObject()) + Bytes(store, "a.md") + DocFrontmatter;
         store.ClearCalls();
         var options = new BundleLoadOptions { MemoryCeilingBytes = withoutLinks + 1, Limits = new BundleLimits { MaxConcurrentRequests = 4 } };
 

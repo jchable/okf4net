@@ -23,13 +23,14 @@ and this project adheres to
 
 ### Changed
 
-- **Bundle refresh after host writes (#179).** A writer sharing a
-  `BundleHandle` can update its snapshot after a commit without rereading
-  the bundle, reusing unchanged concepts. The next access reloads when
-  storage evidence differs, the update needs additional object reads, or an
-  invalidation intervenes. As with token-based refresh, an external edit
-  that preserves the provider's reported name, size and modification time
-  can go unnoticed until a forced reload.
+- **Opt-in bundle refresh after host writes (#179).** By default, a committed
+  write still invalidates its `BundleHandle` before the commit callback. Hosts
+  with expensive object reads can set `publishOwnWrites: true` to reuse
+  unchanged concepts after a write. The writer holds its lease through a token
+  read before the commit, one token read and listing after the commit, and
+  snapshot derivation. Listings must supply a version or modification time
+  for every entry. When the evidence is insufficient, the next access
+  reloads the bundle.
 - **Concurrent filesystem writes (#178).** The filesystem provider uses a
   per-bundle OS lock during the final condition check and commit. It helps
   prevent lost updates between cooperating processes that can open the same

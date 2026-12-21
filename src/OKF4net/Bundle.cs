@@ -193,8 +193,8 @@ public sealed class Bundle
     private readonly Dictionary<ConceptId, ReplacementResult> _replacements = [];
     private readonly bool _allowsLegacyPathFallback;
     private readonly long _metadataEstimate;
-    private readonly IReadOnlyList<BundleListing> _listing;
-    private readonly Dictionary<BundleKey, LoadedMarkdown> _markdown;
+    private readonly IReadOnlyList<BundleListing>? _listing;
+    private readonly Dictionary<BundleKey, LoadedMarkdown>? _markdown;
 
     internal readonly record struct SnapshotWrite(BundleKey Key, BundleObjectVersion? Version, string? Text, int ByteCount)
     {
@@ -225,8 +225,8 @@ public sealed class Bundle
         Dictionary<BundleKey, BundleObjectVersion> objectVersions,
         List<IReadOnlyList<ConceptLink>> scannedLinks,
         IReadOnlyList<BundleKey> listedKeys,
-        IReadOnlyList<BundleListing> listing,
-        Dictionary<BundleKey, LoadedMarkdown> markdown,
+        IReadOnlyList<BundleListing>? listing,
+        Dictionary<BundleKey, LoadedMarkdown>? markdown,
         long estimatedMemoryBytes,
         Bundle? previous,
         CancellationToken ct)
@@ -238,6 +238,11 @@ public sealed class Bundle
         (Metadata, _allowsLegacyPathFallback, _metadataEstimate) = metadata;
         _listing = listing;
         _markdown = markdown;
+        if (listing is not null)
+        {
+            _surveyProbes = [];
+            _surveyReads = [];
+        }
         Concepts = new SnapshotList<Concept>(concepts);
         NonConceptFiles = new SnapshotList<NonConceptFile>(nonConceptFiles);
         _index = index;
@@ -348,10 +353,13 @@ public sealed class Bundle
     /// <param name="options">The key policy, extra validators and bounds, or <see langword="null"/> for <see cref="BundleLoadOptions.Default"/>.</param>
     /// <param name="ct">Cancels the load: it ends with an <see cref="OperationCanceledException"/>, never a <see cref="BundleLoadException"/>.</param>
     /// <exception cref="BundleLoadException">The provider failed, refused the access, or a global bound was exceeded. The raw cause is the inner exception.</exception>
-    public static ValueTask<Bundle> LoadAsync(IBundleProvider provider, BundleLoadOptions? options = null, CancellationToken ct = default)
+    public static ValueTask<Bundle> LoadAsync(IBundleProvider provider, BundleLoadOptions? options = null, CancellationToken ct = default) =>
+        LoadAsync(provider, options, ct, retainWriteState: false);
+
+    internal static ValueTask<Bundle> LoadAsync(IBundleProvider provider, BundleLoadOptions? options, CancellationToken ct, bool retainWriteState)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        return LoadCoreAsync(provider, options, ct, (options ?? BundleLoadOptions.Default).Limits.MaxConcurrentRequests);
+        return LoadCoreAsync(provider, options, ct, (options ?? BundleLoadOptions.Default).Limits.MaxConcurrentRequests, retainWriteState);
     }
 
     /// <summary>
@@ -361,7 +369,7 @@ public sealed class Bundle
     /// Whatever the degree, the outcome is the same: concepts in key order, and a failure
     /// that ends the load names the failing key of the smallest rank.
     /// </summary>
-    private static async ValueTask<Bundle> LoadCoreAsync(IBundleProvider provider, BundleLoadOptions? options, CancellationToken ct, int readDegree)
+    private static async ValueTask<Bundle> LoadCoreAsync(IBundleProvider provider, BundleLoadOptions? options, CancellationToken ct, int readDegree, bool retainWriteState = false)
     {
         options ??= BundleLoadOptions.Default;
         if (options.ExtraKeyValidators is { } validators)
@@ -396,7 +404,7 @@ public sealed class Bundle
         List<string> overLength;
         var ceiling = options.MemoryCeilingBytes;
         var declaredLengths = ceiling is null ? null : new Dictionary<string, long>(StringComparer.Ordinal);
-        var listing = new List<BundleListing>();
+        var listing = retainWriteState ? new List<BundleListing>() : null;
         try
         {
             (treeInput, overLength) = await ListNamesAsync(provider, limits, ct, declaredLengths: declaredLengths, listingFacts: listing).ConfigureAwait(false);
@@ -410,12 +418,25 @@ public sealed class Bundle
             throw new BundleLoadException($"I/O error while listing the bundle ({e.GetType().Name})", e);
         }
 
+        if (listing is not null && (version.Token is null || !listing.All(HasListingEvidence)))
+        {
+            listing = null;
+        }
+
         return (await BuildSnapshotAsync(provider, options, version, treeInput, overLength, listing, declaredLengths, readDegree, null, ct).ConfigureAwait(false))!;
     }
+
+    /// <summary>Whether this image retained enough listing evidence to attempt a derivation.</summary>
+    internal bool CanDeriveAfterWrite => _listing is not null;
 
     /// <summary>Verifies the storage evidence and rebuilds the snapshot from the committed text and retained object state.</summary>
     internal async ValueTask<Bundle?> DeriveAfterWriteAsync(SnapshotWrite write, CancellationToken ct)
     {
+        if (_listing is null)
+        {
+            return null;
+        }
+
         // The verification listing must be fresh even on providers that memoize walks within a scope.
         var version = await Provider.GetVersionAsync(Options.Limits, ct).ConfigureAwait(false);
         var listing = new List<BundleListing>();
@@ -431,11 +452,16 @@ public sealed class Bundle
     private bool ListingMatchesWrite(List<BundleListing> fresh, SnapshotWrite write)
     {
         var name = write.Key.ToString();
-        var old = _listing.ToDictionary(entry => entry.RawName, StringComparer.Ordinal);
+        var old = _listing!.ToDictionary(entry => entry.RawName, StringComparer.Ordinal);
         var existed = old.Remove(name);
         var found = false;
         foreach (var entry in fresh)
         {
+            if (!HasListingEvidence(entry))
+            {
+                return false;
+            }
+
             if (entry.RawName == name)
             {
                 if (found || write.Text is null || write.Version is not { Token: not null }
@@ -456,9 +482,13 @@ public sealed class Bundle
         return old.Count == 0 && (write.Text is null ? existed && !found : found);
     }
 
+    // A name and length alone can miss a change that the bundle token already includes.
+    private static bool HasListingEvidence(BundleListing entry) =>
+        entry.Version is { Token: not null } || entry.ModifiedTicks is not null;
+
     private static async ValueTask<Bundle?> BuildSnapshotAsync(
         IBundleProvider provider, BundleLoadOptions options, BundleVersion version,
-        List<string> treeInput, List<string> overLength, List<BundleListing> listing,
+        List<string> treeInput, List<string> overLength, List<BundleListing>? listing,
         Dictionary<string, long>? declaredLengths, int readDegree, Derivation? derivation, CancellationToken ct)
     {
         var limits = options.Limits;
@@ -500,7 +530,7 @@ public sealed class Bundle
         var portabilityIssues = FindPortabilityIssues(provider, options, treeInput, overLength, mdKeys);
 
         var conceptKeys = mdKeys.Where(k => k.Name is not (IndexFilename or LogFilename)).ToList();
-        var listingEstimate = SnapshotMemory.OfListing(listing, conceptKeys.Count);
+        var listingEstimate = listing is null ? 0 : SnapshotMemory.OfListing(listing, conceptKeys.Count);
 
         // The memory ceiling (#151), first from the sizes the listing declared: their estimate is what the
         // reads would add up to at least, so a bundle already over the ceiling is refused before any read.
@@ -528,7 +558,7 @@ public sealed class Bundle
         var indexKeys = new List<BundleKey>();
         var logKeys = new List<BundleKey>();
         var objectVersions = new Dictionary<BundleKey, BundleObjectVersion>();
-        var markdown = new Dictionary<BundleKey, LoadedMarkdown>();
+        var markdown = listing is null ? null : new Dictionary<BundleKey, LoadedMarkdown>();
         var chunk = derivation is null ? new byte[ReadChunkBytes] : []; // derivation never opens an object
 
         // Without a ceiling every concept is read ahead, up to the degree. With one, the reads go a window of `readDegree`
@@ -581,13 +611,18 @@ public sealed class Bundle
 
                             loaded = ParseMarkdown(provider, key, text, derivation.Write.ObjectVersion, estimate, ceiling);
                         }
-                        else if (!derivation.Previous._markdown.TryGetValue(key, out loaded!))
+                        else if (!derivation.Previous._markdown!.TryGetValue(key, out loaded!))
                         {
                             return null; // a previously rejected key is now admitted and would need a read
                         }
 
-                        markdown.Add(key, loaded);
+                        markdown?.Add(key, loaded);
                         estimate += loaded.Estimate;
+                        if (markdown is not null && loaded.Links is { } retained)
+                        {
+                            estimate += SnapshotMemory.OfScannedLinks(retained);
+                        }
+
                         CheckMemoryCeiling(ceiling, estimate);
                         if (loaded.Version is { } objectVersion)
                         {
@@ -666,7 +701,10 @@ public sealed class Bundle
         // inside the load's scope, so that an execution can later be pinned to the version
         // this image was loaded with. A resource's own problem is a state, never a load failure.
         await bundle.SurveyExecutableResourcesAsync(chunk, derivation, ct).ConfigureAwait(false);
-        bundle.EstimatedMemoryBytes += SnapshotMemory.OfExecutableSurvey(bundle._surveyProbes.Count, bundle._surveyReads.Count);
+        if (bundle._surveyProbes is not null && bundle._surveyReads is not null)
+        {
+            bundle.EstimatedMemoryBytes += SnapshotMemory.OfExecutableSurvey(bundle._surveyProbes.Count, bundle._surveyReads.Count);
+        }
         CheckMemoryCeiling(ceiling, bundle.EstimatedMemoryBytes);
         return bundle;
     }
@@ -758,11 +796,11 @@ public sealed class Bundle
     }
 
     /// <summary>
-    /// The synchronous load over a provider: <see cref="LoadAsync"/> through the non-blocking
+    /// The synchronous load over a provider: <see cref="LoadAsync(IBundleProvider, BundleLoadOptions?, CancellationToken)"/> through the non-blocking
     /// bridge (#152), for the code that has not become asynchronous. It never waits: a load that
     /// is still pending when it returns is cancelled and abandoned, and the call throws
     /// <see cref="InvalidOperationException"/> naming the async overload. Not public API: a host
-    /// loads through <see cref="LoadAsync"/>, or <see cref="Load(string)"/> for a directory.
+    /// loads through <see cref="LoadAsync(IBundleProvider, BundleLoadOptions?, CancellationToken)"/>, or <see cref="Load(string)"/> for a directory.
     /// </summary>
     internal static Bundle Load(IBundleProvider provider, BundleLoadOptions? options = null)
     {
@@ -886,6 +924,7 @@ public sealed class Bundle
     private async ValueTask SurveyExecutableResourcesAsync(byte[] chunk, Derivation? derivation, CancellationToken ct)
     {
         // One read per KEY per load (design decision 17): N concepts sharing one file cost one read.
+        var reads = _surveyReads ?? [];
         foreach (var concept in Concepts)
         {
             ct.ThrowIfCancellationRequested();
@@ -897,12 +936,13 @@ public sealed class Bundle
 
             var contract = frontmatter.ComputationContract;
             _executableResources[concept.Id] = new ExecutableResourceSurvey(
-                await SurveyResourceAsync(concept, "computation", contract.ComputationPath, chunk, derivation, ct).ConfigureAwait(false),
-                await SurveyResourceAsync(concept, "attester.resource", contract.Attester?.Resource, chunk, derivation, ct).ConfigureAwait(false));
+                await SurveyResourceAsync(concept, "computation", contract.ComputationPath, chunk, reads, derivation, ct).ConfigureAwait(false),
+                await SurveyResourceAsync(concept, "attester.resource", contract.Attester?.Resource, chunk, reads, derivation, ct).ConfigureAwait(false));
         }
     }
 
-    private async ValueTask<ExecutableResource> SurveyResourceAsync(Concept concept, string field, string? rawPath, byte[] chunk, Derivation? derivation, CancellationToken ct)
+    private async ValueTask<ExecutableResource> SurveyResourceAsync(Concept concept, string field, string? rawPath, byte[] chunk,
+        Dictionary<BundleKey, (ExecutableResourceState State, BundleObjectVersion? Version)> reads, Derivation? derivation, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(rawPath))
         {
@@ -921,7 +961,7 @@ public sealed class Bundle
                 return new ExecutableResource(field, rawPath, ExecutableResourceState.Missing, null, null);
         }
 
-        if (!_surveyReads.TryGetValue(key!, out var result))
+        if (!reads.TryGetValue(key!, out var result))
         {
             if (derivation is null)
             {
@@ -929,7 +969,7 @@ public sealed class Bundle
             }
             else if (derivation.Write.Key.Equals(key))
             {
-                if (!derivation.Previous._surveyReads.TryGetValue(key!, out var previous) || previous.State != ExecutableResourceState.Pinned)
+                if (!derivation.Previous._surveyReads!.TryGetValue(key!, out var previous) || previous.State != ExecutableResourceState.Pinned)
                 {
                     throw new InvalidOperationException("The written executable resource needs a fresh read.");
                 }
@@ -938,12 +978,12 @@ public sealed class Bundle
                     ? (ExecutableResourceState.TooLarge, null)
                     : (ExecutableResourceState.Pinned, derivation.Write.ObjectVersion);
             }
-            else if (!derivation.Previous._surveyReads.TryGetValue(key!, out result))
+            else if (!derivation.Previous._surveyReads!.TryGetValue(key!, out result))
             {
                 throw new InvalidOperationException("The executable resource needs a fresh read.");
             }
 
-            _surveyReads.Add(key!, result);
+            reads.Add(key!, result);
         }
 
         return new ExecutableResource(field, rawPath, result.State, key, result.Version);
@@ -958,7 +998,10 @@ public sealed class Bundle
             if (derivation is null)
             {
                 var current = await ProbeAllowedResourceKeyAsync(candidate, token).ConfigureAwait(false);
-                _surveyProbes[candidate] = current;
+                if (_surveyProbes is not null)
+                {
+                    _surveyProbes[candidate] = current;
+                }
                 return current;
             }
 
@@ -975,13 +1018,13 @@ public sealed class Bundle
                 var written = _validator.FoldKeyText(writtenKey);
                 if (folded == written || folded.StartsWith(written + "/", StringComparison.Ordinal)
                     || written.StartsWith(folded + "/", StringComparison.Ordinal)
-                    || !derivation.Previous._surveyProbes.TryGetValue(candidate, out known))
+                    || !derivation.Previous._surveyProbes!.TryGetValue(candidate, out known))
                 {
                     throw new InvalidOperationException("The executable resource needs a fresh probe.");
                 }
             }
 
-            _surveyProbes[candidate] = known;
+            _surveyProbes![candidate] = known;
             return known;
         }
     }
@@ -1318,8 +1361,8 @@ public sealed class Bundle
 
     private readonly Dictionary<ConceptId, ExecutableResourceSurvey> _executableResources = [];
     private readonly HashSet<BundleKey> _declaredComputationKeys = [];
-    private readonly Dictionary<BundleKey, ResourceResolutionStatus> _surveyProbes = [];
-    private readonly Dictionary<BundleKey, (ExecutableResourceState State, BundleObjectVersion? Version)> _surveyReads = [];
+    private readonly Dictionary<BundleKey, ResourceResolutionStatus>? _surveyProbes;
+    private readonly Dictionary<BundleKey, (ExecutableResourceState State, BundleObjectVersion? Version)>? _surveyReads;
 
     /// <summary>Whether a §10.2 declaration names this key, including a candidate with no stored object.</summary>
     internal bool IsDeclaredComputationResource(BundleKey key) => _declaredComputationKeys.Contains(key);

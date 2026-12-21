@@ -766,13 +766,24 @@ reload by itself, and asking for `Notify` over a provider that cannot signal is
 an `ArgumentException`).
 
 Sharing is explicit. `new OkfBundleTools(handle)` and `new
-BundleConceptWriter(handle)` work on that image. After a committed write,
-the writer can update a current snapshot using the committed text, a fresh
-provider token and one verification listing. It leaves a reload pending
-when the evidence differs, required data would need a read, or another
-consumer invalidates the handle during the update. As with token-based
-refresh, an external edit that preserves the reported name, size and
-modification time can go unnoticed. Call `RefreshAsync()` to force a reload.
+BundleConceptWriter(handle)` work on that image. By default, a committed
+write invalidates the handle before the writer's commit callback. The next
+access reloads the bundle. This is the existing behavior.
+
+Hosts can opt in with `new BundleHandle(provider, publishOwnWrites: true)`
+for providers whose object reads are expensive relative to one listing.
+With default load options and a current image, the writer can publish an
+updated snapshot using the committed text and sharing unchanged concepts.
+It reads the bundle token before the commit, then reads a fresh token and
+lists the bundle after the commit. The verification and derivation CPU
+work all happen under the writer lease. The snapshot retains extra state
+for this work, included in `EstimatedMemoryBytes`. The handle invalidates
+before the callback when listing entries lack a version or modification
+time, the evidence differs, derivation would need another object read, or
+an invalidation intervenes. As with token-based refresh, a filesystem edit
+that preserves the reported name, size and modification time can go
+unnoticed. Call `RefreshAsync()` to force a reload.
+
 An `OkfContextProvider` built over the tool set uses the tool set's handle,
 and two consumers built from a root string
 (`new OkfBundleTools(root)`) have two handles and two images. `tools.Handle`

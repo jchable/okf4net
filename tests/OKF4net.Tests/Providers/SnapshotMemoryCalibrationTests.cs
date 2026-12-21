@@ -28,6 +28,76 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     /// <summary>The estimate stays within this factor of the measured retained bytes, either way.</summary>
     private const double Tolerance = 1.25;
 
+    [SkippableTheory]
+    [InlineData("filesystem assets")]
+    [InlineData("long filesystem assets")]
+    [InlineData("versioned assets")]
+    [InlineData("markdown")]
+    [InlineData("one link per concept")]
+    [InlineData("link-heavy markdown")]
+    [InlineData("external links")]
+    [InlineData("missing resources")]
+    [InlineData("pinned resources")]
+    [InlineData("ga4 copies")]
+    public void Publication_state_has_a_calibrated_retained_cost(string shape)
+    {
+        SkipOnMacOS();
+        using var root = new TempDir();
+        var memory = shape == "ga4 copies" ? LoadSample("ga4", includeListingVersions: true) :
+            new InMemoryBundleProvider(canWrite: true) { IncludeListingVersions = true };
+        IBundleProvider provider = shape switch
+        {
+            "filesystem assets" or "long filesystem assets" => new FileSystemBundleProvider(root.Path),
+            _ => memory,
+        };
+        var body = shape switch
+        {
+            "one link per concept" => "[self](/c0000.md)\n",
+            "link-heavy markdown" => string.Concat(Enumerable.Repeat("[self](/c0000.md)\n", 48)),
+            "external links" => string.Concat(Enumerable.Repeat("[outside](https://example.test/resource)\n", 48)),
+            _ => "Body.\n",
+        };
+        for (var i = 0; i < 2_000; i++)
+        {
+            switch (shape)
+            {
+                case "filesystem assets":
+                    root.Write($"c{i:D4}.txt", "");
+                    break;
+                case "long filesystem assets":
+                    root.Write($"{new string('x', 120)}{i:D4}.txt", "");
+                    break;
+                case "versioned assets":
+                    memory.Add($"c{i:D4}.txt", "");
+                    break;
+                case "markdown":
+                case "one link per concept":
+                case "link-heavy markdown":
+                case "external links":
+                    memory.Add($"c{i:D4}.md", $"---\ntype: Note\n---\n{body}");
+                    break;
+                case "missing resources":
+                case "pinned resources":
+                    var prefix = shape == "pinned resources" ? "/" : "";
+                    memory.Add($"notes/c{i:D4}.md",
+                        $"---\ntype: Attested Computation\nruntime: bigquery\ncomputation: {prefix}q{i:D4}.sql\nattester: {{ resource: {prefix}check{i:D4}.py }}\n---\n");
+                    if (shape == "pinned resources")
+                    {
+                        memory.Add($"q{i:D4}.sql", "select 1\n").Add($"check{i:D4}.py", "pass\n");
+                    }
+
+                    break;
+            }
+        }
+
+        var (plainEstimate, plainMeasured) = Measure(provider);
+        var (publicationEstimate, publicationMeasured) = Measure(provider, retainWriteState: true);
+        var extraEstimate = publicationEstimate - plainEstimate;
+        var extraMeasured = publicationMeasured - plainMeasured;
+        output.WriteLine($"{shape}: {extraMeasured:N0} B extra retained, {extraEstimate:N0} B extra estimated (plain: {plainMeasured:N0} B, publication: {publicationMeasured:N0} B)");
+        Assert.True(extraEstimate >= 1.10 * extraMeasured, $"{shape}: estimate {extraEstimate:N0} B, measured {extraMeasured:N0} B");
+    }
+
     [SkippableFact]
     public void Non_concept_classifications_have_a_calibrated_retained_cost()
     {
@@ -42,8 +112,6 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
             baseline += SnapshotMemory.OfText("Body.\n") + SnapshotMemory.OfName(BundleKey.Parse(name), provider.Location);
         }
 
-        // The helper drops the image before measuring, so exclude the listing and object state it held.
-        baseline += SnapshotMemory.OfListing(provider.Enumerate(null, BundleLimits.Default).ToArray(), Count);
         _ = LoadClassificationsHeld(provider, out _, out _, out _);
         var smallest = long.MaxValue;
         var estimate = 0L;
@@ -118,7 +186,7 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
         var bundle = Bundle.Load(provider);
         Assert.Empty(bundle.Concepts);
         Assert.Equal(5_000, bundle.NonConceptFiles.Count);
-        Assert.Equal(expected + SnapshotMemory.OfListing(provider.Enumerate(null, BundleLimits.Default).ToArray(), 5_000), bundle.EstimatedMemoryBytes);
+        Assert.Equal(expected, bundle.EstimatedMemoryBytes);
         Assert.True(Ratio("non-concepts", provider, null) >= 1 / Tolerance);
     }
 
@@ -307,8 +375,13 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     {
         SkipOnMacOS();
 
+        AssertWithinTolerance(name, LoadSample(name));
+    }
+
+    private static InMemoryBundleProvider LoadSample(string name, bool includeListingVersions = false)
+    {
         var directory = Path.Combine(RepositoryRoot(), "bundles", name);
-        var provider = new InMemoryBundleProvider();
+        var provider = new InMemoryBundleProvider { IncludeListingVersions = includeListingVersions };
         foreach (var copy in Enumerable.Range(0, 100))
         {
             foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
@@ -317,7 +390,7 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
             }
         }
 
-        AssertWithinTolerance(name, provider);
+        return provider;
     }
 
     /// <summary>How far above the retained bytes the estimate of a shape written out may be (a list of nulls aside).</summary>
@@ -432,14 +505,14 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     /// <see cref="Repetitions"/> measures is kept: outside noise can only add to a measure (one macOS run read
     /// 24.6 MB for an image the other runs and platforms put at 6.2 MB), never take from it.
     /// </summary>
-    private static (long Estimate, long Measured) Measure(InMemoryBundleProvider provider)
+    private static (long Estimate, long Measured) Measure(IBundleProvider provider, bool retainWriteState = false)
     {
-        _ = LoadHeld(provider, out _, out _); // warm-up: first-use allocations happen here, not in the measure
+        _ = LoadHeld(provider, retainWriteState, out _, out _); // warm-up: first-use allocations happen here, not in the measure
         var estimate = 0L;
         var smallest = long.MaxValue;
         for (var i = 0; i < Repetitions; i++)
         {
-            var image = LoadHeld(provider, out estimate, out var held);
+            var image = LoadHeld(provider, retainWriteState, out estimate, out var held);
             var released = GC.GetTotalMemory(forceFullCollection: true);
             Assert.False(image.IsAlive, "the image was still reachable when its release was measured");
             smallest = Math.Min(smallest, held - released);
@@ -453,9 +526,11 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
 
     /// <summary>Loads an image, measures the heap while it is alive, and returns it only weakly, so that it is unreachable once this returns.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference LoadHeld(InMemoryBundleProvider provider, out long estimate, out long held)
+    private static WeakReference LoadHeld(IBundleProvider provider, bool retainWriteState, out long estimate, out long held)
     {
-        var bundle = Bundle.Load(provider);
+        var bundle = retainWriteState
+            ? SyncBridge.RunCancellable(ct => Bundle.LoadAsync(provider, null, ct, retainWriteState: true))
+            : Bundle.Load(provider);
         estimate = bundle.EstimatedMemoryBytes;
         held = GC.GetTotalMemory(forceFullCollection: true);
         GC.KeepAlive(bundle);

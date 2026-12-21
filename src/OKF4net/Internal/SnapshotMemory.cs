@@ -189,11 +189,31 @@ internal static class SnapshotMemory
     /// <summary>The estimate for one concept object whose decoded text is <paramref name="text"/>.</summary>
     internal static long OfText(string text) => OfObject(System.Text.Encoding.UTF8.GetByteCount(text));
 
-    /// <summary>The listing records, their names and slots, and the per-object state reused after a write.</summary>
+    /// <summary>
+    /// The listing records and slots (up to 115.4 bytes excluding name characters in the short filesystem shape),
+    /// version headers (21.2 bytes), and retained Markdown state (181.5 bytes per object after the listing).
+    /// Each charge rounds up from the measurement with at least 10% margin.
+    /// </summary>
     internal static long OfListing(IReadOnlyList<BundleListing> listing, int markdownCount) =>
-        listing.Sum(entry => 80L + 2L * entry.RawName.Length + 2L * (entry.Version?.Token?.Length ?? 0))
-        + 112L * markdownCount;
+        listing.Sum(entry => 128L + OfRetainedCharacters(entry.RawName.Length)
+            + (entry.Version?.Token is { } token ? 24L + OfRetainedCharacters(token.Length) : 0))
+        + 200L * markdownCount;
 
-    /// <summary>The saved probe and read results of executable resource keys.</summary>
-    internal static long OfExecutableSurvey(int probes, int reads) => 64L * probes + 72L * reads;
+    /// <summary>
+    /// The scanned body links available for re-resolution in a derived graph. A non-empty array adds 24 bytes.
+    /// The external-link shape retains about 96 bytes per link besides its characters, including the two
+    /// string headers. Other links can share those strings with the graph.
+    /// </summary>
+    internal static long OfScannedLinks(IReadOnlyList<ConceptLink> links) =>
+        links.Count == 0 ? 0 : 27 + links.Sum(link => 108L + OfRetainedCharacters(link.Text.Length + link.Target.Length));
+
+    // The short and long filesystem shapes differ by up to 2.03 bytes per character. Charge 2.25 for the margin.
+    private static long OfRetainedCharacters(int length) => ((9L * length) + 3) / 4;
+
+    /// <summary>
+    /// Retained executable resource evidence. After the listing and Markdown state, the missing-resource
+    /// shape adds 30–32 bytes per probe. The pinned shape adds about 98 bytes per probe/read pair,
+    /// leaving about 68 bytes per read.
+    /// </summary>
+    internal static long OfExecutableSurvey(int probes, int reads) => 40L * probes + 80L * reads;
 }

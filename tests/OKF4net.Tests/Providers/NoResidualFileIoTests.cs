@@ -81,6 +81,12 @@ public class NoResidualFileIoTests
             Assert.Equal("memory://x", b.Location);
             Assert.True(b.Count > 0);
         });
+        Add(t, "BundleHandle..ctor(IBundleProvider,Boolean,BundleLoadOptions,BundleRefreshPolicy,TimeProvider)", c =>
+        {
+            using var handle = new BundleHandle(c.Mem, publishOwnWrites: true);
+            Assert.True(handle.PublishOwnWrites);
+            Assert.Empty(c.Mem.Calls);
+        });
         Add(t, "BundleValidator.Validate(Bundle,IOkfClock)", c => Assert.NotNull(BundleValidator.Validate(c.Bundle)));
         Add(t, "BundleValidator.ValidateAsync(Bundle,IOkfClock,CancellationToken)", async c => Assert.NotNull(await BundleValidator.ValidateAsync(c.Bundle)));
         Add(t, "ConceptAudit.Run(Bundle,AuditQuery,IOkfClock)", c => Assert.NotNull(ConceptAudit.Run(c.Bundle)));

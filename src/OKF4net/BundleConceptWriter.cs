@@ -270,18 +270,23 @@ public sealed class BundleConceptWriter
 
     /// <summary>
     /// Creates a writer over the provider and options of <paramref name="handle"/> (spec §5.2,
-    /// §9). A committed write updates the image when the storage evidence permits it, or
-    /// invalidates the handle for the next access. The caller's callback runs after the write lease is released.
+    /// §9). A committed write invalidates the handle for the next access by default.
+    /// With <see cref="BundleHandle.PublishOwnWrites"/> enabled, the writer can publish the updated
+    /// image when the storage evidence permits it. The caller's callback runs after the write lease is released.
     /// </summary>
     /// <param name="handle">The handle whose provider and image the writer updates.</param>
     /// <param name="onWriteCommitted">As for <see cref="BundleConceptWriter(string, Action?)"/>, run after the handle is updated or invalidated.</param>
     public BundleConceptWriter(BundleHandle handle, Action? onWriteCommitted = null)
         : this(
             (handle ?? throw new ArgumentNullException(nameof(handle))).Provider,
-            onWriteCommitted,
+            handle.PublishOwnWrites ? onWriteCommitted : () =>
+            {
+                handle.Invalidate();
+                onWriteCommitted?.Invoke();
+            },
             handle.Options)
     {
-        _handle = handle;
+        _handle = handle.PublishOwnWrites ? handle : null;
     }
 
     /// <summary>Creates a writer over <paramref name="provider"/> (spec §9).</summary>
@@ -2553,23 +2558,18 @@ public sealed class BundleConceptWriter
     private async ValueTask<(BundleObjectVersion Version, int Bytes)> CommitContentAsync(
         BundleKey key, string content, BundleWriteCondition condition, Action committed, CancellationToken ct)
     {
-        byte[] bytes;
-        try
-        {
-            bytes = OkfEncodings.Strict.GetBytes(content);
-        }
-        catch (System.Text.EncoderFallbackException)
-        {
-            // Preserve the writer's replacement of malformed UTF-16 and derive from the bytes that landed.
-            bytes = OkfEncodings.NoBom.GetBytes(content);
-            content = OkfEncodings.Strict.GetString(bytes);
-        }
-
         var before = _handle is null ? null : await _handle.PrepareWriteAsync(ct).ConfigureAwait(false);
+        var bytes = OkfEncodings.NoBom.GetBytes(content);
         var version = await _provider.WriteAsync(key, bytes, condition, ct).ConfigureAwait(false);
         committed();
         if (_handle is not null)
         {
+            if (before is not null)
+            {
+                // Derive from the bytes the writer stored, including any replacement of malformed UTF-16.
+                content = OkfEncodings.Strict.GetString(bytes);
+            }
+
             await _handle.ApplyCommittedWriteAsync(before, new Bundle.SnapshotWrite(key, version, content, bytes.Length), ct).ConfigureAwait(false);
         }
 
