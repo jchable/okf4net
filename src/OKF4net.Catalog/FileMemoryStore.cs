@@ -210,7 +210,7 @@ public sealed class FileMemoryStore : IMemoryStore
 
             foreach (var hit in ConceptSearch.Search(bundle.Concepts, query.Text, query.Tag))
             {
-                var fm = hit.Concept.Document.Frontmatter;
+                var fm = hit.Concept.Document.StoredFrontmatter;
                 passages.Add(new KnowledgePassage(
                     SourceId: $"memory:{tier}",
                     ConceptId: $"{conceptIdPrefix}/{hit.Concept.Id}",
@@ -403,7 +403,7 @@ public sealed class FileMemoryStore : IMemoryStore
 
             foreach (var concept in bundle.Concepts)
             {
-                concepts.Add(new MemoryConcept(tier, $"{conceptIdPrefix}/{concept.Id}", concept.Document.Frontmatter.Title));
+                concepts.Add(new MemoryConcept(tier, $"{conceptIdPrefix}/{concept.Id}", concept.Document.StoredFrontmatter.Title));
             }
         }
 

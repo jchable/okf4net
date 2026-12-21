@@ -585,7 +585,7 @@ public static class BundleValidator
             // Every finding added below is about this concept, under its own path: its key
             // is stamped once, at the end of the iteration (no display path is inverted).
             var firstOfConcept = diagnostics.Count;
-            var fm = concept.Document.Frontmatter;
+            var fm = concept.Document.StoredFrontmatter;
             CheckFrontmatterSyntax(concept.Document, concept.Path, concept.Id, TextFields.NonTextScalars(fm.AsMapping()), diagnostics);
 
             if (concept.Key is { } conceptKey && notPortable.TryGetValue(conceptKey, out var portabilityReason))
@@ -941,7 +941,7 @@ public static class BundleValidator
     private static void ValidateReplacement(Bundle bundle, Concept concept, List<Diagnostic> diagnostics)
     {
         const string field = "superseded_by";
-        var frontmatter = concept.Document.Frontmatter;
+        var frontmatter = concept.Document.StoredFrontmatter;
         if (Frontmatter.Present(frontmatter.Get(field)) is null)
         {
             return;
@@ -1138,7 +1138,7 @@ public static class BundleValidator
                 continue;
             }
 
-            if (string.IsNullOrWhiteSpace(concept.Document.Frontmatter.Description))
+            if (string.IsNullOrWhiteSpace(concept.Document.StoredFrontmatter.Description))
             {
                 continue;
             }
@@ -1233,7 +1233,7 @@ public static class BundleValidator
     /// <summary>Checks the shape of the known metadata keys and the two forms of license (v0.3 §8.1, §11.2).</summary>
     private static async ValueTask CheckRootIndexMetadataAsync(Bundle bundle, BundleKey key, string path, OkfDocument doc, List<Diagnostic> diagnostics, CancellationToken ct)
     {
-        var frontmatter = doc.Frontmatter.AsMapping();
+        var frontmatter = doc.StoredFrontmatter.AsMapping();
         CheckFrontmatterSyntax(doc, path, null, TextFields.NonTextRootIndexScalars(frontmatter), diagnostics);
         foreach (var (field, value) in TextFields.RootIndex(frontmatter))
         {
@@ -1305,7 +1305,7 @@ public static class BundleValidator
             Warn(DiagnosticCode.YamlVersionDirective, $"the frontmatter declares `%YAML {declared}`; it is read as YAML 1.2 with the core schema (v0.3 §4)");
         }
 
-        var (customTags, hasMergeKey) = SurveyTagsAndMergeKeys(document.Frontmatter.AsMapping());
+        var (customTags, hasMergeKey) = SurveyTagsAndMergeKeys(document.StoredFrontmatter.AsMapping());
         foreach (var tag in customTags)
         {
             // A tag's %XX escapes can spell any character, line breaks included.
@@ -1333,7 +1333,7 @@ public static class BundleValidator
     /// reader's bound, and keys can be collections. Each collection is entered once, so the walk
     /// is linear and ends on a value built in code that shares or holds itself.
     /// </summary>
-    private static (IReadOnlyList<string> CustomTags, bool HasMergeKey) SurveyTagsAndMergeKeys(YamlMapping frontmatter)
+    internal static (IReadOnlyList<string> CustomTags, bool HasMergeKey) SurveyTagsAndMergeKeys(YamlMapping frontmatter)
     {
         var tags = new List<string>();
         var hasMergeKey = false;

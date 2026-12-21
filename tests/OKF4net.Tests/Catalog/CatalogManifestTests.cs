@@ -574,7 +574,8 @@ public class CatalogManifestTests
         Assert.True(TryParse(json, out var snapshot, out var diagnostics));
         Assert.Empty(diagnostics);
 
-        Assert.IsType<System.Collections.ObjectModel.ReadOnlyCollection<KnowledgeCatalogSource>>(snapshot!.Sources);
+        Assert.IsAssignableFrom<System.Collections.ObjectModel.ReadOnlyCollection<KnowledgeCatalogSource>>(snapshot!.Sources);
+        Assert.Same(snapshot.Sources, ((System.Collections.ICollection)snapshot.Sources).SyncRoot);
 
         var castAttempt = Record.Exception(() =>
         {

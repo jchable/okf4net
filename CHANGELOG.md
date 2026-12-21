@@ -45,6 +45,16 @@ and this project adheres to
   refer to the current upstream and the v0.3 spec, including Appendix B.1
   for the legacy timestamp and citations fallbacks.
 
+### Changed (breaking)
+
+- Loaded bundle documents now return isolated, editable frontmatter instances,
+  and root-index extensions return editable copies. The shared bundle's
+  collections are read-only. Keep the edited frontmatter and pass it to
+  `BundleConceptWriter` to save it (#181, OKF v0.3 §3.2, §4.1, §6.4 and §8.1).
+  For frontmatter containing `.nan`, `doc.Frontmatter.Equals(doc.Frontmatter)`
+  is false because each read returns a new instance and NaN compares unequal
+  to itself, so edit-detection code should keep one copy.
+
 ### Added
 
 - **Walkthrough: adopting OKF on an existing docs folder (#164).** A tutorial
@@ -803,6 +813,10 @@ and this project adheres to
   (OKF v0.3 §4.2) and folds multiline titles to a single line in embedding
   headers. Passage boundaries follow the shared parser's handling of type-7
   HTML blocks (#282).
+- Bundle search, agent tools, site rendering, and CLI JSON reports avoid
+  copying loaded frontmatter during read-only processing. Public typed
+  frontmatter reads also avoid copying, and the first raw access or edit copies
+  the alias-expanded tree once per instance (#181).
 - The `okf` and `okf-render` release archives now include the linked .NET runtime's MIT licence and third-party notices. The `okf` archive also includes the project's notice and licence texts, which `install.sh` installs alongside the runtime notices (#325).
   Release packaging checks that the notices match the runtime pack resolved during publish.
 - The `okf-mcp` tool package redistributes its dependencies, as a .NET tool package does, and did not say so nor carry their licences: `NOTICE`, which it ships, stated that nothing this project builds includes third-party code. The package now holds `THIRD-PARTY-NOTICES.md` and `third-party-licenses/`, and `NOTICE` and the README say what is redistributed, the .NET runtime compiled into the Native AOT binaries included (#312).

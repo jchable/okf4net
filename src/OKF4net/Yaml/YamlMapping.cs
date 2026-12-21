@@ -160,6 +160,9 @@ public sealed class YamlMapping : YamlValue
     public IReadOnlyList<(YamlValue Key, YamlValue Value)> Entries =>
         _entriesView ??= new ReadOnlyCollection<(YamlValue Key, YamlValue Value)>(_entries);
 
+    /// <summary>Reads one entry without allocating the public list wrapper.</summary>
+    internal (YamlValue Key, YamlValue Value) EntryAt(int index) => _entries[index];
+
     /// <summary>
     /// Iterates over untagged string keys only, in insertion order, skipping
     /// non-string keys and keys carrying a <see cref="YamlValue.Tag"/>, so

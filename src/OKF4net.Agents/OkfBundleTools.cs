@@ -639,7 +639,7 @@ public sealed class OkfBundleTools
             var text = new ModelTextBuilder();
             text.Line($"# {DisplayTitle(concept, concept.Id.ToString())}").Line();
 
-            var fm = concept.Document.Frontmatter;
+            var fm = concept.Document.StoredFrontmatter;
             var header = new ModelTextBuilder().LifecycleHeader(fm.Lifecycle, fm.TrustTier, Now);
             if (!header.IsEmpty)
             {
@@ -654,7 +654,7 @@ public sealed class OkfBundleTools
             // A frontmatter not shown (past the display limit, or a tag only %TAG can write) leaves
             // the rendering partial: nothing is recorded, so no rewrite can drop what the model
             // never saw (ruling R35), and the tool says so, as for an oversized object.
-            var frontmatterShown = AppendFrontmatterBlock(text, concept.Document.Frontmatter);
+            var frontmatterShown = AppendFrontmatterBlock(text, fm);
             if (!frontmatterShown && describeUnreadable)
             {
                 text.Line($"It cannot be rewritten through this tool: its frontmatter was not shown.").Line();
@@ -1175,7 +1175,7 @@ public sealed class OkfBundleTools
     {
         var bundle = await _handle.RefreshAsync(ct).ConfigureAwait(false);
         if (wanted.IsAttestedComputation
-            || bundle.Get(id)?.Document.Frontmatter.IsAttestedComputation == true
+            || bundle.Get(id)?.Document.StoredFrontmatter.IsAttestedComputation == true
             || bundle.IsDeclaredComputationResource(key))
         {
             return ModelTextBuilder.Message($"Error: {ComputationWriteRefusal}");
@@ -1828,7 +1828,7 @@ public sealed class OkfBundleTools
                 return NonConceptMessage(bundle, id.ToKey()) ?? ConceptNotFoundMessage(conceptId);
             }
 
-            var fm = concept.Document.Frontmatter;
+            var fm = concept.Document.StoredFrontmatter;
             if (!fm.IsAttestedComputation)
             {
                 // Both holes are folded. `type` is frontmatter, so it can be a
@@ -2064,7 +2064,7 @@ public sealed class OkfBundleTools
             }
 
             AttestationOutcome outcome;
-            if (bundle.Get(id) is not { } concept || !concept.Document.Frontmatter.IsAttestedComputation)
+            if (bundle.Get(id) is not { } concept || !concept.Document.StoredFrontmatter.IsAttestedComputation)
             {
                 // Not found, or not a computation: the orchestrator's own refusal, as before.
                 outcome = await _orchestrator.RunAsync(bundle, id, parameterValues, cancellationToken: linked.Token).ConfigureAwait(false);
@@ -2358,7 +2358,7 @@ public sealed class OkfBundleTools
             // `title` comes from frontmatter, where a `|` block scalar carries
             // line breaks perfectly legally, and one result is one "* " line.
             var title = DisplayTitle(concept, concept.Id.ToString());
-            var lc = concept.Document.Frontmatter.Lifecycle;
+            var lc = concept.Document.StoredFrontmatter.Lifecycle;
             text.Write($"* {concept.Id} — {title} ({score})");
             if (lc.Status == ConceptStatus.Deprecated)
             {
@@ -2646,7 +2646,7 @@ public sealed class OkfBundleTools
     /// <param name="concept">The concept whose title is being rendered.</param>
     /// <param name="fallback">What to print when the concept declares no <c>title</c>.</param>
     private static string DisplayTitle(Concept concept, string fallback) =>
-        ModelText.Fold(concept.Document.Frontmatter.Title ?? fallback);
+        ModelText.Fold(concept.Document.StoredFrontmatter.Title ?? fallback);
 
     /// <summary>
     /// Appends a markdown <c>## </c>-heading section, one bullet per line, or

@@ -155,6 +155,8 @@ public sealed record ResolvedLink(ConceptId? Target, bool Exists, string Text, s
 /// cannot be parsed are collected into <see cref="ParseProblems"/> rather than
 /// aborting the load, and broken links are retained as edges to
 /// non-existent concepts.
+/// Published collections are read-only, and edits to a document's frontmatter
+/// or the root index's extensions are local to the caller.
 /// </summary>
 public sealed class Bundle
 {
@@ -185,8 +187,8 @@ public sealed class Bundle
     public static readonly string[] ReservedFilenames = [IndexFilename, LogFilename];
 
     private readonly Dictionary<ConceptId, int> _index;
-    private readonly Dictionary<ConceptId, List<ResolvedLink>> _outbound;
-    private readonly Dictionary<ConceptId, List<ConceptId>> _backlinks;
+    private readonly Dictionary<ConceptId, SnapshotList<ResolvedLink>> _outbound;
+    private readonly Dictionary<ConceptId, SnapshotList<ConceptId>> _backlinks;
     private readonly Dictionary<ConceptId, (ReplacementResult Step, bool Malformed)> _replacementPaths = [];
     private readonly Dictionary<ConceptId, ReplacementResult> _replacements = [];
     private readonly bool _allowsLegacyPathFallback;
@@ -217,22 +219,23 @@ public sealed class Bundle
         _validator = validator;
         Version = version;
         (Metadata, _allowsLegacyPathFallback) = metadata;
-        Concepts = concepts;
-        NonConceptFiles = nonConceptFiles.AsReadOnly();
+        Concepts = new SnapshotList<Concept>(concepts);
+        NonConceptFiles = new SnapshotList<NonConceptFile>(nonConceptFiles);
         _index = index;
-        IndexKeys = indexKeys;
-        LogKeys = logKeys;
-        ParseProblems = parseProblems;
+        IndexKeys = new SnapshotList<BundleKey>(indexKeys);
+        LogKeys = new SnapshotList<BundleKey>(logKeys);
+        ParseProblems = new SnapshotList<BundleParseError>(parseProblems);
 #pragma warning disable CS0618 // the display-path projections are kept, obsolete, until their removal (spec §10)
-        IndexFiles = indexKeys.Select(k => BundleDisplayPath.Compose(provider.Location, k)).ToList();
-        LogFiles = logKeys.Select(k => BundleDisplayPath.Compose(provider.Location, k)).ToList();
-        ParseErrors = parseProblems.Select(p => (DisplayPathOf(provider.Location, p), p.Error)).ToList();
+        IndexFiles = new SnapshotList<string>(indexKeys.Select(k => BundleDisplayPath.Compose(provider.Location, k)).ToList());
+        LogFiles = new SnapshotList<string>(logKeys.Select(k => BundleDisplayPath.Compose(provider.Location, k)).ToList());
+        ParseErrors = new SnapshotList<(string, string)>(parseProblems.Select(p => (DisplayPathOf(provider.Location, p), p.Error)).ToList());
 #pragma warning restore CS0618
-        RejectedKeys = rejectedKeys;
-        RejectedPrefixes = rejectedPrefixes;
+        RejectedKeys = new ReadOnlySet<BundleKey>(rejectedKeys);
+        RejectedPrefixes = new SnapshotList<BundleKey>(rejectedPrefixes);
         _rejectedPrefixFolds = rejectedPrefixes.Select(validator.FoldKeyText).ToHashSet(StringComparer.Ordinal);
-        PortabilityIssues = portabilityIssues;
-        ObjectVersions = objectVersions;
+        PortabilityIssues = new SnapshotList<BundlePortabilityIssue>(portabilityIssues);
+        ObjectVersions = new SnapshotDictionary<BundleKey, BundleObjectVersion>(objectVersions);
+        ExecutableResources = new SnapshotDictionary<ConceptId, ExecutableResourceSurvey>(_executableResources);
         (_outbound, _backlinks) = BuildGraph(concepts, index, scannedLinks, listedKeys, this, ct);
         EstimatedMemoryBytes = estimatedMemoryBytes + SnapshotMemory.OfLinks(_outbound.Values.Sum(links => links.Count(link => link.Field is not null)));
         if (Options.MemoryCeilingBytes is { } ceiling && EstimatedMemoryBytes > ceiling)
@@ -325,6 +328,11 @@ public sealed class Bundle
     private static async ValueTask<Bundle> LoadCoreAsync(IBundleProvider provider, BundleLoadOptions? options, CancellationToken ct, int readDegree)
     {
         options ??= BundleLoadOptions.Default;
+        if (options.ExtraKeyValidators is { } validators)
+        {
+            options = options with { ExtraKeyValidators = new SnapshotList<Func<BundleKey, string?>>(validators.ToArray()) };
+        }
+
         var limits = options.Limits;
         var validator = new BundleKeyValidator(provider.NativeConstraints, options.KeyPolicy, options.ExtraKeyValidators);
 
@@ -566,6 +574,7 @@ public sealed class Bundle
                         try
                         {
                             var id = ConceptId.FromKey(key);
+                            document.SealForSnapshot();
                             concepts.Add(new Concept(id, BundleDisplayPath.Compose(provider.Location, key), document) { Key = key });
 
                             // The links are scanned once, here, for the estimate and for the graph built below.
@@ -751,7 +760,7 @@ public sealed class Bundle
         var readKeys = new Dictionary<BundleKey, (ExecutableResourceState State, BundleObjectVersion? Version)>();
         foreach (var concept in Concepts)
         {
-            var frontmatter = concept.Document.Frontmatter;
+            var frontmatter = concept.Document.StoredFrontmatter;
             if (!frontmatter.IsAttestedComputation)
             {
                 continue;
@@ -762,8 +771,6 @@ public sealed class Bundle
                 await SurveyResourceAsync(concept, "computation", contract.ComputationPath, chunk, readKeys, ct).ConfigureAwait(false),
                 await SurveyResourceAsync(concept, "attester.resource", contract.Attester?.Resource, chunk, readKeys, ct).ConfigureAwait(false));
         }
-
-        ExecutableResources = new ReadOnlyDictionary<ConceptId, ExecutableResourceSurvey>(_executableResources);
     }
 
     private async ValueTask<ExecutableResource> SurveyResourceAsync(Concept concept, string field, string? rawPath, byte[] chunk, Dictionary<BundleKey, (ExecutableResourceState State, BundleObjectVersion? Version)> readKeys, CancellationToken ct)
@@ -1137,7 +1144,7 @@ public sealed class Bundle
     /// <see cref="Frontmatter.IsAttestedComputation"/>; a concept with a problem is still in
     /// <see cref="Concepts"/>, readable, validated and audited.
     /// </summary>
-    public IReadOnlyDictionary<ConceptId, ExecutableResourceSurvey> ExecutableResources { get; private set; } = new ReadOnlyDictionary<ConceptId, ExecutableResourceSurvey>(new Dictionary<ConceptId, ExecutableResourceSurvey>());
+    public IReadOnlyDictionary<ConceptId, ExecutableResourceSurvey> ExecutableResources { get; }
 
     private readonly BundleKeyValidator _validator;
     private readonly HashSet<string> _rejectedPrefixFolds;
@@ -1230,18 +1237,18 @@ public sealed class Bundle
     /// that resolve to concepts (OKF v0.3 §6.4). A field contributes at most one edge.
     /// </summary>
     public IReadOnlyList<ResolvedLink> LinksFrom(ConceptId id) =>
-        _outbound.TryGetValue(id, out var v) ? v : [];
+        _outbound.GetValueOrDefault(id) ?? SnapshotList<ResolvedLink>.Empty;
 
     /// <summary>The distinct ids of concepts with a body link or a path field pointing to the given concept (OKF v0.3 §6.4).</summary>
     public IReadOnlyList<ConceptId> Backlinks(ConceptId id) =>
-        _backlinks.TryGetValue(id, out var v) ? v : [];
+        _backlinks.GetValueOrDefault(id) ?? SnapshotList<ConceptId>.Empty;
 
     /// <summary>Follows a deprecated concept's <c>superseded_by</c> chain in this bundle (OKF v0.3 §5.4).</summary>
     public ReplacementResult ReplacementOf(ConceptId id) =>
         _replacements.GetValueOrDefault(id);
 
     internal bool HasMalformedReplacementPath(Concept concept) =>
-        concept.Document.Frontmatter.SupersededBy is null || _replacementPaths.GetValueOrDefault(concept.Id).Malformed;
+        concept.Document.StoredFrontmatter.SupersededBy is null || _replacementPaths.GetValueOrDefault(concept.Id).Malformed;
 
     private void BuildReplacements(CancellationToken ct)
     {
@@ -1772,7 +1779,7 @@ public sealed class Bundle
     /// backlinks, with no error.
     /// </para>
     /// </summary>
-    internal static (Dictionary<ConceptId, List<ResolvedLink>> Outbound, Dictionary<ConceptId, List<ConceptId>> Backlinks) BuildGraph(
+    internal static (Dictionary<ConceptId, SnapshotList<ResolvedLink>> Outbound, Dictionary<ConceptId, SnapshotList<ConceptId>> Backlinks) BuildGraph(
         List<Concept> concepts,
         Dictionary<ConceptId, int> index,
         List<IReadOnlyList<ConceptLink>>? scannedLinks = null,
@@ -1780,7 +1787,7 @@ public sealed class Bundle
         Bundle? snapshot = null,
         CancellationToken ct = default)
     {
-        var outbound = new Dictionary<ConceptId, List<ResolvedLink>>();
+        var outbound = new Dictionary<ConceptId, SnapshotList<ResolvedLink>>();
         var backlinks = new Dictionary<ConceptId, List<ConceptId>>();
         // An ordinal snapshot of the listing answers both exact-file and directory-prefix
         // queries without provider I/O or a scan of all paths for each link.
@@ -1827,7 +1834,7 @@ public sealed class Bundle
             if (snapshot is not null)
             {
                 // OKF v0.3 §6.4: body links precede the edges from the uniquely labelled §6.2 fields.
-                var isAttestedComputation = c.Document.Frontmatter.IsAttestedComputation;
+                var isAttestedComputation = c.Document.StoredFrontmatter.IsAttestedComputation;
                 foreach (var resource in c.Document.FrontmatterResources())
                 {
                     if (resource.Kind == FrontmatterResourceKind.ScopeDescriptor)
@@ -1867,7 +1874,7 @@ public sealed class Bundle
                     if (isReplacement)
                     {
                         var malformed = path.Kind == PathResolutionKind.Unresolvable;
-                        var step = c.Document.Frontmatter.Lifecycle.Status == ConceptStatus.Deprecated && !malformed
+                        var step = c.Document.StoredFrontmatter.Lifecycle.Status == ConceptStatus.Deprecated && !malformed
                             ? (status, kind) switch
                             {
                                 (ResourceResolutionStatus.Resolved, LinkTargetKind.Concept) => new(target, ReplacementReason.Followed),
@@ -1880,7 +1887,7 @@ public sealed class Bundle
                 }
             }
 
-            outbound[c.Id] = resolved;
+            outbound[c.Id] = resolved.Count == 0 ? SnapshotList<ResolvedLink>.Empty : new SnapshotList<ResolvedLink>(resolved);
 
             void Add(ResolvedLink link)
             {
@@ -1900,7 +1907,7 @@ public sealed class Bundle
             }
         }
 
-        return (outbound, backlinks);
+        return (outbound, backlinks.ToDictionary(pair => pair.Key, pair => new SnapshotList<ConceptId>(pair.Value)));
 
         (LinkTargetKind Kind, BundleKey? Key, ConceptId? Target) Classify(PathResolution path)
         {

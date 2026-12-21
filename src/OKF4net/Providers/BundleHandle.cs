@@ -21,9 +21,12 @@ namespace OKF4net.Providers;
 /// started after it — a load already running when it is made, or a load that fails, leaves it
 /// pending. The obligation is a generation counter: every load records the generation it
 /// started at, and an image whose generation is behind the required one is reloaded.</para>
-/// <para><b>Not frozen</b> (spec §5.1, D3): the image is replaced as a whole, but its documents
-/// are the mutable <see cref="Frontmatter"/> of today; modifying a document of a shared image is
-/// not supported.</para>
+/// <para><b>Snapshot isolation.</b> The image is replaced as a whole. Its collections,
+/// including the link graph, load diagnostics and object versions, are read-only.
+/// A loaded document's <see cref="OkfDocument.Frontmatter"/> returns an isolated instance.
+/// Typed getters read without copying. The first collection-exposing call or edit
+/// copies the alias-expanded tree once per instance. Root-index extensions are detached
+/// on access.</para>
 /// </summary>
 public sealed class BundleHandle : IDisposable
 {

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Collections;
 using OKF4net.Catalog;
+using OKF4net.Providers;
 
 namespace OKF4net.Tests.Catalog;
 
@@ -114,6 +116,26 @@ public class FileKnowledgeCatalogTests
         var source = Assert.Single(catalog.Current.Sources);
         Assert.Equal("docs", source.Id);
         Assert.Empty(catalog.LastReloadDiagnostics);
+    }
+
+    [Fact]
+    public void Published_handles_do_not_expose_writable_storage()
+    {
+        using var temp = new TempDir();
+        using var catalog = new FileKnowledgeCatalog(new KnowledgeCatalogOptions
+        {
+            CatalogFilePath = SetUpCatalogDirectory(temp),
+            CatalogRoot = temp.Path,
+            WatchForChanges = false,
+        });
+        var snapshot = catalog.Current;
+        var source = Assert.Single(snapshot.Sources);
+        var handle = snapshot.Handles[source.Id];
+
+        Assert.Throws<InvalidCastException>(() => (IDictionary<string, BundleHandle>)snapshot.Handles);
+        Assert.False(snapshot.Handles.Keys is ICollection);
+        Assert.False(snapshot.Handles.Values is ICollection);
+        Assert.Same(handle, catalog.Current.Handles[source.Id]);
     }
 
     [Fact]
