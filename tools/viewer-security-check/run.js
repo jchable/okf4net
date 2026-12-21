@@ -2111,7 +2111,9 @@ const CHROME_ANCHORS = [
 ];
 
 // An optional leading root-state compound (attributes only, never a class).
-const ROOT_STATE = /^(?:html|:root)(?:\[data-okf-[\w-]+(?:=(?:"[^"]*"|[^\]]*))?\])+$/;
+// The unquoted value may not start with a quote, so the two value forms never match the same
+// text and the repetition cannot backtrack exponentially (CodeQL js/redos).
+const ROOT_STATE = /^(?:html|:root)(?:\[data-okf-[\w-]+(?:=(?:"[^"]*"|(?:[^\]"][^\]]*)?))?\])+$/;
 
 function isAnchored(partsIn) {
   let parts = partsIn;
