@@ -996,6 +996,45 @@ public class IndexTests
     }
 
     [Fact]
+    public void Regenerate_synthesizes_ancestor_descriptions_from_the_carried_over_entry()
+    {
+        using var tmp = new TempDir();
+        const string handWritten = "Hand-written guide to field notes.";
+        WriteDoc(tmp, "collections/topics/notes/a.md", "Note", "A", "First.");
+        WriteDoc(tmp, "collections/topics/notes/b.md", "Note", "B", "Second.");
+        WriteDoc(tmp, "collections/topics/overview.md", "Note", "Overview", "Topic overview.");
+        var topicsIndex = tmp.Write("collections/topics/index.md", "# Subdirectories\n\n* [Notes](./notes/) - Hand-written  guide to\n  field notes.\n");
+        var collectionsIndex = Path.Combine(tmp.Path, "collections", "index.md");
+        var rootIndex = Path.Combine(tmp.Path, "index.md");
+        var synthesisInputs = new List<string>();
+        string Synthesize(string directory, IReadOnlyList<(string Title, string Description)> children)
+        {
+            if (directory != Path.Combine("collections", "topics"))
+            {
+                return IndexGenerator.DefaultSynthesize(directory, children);
+            }
+
+            var notes = Assert.Single(children, child => child.Title == "notes");
+            synthesisInputs.Add(notes.Description);
+            return $"Topic collection. {notes.Description}";
+        }
+
+        var written = IndexGenerator.RegenerateIndexesWith(tmp.Path, Synthesize);
+
+        Assert.Contains($"(notes/index.md) - {handWritten}\n", File.ReadAllText(topicsIndex), StringComparison.Ordinal);
+        Assert.Equal(handWritten, Assert.Single(synthesisInputs));
+        Assert.Contains($"(topics/index.md) - Topic collection. {handWritten}\n", File.ReadAllText(collectionsIndex), StringComparison.Ordinal);
+        Assert.Contains($"(collections/index.md) - Topic collection. {handWritten}\n", File.ReadAllText(rootIndex), StringComparison.Ordinal);
+        var firstPass = written.ToDictionary(path => path, File.ReadAllBytes);
+
+        var rewritten = IndexGenerator.RegenerateIndexesWith(tmp.Path, Synthesize);
+
+        Assert.Equal(new[] { handWritten, handWritten }, synthesisInputs);
+        Assert.Equal(written, rewritten);
+        Assert.All(firstPass, index => Assert.Equal(index.Value, File.ReadAllBytes(index.Key)));
+    }
+
+    [Fact]
     public void Regenerate_refreshes_the_contains_description_after_adding_a_concept()
     {
         using var tmp = new TempDir();

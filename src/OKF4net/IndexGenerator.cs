@@ -13,7 +13,8 @@ namespace OKF4net;
 /// description has the default fallback prefix <c>Contains N: </c> (one or more
 /// digits, then a colon and space) and the existing description falls outside that
 /// pattern. Otherwise, the computed description replaces the existing text,
-/// including hand-written text. Concept descriptions come from frontmatter.
+/// including hand-written text. The descriptions written in the child entries
+/// feed synthesis for ancestor indexes. Concept descriptions come from frontmatter.
 ///
 /// Some producers synthesize subdirectory descriptions with an LLM; since
 /// OKF tooling must not require any particular model or network access, the
@@ -514,7 +515,7 @@ public static class IndexGenerator
             BeforeLateReparseCheckForTest?.Invoke(directory.Length == 0 ? provider.Location : BundleDisplayPath.Compose(provider.Location, BundleKey.Parse(directory)));
 
             var indexKey = IndexKey(directory);
-            var failure = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, entries, legacy, synchronous, onRootLeft, okfVersionWhenAbsent, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
+            var (writtenEntries, failure) = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, entries, legacy, synchronous, onRootLeft, okfVersionWhenAbsent, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
             if (failure is not null)
             {
                 if (failure.Length > 0)
@@ -531,7 +532,7 @@ public static class IndexGenerator
                 continue;
             }
 
-            var pairs = entries.Select(e => (e.Title, e.Description)).ToList();
+            var pairs = writtenEntries.Select(e => (e.Title, e.Description)).ToList();
             string desc;
             if (pairs.Count == 1 && pairs[0].Description.Length != 0)
             {
@@ -554,20 +555,21 @@ public static class IndexGenerator
 
     /// <summary>
     /// Reads and writes one <c>index.md</c>, retrying a conflict (spec §4, decision B5):
-    /// <see langword="null"/> once written; otherwise the reason it was not, or an empty
+    /// returns the entries used by the successful write and a <see langword="null"/> failure.
+    /// On failure, returns the reason it was not written, or an empty
     /// string for a silent skip (<paramref name="legacy"/>: a key the policy refuses, a provider
     /// refusal, an unreadable root, a root the frontmatter edit refuses). In <paramref name="legacy"/>
     /// mode every other failure is thrown. A root skipped because of a read, parse or edit
     /// refusal, or a first non-blank line that only looks like a fence, is reported to <paramref name="onRootLeft"/>.
     /// </summary>
-    private static async ValueTask<string?> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, IReadOnlyList<IndexEntry> entries, bool legacy, bool synchronous, Action<string>? onRootLeft, string? okfVersionWhenAbsent, CancellationToken ct)
+    private static async ValueTask<(IReadOnlyList<IndexEntry> Entries, string? Failure)> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, IReadOnlyList<IndexEntry> entries, bool legacy, bool synchronous, Action<string>? onRootLeft, string? okfVersionWhenAbsent, CancellationToken ct)
     {
         // The run's key policy covers the index keys it produces, as it covers every concept the
         // writer writes (spec §2, decision B2): an index.md the validator refuses — a host's own
         // rule included — is neither read nor written, whether it exists or not.
         if (validator.CheckKey(key) is { } refused)
         {
-            return legacy ? string.Empty : $"index.md cannot be written under the bundle's key policy: {refused}";
+            return ([], legacy ? string.Empty : $"index.md cannot be written under the bundle's key policy: {refused}");
         }
 
         // Concept links consist of a single encoded segment.
@@ -589,14 +591,15 @@ public static class IndexGenerator
                         onRootLeft?.Invoke(unreadable);
                     }
 
-                    return legacy ? string.Empty : unreadable;
+                    return ([], legacy ? string.Empty : unreadable);
                 }
 
                 var root = current?.Root;
                 var previousBody = root?.Body ?? current?.Text;
-                var body = BuildIndexText(hasSubdirectories && previousBody is not null
+                var resolvedEntries = hasSubdirectories && previousBody is not null
                     ? CarryOverDescriptions(key, previousBody, entries)
-                    : entries);
+                    : entries;
+                var body = BuildIndexText(resolvedEntries);
                 var content = body;
 
                 // OKF v0.3 §8.1 keeps the whole root frontmatter, including unknown keys and
@@ -631,17 +634,17 @@ public static class IndexGenerator
                             onRootLeft?.Invoke(left);
                         }
 
-                        return legacy ? string.Empty : left;
+                        return ([], legacy ? string.Empty : left);
                     }
                 }
 
                 if (current is null && await BundleTreeCheck.CheckCreationAsync(provider, validator, key, limits, ct).ConfigureAwait(false) is { } conflict)
                 {
-                    return legacy ? throw new BundleWriteConflictException(key, BundleWriteConflictReason.NameUnavailable) : conflict;
+                    return ([], legacy ? throw new BundleWriteConflictException(key, BundleWriteConflictReason.NameUnavailable) : conflict);
                 }
 
                 await provider.WriteAsync(key, OkfEncodings.NoBom.GetBytes(content), current is { } c ? BundleWriteCondition.IfMatch(c.Version) : BundleWriteCondition.MustNotExist, ct).ConfigureAwait(false);
-                return null;
+                return (resolvedEntries, null);
             }
             catch (BundleProviderException e) when (attempt < BundleConceptWriter.MaxAttempts
                 && e is BundleWriteConflictException { Reason: BundleWriteConflictReason.ConditionFailed }
@@ -658,15 +661,15 @@ public static class IndexGenerator
             }
             catch (BundleWriteConflictException e) when (e.Reason == BundleWriteConflictReason.ConditionFailed && !legacy)
             {
-                return $"index.md kept changing while it was being written; the write was refused after {BundleConceptWriter.MaxAttempts} attempts";
+                return ([], $"index.md kept changing while it was being written; the write was refused after {BundleConceptWriter.MaxAttempts} attempts");
             }
             catch (BundleAccessRefusedException e)
             {
-                return legacy ? string.Empty : e.Message;
+                return ([], legacy ? string.Empty : e.Message);
             }
             catch (Exception e) when (!legacy && e is not BundleReadOnlyException && (e is BundleProviderException or IOException or UnauthorizedAccessException))
             {
-                return e is BundleProviderException ? e.Message : $"I/O error while regenerating the index ({e.GetType().Name})";
+                return ([], e is BundleProviderException ? e.Message : $"I/O error while regenerating the index ({e.GetType().Name})");
             }
         }
     }
@@ -695,7 +698,7 @@ public static class IndexGenerator
         return descriptions.Count == 0 ? entries :
             [.. entries.Select(entry => descriptions.TryGetValue(entry.Link, out var description) &&
                 HasDefaultDescriptionPrefix(entry.Description)
-                ? entry with { Description = description }
+                ? entry with { Description = FoldWhitespace(description) }
                 : entry)];
     }
 
