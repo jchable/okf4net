@@ -19,7 +19,6 @@ internal sealed class SnapshotCredentials : AWSCredentials
 /// </summary>
 internal sealed class CredentialResolver(AWSCredentials? host)
 {
-    /// <summary>An anonymous source (#291): there is no host credential to ask, and the operation carries no snapshot.</summary>
     /// <summary>
     /// Resolves, or throws an exception that is ALREADY final: an S3RequestException with Kind Credentials (a
     /// failure, a null result, or the deadline reached while waiting) or Disposed (the provider disposed while
@@ -31,7 +30,8 @@ internal sealed class CredentialResolver(AWSCredentials? host)
     {
         if (host is null)
         {
-            return null; // anonymous: nothing is resolved, nothing is signed (the client carries AnonymousAWSCredentials)
+            // An anonymous source (#291): there is no host credential to ask, and the operation carries no snapshot.
+            return null; // nothing is resolved, nothing is signed (the client carries AnonymousAWSCredentials)
         }
 
         // The asynchronous member a refreshing provider overrides, isolated on the pool: a provider whose async

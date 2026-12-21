@@ -55,12 +55,12 @@ export default function Contributing() {
               <a href="https://github.com/jchable/okf4net/tree/main/docs/tutorials">docs/tutorials/</a>.
             </li>
             <li>
-              <strong>Next:</strong> more Agent Framework samples, performance baselines, S3 follow-ups (a catalog factory,{' '}
-              <a href="https://github.com/jchable/okf4net/issues/239">#239</a>; <code>okf-mcp</code> over S3,{' '}
-              <a href="https://github.com/jchable/okf4net/issues/238">#238</a>), a JSONL passage export for RAG
-              pipelines (<a href="https://github.com/jchable/okf4net/issues/282">#282</a>), and bundle search from a
-              VS Code extension (<a href="https://github.com/jchable/okf4net/issues/163">#163</a>) — the static{' '}
-              <Link to="/docs/viewer">bundle viewer</Link> has shipped, with no full-text search by design. Samples have shipped:{' '}
+              <strong>Next:</strong> more Agent Framework samples, performance baselines, and bundle search from a VS Code
+              extension (<a href="https://github.com/jchable/okf4net/issues/163">#163</a>) — the static{' '}
+              <Link to="/docs/viewer">bundle viewer</Link> has shipped, with no full-text search by design. Shipped in
+              0.9.0: the S3 catalog factory (<a href="https://github.com/jchable/okf4net/issues/239">#239</a>),{' '}
+              <code>okf-mcp</code> over S3 (<a href="https://github.com/jchable/okf4net/issues/238">#238</a>) and the
+              JSONL passage export for RAG pipelines (<a href="https://github.com/jchable/okf4net/issues/282">#282</a>). Samples have shipped:{' '}
               <a href="https://github.com/jchable/okf4net/tree/main/samples/catalog-explorer">catalog-explorer</a>,{' '}
               <a href="https://github.com/jchable/okf4net/tree/main/samples/agents-handoff">agents-handoff</a> (two
               agents sharing one bundle, no model needed) and{' '}
