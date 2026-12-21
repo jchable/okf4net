@@ -83,7 +83,9 @@ and this project adheres to
   there is no version. An evictable document compares unequal to its
   materialized copy.
   Use `ConceptSearch.SearchAsync`, `BundleValidator.ValidateAsync`, and
-  `SiteModel.BuildAsync` on evictable images. For attested computations, use
+  `SiteModel.BuildAsync` on evictable images. `PassageExport.Enumerate` (#282)
+  refuses an evictable image with a fixed message: load with the default or
+  Compact storage to export passages (`okf passages` always does). For attested computations, use
   `AttestationOrchestrator.CaptureAsync` because synchronous capture can throw
   while a read is pending.
 - Loaded bundle documents now return isolated, editable frontmatter instances,

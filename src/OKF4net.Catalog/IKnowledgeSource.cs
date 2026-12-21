@@ -44,7 +44,9 @@ public sealed record KnowledgeSearchResult(IReadOnlyList<KnowledgePassage> Passa
 {
     /// <summary>
     /// The typed body coverage of an executed search. Non-<see langword="null"/> for
-    /// an evictable image, including a complete search with zero matches.
+    /// every executed search, including a complete one with zero matches; its
+    /// <see cref="ConceptSearchCoverage.UsesEvictableBodies"/> says whether the image
+    /// keeps its bodies evictable.
     /// </summary>
     public ConceptSearchCoverage? BodyCoverage { get; init; }
 }

@@ -8,6 +8,24 @@ namespace OKF4net.Tests;
 public class PassageExportTests
 {
     [Fact]
+    public async Task Export_refuses_an_evictable_image_up_front_and_serves_a_compact_one()
+    {
+        // #153 ruling 7: an evictable document refuses the synchronous body, and the export is synchronous.
+        // The refusal is eager (not on the first MoveNext) and names the way out.
+        var provider = new Providers.InMemoryBundleProvider().Add("c.md", "---\ntype: Note\ntitle: C\n---\n# H\nbody\n");
+        var evictable = await Bundle.LoadAsync(provider, EvictableBodyTests.Options());
+        var error = Assert.Throws<InvalidOperationException>(() => PassageExport.Enumerate(evictable));
+        Assert.Equal("Passage export needs resident bodies. Load with the default or Compact body storage.", error.Message);
+
+        var compact = await Bundle.LoadAsync(provider, new OKF4net.Providers.BundleLoadOptions
+        {
+            BodyOptions = new OKF4net.Providers.BundleBodyOptions { Storage = OKF4net.Providers.BundleBodyStorageMode.Compact },
+        });
+        Assert.Single(PassageExport.Enumerate(compact));
+        Assert.Single(PassageExport.Enumerate(await Bundle.LoadAsync(provider)));
+    }
+
+    [Fact]
     public void Export_projects_the_audit_and_frontmatter()
     {
         using var dir = new TempDir();

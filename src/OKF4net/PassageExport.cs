@@ -68,6 +68,18 @@ public static class PassageExport
     /// <returns>A lazy sequence of passages that retains the split of one concept at a time.</returns>
     public static IEnumerable<Passage> Enumerate(Bundle bundle, PassageBudget? budget = null)
     {
+        ArgumentNullException.ThrowIfNull(bundle);
+        if (bundle.UsesEvictableBodies)
+        {
+            // Evictable documents refuse the synchronous body (design #153, ruling 7); the export is synchronous.
+            throw new InvalidOperationException("Passage export needs resident bodies. Load with the default or Compact body storage.");
+        }
+
+        return EnumerateCore(bundle, budget);
+    }
+
+    private static IEnumerable<Passage> EnumerateCore(Bundle bundle, PassageBudget? budget)
+    {
         foreach (var finding in ConceptAudit.Run(bundle, AuditQuery.All).Findings)
         {
             // The audit is over this same bundle and supplies a finding for every concept.
