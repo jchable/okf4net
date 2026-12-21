@@ -55,7 +55,7 @@ export default function Cli() {
   return (
     <Layout
       title="The okf CLI — OKF4net"
-      description="The okf command-line tool: validate, audit, verify, info, index, graph, parse and fmt — a self-contained Native AOT binary that drops straight into CI."
+      description="The okf command-line tool for validating, auditing and exporting knowledge bundles."
       current="cli"
     >
       <PageDoc
@@ -67,7 +67,7 @@ export default function Cli() {
         type="Reference"
         title={
           <>
-            Eight commands, <em>one binary.</em>
+            Nine commands, <em>one binary.</em>
           </>
         }
         lede={
@@ -107,6 +107,7 @@ export default function Cli() {
                   Print the cross-link graph; <code>--dot</code> emits Graphviz DOT
                 </>,
               ],
+              ['okf passages <bundle>', 'Export JSONL passages for embedding pipelines'],
               ['okf parse <file>', 'Parse one concept document and print its structure'],
               [
                 'okf fmt <file>',

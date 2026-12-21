@@ -229,15 +229,16 @@ public static class LinkScanner
         return headings;
     }
 
-    /// <summary>Projects the headings and fences from the same CommonMark block pass as the link scanner.</summary>
-    internal static MarkdownOutline ExtractOutline(string body)
+    /// <summary>Projects headings, fences and optional atomic block ranges from the shared CommonMark pass.</summary>
+    internal static MarkdownOutline ExtractOutline(string body, bool includeAtomicBlocks = false)
     {
         var headings = new List<OutlineHeading>();
         var fences = new List<OutlineFence>();
+        List<OutlineAtomicBlock>? atomicBlocks = includeAtomicBlocks ? [] : null;
         var containerLimitReached = false;
         CodeFreeLinePairs(body, outlineHeadings: headings, outlineFences: fences,
-            onContainerLimitReached: () => containerLimitReached = true);
-        return new MarkdownOutline(headings, fences, containerLimitReached: containerLimitReached);
+            onContainerLimitReached: () => containerLimitReached = true, atomicBlocks: atomicBlocks);
+        return new MarkdownOutline(headings, fences, containerLimitReached: containerLimitReached, atomicBlocks: atomicBlocks);
     }
 
     /// <summary>Projects headings and prose entries from the CommonMark pass, skipping standalone code and HTML.</summary>
@@ -575,7 +576,8 @@ public static class LinkScanner
         List<OutlineEntry>? outlineEntries = null,
         List<int>? htmlBlankBoundaries = null,
         List<string>? images = null,
-        Action? onContainerLimitReached = null)
+        Action? onContainerLimitReached = null,
+        List<OutlineAtomicBlock>? atomicBlocks = null)
     {
         var result = new List<(string, string)>();
         var containers = new List<BlockContainer>();
@@ -588,6 +590,25 @@ public static class LinkScanner
         (int Kind, int Depth)? html = null;
         (int Line, int Depth, int Indent, string Info, StringBuilder Content)? outlineFence = null;
         var imageHtml = images is null ? null : new StringBuilder();
+        OutlineAtomicBlock? atomicBlock = null;
+
+        void RecordAtomicLine(AtomicBlockKind kind)
+        {
+            if (atomicBlocks is not null)
+            {
+                var line = result.Count + 1;
+                atomicBlock = new OutlineAtomicBlock(atomicBlock?.FirstLine ?? line, line, kind);
+            }
+        }
+
+        void EndAtomicBlock()
+        {
+            if (atomicBlock is { } block)
+            {
+                atomicBlocks!.Add(block);
+                atomicBlock = null;
+            }
+        }
 
         void EndFence()
         {
@@ -769,11 +790,13 @@ public static class LinkScanner
             // 2. Inside a fence or an HTML block whose containers all continue.
             if (allMatched && fence is { } open)
             {
+                RecordAtomicLine(AtomicBlockKind.FencedCode);
                 var (indent, start, _) = cursor.Indentation(line, 4);
                 var run = RunLength(line, start, open.Char);
                 if (start <= lastText && indent <= 3 && run >= open.Length && start + run > lastText)
                 {
                     EndFence();
+                    EndAtomicBlock();
                 }
                 else if (outlineFence is { } fenced)
                 {
@@ -796,14 +819,17 @@ public static class LinkScanner
                     }
 
                     EndImageHtml();
+                    EndAtomicBlock();
                     html = null;
                     result.Add((line, line));
                     continue;
                 }
 
+                RecordAtomicLine(AtomicBlockKind.Html);
                 if (block.Kind <= 5 && EndsHtmlBlock(block.Kind, line.AsSpan(cursor.Offset)))
                 {
                     html = null;
+                    EndAtomicBlock();
                 }
 
                 if (block.Kind >= 6)
@@ -923,6 +949,7 @@ public static class LinkScanner
                 }
 
                 EndFence();
+                EndAtomicBlock();
                 EndImageHtml();
                 html = null;
                 if (paragraphDepth > matched)
@@ -934,6 +961,7 @@ public static class LinkScanner
             if (opened.Count > 0)
             {
                 EndParagraph();
+                EndAtomicBlock();
                 containers.AddRange(opened);
                 if (rootItemContent is { } content)
                 {
@@ -951,10 +979,17 @@ public static class LinkScanner
                 continue;
             }
 
+            if (leafIndent < 4 || paragraphOpen)
+            {
+                EndAtomicBlock();
+            }
+
             if (leafIndent >= 4)
             {
                 if (!paragraphOpen)
                 {
+                    // A later indented line extends the range over its pending blank lines.
+                    RecordAtomicLine(AtomicBlockKind.IndentedCode);
                     result.Add((string.Empty, string.Empty));
                     continue;
                 }
@@ -963,6 +998,7 @@ public static class LinkScanner
             {
                 EndParagraph();
                 fence = fenceOpen;
+                RecordAtomicLine(AtomicBlockKind.FencedCode);
                 if (outlineFences is not null)
                 {
                     var info = MarkdownHeadingText.Unescape(leaf[fenceOpen.Length..].Trim());
@@ -976,6 +1012,11 @@ public static class LinkScanner
             {
                 EndParagraph();
                 html = kind <= 5 && EndsHtmlBlock(kind, leaf) ? null : (kind, containers.Count);
+                RecordAtomicLine(AtomicBlockKind.Html);
+                if (html is null)
+                {
+                    EndAtomicBlock();
+                }
                 if (kind >= 6)
                 {
                     imageHtml?.Append(leaf).Append('\n');
@@ -1022,6 +1063,7 @@ public static class LinkScanner
 
         EndParagraph();
         EndFence();
+        EndAtomicBlock();
         EndRootItem(body.Length);
         EndImageHtml();
 
@@ -1035,7 +1077,7 @@ public static class LinkScanner
                 new InlineLinks(text, definitions, projection).Scan(images: null);
                 outlineHeadings.Add(new OutlineHeading(block.Level, block.IsAtx, block.Depth, projection.GetText(), lines[0].Index + 1)
                 {
-                    SourceText = outlineEntries is null ? string.Empty : text,
+                    SourceText = outlineEntries is null && atomicBlocks is null ? string.Empty : text,
                 });
                 if (links is null)
                 {
@@ -1577,7 +1619,7 @@ public static class LinkScanner
         // As in commonmark.js 0.31.2, complete tags that did not match kinds 1–6
         // can start kind 7. A self-closing raw-text tag such as `<script/>` qualifies.
         if (!paragraphOpen && name.Length > 0
-            && new InlineHtml(leaf).TokenEnd(0) is var end and > 0 && leaf.AsSpan(end).IsWhiteSpace())
+            && new InlineHtml(leaf).TokenEnd(0) is var end and > 0 && leaf.AsSpan(end).IndexOfAnyExcept(' ', '\t') < 0)
         {
             return 7;
         }

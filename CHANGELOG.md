@@ -37,6 +37,11 @@ and this project adheres to
 
 ### Added
 
+- **JSONL passage export (#282).** Run `okf passages <bundle>` to export Markdown
+  sections for RAG pipelines with stable IDs, embedding hashes, and OKF v0.3
+  trust, status, freshness and replacement metadata. Use `--max-chars` to split
+  long sections at block boundaries.
+
 - **Typed bundle write results (#262).** `BundleConceptWriter` now offers synchronous
   and asynchronous typed methods for writing concepts, updating concept bodies
   atomically, and appending log entries. Callers get the outcome, target key,

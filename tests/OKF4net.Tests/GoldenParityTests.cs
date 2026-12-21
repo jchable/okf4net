@@ -195,6 +195,17 @@ public class GoldenParityTests(GoldenUpdate.Scope scope)
     }
 
     [Fact]
+    public void Passages_jsonl_matches_golden()
+    {
+        var r = WithRepoRootAsCwd(() => Run("passages", "tests/fixtures/okf_v02"));
+        AssertGolden(nameof(Passages_jsonl_matches_golden), r.Code, 0, () =>
+        {
+            Assert.Empty(r.Err);
+            return [("passages.jsonl", r.Out)];
+        });
+    }
+
+    [Fact]
     public void Validate_v03_fixture_matches_golden()
     {
         var r = WithRepoRootAsCwd(() => Run("validate", V03Bundle, "--as-of", PinnedAsOf));

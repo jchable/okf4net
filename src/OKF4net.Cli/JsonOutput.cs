@@ -135,9 +135,36 @@ internal sealed record AuditJsonResult(
     public int UnreadableStaleAfter { get; init; }
 }
 
+/// <summary>One <c>okf passages</c> JSONL line, in format property order.</summary>
+internal sealed record PassageJson(
+    string Format,
+    string Id,
+    string SectionId,
+    string ConceptId,
+    int Ordinal,
+    IReadOnlyList<string> Headings,
+    string Text,
+    string EmbedText,
+    string EmbedHash,
+    bool Oversize,
+    string? Type,
+    string? Title,
+    IReadOnlyList<string> Tags,
+    string Trust,
+    bool ReviewOutdated,
+    string Status,
+    bool StatusKnown,
+    string? StaleAfter,
+    long? StaleAfterEpochMs,
+    bool StaleAfterMalformed,
+    string? StatusRaw,
+    bool? Stale,
+    string? SupersededBy,
+    string? ReplacementId);
+
 /// <summary>
 /// Source-generated <see cref="JsonSerializerContext"/> for every
-/// <c>--json</c> output type. Required, not optional, because the CLI is
+/// <c>--json</c> and <c>passages</c> output type. Required because the CLI is
 /// published Native AOT (<c>PublishAot</c>): reflection-based
 /// <see cref="JsonSerializer.Serialize{T}(T, JsonSerializerOptions?)"/>
 /// without a context is not trim-safe and some of its reflection APIs do
@@ -147,6 +174,7 @@ internal sealed record AuditJsonResult(
 [JsonSerializable(typeof(ValidateJsonResult))]
 [JsonSerializable(typeof(InfoJsonResult))]
 [JsonSerializable(typeof(AuditJsonResult))]
+[JsonSerializable(typeof(PassageJson))]
 internal partial class CliJsonContext : JsonSerializerContext
 {
 }
@@ -322,6 +350,39 @@ internal static class JsonOutput
 
         stdout.Write(JsonSerializer.Serialize(result, CliJsonContext.Default.AuditJsonResult));
         stdout.Write("\n");
+    }
+
+    /// <summary>Writes one passage JSONL line to standard output.</summary>
+    internal static void WritePassage(TextWriter stdout, Passage passage)
+    {
+        var projection = new PassageJson(
+            PassageExport.FormatVersion,
+            passage.Id,
+            passage.SectionId,
+            passage.ConceptId.ToString(),
+            passage.Ordinal,
+            passage.Headings,
+            passage.Text,
+            passage.EmbedText,
+            passage.EmbedHash,
+            passage.Oversize,
+            passage.Type,
+            passage.Title,
+            passage.Tags,
+            AuditVocabulary.Name(passage.Trust),
+            passage.ReviewOutdated,
+            AuditVocabulary.Name(passage.Status),
+            passage.StatusKnown,
+            passage.StaleAfter is { } deadline ? OkfTimestamp.FormatFixedUtc(deadline) : null,
+            passage.StaleAfterEpochMs,
+            passage.StaleAfterMalformed,
+            passage.StatusRaw,
+            passage.Stale,
+            passage.SupersededBy,
+            passage.ReplacementId?.ToString());
+
+        stdout.Write(JsonSerializer.Serialize(projection, CliJsonContext.Default.PassageJson));
+        stdout.Write('\n');
     }
 
     /// <summary>Counts concepts by frontmatter <c>type</c> (a missing type counts as <c>"(none)"</c>), sorted ordinally by type name.</summary>

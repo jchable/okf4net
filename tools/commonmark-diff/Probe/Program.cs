@@ -21,7 +21,7 @@ internal static class Program
 
         foreach (var body in bodies)
         {
-            var outline = extract.Invoke(null, [body])
+            var outline = extract.Invoke(null, [body, Type.Missing])
                 ?? throw new InvalidOperationException("The Markdown outline was null.");
             Console.WriteLine(JsonSerializer.Serialize(outline, outline.GetType(), options));
         }

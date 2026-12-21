@@ -667,3 +667,19 @@ the golden update mode was not used.
 All fixture bundles and goldens were checked for unknown statuses and
 unreadable `stale_after` values: only that `retired` status is unknown, and
 every deadline is readable. No input bundle or other golden is changed.
+
+## `okf passages` golden (2026-12-21, #282)
+
+`golden/passages.jsonl` is new: the output of `okf passages tests/fixtures/okf_v02`
+(format `okf-passages/1`, an OKF4net verb with no upstream counterpart), a
+snapshot of our own CLI output, not a reference implementation's bytes. It is
+added with the verb the maintainer asked to ship (#282); no existing golden and
+no input bundle changed, so no arbitration of a changed snapshot applies. It
+still awaits the maintainer's own read of its contents before release. The
+projected trust and lifecycle fields come from the shared computations
+(`ConceptAudit`, `Trust`, `Lifecycle`, `Bundle.ReplacementOf`) under OKF v0.3:
+`metrics/legacy` reads `"status":"unknown"` with `"statusRaw":"retired"` (§5.4),
+and both rows carry `"stale":false`, `"supersededBy":null` and
+`"replacementId":null`. The 2026-11-19 capture on the old branch (v0.2 reading)
+differs only in those fields. The scoped update mode captured the file and failed
+once by design, then passed on rerun.

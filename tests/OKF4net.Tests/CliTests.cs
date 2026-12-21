@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using OKF4net.Cli;
+using OKF4net.Internal;
 
 namespace OKF4net.Tests;
 
@@ -47,6 +48,37 @@ public class CliTests
     private static readonly string OkfV02 = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "okf_v02");
 
     private static (int Code, string Out, string Err) Run(params string[] args) => TestPaths.Run(args);
+
+    [Fact]
+    public void Passages_preserves_hash_in_concept_ids_and_uses_the_last_separator()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", "---\ntype: Note\n---\n# B\nBody.\n");
+        tmp.Write("a#b.md", "---\ntype: Note\n---\nBody.\n# !!!\nMore.\n");
+
+        var result = Run("passages", tmp.Path);
+
+        Assert.True(result.Code == 0, result.Err);
+        var lines = LfLines.Split(result.Out);
+        Assert.Equal(3, lines.Count);
+        using var first = JsonDocument.Parse(lines[0]);
+        using var second = JsonDocument.Parse(lines[1]);
+        using var third = JsonDocument.Parse(lines[2]);
+        Assert.Collection(new[] { first, second, third },
+            line => CheckId(line.RootElement, "a", "b"),
+            line => CheckId(line.RootElement, "a#b", ""),
+            line => CheckId(line.RootElement, "a#b", "section"));
+
+        static void CheckId(JsonElement line, string conceptId, string suffix)
+        {
+            Assert.Equal(conceptId, line.GetProperty("conceptId").GetString());
+            var id = line.GetProperty("id").GetString()!;
+            var separator = id.LastIndexOf('#');
+            Assert.Equal(conceptId, id[..separator]);
+            Assert.Equal(suffix, id[(separator + 1)..]);
+            Assert.Equal(id, line.GetProperty("sectionId").GetString());
+        }
+    }
 
     [Fact]
     public void No_args_is_the_same_request_as_help()
@@ -113,7 +145,7 @@ public class CliTests
     // than derived from the CLI's own tables so the tests fail if a verb
     // silently loses a flag.
     private static readonly string[] AllVerbs =
-        ["validate", "audit", "verify", "info", "index", "graph", "parse", "fmt"];
+        ["validate", "audit", "verify", "info", "index", "graph", "passages", "parse", "fmt"];
 
     /// <summary>
     /// A minimal throwaway bundle for argument-parsing tests. These pass a
@@ -169,6 +201,7 @@ public class CliTests
     [InlineData("info")]
     [InlineData("index")]
     [InlineData("graph")]
+    [InlineData("passages")]
     public void Unknown_option_is_rejected(string verb)
     {
         // A throwaway bundle, never the shared fixture: `index` WRITES, and a
@@ -193,6 +226,7 @@ public class CliTests
     [InlineData("info")]
     [InlineData("index")]
     [InlineData("graph")]
+    [InlineData("passages")]
     public void Extra_positional_is_rejected(string verb)
     {
         using var tmp = ScratchBundle(); // see Unknown_option_is_rejected
@@ -202,6 +236,156 @@ public class CliTests
         Assert.Equal(1, r.Code);
         Assert.Contains("unexpected argument: extra", r.Err, StringComparison.Ordinal);
         Assert.Equal("", r.Out);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("abc")]
+    [InlineData("+5")]
+    [InlineData(" 5")]
+    [InlineData("2147483648")]
+    public void Passages_validates_max_chars_before_opening_the_bundle(string value)
+    {
+        using var tmp = new TempDir();
+        var r = Run("passages", Path.Combine(tmp.Path, "missing"), "--max-chars", value);
+
+        Assert.Equal(1, r.Code);
+        Assert.Empty(r.Out);
+        Assert.Equal($"error: --max-chars expects a positive integer, got '{value}'\n", r.Err);
+    }
+
+    [Fact]
+    public void Passages_reports_a_missing_budget_value()
+    {
+        using var tmp = new TempDir();
+        var r = Run("passages", Path.Combine(tmp.Path, "missing"), "--max-chars");
+        Assert.Equal(1, r.Code);
+        Assert.Empty(r.Out);
+        Assert.Equal("error: --max-chars requires a value\n", r.Err);
+    }
+
+    [Fact]
+    public void Passages_uses_a_valid_budget_to_split_the_embedding_text()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c.md", "---\ntype: Note\ntitle: T\n---\na\n\nb\n");
+        var r = Run("passages", tmp.Path, "--max-chars", "5");
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+
+        var lines = LfLines.Split(r.Out);
+        Assert.Equal(2, lines.Count);
+        using var first = JsonDocument.Parse(lines[0]);
+        using var second = JsonDocument.Parse(lines[1]);
+        Assert.Equal("c#~1", first.RootElement.GetProperty("id").GetString());
+        Assert.Equal("c#~2", second.RootElement.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public void Passages_reports_a_missing_bundle_before_writing_output()
+    {
+        using var tmp = new TempDir();
+        var path = Path.Combine(tmp.Path, "missing");
+        var r = Run("passages", path);
+        Assert.Equal(1, r.Code);
+        Assert.Empty(r.Out);
+        var error = Assert.Single(LfLines.Split(r.Err));
+        Assert.StartsWith("error: ", error, StringComparison.Ordinal);
+        Assert.Contains(path, error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Passages_skips_non_concepts_including_invalid_utf8_without_a_fence()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a-valid.md", "---\ntype: Note\n---\nbody\n");
+        tmp.Write("b-no-type.md", "---\ntitle: Not a concept\n---\nbody\n");
+        File.WriteAllBytes(Path.Combine(tmp.Path, "z-invalid-utf8.md"), [0xC3, 0x28]);
+
+        var r = Run("passages", tmp.Path);
+
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+        using var line = JsonDocument.Parse(Assert.Single(LfLines.Split(r.Out)));
+        Assert.Equal("a-valid", line.RootElement.GetProperty("conceptId").GetString());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Passages_warns_for_malformed_frontmatter_and_keeps_valid_concepts(bool hasValidConcept)
+    {
+        using var tmp = new TempDir();
+        var malformed = tmp.Write("malformed.md", "---\ntype: [unterminated\n---\n");
+        if (hasValidConcept)
+        {
+            tmp.Write("valid.md", "---\ntype: Note\n---\nbody\n");
+        }
+
+        var r = Run("passages", tmp.Path);
+
+        Assert.Equal(1, r.Code);
+        Assert.StartsWith($"warning: skipped {malformed}: ", Assert.Single(LfLines.Split(r.Err)), StringComparison.Ordinal);
+        if (hasValidConcept)
+        {
+            using var line = JsonDocument.Parse(Assert.Single(LfLines.Split(r.Out)));
+            Assert.Equal("valid#", line.RootElement.GetProperty("id").GetString());
+        }
+        else
+        {
+            Assert.Empty(r.Out);
+        }
+    }
+
+    [Fact]
+    public void Passages_reports_invalid_utf8_after_an_opening_fence_and_keeps_valid_concepts()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", "---\ntype: Note\n---\nbody\n");
+        var invalid = Path.Combine(tmp.Path, "invalid.md");
+        File.WriteAllBytes(invalid, [.. "---\n"u8, 0xC3, 0x28]);
+        var r = Run("passages", tmp.Path);
+
+        Assert.Equal(1, r.Code);
+        Assert.Equal($"error: skipped {invalid}: file is not valid UTF-8\n", r.Err);
+        using var line = JsonDocument.Parse(Assert.Single(LfLines.Split(r.Out)));
+        Assert.Equal("a#", line.RootElement.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public void Passages_succeeds_with_no_output_for_an_empty_bundle()
+    {
+        using var tmp = new TempDir();
+        Assert.Equal((0, "", ""), Run("passages", tmp.Path));
+    }
+
+    [Fact]
+    public void Passages_exports_concepts_and_ignores_reserved_index_and_log_files()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c.md", "---\ntype: Note\n---\nbody\n");
+        tmp.Write("index.md", "# Index\n\n- [Concept](c.md)\n");
+        tmp.Write("log.md", "# Log\n\n## 2026-01-01\n\n- Added concept\n");
+
+        var r = Run("passages", tmp.Path);
+
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+        using var line = JsonDocument.Parse(Assert.Single(LfLines.Split(r.Out)));
+        Assert.Equal("c", line.RootElement.GetProperty("conceptId").GetString());
+    }
+
+    [Fact]
+    public void Passages_help_documents_the_verb_and_budget_flag()
+    {
+        var r = Run("passages", "--help");
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+        Assert.Contains("okf passages <bundle> [--max-chars <n>]", r.Out, StringComparison.Ordinal);
+        Assert.Contains("Export a bundle as JSONL passages for an embedding pipeline.", r.Out, StringComparison.Ordinal);
+        Assert.Contains("    --max-chars <n>  Re-split sections whose embedText exceeds n characters", r.Out, StringComparison.Ordinal);
+        Assert.Contains("\n    passages ", Run("--help").Out, StringComparison.Ordinal);
     }
 
     /// <summary>

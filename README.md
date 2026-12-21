@@ -87,7 +87,7 @@ other project layers a specific integration on top and points back to it.
 | Project                  | NuGet package             | Responsibility                                                              | Deep dive                                                     |
 |--------------------------|---------------------------|----------------------------------------------------------------------------|--------------------------------------------------------------|
 | `OKF4net`                | `OKF4net`                 | Zero-dependency core library: parse, validate, index, graph OKF bundles.   | [Library overview](#library-overview)                        |
-| `OKF4net.Cli`            | `OKF4net.Cli` (the `okf` dotnet tool; also Native AOT `okf` binaries) | The `okf` command-line tool (`validate`/`audit`/`verify`/`info`/`index`/`graph`/`parse`/`fmt`). | [As a CLI](#as-a-cli)                                    |
+| `OKF4net.Cli`            | `OKF4net.Cli` (the `okf` dotnet tool; also Native AOT `okf` binaries) | The `okf` command-line tool (`validate`/`audit`/`verify`/`info`/`index`/`graph`/`passages`/`parse`/`fmt`). | [As a CLI](#as-a-cli)                                    |
 | `OKF4net.Render`         | — (Native AOT `okf-render` binary, no PackageId) | Standalone CLI: generates a browsable HTML site from a bundle. | [As a CLI](#as-a-cli)                                        |
 | `OKF4net.Viewer`         | — (ships inside the `okf-render` binary, not packed by `release.yml`) | Static HTML site generation for a bundle; backs `okf-render`. | [As a CLI](#as-a-cli)                                        |
 | `OKF4net.Agents`         | `OKF4net.Agents`          | Microsoft Agent Framework tools + `OkfContextProvider` (context & memory). | [Microsoft Agent Framework](#using-okf4net-with-microsoft-agent-framework) |
@@ -847,6 +847,7 @@ okf verify   <bundle> <id>…   Record a review of one or more concepts (--by <a
 okf info     <bundle>    Summarize a bundle (metadata, concepts, types, links)
 okf index    <bundle>    (Re)generate every index.md in the bundle
 okf graph    <bundle>    Print the cross-link graph (--dot for Graphviz DOT)
+okf passages <bundle>    Export a bundle as JSONL passages for an embedding pipeline
 okf parse    <file>      Parse one concept document and print its structure
 okf fmt      <file>      Normalize a document by parse + re-serialize (-w writes)
 okf help                 Show this help (same as -h, --help)
@@ -1046,6 +1047,82 @@ self-contained, Native AOT single-file binary for winget and the install
 script, which needs no .NET runtime on the target machine, and the portable
 `OKF4net.Cli` dotnet tool described above. Full command reference with real output samples:
 [CLI docs on the site](https://jchable.github.io/okf4net/docs/cli/).
+
+#### `okf passages` — export a bundle as JSONL
+
+`okf passages <bundle> [--max-chars <n>]` streams one UTF-8 JSON object per
+passage to stdout. `okf-passages/1` is an OKF4net export format outside the OKF
+specification. The export includes only bundle concepts (OKF v0.3 §3.1–§3.2),
+ordered by concept ID segments and then by passage order in each document.
+
+```json
+{"format":"okf-passages/1","id":"metrics/dau#","sectionId":"metrics/dau#","conceptId":"metrics/dau","ordinal":0,"headings":[],"text":"Daily active users.","embedText":"Daily Active Users\n\nDaily active users.","embedHash":"sha256:f5b09a4d0152c7602c7adc3ceee030aeca0ba8dcb7f423712e83fe95ddd82758","oversize":false,"type":"Metric","title":"Daily Active Users","tags":["engagement"],"trust":"human-reviewed","reviewOutdated":false,"status":"stable","statusKnown":true,"staleAfter":"2099-01-01T00:00:00.0000000Z","staleAfterEpochMs":4070908800000,"staleAfterMalformed":false,"statusRaw":null,"stale":false,"supersededBy":null,"replacementId":null}
+```
+
+Top-level ATX headings start sections at any heading level (OKF v0.3 §4.2).
+Setext headings and headings inside lists or quotes stay inside their section.
+Code and HTML blocks stay whole. The export omits blank and heading-only
+sections. `embedText` prefixes the Markdown slice with its title or concept ID
+and raw heading context. `--max-chars` counts Unicode code points in the whole
+`embedText`, including the prefix. An indivisible piece that exceeds the limit
+carries `oversize: true`.
+
+A passage ID has the form `<conceptId>#<section-suffix>`. `conceptId` preserves
+the full bundle spelling, which may contain `#` (OKF v0.3 §2, §3.2). Use that
+field directly. To split `id` or `sectionId`, use the **last** `#`. The heading
+slugs and their empty-slug fallback `section` exclude `#`. The preamble uses an
+empty suffix. Repeated slugs under the same parent get `.2`, `.3`, and so on.
+Split pieces append `~1`, `~2`, and so on to the `sectionId`, which is independent
+of the budget. A change to the heading tree or occurrence ranks can change its
+IDs. Prefix IDs with a stable source name when combining bundles. Unicode casing
+and character data can differ between runtimes for rare or newly encoded characters.
+
+Trust and review state match `okf audit` (OKF v0.3 §5.2–§5.3). An unknown status
+carries `status: "unknown"` and its original scalar `statusRaw` when available.
+`supersededBy` is the declared path and `replacementId` is the final resolved
+concept ID if the deprecated concept has a resolvable replacement (§5.4, §6.2).
+`stale` is the export-time verdict, with `null` for an unreadable deadline (§5.5).
+Use the deadline at query time so the index can age correctly. `staleAfter` is
+UTC with seven fractional digits and `staleAfterEpochMs` rounds up to the nearest
+Unix millisecond.
+
+```python
+import time
+
+now_ms = time.time_ns() // 1_000_000
+keep = (
+    passage["status"] != "deprecated"
+    and passage["statusKnown"]
+    and not passage["staleAfterMalformed"]
+    and not passage["reviewOutdated"]
+    and (passage["staleAfterEpochMs"] is None or passage["staleAfterEpochMs"] > now_ms)
+)
+```
+
+For string comparison at full deadline precision, format the comparison instant
+as UTC with the same seven fractional digits. Update metadata on each export even
+when `embedHash` matches, because it covers only the UTF-8 embedding text. After a
+successful export, remove records whose IDs are absent. Cache vectors by
+`(embedHash, embedding model, configuration)`. Join on `conceptId` for details
+such as sources, outgoing links or audit review dates.
+
+Readers must ignore unknown properties of `okf-passages/1` and reject versions
+they cannot read. A new field keeps the format version. Changes to existing
+fields, IDs, embedding text or section boundaries require a new version.
+
+An unreadable bundle fails before writing rows. A recoverable parse problem
+leaves the available rows on stdout, reports the problem on stderr and returns
+exit code 1. Invalid UTF-8 without an opening frontmatter fence is skipped as a
+non-concept (§3.2). Invalid UTF-8 after an opening fence is a parse problem
+(§4, §11.1). Publish only a successful export.
+
+```sh
+okf passages bundle > out.jsonl.tmp && mv out.jsonl.tmp out.jsonl
+```
+
+`PassageExport.Enumerate` exposes the same export to .NET callers. Keep the
+loaded bundle unchanged during enumeration. A `PassageBudget` can use a host's
+tokenizer through its `Measure` callback.
 
 #### `okf-render` — generate a static HTML site
 
@@ -1567,7 +1644,7 @@ This table is also published as the
 | §5.3 Trust tiers | `Trust.CurrentEvents` and `Trust.DeriveTier`, exposed as `Frontmatter.CurrentVerified` and `Frontmatter.TrustTier` |
 | §5.4 Lifecycle and replacements | `Lifecycle`, `ConceptStatus`, `Frontmatter.SupersededBy`, `Bundle.ReplacementOf` |
 | §5.5 Freshness | `Lifecycle.FreshnessAt`, `Freshness`, `StalePolicy` |
-| §5.3–§5.5 Corpus audit | `ConceptAudit`, `AuditQuery`, `AuditReport` behind `okf audit` and `okf_audit` |
+| §5.3–§5.5 Corpus audit | `ConceptAudit`, `AuditQuery`, `AuditReport` behind `okf audit`, `okf_audit` and the metadata in `okf passages` |
 | §6 Links and paths                   | `LinkScanner`, `ConceptLink.Classify` / `Resolve`, `ResourceKeyResolver.Resolve`, shared `OkfPathResolver` internally |
 | §6.2 Path-valued fields               | `OkfDocument.FrontmatterResources()`, `Bundle.ResolveResourceKeyAsync` / `Bundle.TryResolveResourceKey` with the §12.1 fallback, `Bundle.ReadResourceText(BundleKey)` |
 | §6.4 Bundle graph                    | `Bundle.LinksFrom` / `Bundle.Backlinks` for body links and concept edges from path fields |
