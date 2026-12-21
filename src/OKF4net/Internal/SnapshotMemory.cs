@@ -180,23 +180,56 @@ internal static class SnapshotMemory
     /// <summary>The estimate for the links of one concept.</summary>
     internal static long OfLinks(int count) => PerLinkBytes * count;
 
-    // The short-body calibration holds 1,000 empty documents. Adding the compact
-    // slot (an empty array in the existing body reference) added 24,000 retained
-    // bytes. Larger bodies add their aligned payload on top of that slot charge.
-    private const long CompactBodySlotBytes = 24;
+    // The empty-body shape adds 24 bytes per document for the array header.
+    // The short and long link shapes add up to 500 bytes per link after the
+    // array payload and the scanned and resolved UTF-16 strings are taken out.
+    // The deep missing-target shape adds about 37 bytes per extra segment after
+    // those same terms and the shallow link cost. Round up with at least 10% spare.
+    private const long CompactBodySlotBytes = 32;
+    private const long CompactLinkBytes = 552;
+    private const long CompactLinkExtraSegmentBytes = 41;
 
     /// <summary>Compact storage replaces the full-source UTF-16 charge with its retained text and body array.</summary>
     internal static long OfCompactDocument(OkfDocument document) =>
         CompactBodySlotBytes + ((document.CompactBodyByteCount + 7L) & ~7L)
         + OfUtf16(document.FrontmatterTextLength);
 
-    // The prospective graph's body links have already paid the per-link base charge.
-    // Only the graph's retained links keep their text and target strings.
-    // The short and long link shapes differ by 11,984 retained bytes per document.
-    // After 3,992 bytes of body array growth, that is 2.00 bytes per added link character.
+    // Charge scanned §6 link text before reading further concepts.
+    internal static long OfCompactScannedLinks(IReadOnlyList<ConceptLink> links) =>
+        (CompactLinkBytes * links.Count) + links.Sum(link => OfLinkText(link.Text, link.Target));
+
+    // Graph construction adds §6.2 field links and the resolved paths of both link kinds.
+    // The §6.1 body links already paid their fixed and scanned-text charges.
     internal static long OfCompactGraphLinks(IReadOnlyList<ResolvedLink> links) =>
-        links.Sum(link => (link.Field is null ? 0 : PerLinkBytes)
-            + OfUtf16(link.Text.Length) + OfUtf16(link.Raw.Length));
+        links.Sum(link => OfCompactResolvedPath(link)
+            + (link.Field is null ? 0 : CompactLinkBytes + OfLinkText(link.Text, link.Raw)));
+
+    private static long OfLinkText(string text, string target) =>
+        OfUtf16(text.Length) + OfUtf16(target.Length);
+
+    private static long OfCompactResolvedPath(ResolvedLink link)
+    {
+        if (link.Key is not { } key)
+        {
+            return 0;
+        }
+
+        var estimate = OfUtf16(key.ToString().Length) + (CompactLinkExtraSegmentBytes * (key.Segments.Count - 1));
+        var target = link.Target;
+        for (var i = 0; i < key.Segments.Count; i++)
+        {
+            var segment = key.Segments[i];
+            estimate += OfUtf16(segment.Length);
+            // A target id uses the same segment positions. It can share the directories
+            // with its key, or retain its own copies when the graph uses a listed key.
+            if (target is not null && !ReferenceEquals(segment, target.Segments[i]))
+            {
+                estimate += OfUtf16(target.Segments[i].Length);
+            }
+        }
+
+        return estimate;
+    }
 
     internal static long OfParseProblem(BundleParseError problem, string location) =>
         PerObjectBytes + (PerKeyCharBytes * problem.RawName.Length) + OfUtf16(location.Length)

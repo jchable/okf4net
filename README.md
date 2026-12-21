@@ -483,10 +483,12 @@ is an approximation, not a heap measurement. A host can bound it with
 exceed the ceiling is refused with `BundleMemoryCeilingExceededException`, inside
 the `BundleLoadException`, carrying the ceiling and the estimate. The refusal
 comes before any read when the sizes the listing declares already exceed it,
-otherwise as soon as the running estimate crosses it, never after loading
-everything. The ceiling bounds one image: during a refresh the previous image is
-still held, so the peak can reach twice the ceiling. A `BundleHandle` whose reload
-is refused keeps serving its previous image, flagged stale.
+and the load checks the running estimate as it reads concepts. It also checks
+the graph's charge before returning the image. The ceiling bounds one image.
+During a refresh the previous image is still held, so the peak can reach twice
+the ceiling. A `BundleHandle` whose reload is refused keeps serving its previous
+image, flagged stale. The default estimate uses a fixed charge per link and can
+undercount long resolved keys and target IDs.
 
 Hosts can opt into compact resident bodies at load time.
 
@@ -505,8 +507,10 @@ var bundle = await Bundle.LoadAsync(provider, options);
 
 Compact mode keeps each parsed concept body (OKF v0.3 §4) resident as UTF-8.
 The ceiling accounts for retained storage as loading progresses, including
-the UTF-8 arrays, frontmatter and link text. The estimate excludes temporary
-read and decode buffers. Body-heavy ASCII bundles can see the largest savings.
+the UTF-8 arrays, frontmatter, scanned link text and resolved link paths.
+The estimate excludes temporary read and decode buffers. Pooled decode buffers
+are cleared on return, and bodies above 1,048,576 UTF-16 code units use unpooled
+buffers. Body-heavy ASCII bundles can see the largest savings.
 CJK-heavy or frontmatter-heavy bundles can have a similar or larger estimate.
 `OkfDocument.Body` decodes to a string on each access. Serialization, validation,
 search scores, ranking and output bytes follow the same rules in both modes.

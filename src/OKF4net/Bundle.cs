@@ -598,7 +598,8 @@ public sealed class Bundle
 
                             // What only the parse knows: the links, and the frontmatter's values (the nodes written
                             // out and those aliases copied, the tags kept).
-                            estimate += SnapshotMemory.OfLinks(links.Count) + SnapshotMemory.OfFrontmatter(document);
+                            estimate += (compact ? SnapshotMemory.OfCompactScannedLinks(links) : SnapshotMemory.OfLinks(links.Count))
+                                + SnapshotMemory.OfFrontmatter(document);
                             if (compact)
                             {
                                 document.CompactBody();

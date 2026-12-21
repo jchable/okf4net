@@ -2,6 +2,7 @@
 namespace OKF4net;
 
 /// <summary>Why a concept body could not be searched.</summary>
+/// <remarks>Search results report body issues only once evictable body storage is available.</remarks>
 public enum ConceptBodySearchIssueKind
 {
     /// <summary>The loaded image needs to be refreshed.</summary>
@@ -12,14 +13,15 @@ public enum ConceptBodySearchIssueKind
 }
 
 /// <summary>An issue searching an individual concept body.</summary>
+/// <remarks>Search results report body issues only once evictable body storage is available.</remarks>
 /// <param name="ConceptId">The affected concept.</param>
 /// <param name="Kind">The reason the body could not be searched.</param>
 public sealed record ConceptBodySearchIssue(ConceptId ConceptId, ConceptBodySearchIssueKind Kind);
 
 /// <summary>How completely a search examined the bodies of eligible concepts.</summary>
-/// <param name="UsesEvictableBodies">Whether the image uses evictable body storage.</param>
+/// <param name="UsesEvictableBodies">Whether the image uses evictable body storage. Always <see langword="false"/> in search results until evictable bodies are available.</param>
 /// <param name="ScoredWithoutBody">The number of eligible concepts scored without their body.</param>
-/// <param name="Issues">Body issues encountered during search, in candidate order.</param>
+/// <param name="Issues">Body issues encountered during search, in candidate order. Always empty in search results until evictable bodies are available.</param>
 public sealed record ConceptSearchCoverage(
     bool UsesEvictableBodies, int ScoredWithoutBody, IReadOnlyList<ConceptBodySearchIssue> Issues);
 

@@ -781,6 +781,11 @@ and this project adheres to
 
 ### Fixed
 
+- Compact bundle loads charge scanned link text while reading concepts and
+  include resolved link paths in the memory estimate (OKF v0.3 §6, #153).
+  Compact body reads clear pooled buffers and keep large decodes out of the
+  shared pool. The string link, citation, and excerpt APIs reject null bodies
+  again.
 - Bundle search, agent tools, site rendering, and CLI JSON reports avoid
   copying loaded frontmatter during read-only processing. Public typed
   frontmatter reads also avoid copying, and the first raw access or edit copies

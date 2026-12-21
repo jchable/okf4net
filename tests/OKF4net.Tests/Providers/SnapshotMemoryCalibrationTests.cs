@@ -487,6 +487,25 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
         Assert.InRange((double)estimate / measured, 1, Tolerance);
     }
 
+    [SkippableFact]
+    public void The_compact_estimate_covers_deep_missing_targets()
+    {
+        SkipOnMacOS();
+        const int documents = 100;
+        const int linksPerDocument = 400;
+        var provider = new InMemoryBundleProvider();
+        var directory = string.Join('/', Enumerable.Repeat(new string('d', 40), 20));
+        var body = string.Concat(Enumerable.Range(0, linksPerDocument).Select(i => $"[a](m{i}.md)\n"));
+        for (var i = 0; i < documents; i++)
+        {
+            provider.Add($"{directory}/c{i:D2}.md", "---\ntype: Note\n---\n\n" + body);
+        }
+
+        var (estimate, measured) = Measure(provider, CompactBodyTests.Compact);
+        output.WriteLine($"Compact deep missing targets: estimate {estimate} B, measured {measured} B, delta/link {(double)(measured - estimate) / (documents * linksPerDocument):F2} B");
+        Assert.InRange((double)estimate / measured, 1, Tolerance);
+    }
+
     internal static InMemoryBundleProvider Build(int count, int bodyBytes, int linksPerConcept)
     {
         var provider = new InMemoryBundleProvider();

@@ -103,8 +103,12 @@ public static class ConceptSearch
     /// </summary>
     /// <param name="body">The concept body to search for an excerpt line.</param>
     /// <param name="query">The search query (whitespace-separated, case-insensitive substring terms).</param>
-    public static string? Excerpt(string body, string query) =>
-        Excerpt(body.AsSpan(), query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    /// <exception cref="ArgumentNullException"><paramref name="body"/> is null.</exception>
+    public static string? Excerpt(string body, string query)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        return Excerpt(body.AsSpan(), query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    }
 
     private static string? Excerpt(ReadOnlySpan<char> body, string[] terms)
     {

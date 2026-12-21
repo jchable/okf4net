@@ -106,7 +106,12 @@ public static class LinkScanner
     /// text. A reference link's <see cref="ConceptLink.Target"/> is its definition's destination. A bracket
     /// starting with <c>^</c> is a footnote, never a reference link.
     /// </summary>
-    public static IReadOnlyList<ConceptLink> ExtractLinks(string body) => ExtractLinks(body.AsSpan());
+    /// <exception cref="ArgumentNullException"><paramref name="body"/> is null.</exception>
+    public static IReadOnlyList<ConceptLink> ExtractLinks(string body)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        return ExtractLinks(body.AsSpan());
+    }
 
     internal static IReadOnlyList<ConceptLink> ExtractLinks(ReadOnlySpan<char> body)
     {
@@ -127,7 +132,12 @@ public static class LinkScanner
     /// Extracts numbered citation entries from the <c># Citations</c>
     /// section (Appendix B.1, legacy).
     /// </summary>
-    public static IReadOnlyList<Citation> ExtractCitations(string body) => ExtractCitations(body.AsSpan());
+    /// <exception cref="ArgumentNullException"><paramref name="body"/> is null.</exception>
+    public static IReadOnlyList<Citation> ExtractCitations(string body)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        return ExtractCitations(body.AsSpan());
+    }
 
     internal static IReadOnlyList<Citation> ExtractCitations(ReadOnlySpan<char> body)
     {

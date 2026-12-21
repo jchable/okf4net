@@ -9,6 +9,14 @@ namespace OKF4net.Tests;
 public class LinksTests
 {
     [Fact]
+    public void ExtractLinks_rejects_a_null_body() =>
+        Assert.Throws<ArgumentNullException>("body", () => LinkScanner.ExtractLinks((string)null!));
+
+    [Fact]
+    public void ExtractCitations_rejects_a_null_body() =>
+        Assert.Throws<ArgumentNullException>("body", () => LinkScanner.ExtractCitations((string)null!));
+
+    [Fact]
     public void A_link_without_md_is_not_a_concept_link()
     {
         Assert.Null(Assert.Single(LinkScanner.ExtractLinks("[bare](other)")).Resolve(ConceptId.Parse("source")));

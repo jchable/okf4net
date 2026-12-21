@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Buffers;
 using OKF4net.Providers;
 using OKF4net.Tests.Providers;
 
@@ -96,6 +97,56 @@ public class CompactBodyTests
         var error = await Assert.ThrowsAsync<BundleLoadException>(async () =>
             await Bundle.LoadAsync(provider, Compact with { MemoryCeilingBytes = 1_000 }));
         Assert.IsType<BundleMemoryCeilingExceededException>(error.InnerException);
+    }
+
+    [Fact]
+    public async Task Link_text_crosses_the_ceiling_before_all_concepts_are_read()
+    {
+        const int documents = 50;
+        var provider = new InMemoryBundleProvider();
+        var link = $"[{new string('x', 500)}]({new string('y', 500)}.md)\n";
+        var text = "---\ntype: Note\n---\n\n" + string.Concat(Enumerable.Repeat(link, 50));
+        for (var i = 0; i < documents; i++)
+        {
+            provider.Add($"c{i:D2}.md", text);
+        }
+
+        var image = await Bundle.LoadAsync(provider, Compact);
+        provider.ClearCalls();
+        var error = await Assert.ThrowsAsync<BundleLoadException>(async () =>
+            await Bundle.LoadAsync(provider, Compact with { MemoryCeilingBytes = image.EstimatedMemoryBytes / 2 }));
+        Assert.IsType<BundleMemoryCeilingExceededException>(error.InnerException);
+        Assert.InRange(provider.Calls.Count(call => call.StartsWith("read ", StringComparison.Ordinal)), 1, documents - 1);
+    }
+
+    [Theory]
+    [InlineData(1 << 10, '\0')]
+    [InlineData((1 << 20) + 1, 'p')]
+    public void Body_decode_clears_rentals_and_leaves_large_pool_buffers_untouched(int length, char expected)
+    {
+        var document = OkfDocument.Parse(new string('x', length));
+        document.CompactBody();
+        var pool = ArrayPool<char>.Shared;
+        var probe = pool.Rent(length);
+        probe[0] = 'p';
+        pool.Return(probe);
+
+        using (var body = document.ReadBody())
+        {
+            Assert.Equal(length, body.Text.Length);
+            Assert.Equal('x', body.Text[0]);
+        }
+
+        var next = pool.Rent(length);
+        try
+        {
+            Assert.Same(probe, next);
+            Assert.Equal(expected, next[0]);
+        }
+        finally
+        {
+            pool.Return(next, clearArray: true);
+        }
     }
 
     [Fact]

@@ -96,6 +96,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     internal readonly ref struct BodyBuffer
     {
+        private const int MaxPooledBodyChars = 1 << 20;
         private readonly char[]? _rental;
 
         internal ReadOnlySpan<char> Text { get; }
@@ -105,9 +106,11 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             if (body is byte[] bytes && bytes.Length != 0)
             {
                 // A strict UTF-8 body never needs more UTF-16 code units than bytes.
-                _rental = System.Buffers.ArrayPool<char>.Shared.Rent(bytes.Length);
-                var length = OkfEncodings.Strict.GetChars(bytes.AsSpan(), _rental.AsSpan());
-                Text = _rental.AsSpan(0, length);
+                var capacity = bytes.Length <= MaxPooledBodyChars ? bytes.Length : OkfEncodings.Strict.GetCharCount(bytes);
+                _rental = capacity <= MaxPooledBodyChars ? System.Buffers.ArrayPool<char>.Shared.Rent(capacity) : null;
+                var buffer = _rental ?? new char[capacity];
+                var length = OkfEncodings.Strict.GetChars(bytes.AsSpan(), buffer.AsSpan());
+                Text = buffer.AsSpan(0, length);
             }
             else
             {
@@ -120,7 +123,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
         {
             if (_rental is not null)
             {
-                System.Buffers.ArrayPool<char>.Shared.Return(_rental);
+                System.Buffers.ArrayPool<char>.Shared.Return(_rental, clearArray: true);
             }
         }
     }
