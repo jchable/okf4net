@@ -901,12 +901,13 @@ and this project adheres to
   now fails with an `Error:` and nothing is written, in the synchronous and the asynchronous
   overloads. An absent file is still created, a file that reads but has no usable frontmatter still
   gets the whole document, and so does a file that is not valid UTF-8 (the caller's way to repair it).
-- **Index regeneration and a concept that fails to read (same class as #331).** A concept whose read failed (a locked
+- **Index regeneration and a concept that fails to read (#346, same class as #331).** A concept whose read failed (a locked
   file, a refused access, a provider failure) used to be taken for "no entry": the index was rewritten
   without it and the run reported success (`okf index` exited 0 and dropped the line). The run now ends
   with that failure before any index is written, as a load already did (`okf index` exits 1 and names
   the file). A concept whose content rules it out (too large, not valid UTF-8, frontmatter that does not
-  parse, no conformant `type`) is still left out of its index.
+  parse, no conformant `type`), or that was deleted between the listing and the read, is still left out
+  of its index.
 - **Index descriptions above a hand-written one (#345).** Index regeneration carries over a
   hand-written subdirectory description (#261); an ancestor that synthesizes its own description now
   builds it from that carried-over text, as a reader of the parent index sees it, instead of the

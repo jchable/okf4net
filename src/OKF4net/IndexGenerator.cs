@@ -189,7 +189,8 @@ public static class IndexGenerator
     /// Any other failure — an I/O error, a name the storage
     /// cannot hold, a write that kept conflicting — propagates and ends the run, as
     /// an I/O error did before the provider: the <c>index.md</c> files written
-    /// until then stay written. A name the storage cannot hold ends the run with a
+    /// until then stay written (none, when a concept could not be read: every read
+    /// precedes the first write). A name the storage cannot hold ends the run with a
     /// <see cref="BundleWriteConflictException"/> whose reason is
     /// <see cref="BundleWriteConflictReason.NameUnavailable"/>, in two cases: a
     /// directory named <c>index.md</c> with files under it, and, on a volume that
@@ -278,11 +279,12 @@ public static class IndexGenerator
     /// link on its path), a name the storage cannot hold or a creation the tree check refuses, a
     /// write that kept conflicting, an I/O error, or a root <c>index.md</c> that could not be
     /// read, parsed or edited (left untouched). The reasons are library-authored, but for the key
-    /// policy's own reason. A failure ends nothing: the other directories are written.
+    /// policy's own reason. A failure of one write ends nothing: the other directories are written.
     /// </returns>
     /// <exception cref="BundleReadOnlyException">The provider cannot write; nothing was attempted.</exception>
-    /// <exception cref="BundleProviderException">Listing the bundle failed or exceeded a bound of <paramref name="options"/>.</exception>
-    /// <exception cref="IOException">Listing the bundle failed.</exception>
+    /// <exception cref="BundleProviderException">Listing the bundle failed or exceeded a bound of <paramref name="options"/>, or a concept could not be read (nothing is written: every read precedes the first write). A concept that no longer exists, or whose content is unusable (too large, not valid UTF-8, unparsable frontmatter, no conformant <c>type</c>), is left out of its index instead.</exception>
+    /// <exception cref="IOException">Listing the bundle or reading a concept failed; nothing was written.</exception>
+    /// <exception cref="UnauthorizedAccessException">Reading a concept was refused; nothing was written.</exception>
     public static BundleWriteReport RegenerateIndexesWith(IBundleProvider provider, Synthesize synthesize, BundleLoadOptions? options = null) =>
         RegenerateIndexesWith(provider, synthesize, options, null);
 
@@ -786,8 +788,9 @@ public static class IndexGenerator
     /// <summary>
     /// The index entry of one <c>.md</c> child, or <see langword="null"/> when its CONTENT rules it
     /// out — larger than <see cref="BundleLimits.MaxObjectBytes"/>, not valid UTF-8, frontmatter
-    /// that does not parse, no conformant <c>type</c> (v0.3 §3.2): such a document is left out of
-    /// its directory's index, as a load leaves it out of the concepts. A READ that fails (an I/O,
+    /// that does not parse, no conformant <c>type</c> (v0.3 §3.2) — or that no longer exists (deleted
+    /// between the listing and the read, so the index is right without it): such a document is left
+    /// out of its directory's index, as a load leaves it out of the concepts. A READ that fails (an I/O,
     /// access or provider failure) is not a verdict on the content and propagates, as
     /// <see cref="Bundle"/>'s own load does: the reads precede every write, so the run ends with
     /// nothing written instead of reporting a success whose index silently omits the concept
@@ -801,7 +804,7 @@ public static class IndexGenerator
         {
             doc = OkfDocument.Parse((await Bundle.ReadTextAtAsync(provider, key, limits, chunk, null, ct).ConfigureAwait(false)).Text);
         }
-        catch (Exception e) when (e is BundleObjectTooLargeException or System.Text.DecoderFallbackException or DocumentParseException)
+        catch (Exception e) when (e is BundleObjectNotFoundException or BundleObjectTooLargeException or System.Text.DecoderFallbackException or DocumentParseException)
         {
             return null;
         }

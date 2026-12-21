@@ -63,8 +63,35 @@ public class IndexGeneratorProviderTests
         var storage = Storage(("dau.md", Doc("Note", "DAU", "Daily users.")), ("other.md", Doc("Note", "Other", "Other.")))
             .FailReadOf("dau.md", cause);
 
-        Assert.ThrowsAny<Exception>(() => IndexGenerator.RegenerateIndexes(storage));
+        var thrown = Assert.ThrowsAny<Exception>(() => IndexGenerator.RegenerateIndexes(storage));
+        Assert.Same(cause, thrown);
         Assert.False(storage.Exists(K("index.md")));
+    }
+
+    /// <summary>A concept deleted between the listing and its read is simply absent: the index is right without it.</summary>
+    [Fact]
+    public void A_concept_that_vanishes_between_listing_and_read_is_left_out()
+    {
+        var storage = Storage(("gone.md", Doc("Note", "Gone", "Gone.")), ("ok.md", Doc("Note", "Ok", "Fine.")))
+            .FailReadOf("gone.md", new BundleObjectNotFoundException(K("gone.md")));
+
+        Assert.True(IndexGenerator.RegenerateIndexes(storage).Succeeded);
+        var index = Text(storage, "index.md");
+        Assert.Contains("(ok.md)", index, StringComparison.Ordinal);
+        Assert.DoesNotContain("gone.md", index, StringComparison.Ordinal);
+    }
+
+    /// <summary>An oversized concept is a content verdict (a load records it as a problem), not a failed read.</summary>
+    [Fact]
+    public void An_oversized_concept_is_left_out_of_its_index()
+    {
+        var storage = Storage(("big.md", Doc("Note", "Big", new string('x', 2_000))), ("ok.md", Doc("Note", "Ok", "Fine.")));
+        var options = new BundleLoadOptions { Limits = new BundleLimits { MaxObjectBytes = 512 } };
+
+        Assert.True(IndexGenerator.RegenerateIndexes(storage, options).Succeeded);
+        var index = Text(storage, "index.md");
+        Assert.Contains("(ok.md)", index, StringComparison.Ordinal);
+        Assert.DoesNotContain("big.md", index, StringComparison.Ordinal);
     }
 
     [Fact]
