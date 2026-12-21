@@ -38,6 +38,8 @@ and this project adheres to
 - `okf verify --dry-run` now reports refusals and `okf index` leaves a displaced-fence root as it is
   (#333, #334). A storage failure during an exact-name lookup fails the load instead of reading as an
   absent object (#278).
+- Writer and write-tool storage errors name the concept and the exception type, no longer the host
+  path (#211), and `WriteConcept` refuses to overwrite an existing concept whose read failed (#331).
 
 
 ### Spec conformance: OKF v0.3
@@ -208,6 +210,12 @@ and this project adheres to
 
 ### Changed (breaking)
 
+- **Path-free storage errors (#211).** An I/O or permission failure of the concept writer (write, append
+  to the log, verification, index regeneration) and of the model-facing write, log, verify and index
+  tools now reads `Error: 'metrics/dau' could not be written (IOException)`: the concept or key and the
+  exception type, never the host path an `Error: {exception message}` used to carry (and, for a failed
+  commit, a `.okf-write-*.tmp` name). The text changes, not the outcome; library exceptions that already
+  carry only a key and a type, and failures of the `onWriteCommitted` callback, keep their texts.
 - **Opt-in evictable bodies (#153).** `OkfDocument.Body`, `Links()`,
   `Citations()`, `UsesLegacyCitations()`, and `Serialize()` throw on evictable
   documents. `Sources()` throws when it needs the legacy body fallback, and
@@ -887,6 +895,24 @@ and this project adheres to
 
 ### Fixed
 
+- **`WriteConcept` after a failed read (#331).** With no condition, a read that failed for an existing
+  concept (a transient I/O failure, a refused access, an existence check that fails) used to be taken
+  for "no base" and the file was replaced by the canonical emission, losing its presentation. The write
+  now fails with an `Error:` and nothing is written, in the synchronous and the asynchronous
+  overloads. An absent file is still created, a file that reads but has no usable frontmatter still
+  gets the whole document, and so does a file that is not valid UTF-8 (the caller's way to repair it).
+- **Index descriptions above a hand-written one (#345).** Index regeneration carries over a
+  hand-written subdirectory description (#261); an ancestor that synthesizes its own description now
+  builds it from that carried-over text, as a reader of the parent index sees it, instead of the
+  computed fallback. An ancestor's own hand-written description is still kept. A bundle with no
+  hand-written subdirectory description produces the same indexes as before.
+- **`okf-mcp` and a stale copy (#317).** While a `BundleHandle` serves its last good copy because a
+  reload failed (an S3 bundle after an expired session, say), the read tools of `OkfBundleTools` and the
+  context injected by `OkfContextProvider` begin with the notice "Note: the bundle is stale. This result
+  may reflect the last copy that loaded." The notice carries no cause and disappears with the next
+  successful reload. Write tools are unchanged. It costs context budget like any status line, and a
+  refresh that completes during a call can leave that call's result unmarked (documented in the
+  `okf-mcp` README).
 - **Filesystem lock contention (#178).** Conditional deletes now share the
   same cross-process lock as writes. Waiting for that lock no longer stalls
   unrelated bundles sharing an in-process stripe. Concept edits and index
