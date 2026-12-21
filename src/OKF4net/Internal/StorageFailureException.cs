@@ -17,7 +17,7 @@ internal sealed class StorageFailureException(string subject, bool read, Excepti
             return await operation().ConfigureAwait(false);
         }
         catch (Exception e) when (translate && e is not (BundleProviderException or BundleObjectTooLargeException or PathFreeIOException
-            or BundleLoadException or BundleKeyException or StorageFailureException
+            or BundleLoadException or BundleKeyException or Bundle.MarkdownEncodingException or StorageFailureException
             or OperationCanceledException or OutOfMemoryException))
         {
             throw new StorageFailureException(subject, read, e);

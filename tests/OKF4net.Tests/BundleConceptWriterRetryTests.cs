@@ -19,6 +19,8 @@ public class BundleConceptWriterRetryTests
     private const string Doc = "---\ntype: Metric\ntitle: DAU\ndescription: Daily active users.\n---\n\nbody\n";
     private const string Changed = "---\ntype: Metric\ntitle: DAU\ndescription: Daily active users.\nowner: elsewhere\n---\n\nchanged elsewhere\n";
 
+    private static byte[] InvalidUtf8() => [.. Encoding.UTF8.GetBytes("---\ntype: Metric\ntitle: D"), 0xFF, .. Encoding.UTF8.GetBytes("\ndescription: d\n---\n\nbody\n")];
+
     private static BundleKey K(string s) => BundleKey.Parse(s);
 
     private static string Text(IBundleProvider p, string key)
@@ -368,14 +370,16 @@ public class BundleConceptWriterRetryTests
     }
 
     /// <summary>
-    /// When the file's text can be read but its frontmatter gives no base (design §6.5), the
+    /// When the file can be read but its encoding or frontmatter gives no base (design §6.5), the
     /// whole emitted document is written under the caller's condition.
     /// </summary>
     [Theory]
     [InlineData("duplicate-key", false)]
     [InlineData("invalid-yaml", false)]
+    [InlineData("invalid-utf8", false)]
     [InlineData("duplicate-key", true)]
     [InlineData("invalid-yaml", true)]
+    [InlineData("invalid-utf8", true)]
     [InlineData("too-deep", false)]
     [InlineData("too-deep", true)]
     [InlineData("no-frontmatter", false)]
@@ -388,6 +392,7 @@ public class BundleConceptWriterRetryTests
             "no-frontmatter" => Encoding.UTF8.GetBytes("# just a body\n"),
             "duplicate-key" => Encoding.UTF8.GetBytes("---\ntype: Metric\ntype: Other\ntitle: DAU\ndescription: d\n---\n\nbody\n"),
             "invalid-yaml" => Encoding.UTF8.GetBytes("---\ntype: [Metric\ntitle: DAU\n---\n\nbody\n"),
+            "invalid-utf8" => InvalidUtf8(),
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
         var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", bytes);
@@ -402,8 +407,47 @@ public class BundleConceptWriterRetryTests
         Assert.Equal(Emitted(FmMau, "mine\n"), Text(storage, "metrics/dau.md"));
     }
 
+    [Fact]
+    public async Task An_async_write_repairs_invalid_utf8_with_the_whole_document()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", InvalidUtf8());
+        var writer = new BundleConceptWriter(storage);
+
+        var result = await writer.WriteConceptAsync("metrics/dau", FmMau, "mine\n");
+
+        Assert.StartsWith("Written metrics/dau (updated,", result, StringComparison.Ordinal);
+        Assert.Equal(["write metrics/dau.md None"], Writes(storage));
+        Assert.Equal(Emitted(FmMau, "mine\n"), Text(storage, "metrics/dau.md"));
+    }
+
+    [Fact]
+    public void Invalid_utf8_is_a_parse_failure_for_verification()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", InvalidUtf8());
+        var writer = new BundleConceptWriter(storage);
+
+        var outcome = writer.RecordVerifications(["metrics/dau"], "human:ada");
+
+        Assert.False(outcome.Recorded);
+        Assert.Equal(VerificationTargetProblemKind.ParseFailure, writer.CheckVerificationTargets(["metrics/dau"])?.Kind);
+        Assert.StartsWith("Error: concept \"metrics/dau\" could not be parsed as a valid OKF document: ", outcome.Message, StringComparison.Ordinal);
+        Assert.Empty(Writes(storage));
+    }
+
+    [Fact]
+    public void Invalid_utf8_is_refused_as_invalid_content_when_appending()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", InvalidUtf8());
+        var writer = new BundleConceptWriter(storage);
+
+        var result = writer.TryAppendToConceptAtomic("metrics/dau", Fm, body => body + "appended\n");
+
+        Assert.Equal(ConceptWriteOutcome.Refused, result.Outcome);
+        Assert.Equal(ConceptWriteReason.InvalidContent, result.Reason);
+        Assert.Empty(Writes(storage));
+    }
+
     [Theory]
-    [InlineData("invalid-utf8", "DecoderFallbackException")]
     [InlineData("too-large", "300-byte bound")]
     [InlineData("read-refused", "could not be inspected")]
     [InlineData("provider-bug", "InvalidOperationException")]
@@ -411,7 +455,6 @@ public class BundleConceptWriterRetryTests
     {
         var bytes = kind switch
         {
-            "invalid-utf8" => [.. Encoding.UTF8.GetBytes(Doc), 0xFF],
             "too-large" => Encoding.UTF8.GetBytes(Doc + new string('x', 600)),
             _ => Encoding.UTF8.GetBytes(Hand),
         };

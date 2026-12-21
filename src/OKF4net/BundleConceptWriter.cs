@@ -541,8 +541,8 @@ public sealed class BundleConceptWriter
     /// do not count): an equal body keeps its bytes, a body that continues it keeps them and adds
     /// the new lines in the file's line break, any other replaces everything after the closing
     /// fence. A Trivial write equal to the file changes no byte and is still a write (provider, result,
-    /// notification). The whole emitted document is written when a successful read yields no
-    /// usable frontmatter or an unconditional write encounters conflicts for <see cref="MaxAttempts"/>
+    /// notification). The whole emitted document is written when the stored bytes are invalid UTF-8,
+    /// the text has no usable frontmatter, or an unconditional write encounters conflicts for <see cref="MaxAttempts"/>
     /// attempts. An edit that cannot be made without changing a value writes nothing and returns
     /// an error. When a read fails, the writer checks whether the file exists. It returns an error
     /// and writes nothing if the file exists or the check fails. Confirmed absence follows the
@@ -568,8 +568,9 @@ public sealed class BundleConceptWriter
     /// to read the concept (again). Never retried: a retry would overwrite what the caller has not seen.
     /// The caller's condition is the condition of the write: under <see cref="BundleWriteCondition.IfMatch"/>
     /// the targeted edit is made only when the file is read at that version. A different version or
-    /// an absent file is handled by the provider's condition. An unreadable existing file or failed
-    /// existence check refuses the write. <see cref="BundleWriteCondition.MustNotExist"/> reads nothing;
+    /// an absent file is handled by the provider's condition. Invalid UTF-8 leaves no base for a
+    /// targeted edit and the whole document is attempted under that condition. A failed read of an
+    /// existing file or a failed existence check refuses the write. <see cref="BundleWriteCondition.MustNotExist"/> reads nothing;
     /// <see cref="BundleWriteCondition.None"/> writes the edit under the version it read and, on a
     /// conflict, reads and edits again (<see cref="MaxAttempts"/> attempts in all), then writes the whole
     /// document with no condition, so an unconditional write never fails on a conflict.
@@ -1852,7 +1853,7 @@ public sealed class BundleConceptWriter
                     return await WithRetriesAsync(key, LogKey, async () =>
                     {
                         // Strict UTF-8 keeps an undecodable log out of the edit path.
-                        var current = await ReadCurrentAsync(key, $"'{LogKey}'", run).ConfigureAwait(false);
+                        var current = await ReadCurrentAsync(key, $"'{LogKey}'", run, classifyMarkdownEncoding: false).ConfigureAwait(false);
 
                         if (current is null && await CheckCreationAsync(key, LogKey, run).ConfigureAwait(false) is { } conflict)
                         {
@@ -2630,15 +2631,17 @@ public sealed class BundleConceptWriter
     /// <summary>
     /// The current text and version of <paramref name="key"/>, read through the provider as
     /// strict UTF-8 within the writer's bounds (<see cref="Bundle.ReadText"/>, the core's one
-    /// bounded reader), or <see langword="null"/> when no object exists under it. A non-UTF-8
-    /// object fails the read with a path-free diagnostic.
+    /// bounded reader), or <see langword="null"/> when no object exists under it. When encoding is
+    /// classified, <see cref="Bundle.MarkdownEncodingException"/> identifies invalid stored bytes.
     /// </summary>
-    private async ValueTask<(string Text, BundleObjectVersion Version)?> ReadCurrentAsync(BundleKey key, string subject, WriteRun run)
+    private async ValueTask<(string Text, BundleObjectVersion Version)?> ReadCurrentAsync(
+        BundleKey key, string subject, WriteRun run, bool classifyMarkdownEncoding = true)
     {
         try
         {
             var chunk = new byte[Bundle.ReadChunkBytes];
-            var read = await StorageFailureException.TranslateAsync(() => Bundle.ReadTextAtAsync(_provider, key, _limits, chunk, null, run.Ct), subject, read: true).ConfigureAwait(false);
+            var read = await StorageFailureException.TranslateAsync(
+                () => Bundle.ReadTextAtAsync(_provider, key, _limits, chunk, null, run.Ct, classifyMarkdownEncoding), subject, read: true).ConfigureAwait(false);
             return (read.Text, read.Version);
         }
         catch (BundleObjectNotFoundException)
@@ -2652,16 +2655,21 @@ public sealed class BundleConceptWriter
         current is { } c ? BundleWriteCondition.IfMatch(c.Version) : BundleWriteCondition.MustNotExist;
 
     /// <summary>
-    /// Reads the base for a targeted edit (OKF v0.3 §4), or returns null for an absent object.
+    /// Reads the base for a targeted edit (OKF v0.3 §4). Invalid UTF-8 yields the version with no
+    /// text. An absent object yields null.
     /// If the read fails, only a successful check confirming absence allows the write to continue.
     /// The caller's cancellation propagates (R30).
     /// </summary>
-    private async ValueTask<(string Text, BundleObjectVersion Version)?> ReadBaseAsync(ConceptTarget target, WriteRun run)
+    private async ValueTask<(string? Text, BundleObjectVersion Version)?> ReadBaseAsync(ConceptTarget target, WriteRun run)
     {
         var subject = $"'{target.Id}'";
         try
         {
             return await ReadCurrentAsync(target.Key, subject, run).ConfigureAwait(false);
+        }
+        catch (Bundle.MarkdownEncodingException e)
+        {
+            return (null, e.Version);
         }
         catch (Exception e) when (e is not OutOfMemoryException && !(e is OperationCanceledException && run.Ct.IsCancellationRequested))
         {
@@ -2697,8 +2705,8 @@ public sealed class BundleConceptWriter
     /// targeted edit, written under <c>IfMatch(v)</c>. Absent, at another version, or without a base,
     /// the whole document is attempted under <c>IfMatch(v)</c> and the provider decides, with the
     /// message of before. Never retried.</item>
-    /// <item><see cref="BundleWriteCondition.None"/>: absent, the document is created; a successful
-    /// read with no usable frontmatter allows a whole-document write; the targeted edit is written under the
+    /// <item><see cref="BundleWriteCondition.None"/>: absent, the document is created; invalid UTF-8
+    /// or no usable frontmatter allows a whole-document write; the targeted edit is written under the
     /// version read. A conflict or commit-lock timeout reads and edits again (OKF v0.3 §4),
     /// up to <see cref="MaxAttempts"/> attempts in all. A conflict on the last attempt falls
     /// back to writing the whole document with no condition. A final timeout is a storage failure,
@@ -2750,7 +2758,7 @@ public sealed class BundleConceptWriter
         {
             var current = await ReadBaseAsync(target, run).ConfigureAwait(false);
             string content;
-            if (current is { } existing && existing.Version == condition.Expected)
+            if (current is { Text: not null } existing && existing.Version == condition.Expected)
             {
                 var (edited, error) = EditWrittenContent(target.Id, existing.Text, mapping, wanted.Body, Prepare);
                 if (error is not null)
@@ -2770,12 +2778,13 @@ public sealed class BundleConceptWriter
 
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
-            if (await ReadBaseAsync(target, run).ConfigureAwait(false) is not { } current)
+            var current = await ReadBaseAsync(target, run).ConfigureAwait(false);
+            if (current is not { Text: not null } existing)
             {
-                return await WriteValidatedContentLockedAsync(target, Emit(), BundleWriteCondition.None, committed, run, existedBefore: false).ConfigureAwait(false);
+                return await WriteValidatedContentLockedAsync(target, Emit(), BundleWriteCondition.None, committed, run, current is not null).ConfigureAwait(false);
             }
 
-            var (edited, error) = EditWrittenContent(target.Id, current.Text, mapping, wanted.Body, Prepare);
+            var (edited, error) = EditWrittenContent(target.Id, existing.Text, mapping, wanted.Body, Prepare);
             if (error is not null)
             {
                 return WriteOperationResult.Rejected(ConceptWriteOutcome.Refused, ConceptWriteReason.InvalidContent, error, target.Key);
@@ -2789,7 +2798,7 @@ public sealed class BundleConceptWriter
 
             try
             {
-                return await WriteValidatedContentLockedAsync(target, edit.Text, BundleWriteCondition.IfMatch(current.Version), committed, run, existedBefore: true).ConfigureAwait(false);
+                return await WriteValidatedContentLockedAsync(target, edit.Text, BundleWriteCondition.IfMatch(existing.Version), committed, run, existedBefore: true).ConfigureAwait(false);
             }
             catch (BundleProviderException e) when (e is BundleWriteConflictException { Reason: BundleWriteConflictReason.ConditionFailed }
                 || (attempt < MaxAttempts && e is BundleWriteNotCommittedException { InnerException: TimeoutException }))

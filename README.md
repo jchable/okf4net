@@ -278,8 +278,8 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   16 MiB, a text past 256 MiB, too deep for the stack). So it can refuse a value
   the reader accepted, when escaping or sharing takes that value past those
   bounds. It writes a whole file on a creation, for `okf fmt`, and for
-  `WriteConcept` over a file whose text can be read but gives no usable frontmatter or, under `None`, after three
-  conflicts (see the table under the writer below): any other write over an
+  `WriteConcept` over a file with invalid UTF-8 or no usable frontmatter or, under `None`, after
+  three conflicts (see the table under the writer below): any other write over an
   existing file writes in this form only what it changes.
 
   *What a write keeps* (v0.3 §4: a producer that modifies a file does not
@@ -753,8 +753,8 @@ caller's condition is always the condition of the write:
 |---|---|---|---|
 | Absent | Created. | Refused, as before. | Created. |
 | Read | Edited, written under the version read; on a conflict read and edited again, three attempts in all, then the whole document written with no condition (an unconditional write never fails on a conflict). | Edited if the version read is `v`, written under `IfMatch(v)`; otherwise written as is under `IfMatch(v)`, which the provider refuses. Never retried. | Refused (nothing is read). |
-| Text read, no usable frontmatter (no block, invalid YAML, duplicate key, or a parser bound) | The whole document, with no condition. | The whole document, under `IfMatch(v)`. | Refused. |
-| Read failed (including invalid UTF-8 or over `MaxObjectBytes`) | Checks existence. Creates only if the provider confirms absence. | Checks existence. If absent, the provider refuses `IfMatch(v)`. | Refused if present. |
+| Bytes read, no base for an edit (invalid UTF-8, no frontmatter block, invalid YAML, duplicate key, or a parser bound) | The whole document, with no condition. | The whole document, under `IfMatch(v)`. | Refused. |
+| Read failed (including over `MaxObjectBytes`) | Checks existence. Creates only if the provider confirms absence. | Checks existence. If absent, the provider refuses `IfMatch(v)`. | Refused if present. |
 
 When a read fails under `None` or `IfMatch(v)`, an existing file or a failed
 existence check returns an `Error:` and writes nothing. The caller can safely
