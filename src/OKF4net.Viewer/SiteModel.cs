@@ -79,28 +79,25 @@ public static class SiteModel
 
         foreach (var concept in concepts)
         {
-            // BuildPage already read this concept's frontmatter; reuse it
-            // here instead of a second bundle.Get(id) lookup for the index
-            // entry's Type/Description. The `?? string.Empty` fallbacks are
-            // load-bearing: IndexGenerator groups an empty `type` under
-            // "Other", so they must match the old TypeOf/DescriptionOf
-            // behaviour exactly.
+            // IndexGenerator groups an empty `type` under "Other" and expects
+            // a non-null description.
+            var frontmatter = concept.Document.StoredFrontmatter;
             var page = BuildPage(bundle, concept, indexed[concept.Id.ToString()], budget);
             pages.Add(page);
             entries.Add(new IndexEntry(
-                Type: concept.Document.Frontmatter.Type ?? string.Empty,
+                Type: frontmatter.Type ?? string.Empty,
                 Title: page.Title,
                 Link: OkfPathResolver.EncodePath(page.RelativeHtmlPath),
-                Description: concept.Document.Frontmatter.Description ?? string.Empty));
+                Description: frontmatter.Description ?? string.Empty));
         }
 
         // The location and the §8 display path of each problem (spec §9, Viewer row): the
         // same strings the path-based members projected, so the generated HTML does not change.
         return new ViewerSite(
             bundle.Location,
-            pages,
+            new SnapshotList<ViewerPage>(pages),
             IndexGenerator.BuildIndexText(entries),
-            bundle.ParseProblems.Select(p => new ViewerParseError(bundle.DisplayPath(p), p.Error)).ToList())
+            new SnapshotList<ViewerParseError>(bundle.ParseProblems.Select(p => new ViewerParseError(bundle.DisplayPath(p), p.Error)).ToList()))
         {
             Index = index,
             BundleName = BundleNameOf(bundle.Location),
@@ -111,7 +108,7 @@ public static class SiteModel
 
     private static ViewerPage BuildPage(Bundle bundle, Concept concept, IndexConcept indexed, DisplayBudget budget)
     {
-        var frontmatter = concept.Document.Frontmatter;
+        var frontmatter = concept.Document.StoredFrontmatter;
 
         var title = DisplayTitle(concept);
 
@@ -135,10 +132,10 @@ public static class SiteModel
             concept.Id,
             title,
             PagePath(concept.Id),
-            FrontmatterEntries(frontmatter, budget),
+            new SnapshotList<ViewerFrontmatterEntry>(FrontmatterEntries(frontmatter, budget)),
             concept.Document.Body,
-            links,
-            backlinks)
+            new SnapshotList<ViewerLink>(links),
+            new SnapshotList<ViewerLink>(backlinks))
         {
             DisplayBody = displayBody,
             Head = BuildHead(frontmatter, indexed),
@@ -146,7 +143,7 @@ public static class SiteModel
         };
     }
 
-    private static Dictionary<string, PathResolution> ResolveImages(Bundle bundle, BundleKey fileKey, string body)
+    private static IReadOnlyDictionary<string, PathResolution> ResolveImages(Bundle bundle, BundleKey fileKey, string body)
     {
         var images = new Dictionary<string, PathResolution>(StringComparer.Ordinal);
         foreach (var raw in LinkScanner.ExtractImageTargets(body).Distinct(StringComparer.Ordinal))
@@ -161,13 +158,13 @@ public static class SiteModel
             images.TryAdd(raw, path);
         }
 
-        return images;
+        return images.Count == 0 ? SnapshotDictionary<string, PathResolution>.Empty : new SnapshotDictionary<string, PathResolution>(images);
     }
 
     /// <summary>The display title: the frontmatter <c>title</c>, else the concept id.</summary>
     internal static string DisplayTitle(Concept concept)
     {
-        var title = concept.Document.Frontmatter.Title;
+        var title = concept.Document.StoredFrontmatter.Title;
         return string.IsNullOrWhiteSpace(title) ? concept.Id.ToString() : title;
     }
 

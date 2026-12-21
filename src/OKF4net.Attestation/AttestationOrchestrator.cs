@@ -143,17 +143,18 @@ public sealed class AttestationOrchestrator
 
         // Step 1: load the concept; it must exist and be an Attested Computation.
         var concept = bundle.Get(conceptId);
-        if (concept is null || !concept.Document.Frontmatter.IsAttestedComputation)
+        var frontmatter = concept?.Document.Frontmatter;
+        if (concept is null || frontmatter is not { IsAttestedComputation: true })
         {
             return Fail($"concept '{conceptId}' was not found or is not an attested computation");
         }
 
         // Step 2: capture the sanctioned code — the computation (inline fence, or the file read
         // through the provider) and the attester's source, pinned to the image (spec §5.4).
-        var captured = await CaptureAsync(bundle, concept, null, cancellationToken).ConfigureAwait(false);
+        var captured = await CaptureCoreAsync(bundle, concept, null, cancellationToken, frontmatter).ConfigureAwait(false);
         return captured.Capture is null
             ? captured.Failure!
-            : await RunCapturedAsync(bundle, conceptId, parameterValues, captured.Capture, policy, cancellationToken).ConfigureAwait(false);
+            : await RunCapturedCoreAsync(bundle, conceptId, parameterValues, captured.Capture, policy, cancellationToken, frontmatter).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -212,7 +213,11 @@ public sealed class AttestationOrchestrator
     /// <param name="concept">The concept, which must be the one this image holds.</param>
     /// <param name="expectedComputationFileVersion">The version of the computation file the caller was shown, or <see langword="null"/>.</param>
     /// <param name="ct">Cancels the reads: the call ends with an <see cref="OperationCanceledException"/>.</param>
-    public static async ValueTask<AttestationCaptureResult> CaptureAsync(Bundle bundle, Concept concept, BundleObjectVersion? expectedComputationFileVersion = null, CancellationToken ct = default)
+    public static ValueTask<AttestationCaptureResult> CaptureAsync(Bundle bundle, Concept concept, BundleObjectVersion? expectedComputationFileVersion = null, CancellationToken ct = default) =>
+        CaptureCoreAsync(bundle, concept, expectedComputationFileVersion, ct, null);
+
+    private static async ValueTask<AttestationCaptureResult> CaptureCoreAsync(
+        Bundle bundle, Concept concept, BundleObjectVersion? expectedComputationFileVersion, CancellationToken ct, Frontmatter? frontmatter)
     {
         ArgumentNullException.ThrowIfNull(bundle);
         ArgumentNullException.ThrowIfNull(concept);
@@ -225,7 +230,7 @@ public sealed class AttestationOrchestrator
             return Refused($"concept '{concept.Id}' is not part of the bundle image it was given with", imageOutdated: false);
         }
 
-        if (MalformedContractReason(concept.Document.Frontmatter.ComputationContract) is { } reason)
+        if (MalformedContractReason((frontmatter ?? concept.Document.Frontmatter).ComputationContract) is { } reason)
         {
             return Refused(reason, imageOutdated: false);
         }
@@ -362,13 +367,23 @@ public sealed class AttestationOrchestrator
     /// <param name="capture">What the run executes.</param>
     /// <param name="policy">The staleness gating policy for this run; defaults to the constructor's <c>defaultPolicy</c>.</param>
     /// <param name="cancellationToken">A token to cancel binding/execution/attestation.</param>
-    public async ValueTask<AttestationOutcome> RunCapturedAsync(
+    public ValueTask<AttestationOutcome> RunCapturedAsync(
         Bundle bundle,
         ConceptId conceptId,
         IReadOnlyDictionary<string, object?> parameterValues,
         AttestationCapture capture,
         StalePolicy? policy = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RunCapturedCoreAsync(bundle, conceptId, parameterValues, capture, policy, cancellationToken, null);
+
+    private async ValueTask<AttestationOutcome> RunCapturedCoreAsync(
+        Bundle bundle,
+        ConceptId conceptId,
+        IReadOnlyDictionary<string, object?> parameterValues,
+        AttestationCapture capture,
+        StalePolicy? policy,
+        CancellationToken cancellationToken,
+        Frontmatter? frontmatter)
     {
         ArgumentNullException.ThrowIfNull(bundle);
         ArgumentNullException.ThrowIfNull(capture);
@@ -391,13 +406,12 @@ public sealed class AttestationOrchestrator
             return Fail($"the capture of concept '{conceptId}' was taken on another image of the bundle than the one it is run on, and is not run");
         }
 
-        var concept = bundle.Get(conceptId);
-        if (concept is null || !concept.Document.Frontmatter.IsAttestedComputation)
+        frontmatter ??= bundle.Get(conceptId)?.Document.Frontmatter;
+        if (frontmatter is not { IsAttestedComputation: true })
         {
             return Fail($"concept '{conceptId}' was not found or is not an attested computation");
         }
 
-        var frontmatter = concept.Document.Frontmatter;
         var contract = frontmatter.ComputationContract;
         if (MalformedContractReason(contract) is { } reason)
         {

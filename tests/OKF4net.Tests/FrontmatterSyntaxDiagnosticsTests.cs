@@ -381,18 +381,16 @@ public class FrontmatterSyntaxDiagnosticsTests
     [Fact]
     public void A_frontmatter_changed_in_code_to_hold_itself_is_still_walked_once()
     {
-        using var tmp = new TempDir();
-        tmp.Write("a.md", "---\n" + Complete + "x: !x v\n---\nbody\n");
-        var bundle = Bundle.Load(tmp.Path);
-        var map = Assert.Single(bundle.Concepts).Document.Frontmatter.AsMapping();
+        var document = OkfDocument.Parse("---\n" + Complete + "x: !x v\n---\nbody\n");
+        var map = document.Frontmatter.AsMapping();
         var loop = new YamlMapping();
         loop.Insert("self", loop);
         loop.Insert("<<", map);
         map.Insert("loop", loop);
 
-        var report = BundleValidator.Validate(bundle);
+        var (tags, hasMergeKey) = BundleValidator.SurveyTagsAndMergeKeys(map);
 
-        Assert.Single(Of(report, DiagnosticCode.CustomYamlTag));
-        Assert.Single(Of(report, DiagnosticCode.MergeKey));
+        Assert.Equal("!x", Assert.Single(tags));
+        Assert.True(hasMergeKey);
     }
 }

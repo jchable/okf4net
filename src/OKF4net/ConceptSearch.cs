@@ -43,7 +43,7 @@ public static class ConceptSearch
 
         var candidates = effectiveTag is null
             ? concepts
-            : concepts.Where(c => c.Document.Frontmatter.Tags.Any(t => string.Equals(t, effectiveTag, StringComparison.OrdinalIgnoreCase)));
+            : concepts.Where(c => c.Document.StoredFrontmatter.Tags.Any(t => string.Equals(t, effectiveTag, StringComparison.OrdinalIgnoreCase)));
 
         return candidates
             .Select(c => new ScoredConcept(c, ScoreConcept(c, terms)))
@@ -102,7 +102,7 @@ public static class ConceptSearch
     /// </summary>
     private static int ScoreConcept(Concept concept, IReadOnlyList<string> terms)
     {
-        var frontmatter = concept.Document.Frontmatter;
+        var frontmatter = concept.Document.StoredFrontmatter;
         var title = frontmatter.Title ?? string.Empty;
         var tagsAndDescription = string.Join(' ', frontmatter.Tags) + ' ' + (frontmatter.Description ?? string.Empty);
         var body = concept.Document.Body;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Globalization;
 using System.Text;
+using OKF4net.Internal;
 
 namespace OKF4net.Viewer;
 
@@ -25,7 +26,7 @@ public static class SiteIndex
             .ToDictionary(f => f.Id.ToString(), StringComparer.Ordinal);
 
         var position = new Dictionary<string, int>(StringComparer.Ordinal);
-        var types = RankTypes(ordered.Select(c => c.Document.Frontmatter.Type ?? string.Empty));
+        var types = RankTypes(ordered.Select(c => c.Document.StoredFrontmatter.Type ?? string.Empty));
         var typePosition = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var i = 0; i < types.Count; i++)
         {
@@ -37,13 +38,13 @@ public static class SiteIndex
         {
             var id = concept.Id.ToString();
             var finding = findings[id];
-            var frontmatter = concept.Document.Frontmatter;
+            var frontmatter = concept.Document.StoredFrontmatter;
             position[id] = concepts.Count;
             concepts.Add(new IndexConcept(
                 concept.Id,
                 SiteModel.DisplayTitle(concept),
                 frontmatter.Type ?? string.Empty,
-                frontmatter.Tags,
+                new SnapshotList<string>(frontmatter.Tags.ToArray()),
                 SiteModel.PagePath(concept.Id), // Root-relative file path, URI-encoded by OkfSite.resolve.
                 AuditVocabulary.Name(finding.Trust),
                 CeilingMilliseconds(finding.Lifecycle.StaleAfter),
@@ -99,7 +100,14 @@ public static class SiteIndex
             }
         }
 
-        return new ViewerIndex(concepts, ghosts, edges, BuildTree(concepts)) { Types = types };
+        return new ViewerIndex(
+            new SnapshotList<IndexConcept>(concepts),
+            new SnapshotList<IndexGhost>(ghosts),
+            new SnapshotList<IndexEdge>(edges),
+            BuildTree(concepts))
+        {
+            Types = new SnapshotList<IndexType>(types),
+        };
     }
 
     /// <summary>
@@ -215,7 +223,7 @@ public static class SiteIndex
         return milliseconds;
     }
 
-    private static List<IndexTreeNode> BuildTree(List<IndexConcept> concepts)
+    private static SnapshotList<IndexTreeNode> BuildTree(List<IndexConcept> concepts)
     {
         var root = new TreeBuilder(string.Empty);
         for (var i = 0; i < concepts.Count; i++)
@@ -251,7 +259,8 @@ public static class SiteIndex
             return child;
         }
 
-        public List<IndexTreeNode> Freeze()
-            => _children.Values.Select(c => new IndexTreeNode(c.Name, c.Concept, c.Freeze())).ToList();
+        public SnapshotList<IndexTreeNode> Freeze() => _children.Count == 0
+            ? SnapshotList<IndexTreeNode>.Empty
+            : new(_children.Values.Select(c => new IndexTreeNode(c.Name, c.Concept, c.Freeze())).ToList());
     }
 }

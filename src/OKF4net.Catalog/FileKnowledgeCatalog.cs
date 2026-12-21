@@ -386,7 +386,7 @@ public sealed class FileKnowledgeCatalog : IKnowledgeCatalog, IDisposable
             return false;
         }
 
-        handles = new System.Collections.ObjectModel.ReadOnlyDictionary<string, BundleHandle>(built);
+        handles = new SnapshotDictionary<string, BundleHandle>(built);
         configurations = keys;
         diagnostics = [];
         return true;

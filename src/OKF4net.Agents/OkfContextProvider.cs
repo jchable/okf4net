@@ -302,7 +302,7 @@ public sealed class OkfContextProvider : AIContextProvider
                 // the scoped (V2) path has its own selection site in
                 // ProvideScopedAsync, diversified separately.
                 var admitted = (await _tools!.ScoreConceptsForAsync(query, null, cancellationToken).ConfigureAwait(false))
-                    .Where(hit => _options.StalePolicy.Admits(hit.Concept.Document.Frontmatter.Lifecycle, now))
+                    .Where(hit => _options.StalePolicy.Admits(hit.Concept.Document.StoredFrontmatter.Lifecycle, now))
                     .ToList();
 
                 foreach (var (concept, _) in ConceptSearch.TopDiversified(admitted, _options.MaxConceptsInjected))

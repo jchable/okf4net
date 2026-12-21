@@ -263,6 +263,13 @@ internal static class YamlReader
         }
     }
 
+    /// <summary>Copies a parsed mapping for a public snapshot reader.</summary>
+    internal static YamlMapping CopyMapping(YamlMapping source)
+    {
+        var copiedCollections = 0;
+        return (YamlMapping)Copy(source, null, ref copiedCollections);
+    }
+
     /// <summary>
     /// A new copy of the collection <paramref name="source"/>, its collections new, its scalars
     /// shared, every tag kept (design §6.2). Builds children before their parent on an explicit
@@ -281,9 +288,17 @@ internal static class YamlReader
             if (next < count)
             {
                 frames.Push((from, children, next + 1));
-                var child = from is YamlSequence seq
-                    ? seq.Items[next]
-                    : next % 2 == 0 ? ((YamlMapping)from).Entries[next / 2].Key : ((YamlMapping)from).Entries[next / 2].Value;
+                YamlValue child;
+                if (from is YamlSequence seq)
+                {
+                    child = seq.Items[next];
+                }
+                else
+                {
+                    var (key, value) = ((YamlMapping)from).EntryAt(next / 2);
+                    child = next % 2 == 0 ? key : value;
+                }
+
                 if (YamlKeyComparer.IsCollection(child))
                 {
                     frames.Push((child, [], 0));

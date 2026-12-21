@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-using System.Collections.ObjectModel;
+using OKF4net.Internal;
 using OKF4net.Providers;
 
 namespace OKF4net.Catalog;
@@ -26,9 +26,6 @@ namespace OKF4net.Catalog;
 public sealed record KnowledgeCatalogSnapshot(
     int Version, IReadOnlyList<KnowledgeCatalogSource> Sources, string ManifestDirectory, long Generation)
 {
-    private static readonly IReadOnlyDictionary<string, BundleHandle> NoHandles =
-        new ReadOnlyDictionary<string, BundleHandle>(new Dictionary<string, BundleHandle>(StringComparer.Ordinal));
-
     /// <summary>
     /// The handle of every enabled <see cref="SourceRole.Knowledge"/> source, by source id
     /// (spec §5.2, §9): the catalog that published this snapshot created them, keeps each one
@@ -39,5 +36,5 @@ public sealed record KnowledgeCatalogSnapshot(
     /// resolves the source's path at each request, as before the seam. Never
     /// <see langword="null"/>; a genuine read-only view.
     /// </summary>
-    public IReadOnlyDictionary<string, BundleHandle> Handles { get; init; } = NoHandles;
+    public IReadOnlyDictionary<string, BundleHandle> Handles { get; init; } = SnapshotDictionary<string, BundleHandle>.Empty;
 }
