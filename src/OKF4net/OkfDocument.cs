@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Diagnostics.CodeAnalysis;
 using OKF4net.Internal;
+using OKF4net.Providers;
 using OKF4net.Yaml;
 
 namespace OKF4net;
@@ -61,11 +62,12 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// the blank separator line is removed and the last line's line break is dropped (a body
     /// that ends with blank lines keeps the line breaks before them).
     /// </summary>
+    /// <exception cref="InvalidOperationException">The document was loaded with evictable bodies. Use <see cref="GetBodyAsync"/>.</exception>
     public string Body
     {
         get
         {
-            if (_body is not byte[])
+            if (_body is not (byte[] or EvictableBodyCache.Slot))
             {
                 return (string)_body;
             }
@@ -77,6 +79,53 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     private object _body;
     private int _compactBodyHash;
+
+    internal bool HasEvictableBody => _body is EvictableBodyCache.Slot;
+
+    internal bool HadInlineComputation => _body is EvictableBodyCache.Slot { HasInlineComputation: true };
+
+    /// <summary>Returns the parsed body for a resident document, or false for an evictable document.</summary>
+    public bool TryGetBody([NotNullWhen(true)] out string? body)
+    {
+        body = HasEvictableBody ? null : Body;
+        return body is not null;
+    }
+
+    /// <summary>Returns the parsed §4 body, reading at the loaded version if it was evicted.</summary>
+    /// <exception cref="BundleVersionMismatchException">The evicted object changed or disappeared.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled its wait.</exception>
+    public ValueTask<string> GetBodyAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        return _body is EvictableBodyCache.Slot slot ? slot.GetBodyAsync(ct) : ValueTask.FromResult(Body);
+    }
+
+    /// <summary>Returns a string-backed document with the same parsed text and metadata.</summary>
+    public async ValueTask<OkfDocument> MaterializeAsync(CancellationToken ct = default)
+    {
+        var body = await GetBodyAsync(ct).ConfigureAwait(false);
+        if (_body is string)
+        {
+            return this;
+        }
+
+        var materialized = (OkfDocument)MemberwiseClone();
+        materialized._body = body;
+        return materialized;
+    }
+
+    internal EvictableBodyCache.Slot EvictableBody(EvictableBodyCache cache, BundleKey key, BundleObjectVersion version, out string body)
+    {
+        body = (string)_body;
+        _compactBodyHash = body.GetHashCode(StringComparison.Ordinal);
+        // The §10.3 observation gate decides capturability from the image before it
+        // authorizes a live read. Keep only the presence of sanctioned inline code.
+        var hasInline = StoredFrontmatter.IsAttestedComputation
+            && Computation() is { Source: ComputationSource.Inline, InlineCode.Length: > 0 };
+        var slot = new EvictableBodyCache.Slot(cache, key, version, OkfEncodings.Strict.GetByteCount(body), hasInline);
+        _body = slot;
+        return slot;
+    }
 
     /// <summary>Encodes the already parsed §4 body before the loader publishes the document.</summary>
     internal void CompactBody()
@@ -92,7 +141,9 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     internal int FrontmatterTextLength { get; private init; }
 
     /// <summary>Reads the body for a synchronous scan. Dispose before releasing or awaiting.</summary>
-    internal BodyBuffer ReadBody() => new(_body);
+    internal BodyBuffer ReadBody() => HasEvictableBody
+        ? throw new InvalidOperationException("The concept body is not resident. Use GetBodyAsync.")
+        : new(_body);
 
     internal readonly ref struct BodyBuffer
     {
@@ -521,13 +572,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             _ => throw new DocumentParseException("Frontmatter must be a YAML mapping" + blankFence),
         };
 
-        var body = JoinBodyLines(text[envelope.BodyStart..], envelope.OpenTerminator);
-        if (body.StartsWith('\n'))
-        {
-            body = body[1..];
-        }
-
-        return new OkfDocument(frontmatter, body)
+        return new OkfDocument(frontmatter, ExtractParsedBody(text, envelope))
         {
             HasFrontmatterBlock = true,
             FrontmatterTextLength = envelope.BlockEnd - envelope.BlockStart,
@@ -540,6 +585,22 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             ParsedMappingEntries = read.ParsedMappingEntries,
             RetainedTags = read.RetainedTags,
         };
+    }
+
+    internal static string ExtractParsedBody(string text)
+    {
+        if (FrontmatterEnvelope.Find(text, out var envelope, out _) != FrontmatterEnvelopeKind.Found)
+        {
+            throw new DocumentParseException("The loaded concept's frontmatter block is unavailable");
+        }
+
+        return ExtractParsedBody(text, envelope);
+    }
+
+    private static string ExtractParsedBody(string text, FrontmatterEnvelope envelope)
+    {
+        var body = JoinBodyLines(text[envelope.BodyStart..], envelope.OpenTerminator);
+        return body.StartsWith('\n') ? body[1..] : body;
     }
 
     /// <summary>
@@ -733,10 +794,34 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// </summary>
     public SanctionedComputation Computation()
     {
+        if (ComputationFromFrontmatter() is { } computation)
+        {
+            return computation;
+        }
+
+        using var body = ReadBody();
+        return InlineComputation(body.Text);
+    }
+
+    /// <summary>Returns the §10.3 sanctioned computation, retrieving the body only for inline code.</summary>
+    public async ValueTask<SanctionedComputation> ComputationAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!HasEvictableBody)
+        {
+            return Computation();
+        }
+
+        return ComputationFromFrontmatter()
+            ?? InlineComputation(await GetBodyAsync(ct).ConfigureAwait(false));
+    }
+
+    internal SanctionedComputation? ComputationFromFrontmatter()
+    {
         var contract = StoredFrontmatter.ComputationContract;
         if (contract.HasMalformedComputation)
         {
-            return default;
+            return default(SanctionedComputation);
         }
 
         if (contract.ComputationPath is { } path)
@@ -744,9 +829,11 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
             return new SanctionedComputation(ComputationSource.File, null, path);
         }
 
-        using var body = ReadBody();
-        return new SanctionedComputation(ComputationSource.Inline, ComputationExtractor.ExtractInline(body.Text), null);
+        return null;
     }
+
+    private static SanctionedComputation InlineComputation(ReadOnlySpan<char> body) =>
+        new(ComputationSource.Inline, ComputationExtractor.ExtractInline(body), null);
 
     /// <summary>
     /// Enumerates the §6.2 path-valued frontmatter fields present on this
@@ -803,6 +890,13 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     private bool BodyEquals(OkfDocument other)
     {
+        if (HasEvictableBody || other.HasEvictableBody)
+        {
+            return _body is EvictableBodyCache.Slot a && other._body is EvictableBodyCache.Slot b
+                && a.Key.Equals(b.Key) && a.Version == b.Version
+                && (a.Version.Token is not null || a.Bytes!.AsSpan().SequenceEqual(b.Bytes));
+        }
+
         if (_body is byte[] left && other._body is byte[] right)
         {
             return left.AsSpan().SequenceEqual(right);
@@ -829,7 +923,12 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// <inheritdoc/>
     public override int GetHashCode() => HashCode.Combine(
         StoredFrontmatter.GetHashCode(),
-        _body is string body ? body.GetHashCode(StringComparison.Ordinal) : _compactBodyHash);
+        _body switch
+        {
+            string body => body.GetHashCode(StringComparison.Ordinal),
+            EvictableBodyCache.Slot { Version.Token: not null } slot => slot.Version.GetHashCode(),
+            _ => _compactBodyHash,
+        });
 }
 
 /// <summary>

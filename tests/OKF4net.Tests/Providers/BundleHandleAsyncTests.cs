@@ -13,6 +13,100 @@ public class BundleHandleAsyncTests
 
     private static InMemoryBundleProvider Store() => new InMemoryBundleProvider().Add("a.md", $"---\n{Fm}\n---\n\nA\n");
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Evictable_mismatch_invalidates_once_and_late_reads_cannot_invalidate_a_successor(bool failBeforePublication)
+    {
+        var storage = Store().Add("b.md", $"---\n{Fm}\n---\n\nB\n");
+        var gated = new GatedProvider(storage);
+        gated.Gate.SetResult();
+        using var handle = new BundleHandle(gated, EvictableBodyTests.Options(), BundleRefreshPolicy.Manual);
+        var original = await handle.GetCurrentAsync();
+        storage.Add("a.md", $"---\n{Fm}\n---\n\nNew A\n");
+        storage.Add("b.md", $"---\n{Fm}\n---\n\nNew B\n");
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gated.PinnedRead = async (key, version, ct) =>
+        {
+            if (key.Name == "b.md")
+            {
+                entered.SetResult();
+                await release.Task;
+            }
+
+            return await storage.ReadAsync(key, version, ct);
+        };
+        var oldRead = original.Concepts[1].Document.GetBodyAsync().AsTask();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        if (failBeforePublication)
+        {
+            await Assert.ThrowsAsync<BundleVersionMismatchException>(async () => await original.Concepts[0].Document.GetBodyAsync());
+            Assert.True(handle.IsStale);
+        }
+
+        gated.Close();
+        var reload = failBeforePublication ? handle.GetCurrentAsync() : handle.RefreshAsync();
+        Assert.False(reload.IsCompleted);
+        if (failBeforePublication)
+        {
+            release.SetResult();
+            await Assert.ThrowsAsync<BundleVersionMismatchException>(() => oldRead);
+        }
+
+        gated.Gate.SetResult();
+        var successor = await reload;
+        if (!failBeforePublication)
+        {
+            release.SetResult();
+            await Assert.ThrowsAsync<BundleVersionMismatchException>(() => oldRead);
+        }
+
+        Assert.NotSame(original, successor);
+        Assert.Same(successor, await handle.GetCurrentAsync());
+        Assert.False(handle.IsStale);
+        Assert.Equal(2, gated.Enumerations);
+    }
+
+    [Fact]
+    public async Task A_failed_reload_after_a_body_mismatch_retains_the_original_image_and_obligation()
+    {
+        var storage = Store();
+        using var handle = new BundleHandle(storage, EvictableBodyTests.Options(), BundleRefreshPolicy.Manual);
+        var original = await handle.GetCurrentAsync();
+        storage.Add("a.md", $"---\n{Fm}\n---\n\nNew\n");
+        await Assert.ThrowsAsync<BundleVersionMismatchException>(async () => await original.Concepts[0].Document.GetBodyAsync());
+        storage.FailVersionWith = new IOException("transient");
+        Assert.Same(original, await handle.GetCurrentAsync());
+        Assert.NotNull(handle.LastLoadError);
+        Assert.True(handle.IsStale);
+        storage.FailVersionWith = null;
+        var refreshed = await handle.GetCurrentAsync();
+        Assert.NotSame(original, refreshed);
+        Assert.Equal("New", await refreshed.Concepts[0].Document.GetBodyAsync());
+    }
+
+    [Fact]
+    public async Task Publication_between_the_image_check_and_invalidation_causes_one_extra_reload()
+    {
+        var storage = Store();
+        using var handle = new BundleHandle(storage, EvictableBodyTests.Options(), BundleRefreshPolicy.Manual);
+        var original = await handle.GetCurrentAsync();
+        storage.Add("a.md", $"---\n{Fm}\n---\n\nNew\n");
+        Bundle? publishedDuringInvalidation = null;
+        handle.BeforeBodyMismatchInvalidation = () => publishedDuringInvalidation = handle.Refresh();
+
+        await Assert.ThrowsAsync<BundleVersionMismatchException>(async () => await original.Concepts[0].Document.GetBodyAsync());
+        Assert.NotNull(publishedDuringInvalidation);
+        Assert.NotSame(original, publishedDuringInvalidation);
+        Assert.True(handle.IsStale);
+        var refreshed = await handle.GetCurrentAsync();
+        Assert.NotSame(publishedDuringInvalidation, refreshed);
+        Assert.Same(refreshed, await handle.GetCurrentAsync());
+        Assert.Equal(3, storage.Calls.Count(call => call == "enumerate "));
+    }
+
     [Fact]
     public async Task N_concurrent_GetCurrentAsync_calls_enumerate_once_and_share_the_image()
     {

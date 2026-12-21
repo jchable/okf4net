@@ -15,6 +15,26 @@ namespace OKF4net.Tests.Catalog;
 /// </summary>
 public class CatalogHandleTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Invalid_body_options_are_reported_as_catalog_configuration(bool useSelector)
+    {
+        using var root = new TempDir();
+        root.Write("a/x.md", Doc);
+        root.Write("catalog.json", """{ "version": 1, "sources": [ { "id": "a", "path": "./a" } ] }""");
+        var invalid = new BundleBodyOptions { Storage = (BundleBodyStorageMode)42 };
+        var failure = Assert.Throws<CatalogException>(() => new FileKnowledgeCatalog(new KnowledgeCatalogOptions
+        {
+            CatalogRoot = root.Path,
+            CatalogFilePath = Path.Combine(root.Path, "catalog.json"),
+            WatchForChanges = false,
+            LoadOptions = new BundleLoadOptions { BodyOptions = useSelector ? null : invalid },
+            BodyOptionsFor = _ => useSelector ? invalid : null,
+        }));
+        Assert.Contains("InvalidBodyOptions", failure.Message, StringComparison.Ordinal);
+    }
+
     private const string Doc = "---\ntype: Note\ntitle: A\ndescription: d\n---\nAlpha.\n";
 
     private static FileKnowledgeCatalog Catalog(

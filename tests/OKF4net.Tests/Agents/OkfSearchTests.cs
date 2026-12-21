@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // the obsolete synchronous tool methods are the subject (#152): kept one version, bridged over a provider that completes synchronously
 using OKF4net.Agents;
+using OKF4net.Providers;
+using OKF4net.Tests.Providers;
 
 namespace OKF4net.Tests.Agents;
 
@@ -13,6 +15,21 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfSearchTests
 {
+    [Fact]
+    public async Task Evictable_search_reports_coverage_for_zero_hits_and_withholds_partial_results()
+    {
+        var storage = new InMemoryBundleProvider().Add("a.md", "---\ntype: Note\n---\n\nneedle");
+        using var handle = new BundleHandle(storage, EvictableBodyTests.Options(), BundleRefreshPolicy.Manual);
+        var tools = new OkfBundleTools(handle);
+        var empty = await tools.SearchAsync("unknown");
+        Assert.Contains("Concepts scored without their body: 0.", empty);
+        Assert.Contains("No results for query 'unknown'.", empty);
+
+        storage.Add("a.md", "---\ntype: Note\n---\n\nchanged");
+        var failed = await tools.SearchAsync("needle");
+        Assert.Equal("Concepts scored without their body: 0.\nConcept body changed since the bundle was loaded. Refresh required.\n", failed);
+    }
+
     [Theory]
     [InlineData("archived", "next quarter", "unknown (archived)")]
     [InlineData("Deprecated", "[2026-01-01]", "unknown (Deprecated)")]

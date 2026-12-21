@@ -465,8 +465,17 @@ public static class BundleValidator
     /// <param name="bundle">The loaded bundle to validate.</param>
     /// <param name="clock">Supplies "now" for staleness checks (§5.5); defaults to <see cref="SystemClock"/>.</param>
     /// <exception cref="BundleLoadException">A provider failure or raw storage error occurred while looking up or reading <c>index.md</c> or <c>log.md</c> (#247, #278).</exception>
-    public static ValidationReport Validate(Bundle bundle, IOkfClock? clock = null) =>
-        SyncBridge.RunCancellable(ct => ValidateAsync(bundle, clock, ct));
+    /// <exception cref="InvalidOperationException">The bundle has evictable bodies. Use <see cref="ValidateAsync"/>.</exception>
+    public static ValidationReport Validate(Bundle bundle, IOkfClock? clock = null)
+    {
+        ArgumentNullException.ThrowIfNull(bundle);
+        if (bundle.UsesEvictableBodies)
+        {
+            throw new InvalidOperationException("The concept body is not resident. Use ValidateAsync.");
+        }
+
+        return SyncBridge.RunCancellable(ct => ValidateAsync(bundle, clock, ct));
+    }
 
     /// <summary>
     /// <see cref="Validate"/> without the blocking (#152): the same §11 findings, in the same order,
@@ -750,7 +759,9 @@ public static class BundleValidator
                 .Select(s => s.Id)
                 .Where(id => !string.IsNullOrEmpty(id))
                 .ToHashSet(StringComparer.Ordinal);
-            using (var body = concept.Document.ReadBody())
+            using (var body = bundle.UsesEvictableBodies
+                ? new OkfDocument.BodyBuffer(await concept.Document.GetBodyAsync(ct).ConfigureAwait(false))
+                : concept.Document.ReadBody())
             {
                 foreach (var key in LinkScanner.ExtractFootnoteReferences(body.Text))
                 {

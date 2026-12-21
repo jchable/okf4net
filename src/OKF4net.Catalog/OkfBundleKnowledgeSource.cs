@@ -157,18 +157,19 @@ public sealed class OkfBundleKnowledgeSource : IKnowledgeSource
                     $"Source '{Id}' bundle at '{LocationForDiagnostic}' could not be loaded ({e.GetType().Name})."));
         }
 
-        var scored = ConceptSearch.Search(bundle.Concepts, query.Text, query.Tag);
+        var search = await ConceptSearch.SearchAsync(bundle, query.Text, query.Tag, includeExcerpts: true, ct).ConfigureAwait(false);
 
-        var passages = scored
-            .Select(hit =>
+        var passages = search.Hits
+            .Select(result =>
             {
+                var hit = result.Match;
                 var fm = hit.Concept.Document.StoredFrontmatter;
                 var lc = fm.Lifecycle;
                 return new KnowledgePassage(
                     SourceId: Id,
                     ConceptId: hit.Concept.Id.ToString(),
                     Title: fm.Title,
-                    Excerpt: ConceptSearch.Excerpt(hit.Concept.Document.Body, query.Text) ?? string.Empty,
+                    Excerpt: result.Excerpt ?? string.Empty,
                     Score: hit.Score,
                     BundleRelativePath: RelativePathOf(bundle, hit.Concept),
                     TrustTier: fm.TrustTier,
@@ -181,7 +182,10 @@ public sealed class OkfBundleKnowledgeSource : IKnowledgeSource
         // `(List<KnowledgePassage>)result.Passages` and mutate a published
         // KnowledgeSearchResult (same reasoning as KnowledgeContext's own
         // passages/diagnostics; see GroupedKnowledgeResolver).
-        return new KnowledgeSearchResult(passages.AsReadOnly(), null);
+        return new KnowledgeSearchResult(passages.AsReadOnly(), KnowledgeDiagnostic.ForBodyCoverage(Id, search.Coverage))
+        {
+            BodyCoverage = search.Coverage,
+        };
     }
 
     /// <summary>

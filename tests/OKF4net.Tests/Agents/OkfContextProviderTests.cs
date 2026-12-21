@@ -4,6 +4,8 @@ using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using OKF4net.Agents;
 using OKF4net.Catalog;
+using OKF4net.Providers;
+using OKF4net.Tests.Providers;
 
 namespace OKF4net.Tests.Agents;
 
@@ -29,6 +31,35 @@ namespace OKF4net.Tests.Agents;
 /// </remarks>
 public class OkfContextProviderTests
 {
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1000)]
+    public async Task Evictable_context_pins_the_index_and_bodies_and_prefers_status_to_content(int budget)
+    {
+        var storage = new InMemoryBundleProvider()
+            .Add("index.md", "# Old index")
+            .Add("a.md", "---\ntype: Note\n---\n\nneedle");
+        using var handle = new BundleHandle(storage, EvictableBodyTests.Options(), BundleRefreshPolicy.Manual);
+        _ = await handle.GetCurrentAsync();
+        storage.Add("index.md", "# New index");
+        storage.FailReadOf("a.md", new IOException("private\nprovider\vendpoint"));
+        var provider = new OkfContextProvider(new OkfBundleTools(handle), new OkfContextProviderOptions { TokenBudget = budget });
+        var result = await provider.ProvideForTest(BuildInvokingContext("needle"), CancellationToken.None);
+        var text = Assert.Single(result.Messages!).Text;
+        const string statuses = "Concepts scored without their body: 0.\nA required concept body could not be read. Search unavailable.\nRoot index unavailable at the loaded version. Showing the bundle listing.\n";
+        Assert.StartsWith(statuses, text, StringComparison.Ordinal);
+        Assert.DoesNotContain("private", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("New index", text, StringComparison.Ordinal);
+        if (budget == 1)
+        {
+            Assert.Equal(statuses, text);
+        }
+        else
+        {
+            Assert.Contains("<okf-context", text, StringComparison.Ordinal);
+        }
+    }
+
     [Theory]
     [InlineData(StaleMode.Use, true)]
     [InlineData(StaleMode.Strict, false)]

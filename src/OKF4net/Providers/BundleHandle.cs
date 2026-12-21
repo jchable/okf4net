@@ -189,6 +189,9 @@ public sealed class BundleHandle : IDisposable
     /// </summary>
     public void Invalidate() => Interlocked.Increment(ref _required);
 
+    /// <summary>Test seam at the publication race between the image check and invalidation.</summary>
+    internal Action? BeforeBodyMismatchInvalidation { get; set; }
+
     /// <summary>
     /// Ends the subscription to the provider's change signals. A <see cref="BundleRefreshMode.Notify"/>
     /// handle should be disposed: the subscription closure captures the handle, so a long-lived
@@ -358,6 +361,11 @@ public sealed class BundleHandle : IDisposable
         {
             var bundle = await Bundle.LoadAsync(Provider, Options, CancellationToken.None).ConfigureAwait(false);
             var image = new Image(bundle, startedAt);
+            if (bundle.UsesEvictableBodies)
+            {
+                AttachMismatchCallback(bundle, new WeakReference<BundleHandle>(this));
+            }
+
             Volatile.Write(ref _image, image);
             Volatile.Write(ref _lastLoadError, null);
             Volatile.Write(ref _stale, false);
@@ -391,4 +399,14 @@ public sealed class BundleHandle : IDisposable
             return new Outcome(previous, failure);
         }
     }
+
+    private static void AttachMismatchCallback(Bundle bundle, WeakReference<BundleHandle> owner) =>
+        bundle.OnLoadedVersionMismatch(() =>
+        {
+            if (owner.TryGetTarget(out var handle) && ReferenceEquals(Volatile.Read(ref handle._image)?.Bundle, bundle))
+            {
+                handle.BeforeBodyMismatchInvalidation?.Invoke();
+                handle.Invalidate();
+            }
+        });
 }

@@ -98,4 +98,7 @@ public enum CatalogDiagnosticCode
 
     /// <summary>A source's provider could not be created: its factory's <see cref="IBundleProviderFactory.Create"/>, or the handle over the provider it returned, threw.</summary>
     ProviderUnavailable,
+
+    /// <summary>The host's default or per-source body storage options are invalid.</summary>
+    InvalidBodyOptions,
 }

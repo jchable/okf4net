@@ -89,11 +89,22 @@ public sealed class BundleWriteNotCommittedException(BundleKey key, Exception in
 }
 
 /// <summary>A read with an expected version found a different one (pinning, spec §5.4).</summary>
-public sealed class BundleVersionMismatchException(BundleKey key)
-    : BundleProviderException($"'{key}' is no longer the version that was observed")
+public sealed class BundleVersionMismatchException : BundleProviderException
 {
+    /// <summary>Creates a version mismatch reported by a provider.</summary>
+    public BundleVersionMismatchException(BundleKey key)
+        : this(key, $"'{key}' is no longer the version that was observed")
+    {
+    }
+
+    internal static BundleVersionMismatchException ForLoadedVersion(BundleKey key) =>
+        new(key, "The object changed since the bundle was loaded. Refresh required.");
+
+    private BundleVersionMismatchException(BundleKey key, string message)
+        : base(message) => Key = key;
+
     /// <summary>The key whose version changed.</summary>
-    public BundleKey Key { get; } = key;
+    public BundleKey Key { get; }
 }
 
 /// <summary>No object under the key.</summary>

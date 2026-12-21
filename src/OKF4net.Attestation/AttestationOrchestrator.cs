@@ -236,7 +236,20 @@ public sealed class AttestationOrchestrator
         }
 
         SanctionedComputation resolved;
-        var computation = concept.Document.Computation();
+        SanctionedComputation computation;
+        try
+        {
+            computation = await concept.Document.ComputationAsync(ct).ConfigureAwait(false);
+        }
+        catch (BundleVersionMismatchException)
+        {
+            return Refused("the concept body changed since the bundle was loaded", imageOutdated: true);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            ct.ThrowIfCancellationRequested();
+            return Refused($"the concept body could not be read ({e.GetType().Name})", imageOutdated: false);
+        }
         switch (computation.Source)
         {
             case ComputationSource.Inline when !string.IsNullOrEmpty(computation.InlineCode):

@@ -191,8 +191,34 @@ internal static class SnapshotMemory
 
     /// <summary>Compact storage replaces the full-source UTF-16 charge with its retained text and body array.</summary>
     internal static long OfCompactDocument(OkfDocument document) =>
-        CompactBodySlotBytes + ((document.CompactBodyByteCount + 7L) & ~7L)
+        OfBodyArray(document.CompactBodyByteCount)
         + OfUtf16(document.FrontmatterTextLength);
+
+    internal static long OfBodyArray(int byteCount) =>
+        CompactBodySlotBytes + ((byteCount + 7L) & ~7L);
+
+    internal const long EvictableCacheBytes = 512;
+
+    // The slot includes its recency links and its shared-flight reference.
+    private const long EvictableBodySlotBytes = 112;
+
+    internal static long OfEvictableDocument(OkfDocument document, EvictableBodyCache.Slot slot) =>
+        EvictableBodySlotBytes + OfUtf16(document.FrontmatterTextLength)
+        + (slot.Version.Token is null ? OfBodyArray(slot.ByteCount) : 0);
+
+    // PerObjectBytes already covers the ordinary SHA-256 token in the object's version entry.
+    internal static long OfExtraVersionToken(BundleObjectVersion version) =>
+        OfUtf16(Math.Max(0, (version.Token?.Length ?? 0) - 64));
+
+    internal static long OfVersionToken(BundleObjectVersion? version) =>
+        version?.Token is { } token ? 24 + OfUtf16(token.Length) : 0;
+
+    internal static long OfExecutableSurvey(ExecutableResourceSurvey survey) =>
+        384 + OfResource(survey.Computation) + OfResource(survey.Attester);
+
+    private static long OfResource(ExecutableResource resource) =>
+        (resource.Key is { } key ? OfName(key, string.Empty) : 0)
+        + OfVersionToken(resource.Version);
 
     // Charge scanned §6 link text before reading further concepts.
     internal static long OfCompactScannedLinks(IReadOnlyList<ConceptLink> links) =>

@@ -636,49 +636,16 @@ public sealed class OkfBundleTools
             }
 
             var conceptKey = concept.Key ?? id.ToKey();
-            var text = new ModelTextBuilder();
-            text.Line($"# {DisplayTitle(concept, concept.Id.ToString())}").Line();
-
-            var fm = concept.Document.StoredFrontmatter;
-            var header = new ModelTextBuilder().LifecycleHeader(fm.Lifecycle, fm.TrustTier, Now);
-            if (!header.IsEmpty)
+            string text;
+            bool frontmatterShown;
+            try
             {
-                text.Include(header).Line();
+                (text, frontmatterShown) = await RenderConceptAsync(bundle, concept, describeUnreadable, ct).ConfigureAwait(false);
             }
-
-            if (bundle.ReplacementOf(id).Replacement is { } replacement)
+            catch (Exception e) when (bundle.UsesEvictableBodies && BodySearchText.IsReadFailure(e, ct))
             {
-                text.Line($"superseded by {replacement}").Line();
-            }
-
-            // A frontmatter not shown (past the display limit, or a tag only %TAG can write) leaves
-            // the rendering partial: nothing is recorded, so no rewrite can drop what the model
-            // never saw (ruling R35), and the tool says so, as for an oversized object.
-            var frontmatterShown = AppendFrontmatterBlock(text, fm);
-            if (!frontmatterShown && describeUnreadable)
-            {
-                text.Line($"It cannot be rewritten through this tool: its frontmatter was not shown.").Line();
-            }
-
-            // The body is the one multi-line value here: fenced, so that a body line reading
-            // "## Backlinks" cannot pass for the real section below (#122).
-            text.Block(BlockKind.ConceptBody, concept.Document.Body).Line();
-            AppendSection(text, "Outgoing links", FormatOutgoingLinks(bundle.LinksFrom(id)));
-            text.Line();
-            AppendSection(text, "Backlinks", FormatBacklinks(bundle.Backlinks(id)));
-
-            if (fm.IsAttestedComputation)
-            {
-                text.Line();
-                AppendContractSummary(text, fm.ComputationContract);
-                if (_orchestrator is not null)
-                {
-                    text.Line($"(Use okf_get_computation for the full computation source; okf_run_computation to run it.)");
-                }
-                else
-                {
-                    text.Line($"(Use okf_get_computation for the full computation source.)");
-                }
+                ct.ThrowIfCancellationRequested();
+                return BodySearchText.ReadFailure(e);
             }
 
             // Recorded only now, after a complete rendering (an exception above shows nothing).
@@ -688,9 +655,65 @@ public sealed class OkfBundleTools
                 shownVersion = objectVersion;
             }
 
-            return text.ToString();
+            return text;
         }).ConfigureAwait(false);
         return (result, shownKey, shownVersion);
+    }
+
+    internal async Task<string> ReadPinnedConceptAsync(Bundle bundle, Concept concept, CancellationToken ct) =>
+        (await RenderConceptAsync(bundle, concept, describeUnreadable: false, ct).ConfigureAwait(false)).Text;
+
+    private async ValueTask<(string Text, bool FrontmatterShown)> RenderConceptAsync(
+        Bundle bundle, Concept concept, bool describeUnreadable, CancellationToken ct)
+    {
+        var body = await concept.Document.GetBodyAsync(ct).ConfigureAwait(false);
+        var id = concept.Id;
+        var text = new ModelTextBuilder();
+        text.Line($"# {DisplayTitle(concept, concept.Id.ToString())}").Line();
+
+        var fm = concept.Document.StoredFrontmatter;
+        var header = new ModelTextBuilder().LifecycleHeader(fm.Lifecycle, fm.TrustTier, Now);
+        if (!header.IsEmpty)
+        {
+            text.Include(header).Line();
+        }
+
+        if (bundle.ReplacementOf(id).Replacement is { } replacement)
+        {
+            text.Line($"superseded by {replacement}").Line();
+        }
+
+        // A frontmatter not shown (past the display limit, or a tag only %TAG can write) leaves
+        // the rendering partial: nothing is recorded, so no rewrite can drop what the model
+        // never saw (ruling R35), and the tool says so, as for an oversized object.
+        var frontmatterShown = AppendFrontmatterBlock(text, fm);
+        if (!frontmatterShown && describeUnreadable)
+        {
+            text.Line($"It cannot be rewritten through this tool: its frontmatter was not shown.").Line();
+        }
+
+        // The body is the one multi-line value here: fenced, so that a body line reading
+        // "## Backlinks" cannot pass for the real section below (#122).
+        text.Block(BlockKind.ConceptBody, body).Line();
+        AppendSection(text, "Outgoing links", FormatOutgoingLinks(bundle.LinksFrom(id)));
+        text.Line();
+        AppendSection(text, "Backlinks", FormatBacklinks(bundle.Backlinks(id)));
+
+        if (fm.IsAttestedComputation)
+        {
+            text.Line();
+            AppendContractSummary(text, fm.ComputationContract);
+            if (_orchestrator is not null)
+            {
+                text.Line($"(Use okf_get_computation for the full computation source; okf_run_computation to run it.)");
+            }
+            else
+            {
+                text.Line($"(Use okf_get_computation for the full computation source.)");
+            }
+        }
+
+        return (text.ToString(), frontmatterShown);
     }
 
     /// <summary>
@@ -798,50 +821,92 @@ public sealed class OkfBundleTools
                 // neither pass for a generated listing or an error message nor leave a fence
                 // open behind it (in the context provider's root element above all).
                 var index = (await bundle.ReadResourceTextAsync(indexKey, null, ct).ConfigureAwait(false)).Text;
-                if (index.Length > 0 && index[0] == (char)0xFEFF)
-                {
-                    index = index[1..];
-                }
-
-                // Shown as okf_read_concept shows stored text (BlockKind.IndexText): an invisible,
-                // bidi or control character, a tag character included, is a visible escape of up to
-                // nine characters. Counted, not built, first: the escaped form may not outgrow the
-                // larger of twice the file and the display limit, so a control-filled index is not
-                // shown eight times its size, while an index past the limit is not hidden over a few
-                // escapes (bounded by the file's length alone, one escape would leave it no room).
-                var bound = Math.Max(2L * index.Length, YamlEmitter.MaxDisplayChars);
-                var shownLength = ModelTextBuilder.ShownStoredTextLength(index, bound);
-                var text = new ModelTextBuilder();
-                if (shownLength > bound)
-                {
-                    return segments.Length == 0
-                        ? text.Line($"index.md of the bundle root cannot be shown: with its invisible, bidi or control characters written as \\u{{XXXX}}, it would be too long.").ToString()
-                        : text.Line($"index.md of '{relPath}' cannot be shown: with its invisible, bidi or control characters written as \\u{{XXXX}}, it would be too long.").ToString();
-                }
-
-                if (segments.Length == 0)
-                {
-                    text.Line($"index.md of the bundle root:");
-                }
-                else
-                {
-                    text.Line($"index.md of '{relPath}':");
-                }
-
-                // Every escape is longer than its character, and only a CRLF's CR is dropped: the
-                // text holds a character to escape exactly when it is shown longer than that.
-                if (shownLength > index.Length - CountCrLf(index))
-                {
-                    text.Line($"An invisible, bidi or control character other than a tab is shown as \\u{{XXXX}}, and a CRLF as a line feed.");
-                }
-
-                return text.Block(BlockKind.IndexText, index).ToString();
+                return FormatBrowseIndex(index, relPath);
             }
             catch (FileNotFoundException)
             {
                 return BuildLevelListing(bundle, segments, relPath);
             }
         }).ConfigureAwait(false);
+    }
+
+    internal async Task<(string Text, bool IndexUnavailable)> ReadRootBlockAsync(Bundle bundle, CancellationToken ct)
+    {
+        var key = BundleKey.Parse(IndexFilename);
+        if (!bundle.UsesEvictableBodies)
+        {
+            var text = await RunToolAsync(async () =>
+            {
+                try
+                {
+                    var (index, _) = await bundle.ReadResourceTextAsync(key, null, ct).ConfigureAwait(false);
+                    return FormatBrowseIndex(index, string.Empty);
+                }
+                catch (FileNotFoundException)
+                {
+                    return BuildLevelListing(bundle, [], string.Empty);
+                }
+            }).ConfigureAwait(false);
+            return (text, false);
+        }
+
+        if (bundle.RootIndexVersion is { Token: not null } version)
+        {
+            try
+            {
+                var index = await bundle.ReadAtLoadedVersionAsync(key, version, ct).ConfigureAwait(false);
+                return (FormatBrowseIndex(index, string.Empty), false);
+            }
+            catch (Exception e) when (BodySearchText.IsReadFailure(e, ct))
+            {
+                ct.ThrowIfCancellationRequested();
+                return (BuildLevelListing(bundle, [], string.Empty), true);
+            }
+        }
+
+        return (BuildLevelListing(bundle, [], string.Empty), bundle.IndexKeys.Contains(key));
+    }
+
+    private static string FormatBrowseIndex(string index, string relPath)
+    {
+        if (index.Length > 0 && index[0] == (char)0xFEFF)
+        {
+            index = index[1..];
+        }
+
+        // Shown as okf_read_concept shows stored text (BlockKind.IndexText): an invisible,
+        // bidi or control character, a tag character included, is a visible escape of up to
+        // nine characters. Counted, not built, first: the escaped form may not outgrow the
+        // larger of twice the file and the display limit, so a control-filled index is not
+        // shown eight times its size, while an index past the limit is not hidden over a few
+        // escapes (bounded by the file's length alone, one escape would leave it no room).
+        var bound = Math.Max(2L * index.Length, YamlEmitter.MaxDisplayChars);
+        var shownLength = ModelTextBuilder.ShownStoredTextLength(index, bound);
+        var text = new ModelTextBuilder();
+        if (shownLength > bound)
+        {
+            return relPath.Length == 0
+                ? text.Line($"index.md of the bundle root cannot be shown: with its invisible, bidi or control characters written as \\u{{XXXX}}, it would be too long.").ToString()
+                : text.Line($"index.md of '{relPath}' cannot be shown: with its invisible, bidi or control characters written as \\u{{XXXX}}, it would be too long.").ToString();
+        }
+
+        if (relPath.Length == 0)
+        {
+            text.Line($"index.md of the bundle root:");
+        }
+        else
+        {
+            text.Line($"index.md of '{relPath}':");
+        }
+
+        // Every escape is longer than its character, and only a CRLF's CR is dropped: the
+        // text holds a character to escape exactly when it is shown longer than that.
+        if (shownLength > index.Length - CountCrLf(index))
+        {
+            text.Line($"An invisible, bidi or control character other than a tab is shown as \\u{{XXXX}}, and a CRLF as a line feed.");
+        }
+
+        return text.Block(BlockKind.IndexText, index).ToString();
     }
 
     /// <summary>
@@ -946,38 +1011,34 @@ public sealed class OkfBundleTools
 
             var effectiveTag = string.IsNullOrWhiteSpace(tag) ? null : tag;
             var bundle = await GetBundleAsync(ct).ConfigureAwait(false);
-            var scored = ConceptSearch.Search(bundle.Concepts, query, tag);
+            var search = await ConceptSearch.SearchAsync(bundle, query, tag, bundle.UsesEvictableBodies, ct).ConfigureAwait(false);
+            var text = BodySearchText.Append(new ModelTextBuilder(), [search.Coverage]);
 
-            if (scored.Count == 0)
+            if (search.Coverage.Issues.Count > 0)
+            {
+                return text.ToString();
+            }
+
+            if (search.Hits.Count == 0)
             {
                 // Folded, like the results header: this line is a tool result
                 // of its own, and `query`/`tag` being the caller's arguments
                 // says nothing about what they carry.
+                if (!text.IsEmpty)
+                {
+                    return (effectiveTag is null
+                        ? text.Line($"No results for query '{query}'.")
+                        : text.Line($"No results for query '{query}' with tag '{effectiveTag}'.")).ToString();
+                }
+
                 return effectiveTag is null
                     ? ModelTextBuilder.Message($"No results for query '{query}'.")
                     : ModelTextBuilder.Message($"No results for query '{query}' with tag '{effectiveTag}'.");
             }
 
-            return FormatSearchResults(bundle, query, effectiveTag, scored, Now);
+            return FormatSearchResults(text, bundle, query, effectiveTag, search.Hits, Now);
         }).ConfigureAwait(false);
     }
-
-    /// <summary>
-    /// Scores every candidate concept against <paramref name="query"/>
-    /// (optionally restricted to concepts carrying <paramref name="tag"/>):
-    /// the shared seam behind <see cref="Search"/> and
-    /// <see cref="OKF4net.Agents.OkfContextProvider"/>'s progressive
-    /// disclosure. A thin delegate onto the core, byte-identical
-    /// <see cref="OKF4net.ConceptSearch.Search"/> (weights, score&gt;0 filter,
-    /// ordering) over <see cref="GetBundle"/>'s concepts, so the two can
-    /// never drift apart. Assumes <paramref name="query"/> has already been
-    /// validated non-null/blank by the caller (mirroring <see cref="Search"/>'s
-    /// own precondition); a query that splits into zero terms yields an empty
-    /// result rather than throwing.
-    /// </summary>
-    /// <summary><see cref="ScoreConceptsForAsync"/> without the blocking (#152): the image loaded asynchronously, the one shared scorer.</summary>
-    internal async Task<IReadOnlyList<ScoredConcept>> ScoreConceptsForAsync(string query, string? tag, CancellationToken ct) =>
-        ConceptSearch.Search((await GetBundleAsync(ct).ConfigureAwait(false)).Concepts, query, tag);
 
     /// <summary>
     /// Audits the bundle's trust, freshness and lifecycle signals (§5.3–§5.5):
@@ -1846,9 +1907,43 @@ public sealed class OkfBundleTools
             AppendContractSummary(text, fm.ComputationContract);
             text.Line().Line($"## Source");
 
-            var computation = concept.Document.Computation();
+            SanctionedComputation computation;
+            try
+            {
+                computation = await concept.Document.ComputationAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception e) when (bundle.UsesEvictableBodies && BodySearchText.IsReadFailure(e, ct))
+            {
+                ct.ThrowIfCancellationRequested();
+                return BodySearchText.ReadFailure(e);
+            }
+
             switch (computation)
             {
+                case { Source: ComputationSource.File, Path.Length: > 0 } file when bundle.UsesEvictableBodies:
+                    if (!bundle.ExecutableResources.TryGetValue(id, out var survey)
+                        || survey.Computation is not { IsPinned: true, Key: { } key, Version: { } version })
+                    {
+                        return ModelTextBuilder.Message($"The computation file was unavailable when the bundle was loaded.");
+                    }
+
+                    try
+                    {
+                        var pinnedSource = await bundle.ReadAtLoadedVersionAsync(key, version, ct).ConfigureAwait(false);
+                        ShowFile(file.Path!, pinnedSource, key, version);
+                    }
+                    catch (BundleVersionMismatchException)
+                    {
+                        return ModelTextBuilder.Message($"The computation file changed since the bundle was loaded. Refresh required.");
+                    }
+                    catch (Exception e) when (BodySearchText.IsReadFailure(e, ct))
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        return ModelTextBuilder.Message($"The computation file could not be read.");
+                    }
+
+                    break;
+
                 case { Source: ComputationSource.File, Path.Length: > 0 } file:
                     var (resolvedKey, status) = await bundle.ResolveResourceKeyAsync(concept, file.Path!, ct).ConfigureAwait(false);
                     if (status != ResourceResolutionStatus.Resolved)
@@ -1884,14 +1979,7 @@ public sealed class OkfBundleTools
                         break;
                     }
 
-                    text.Line($"File: {file.Path}").Line();
-
-                    // Fenced longer than any backtick run in the source, so a line of
-                    // three backticks in it no longer closes the block early (#122).
-                    text.Block(BlockKind.ComputationSource, source);
-                    shownFile = resolvedKey;
-                    shownFileVersion = readVersion;
-                    Shown();
+                    ShowFile(file.Path!, source, resolvedKey!, readVersion);
                     break;
 
                 case { Source: ComputationSource.Inline, InlineCode.Length: > 0 } inline:
@@ -1905,6 +1993,14 @@ public sealed class OkfBundleTools
             }
 
             return text.ToString();
+
+            void ShowFile(string path, string source, BundleKey key, BundleObjectVersion version)
+            {
+                text.Line($"File: {path}").Line().Block(BlockKind.ComputationSource, source);
+                shownFile = key;
+                shownFileVersion = version;
+                Shown();
+            }
 
             // The code was shown: the concept (contract and code) at the version of this image.
             void Shown()
@@ -2087,7 +2183,7 @@ public sealed class OkfBundleTools
                 var captured = await AttestationOrchestrator.CaptureAsync(bundle, concept, fileVersion, cancellationToken).ConfigureAwait(false);
                 if (captured.Capture is null)
                 {
-                    if (captured.ImageOutdated)
+                    if (captured.ImageOutdated && !bundle.LoadedVersionInvalidated)
                     {
                         InvalidateBundle();
                     }
@@ -2143,12 +2239,14 @@ public sealed class OkfBundleTools
     /// </summary>
     private static bool IsCapturable(Bundle bundle, Concept concept)
     {
-        var computation = concept.Document.Computation();
+        var computation = bundle.UsesEvictableBodies
+            ? concept.Document.ComputationFromFrontmatter() ?? new(ComputationSource.Inline, null, null)
+            : concept.Document.Computation();
         var survey = bundle.ExecutableResources.TryGetValue(concept.Id, out var found) ? found : null;
         return survey is { Attester: { State: ExecutableResourceState.Pinned, Key: not null, Version: not null } }
             && computation.Source switch
             {
-                ComputationSource.Inline => !string.IsNullOrEmpty(computation.InlineCode),
+                ComputationSource.Inline => bundle.UsesEvictableBodies ? concept.Document.HadInlineComputation : !string.IsNullOrEmpty(computation.InlineCode),
                 ComputationSource.File => !string.IsNullOrEmpty(computation.Path)
                     && survey.Computation is { State: ExecutableResourceState.Pinned, Key: not null, Version: not null },
                 _ => false,
@@ -2185,7 +2283,9 @@ public sealed class OkfBundleTools
     {
         fileVersion = null;
         deferred = false;
-        var computation = concept.Document.Computation();
+        var computation = bundle.UsesEvictableBodies
+            ? concept.Document.ComputationFromFrontmatter() ?? new(ComputationSource.Inline, null, null)
+            : concept.Document.Computation();
         if (!GateCapturable(bundle, concept)
             || !bundle.ExecutableResources.TryGetValue(concept.Id, out var survey))
         {
@@ -2320,7 +2420,7 @@ public sealed class OkfBundleTools
 
     /// <summary>
     /// Renders the 20 shown search results as markdown, with the total match count. The 20 are
-    /// picked from <paramref name="scored"/> by <see cref="ConceptSearch.TopDiversified"/>, not off
+    /// picked from <paramref name="hits"/> by <see cref="ConceptSearch.TopDiversifiedBy"/>, not off
     /// the front of it: the best-scoring hit is first, the rest are spread across top-level id
     /// families, and the printed scores therefore do not descend monotonically.
     /// Each hit is annotated with a trailing <c>[deprecated]</c> marker when its lifecycle status is
@@ -2328,7 +2428,7 @@ public sealed class OkfBundleTools
     /// <paramref name="now"/>. Unknown statuses retain their raw scalar and unreadable deadlines
     /// carry the shared malformed marker (OKF v0.3 §5.4–§5.5).
     /// </summary>
-    private static string FormatSearchResults(Bundle bundle, string query, string? tag, IReadOnlyList<ScoredConcept> scored, DateTimeOffset now)
+    private static string FormatSearchResults(ModelTextBuilder text, Bundle bundle, string query, string? tag, IReadOnlyList<ConceptSearchHit> hits, DateTimeOffset now)
     {
         const int MaxResults = 20;
 
@@ -2336,9 +2436,11 @@ public sealed class OkfBundleTools
         // `code/` subtree, the members otherwise fill all 20 slots before any
         // curated concept is reached — measured at 0 curated results in the top
         // 20 for broad queries (design §8.7).
-        var shown = ConceptSearch.TopDiversified(scored, MaxResults);
-
-        var text = new ModelTextBuilder();
+        var shown = ConceptSearch.TopDiversifiedBy(hits, hit => hit.Match.Concept.Id.Segments[0], MaxResults);
+        if (!text.IsEmpty)
+        {
+            text.Line();
+        }
 
         // `query` and `tag` are the tool's own arguments and are folded anyway:
         // an external audit of PR #108 called okf_search with a query carrying
@@ -2351,10 +2453,11 @@ public sealed class OkfBundleTools
         }
 
         text.Line().Line();
-        text.Line($"Showing {shown.Count} of {scored.Count} result(s).").Line();
+        text.Line($"Showing {shown.Count} of {hits.Count} result(s).").Line();
 
-        foreach (var (concept, score) in shown)
+        foreach (var hit in shown)
         {
+            var (concept, score) = hit.Match;
             // `title` comes from frontmatter, where a `|` block scalar carries
             // line breaks perfectly legally, and one result is one "* " line.
             var title = DisplayTitle(concept, concept.Id.ToString());
@@ -2388,7 +2491,7 @@ public sealed class OkfBundleTools
             // ConceptSearch.Excerpt returns one folded line (#122: it used to split on LF
             // only, so a CR, NEL or U+2028 inside a body line forged a line here), and the
             // hole folds it once more.
-            var excerpt = ConceptSearch.Excerpt(concept.Document.Body, query);
+            var excerpt = bundle.UsesEvictableBodies ? hit.Excerpt : ConceptSearch.Excerpt(concept.Document.Body, query);
             if (excerpt is not null)
             {
                 text.Line($"  {excerpt}");

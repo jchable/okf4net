@@ -10,8 +10,7 @@ namespace OKF4net.Viewer;
 
 /// <summary>
 /// Projects a loaded <see cref="Bundle"/> into the display model the viewer
-/// renders. Pure: performs no I/O, so it is fully testable without touching
-/// the filesystem.
+/// renders. The asynchronous projection can fetch evicted concept bodies.
 /// </summary>
 public static class SiteModel
 {
@@ -58,11 +57,28 @@ public static class SiteModel
     /// <see cref="ViewerSite.ParseErrors"/> rather than aborting.
     /// </summary>
     /// <param name="bundle">The loaded bundle to project.</param>
+    /// <exception cref="InvalidOperationException">The bundle has evictable bodies. Use <see cref="BuildAsync"/>.</exception>
     public static ViewerSite Build(Bundle bundle) => Build(bundle, MaxSiteDisplayChars);
+
+    /// <summary>Projects the loaded bundle, reading each evicted body at its loaded version.</summary>
+    /// <exception cref="BundleVersionMismatchException">A required body changed or disappeared.</exception>
+    public static ValueTask<ViewerSite> BuildAsync(Bundle bundle, CancellationToken ct = default) =>
+        BuildCoreAsync(bundle, MaxSiteDisplayChars, ct);
 
     /// <summary><see cref="Build(Bundle)"/> with the site's display limit as a parameter, so tests can reach it cheaply.</summary>
     internal static ViewerSite Build(Bundle bundle, int siteDisplayChars)
     {
+        if (bundle.UsesEvictableBodies)
+        {
+            throw new InvalidOperationException("The concept body is not resident. Use BuildAsync.");
+        }
+
+        return SyncBridge.RunCancellable(ct => BuildCoreAsync(bundle, siteDisplayChars, ct));
+    }
+
+    private static async ValueTask<ViewerSite> BuildCoreAsync(Bundle bundle, int siteDisplayChars, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         // The index first: the page head reads the trust tier and the stale
         // date from it and never re-derives them (spec §11.3, C5).
         var index = SiteIndex.Build(bundle);
@@ -82,7 +98,8 @@ public static class SiteModel
             // IndexGenerator groups an empty `type` under "Other" and expects
             // a non-null description.
             var frontmatter = concept.Document.StoredFrontmatter;
-            var page = BuildPage(bundle, concept, indexed[concept.Id.ToString()], budget);
+            var body = await concept.Document.GetBodyAsync(ct).ConfigureAwait(false);
+            var page = BuildPage(bundle, concept, indexed[concept.Id.ToString()], budget, body);
             pages.Add(page);
             entries.Add(new IndexEntry(
                 Type: frontmatter.Type ?? string.Empty,
@@ -106,7 +123,7 @@ public static class SiteModel
         };
     }
 
-    private static ViewerPage BuildPage(Bundle bundle, Concept concept, IndexConcept indexed, DisplayBudget budget)
+    private static ViewerPage BuildPage(Bundle bundle, Concept concept, IndexConcept indexed, DisplayBudget budget, string body)
     {
         var frontmatter = concept.Document.StoredFrontmatter;
 
@@ -127,13 +144,13 @@ public static class SiteModel
                 Exists: true))
             .ToList();
 
-        var displayBody = StripDuplicateTitle(concept.Document.Body, title);
+        var displayBody = StripDuplicateTitle(body, title);
         return new ViewerPage(
             concept.Id,
             title,
             PagePath(concept.Id),
             new SnapshotList<ViewerFrontmatterEntry>(FrontmatterEntries(frontmatter, budget)),
-            concept.Document.Body,
+            body,
             new SnapshotList<ViewerLink>(links),
             new SnapshotList<ViewerLink>(backlinks))
         {

@@ -29,6 +29,9 @@ public sealed class GatedProvider(InMemoryBundleProvider store, bool canWrite = 
     /// <summary>Called, with the number of names produced so far, after each listed name: a test cancels or fails here.</summary>
     public Action<int>? AfterListedName { get; set; }
 
+    /// <summary>Overrides a versioned read after the main gate opens.</summary>
+    public Func<BundleKey, BundleObjectVersion, CancellationToken, ValueTask<BundleObject>>? PinnedRead { get; set; }
+
     /// <summary>Every operation that reached the provider.</summary>
     public int Calls => Volatile.Read(ref _calls);
 
@@ -81,6 +84,11 @@ public sealed class GatedProvider(InMemoryBundleProvider store, bool canWrite = 
     {
         Interlocked.Increment(ref _calls);
         await Gate.Task.WaitAsync(ct).ConfigureAwait(false);
+        if (expected is { } version && PinnedRead is { } read)
+        {
+            return await read(key, version, ct).ConfigureAwait(false);
+        }
+
         return await store.ReadAsync(key, expected, ct).ConfigureAwait(false);
     }
 

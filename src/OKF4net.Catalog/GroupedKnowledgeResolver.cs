@@ -146,7 +146,10 @@ public sealed class GroupedKnowledgeResolver : IKnowledgeResolver
             if (result.Diagnostic is not null)
             {
                 diagnostics.Add(result.Diagnostic);
-                continue;
+                if (result.BodyCoverage is null)
+                {
+                    continue;
+                }
             }
 
             anySourceSearchedSuccessfully = true;
@@ -163,7 +166,7 @@ public sealed class GroupedKnowledgeResolver : IKnowledgeResolver
             .Where(p => query.StalePolicy.Admits(p.Lifecycle, now))
             .ToList();
 
-        if (admitted.Count == 0 && anySourceSearchedSuccessfully)
+        if (admitted.Count == 0 && anySourceSearchedSuccessfully && !diagnostics.Any(d => d.HasIncompleteBodyCoverage))
         {
             diagnostics.Add(new KnowledgeDiagnostic(
                 KnowledgeDiagnosticCode.NoMatches, null, $"No passages matched query '{query.Text}'."));

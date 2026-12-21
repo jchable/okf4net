@@ -28,11 +28,36 @@ public sealed record BundleLoadOptions
     /// <summary>Storage for parsed concept bodies. The default (<see langword="null"/>) keeps UTF-16 strings.</summary>
     public BundleBodyOptions? BodyOptions { get; init; }
 
-    internal void ValidateBodyOptions()
+    internal void ValidateBodyOptions(bool validateCeiling = true)
     {
-        if (BodyOptions is { Storage: not BundleBodyStorageMode.Compact } body)
+        if (BodyOptions is not { } body)
+        {
+            return;
+        }
+
+        if (body.Storage is not (BundleBodyStorageMode.Compact or BundleBodyStorageMode.Evictable))
         {
             throw new ArgumentOutOfRangeException(nameof(BodyOptions), body.Storage, "unknown body storage mode");
+        }
+
+        if (body.MaxCacheBytes is < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(BodyOptions), body.MaxCacheBytes, "the body cache limit must be nonnegative");
+        }
+
+        if (body.Storage == BundleBodyStorageMode.Compact && body.MaxCacheBytes.HasValue)
+        {
+            throw new ArgumentException("a body cache limit requires evictable storage", nameof(BodyOptions));
+        }
+
+        if (validateCeiling && body.Storage == BundleBodyStorageMode.Evictable && MemoryCeilingBytes is null)
+        {
+            throw new ArgumentException("evictable body storage requires a positive memory ceiling", nameof(MemoryCeilingBytes));
+        }
+
+        if (body.Storage == BundleBodyStorageMode.Evictable && Limits.MaxConcurrentRequests <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(Limits), Limits.MaxConcurrentRequests, "evictable body storage requires a positive request limit");
         }
     }
 

@@ -517,7 +517,57 @@ search scores, ranking and output bytes follow the same rules in both modes.
 `ConceptSearch.SearchAsync` offers the same ranking with optional excerpts and
 reports complete body coverage for either resident representation.
 Omit `BodyOptions` to keep the default UTF-16 storage and its declared-size
-preflight. Evictable bodies are planned for a later stage.
+preflight.
+
+Hosts that need to fit a larger bundle can opt into evictable bodies. This
+keeps frontmatter, graph links and the keys and versions needed for pinned
+reads in memory. The required positive ceiling must fit this skeleton.
+
+```csharp
+using OKF4net;
+using OKF4net.Providers;
+
+var provider = new FileSystemBundleProvider("/path/to/bundle");
+using var handle = new BundleHandle(provider, new BundleLoadOptions
+{
+    MemoryCeilingBytes = 128L * 1024 * 1024,
+    BodyOptions = new BundleBodyOptions
+    {
+        Storage = BundleBodyStorageMode.Evictable,
+        MaxCacheBytes = 32L * 1024 * 1024,
+    },
+});
+var image = await handle.GetCurrentAsync();
+var search = await ConceptSearch.SearchAsync(image, "revenue", includeExcerpts: true);
+if (search.Coverage.Issues.Count == 0 && search.Hits.Count > 0)
+{
+    Console.WriteLine(await search.Hits[0].Match.Concept.Document.GetBodyAsync());
+}
+```
+
+The cache uses the part of the ceiling left by the skeleton, capped by
+`MaxCacheBytes` when set. Zero bypasses the cache. An image whose bodies all
+fit retains them all. `EstimatedMemoryBytes` reports the skeleton plus the
+current cache charge for one image. In-flight reads and decoding, caller-owned
+strings and render models, and any earlier images retained during or after
+refresh are outside that single-image bound.
+
+Every evictable document requires `GetBodyAsync` for text. `TryGetBody`
+returns false and `Body` throws regardless of cache residency. Use
+`MaterializeAsync` for synchronous APIs that need a string-backed document,
+`ComputationAsync` for inline computations (OKF v0.3 §10.3), `ValidateAsync`
+for live validation (§11), and `SiteModel.BuildAsync` for viewing.
+
+Evictable search is exact and costs one provider read per cold eligible
+concept per search. Validation reads bodies one concept at a time, at the same
+cost for cold concepts. Overlapping requests for one body share a provider
+read. Each image limits concurrent fills to `Limits.MaxConcurrentRequests`.
+Cancellation stops a caller's wait. A shared read already in flight is
+governed by the provider's timeout. A changed or missing object raises
+`BundleVersionMismatchException`. A handle refreshes on its next access,
+including under Manual policy. A failed exact search returns typed coverage
+and no ranked hits. Evictable excerpts are limited to 512 UTF-16 code units,
+and agent search output includes the body-coverage line even with zero hits.
 
 Keys are validated as a tree under the `Native` policy by default: the loader refuses only what the
 provider's storage itself cannot hold or would alias (OKF §11 imposes no naming

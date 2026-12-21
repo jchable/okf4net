@@ -286,3 +286,41 @@ added link characters yielded 2.00 bytes per character.
 | Supplementary-character bodies | 11348576 | 10348576 | 10556000 |
 | Short retained links | 1964600 | 1948576 | 1958000 |
 | Long retained links | 17943712 | 13932576 | 13942000 |
+
+## Stage B measurements
+
+Windows x64, .NET 10.0.16, Release. Set `OKF_MEASURE_EVICTABLE=1` and run
+`dotnet test OKF4net.sln -c Release --filter FullyQualifiedName~Measure_exact_search_with_simulated_read_latency --logger "console;verbosity=detailed"`.
+The benchmark replicates Acme Retail four times in memory (36 concepts) and
+searches for `revenue` with excerpts. Each pinned provider read requests a
+2 ms `Task.Delay`. The timing includes the Windows timer's scheduling
+granularity. The first search starts from load-time admission and the second
+search immediately repeats the query on the same image.
+
+| Cache cap (B) | First search (ms) | First provider reads | Repeat search (ms) | Repeat provider reads | Estimated image (B) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 557.016 | 36 | 551.796 | 36 | 354784 |
+| 32000 | 547.953 | 36 | 555.386 | 36 | 384992 |
+| Residual (all bodies fit) | 0.109 | 0 | 0.068 | 0 | 419616 |
+
+The partial cache held the last entries visited. Each sequential pass displaced
+those entries before reaching their positions again. The full cache was warm
+as soon as the image finished loading.
+
+`SnapshotMemoryCalibrationTests` ran alone. Each shape holds the provider
+alive independently and uses the smallest retained-heap delta from three
+measurements after a warm-up. The array comparison assumes an aligned 24-byte
+array header. The largest observed extra retained cost was 96.18 B per slot
+across the calibration runs. The estimate charges 112 B per slot, including
+its recency links and flight reference, and 32 B plus aligned payload per
+cached array.
+
+| Shape | Concepts | Cache cap (B) | Estimated image (B) | Measured retained heap (B) |
+| --- | ---: | ---: | ---: | ---: |
+| ASCII | 1000 | 0 | 1644512 | 1404808 |
+| ASCII | 1000 | 4016000 | 5660512 | 5416808 |
+| ASCII | 1000 | 9000000 | 9676512 | 9428808 |
+| Unicode | 1000 | 0 | 1644512 | 1390624 |
+| Unicode | 1000 | 16000000 | 15676512 | 15428808 |
+| Empty bodies and long keys | 1000 | 0 | 3148512 | 2692832 |
+| Graph, reserved files and executable surveys | 500 | 0 | 2565812 | 2321336 |

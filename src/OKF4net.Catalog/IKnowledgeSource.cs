@@ -42,4 +42,8 @@ public interface IKnowledgeSource
 /// <see langword="null"/> for a normal search, including one that matched
 /// nothing.
 /// </param>
-public sealed record KnowledgeSearchResult(IReadOnlyList<KnowledgePassage> Passages, KnowledgeDiagnostic? Diagnostic);
+public sealed record KnowledgeSearchResult(IReadOnlyList<KnowledgePassage> Passages, KnowledgeDiagnostic? Diagnostic)
+{
+    /// <summary>The body coverage of an executed search when the source reports coverage.</summary>
+    public ConceptSearchCoverage? BodyCoverage { get; init; }
+}

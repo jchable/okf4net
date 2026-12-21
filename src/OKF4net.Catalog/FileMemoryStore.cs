@@ -208,14 +208,21 @@ public sealed class FileMemoryStore : IMemoryStore
                 continue;
             }
 
-            foreach (var hit in ConceptSearch.Search(bundle.Concepts, query.Text, query.Tag))
+            var search = await ConceptSearch.SearchAsync(bundle, query.Text, query.Tag, includeExcerpts: true, ct).ConfigureAwait(false);
+            if (KnowledgeDiagnostic.ForBodyCoverage($"memory:{tier}", search.Coverage) is { } coverage)
             {
+                diagnostics.Add(coverage);
+            }
+
+            foreach (var result in search.Hits)
+            {
+                var hit = result.Match;
                 var fm = hit.Concept.Document.StoredFrontmatter;
                 passages.Add(new KnowledgePassage(
                     SourceId: $"memory:{tier}",
                     ConceptId: $"{conceptIdPrefix}/{hit.Concept.Id}",
                     Title: fm.Title,
-                    Excerpt: ConceptSearch.Excerpt(hit.Concept.Document.Body, query.Text) ?? string.Empty,
+                    Excerpt: result.Excerpt ?? string.Empty,
                     Score: hit.Score,
                     BundleRelativePath: OkfBundleKnowledgeSource.RelativePathOf(bundle, hit.Concept),
                     TrustTier: fm.TrustTier,

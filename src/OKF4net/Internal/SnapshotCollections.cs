@@ -6,7 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 namespace OKF4net.Internal;
 
 /// <summary>Wraps a snapshot-owned list without exposing its backing storage through <see cref="ICollection.SyncRoot"/>.</summary>
-internal sealed class SnapshotList<T>(IList<T> items) : ReadOnlyCollection<T>(items), ICollection
+internal class SnapshotList<T>(IList<T> items) : ReadOnlyCollection<T>(items), ICollection
 {
     internal new static readonly SnapshotList<T> Empty = new(Array.Empty<T>());
 

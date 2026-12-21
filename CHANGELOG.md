@@ -37,6 +37,11 @@ and this project adheres to
 
 ### Changed (breaking)
 
+- **Opt-in evictable bodies (#153).** On an evictable image, synchronous body
+  access, search, validation and site projection refuse. Use `GetBodyAsync`,
+  `ConceptSearch.SearchAsync`, `BundleValidator.ValidateAsync` and
+  `SiteModel.BuildAsync`. Use `MaterializeAsync` for synchronous APIs that
+  need a document's parsed text.
 - Loaded bundle documents now return isolated, editable frontmatter instances,
   and root-index extensions return editable copies. The shared bundle's
   collections are read-only. Keep the edited frontmatter and pass it to
@@ -50,8 +55,12 @@ and this project adheres to
 - **Compact resident concept bodies (#153).** Hosts can opt into UTF-8 body
   storage when loading a bundle, with memory ceilings based on the retained
   image. `ConceptSearch.SearchAsync` returns the existing ranking with optional
-  excerpts and complete body coverage. Evictable bodies are planned for a later
-  stage (M3).
+  excerpts and complete body coverage.
+- **Evictable concept bodies with exact search (#153).** Hosts can opt into a
+  bounded UTF-8 cache for the parsed bodies (OKF v0.3 §4), including per-source
+  in the knowledge catalog. Reads use the loaded object version. A changed or
+  missing body requests a refresh and an incomplete exact search reports
+  typed coverage instead of partial hits.
 - **Typed bundle write results (#262).** `BundleConceptWriter` now offers synchronous
   and asynchronous typed methods for writing concepts, updating concept bodies
   atomically, and appending log entries. Callers get the outcome, target key,

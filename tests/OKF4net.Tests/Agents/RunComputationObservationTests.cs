@@ -52,7 +52,8 @@ public class RunComputationObservationTests
             Throw ? throw new IOException("transient failure") : Answer ?? inner.Exists(key);
     }
 
-    private static (InMemoryBundleProvider Storage, OkfBundleTools Tools, Runs Runs) ToolsOver(string concept, BundleRefreshPolicy? policy = null, Func<IBundleProvider, IBundleProvider>? wrap = null)
+    private static (InMemoryBundleProvider Storage, OkfBundleTools Tools, Runs Runs) ToolsOver(
+        string concept, BundleRefreshPolicy? policy = null, Func<IBundleProvider, IBundleProvider>? wrap = null, BundleLoadOptions? options = null)
     {
         var storage = new InMemoryBundleProvider(canWrite: true).Add("c/rev.md", concept).Add("att.py", Attester).Add("q.sql", "SELECT 2\n");
         var runs = new Runs();
@@ -70,11 +71,21 @@ public class RunComputationObservationTests
             return ValueTask.FromResult(new AttestationVerdict(true, null));
         };
         var reg = new AttestationRuntimeRegistry(new Dictionary<string, IAttestationRuntime> { ["bigquery"] = runtime });
-        var handle = new BundleHandle(wrap is null ? storage : wrap(storage), refreshPolicy: policy);
+        var handle = new BundleHandle(wrap is null ? storage : wrap(storage), options, refreshPolicy: policy);
         return (storage, new OkfBundleTools(handle, new AttestationOrchestrator(reg)), runs);
     }
 
     private static Task<string> Run(OkfBundleTools tools) => tools.RunComputationToolAsync("c/rev", new Dictionary<string, object?>());
+
+    [Fact]
+    public async Task An_evictable_concept_without_inline_code_keeps_the_capture_refusal()
+    {
+        var (_, tools, runs) = ToolsOver(Inline.Replace("SELECT 1", "", StringComparison.Ordinal),
+            options: EvictableBodyTests.Options());
+        var refusal = await Run(tools);
+        Assert.Contains("attested computation has no computation", refusal, StringComparison.Ordinal);
+        Assert.Equal(0, runs.Stages);
+    }
 
     [Fact]
     public async Task A_computation_not_shown_to_the_session_is_refused_and_a_shown_one_runs()

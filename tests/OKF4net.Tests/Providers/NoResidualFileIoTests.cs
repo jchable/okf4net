@@ -94,6 +94,17 @@ public class NoResidualFileIoTests
             Assert.Empty(c.Mem.Calls);
         });
         Add(t, "SiteModel.Build(Bundle)", c => Assert.NotNull(SiteModel.Build(c.Bundle)));
+        Add(t, "SiteModel.BuildAsync(Bundle,CancellationToken)", async c =>
+        {
+            var evictable = await Bundle.LoadAsync(c.Mem, EvictableBodyTests.Options());
+            c.Mem.ClearCalls();
+            var site = await SiteModel.BuildAsync(evictable);
+            Assert.Equal(evictable.Count, site.Pages.Count);
+            foreach (var concept in evictable.Concepts)
+            {
+                Assert.Single(c.Mem.Calls, call => call == $"read {concept.Key}");
+            }
+        });
         Add(t, "SiteIndex.Build(Bundle)", c => Assert.NotNull(SiteIndex.Build(c.Bundle)));
         Add(t, "BundleProviderExtensions.AsReadOnly(IBundleProvider)", c =>
         {

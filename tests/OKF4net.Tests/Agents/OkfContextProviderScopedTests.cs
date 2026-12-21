@@ -4,6 +4,7 @@ using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using OKF4net.Agents;
 using OKF4net.Catalog;
+using OKF4net.Providers;
 
 namespace OKF4net.Tests.Agents;
 
@@ -16,6 +17,46 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfContextProviderScopedTests
 {
+    [Fact]
+    public async Task Scoped_context_keeps_mixed_source_diagnostics_and_renders_the_status_once()
+    {
+        using var root = new TempDir();
+        root.Write("a/note.md", "---\ntype: Note\n---\n\nneedle");
+        root.Write("b/note.md", "---\ntype: Note\n---\n\nneedle");
+        root.Write("c/note.md", "---\ntype: Note\n---\n\nresident needle");
+        root.Write("catalog.json", """
+            { "version": 1, "sources": [
+              { "id": "a", "path": "./a" },
+              { "id": "b", "path": "./b" },
+              { "id": "c", "path": "./c" }
+            ] }
+            """);
+        using var catalog = new FileKnowledgeCatalog(new KnowledgeCatalogOptions
+        {
+            CatalogFilePath = Path.Combine(root.Path, "catalog.json"),
+            CatalogRoot = root.Path,
+            WatchForChanges = false,
+            RefreshPolicy = BundleRefreshPolicy.Manual,
+            MemoryCeilingFor = source => source.Id == "c" ? null : EvictableBodyTests.Options().MemoryCeilingBytes,
+            BodyOptionsFor = source => source.Id == "c" ? null : EvictableBodyTests.Options().BodyOptions,
+        });
+        foreach (var id in new[] { "a", "b" })
+        {
+            _ = await catalog.Current.Handles[id].GetCurrentAsync();
+            root.Write($"{id}/note.md", "---\ntype: Note\n---\n\nnew text");
+        }
+
+        var scope = new KnowledgeAccessScope(userId: "alice");
+        var resolver = new GroupedKnowledgeResolver(catalog);
+        var store = new FileMemoryStore(new Dictionary<MemoryTier, string>());
+        var provider = new OkfContextProvider(resolver, store, ScopedOptions(scope));
+        var result = await provider.ProvideForTest(Invoking(null, "needle"), CancellationToken.None);
+        var text = Assert.Single(result.Messages!).Text;
+        Assert.StartsWith("Concepts scored without their body: 0.\nConcept body changed since the bundle was loaded. Refresh required.\n", text, StringComparison.Ordinal);
+        Assert.Single(text.Split('\n'), line => line.StartsWith("Concepts scored without", StringComparison.Ordinal));
+        Assert.Contains("resident needle", text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Scoped_passages_show_current_trust_unknown_status_and_malformed_deadline()
     {

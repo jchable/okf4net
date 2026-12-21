@@ -164,7 +164,10 @@ internal static class FusedResolverEngine
             if (result.Diagnostic is not null)
             {
                 diagnostics.Add(result.Diagnostic);
-                continue;
+                if (result.BodyCoverage is null)
+                {
+                    continue;
+                }
             }
 
             anySourceSearchedSuccessfully = true;
@@ -189,7 +192,7 @@ internal static class FusedResolverEngine
             ranked = ApplyFairness(ranked, quota);
         }
 
-        if (ranked.Count == 0 && anySourceSearchedSuccessfully)
+        if (ranked.Count == 0 && anySourceSearchedSuccessfully && !diagnostics.Any(d => d.HasIncompleteBodyCoverage))
         {
             diagnostics.Add(new KnowledgeDiagnostic(
                 KnowledgeDiagnosticCode.NoMatches, null, $"No passages matched query '{query.Text}'."));
