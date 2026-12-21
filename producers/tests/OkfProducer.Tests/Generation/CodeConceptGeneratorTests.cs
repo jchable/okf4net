@@ -521,32 +521,52 @@ public class CodeConceptGeneratorTests
     }
 
     [Fact]
-    public void A_second_language_fails_loudly_because_the_call_join_carries_no_language()
+    public void Manifest_directory_attribution_uses_the_nearest_package_and_leaves_outside_sources_unlinked()
     {
-        // CallSite names its caller and its target as (container, name) with no language, so both joins
-        // are language-agnostic -- unambiguous only while v1 ships one profile. Left as a comment, the
-        // day a second profile lands two languages sharing a container and name would attribute the same
-        // call to BOTH concepts, silently: a confidently wrong edge, which is worse than a missing one.
-        // The guard is the specification of what to fix, so it must name the languages and the join.
-        var graph = GraphOf(
-            Member("N.Scanner", "Scan", "public void Scan()"),
-            new SymbolFact(SymbolKind.Member, "typescript", "src/lib/scanner", "scan", "function scan()",
-                SymbolVisibility.Public, "src/lib/scanner.ts", 0, 1, 1, 2, null));
+        using var repo = new ProducerFixture.TempDir();
+        var snapshot = new RepositorySnapshot(repo.Path, "repo",
+            [new("npm", "app/package.json", "app", null), new("rust", "app/plugin/Cargo.toml", "plugin", null)], []);
+        var graph = new CodeGraphModel(
+            [
+                Member("app/main", "Run", "function Run()") with { Language = "typescript", RelativePath = "app/main.ts" },
+                Member("app/plugin/main", "Run", "function Run()") with { Language = "typescript", RelativePath = "app/plugin/main.ts" },
+                Member("application/main", "Run", "function Run()") with { Language = "typescript", RelativePath = "application/main.ts" },
+            ], [], RunStatus.Complete);
 
-        var ex = Assert.Throws<InvalidOperationException>(
-            () => new ConceptGenerator().Generate(Snapshot(), graph, Options()));
+        var concepts = new ConceptGenerator().Generate(snapshot, graph, Options());
 
-        Assert.Contains("csharp", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("typescript", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("CallSite", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("BuildCodeConcepts", ex.Message, StringComparison.Ordinal);
+        var app = Single(concepts, "packages/app").Document.Body;
+        var plugin = Single(concepts, "packages/plugin").Document.Body;
+        Assert.Contains("](/code/typescript/app/main.md)", app, StringComparison.Ordinal);
+        Assert.Contains("](/code/typescript/app/plugin/main.md)", plugin, StringComparison.Ordinal);
+        Assert.DoesNotContain("app/plugin/main.md", app, StringComparison.Ordinal);
+        Assert.DoesNotContain("application/main.md", app + plugin, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void One_language_and_no_language_at_all_both_generate_without_the_guard_firing()
+    public void Mixed_languages_with_identical_symbol_names_keep_calls_in_their_own_language()
     {
-        // The guard must key off "more than one", not "not exactly one": an empty graph is the ordinary
-        // no-code-found case and must still produce the non-code families.
+        var caller = Member("Main", "Run", "public void Run()");
+        var callee = Member("Main", "Helper", "public void Helper()");
+        var tsCaller = caller with { Language = "typescript", RelativePath = "Main.ts" };
+        var tsCallee = callee with { Language = "typescript", RelativePath = "Main.ts" };
+        var site = new CallSite("Main", "Run", "Helper", "Main.ts", 15) { Language = "typescript" };
+        var graph = new CodeGraphModel(
+            [caller, callee, tsCaller, tsCallee],
+            [new ResolvedEdge(site, "Main", "Helper", EdgeConfidence.ByName)],
+            RunStatus.Complete);
+
+        var concepts = new ConceptGenerator().Generate(Snapshot(), graph, Options());
+
+        var tsBody = Single(concepts, "code/typescript/main/run").Document.Body;
+        Assert.Contains("](/code/typescript/main/helper.md)", tsBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("](/code/csharp/main/helper.md)", tsBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("## Calls", Single(concepts, "code/csharp/main/run").Document.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Single_language_and_empty_graphs_both_generate()
+    {
         Assert.Contains("code/csharp/n/scanner/scan", Ids(Generate()));
         Assert.Equal(["overview"], Ids(new ConceptGenerator().Generate(Snapshot(), GraphOf(), Options())));
     }

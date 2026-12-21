@@ -38,24 +38,17 @@ public sealed class NameMatchResolver : ISymbolResolver
     /// <inheritdoc />
     public IReadOnlyList<ResolvedEdge> Resolve(IReadOnlyList<CallSite> sites, IReadOnlyList<SymbolFact> symbols)
     {
-        // A lookup dictionary, never iterated into the output -- only indexed by each site's called
-        // name below. The output's order is entirely determined by `sites`, which is already a list.
-        var declarationsByName = new Dictionary<string, List<SymbolFact>>(StringComparer.Ordinal);
-        foreach (var symbol in symbols)
-        {
-            if (!declarationsByName.TryGetValue(symbol.Name, out var declarations))
-            {
-                declarations = [];
-                declarationsByName[symbol.Name] = declarations;
-            }
-
-            declarations.Add(symbol);
-        }
+        var declarationsByName = symbols.ToLookup(symbol => (symbol.Language, symbol.Name));
+        var legacyDeclarations = symbols.ToLookup(symbol => symbol.Name, StringComparer.Ordinal);
 
         var edges = new List<ResolvedEdge>(sites.Count);
         foreach (var site in sites)
         {
-            if (declarationsByName.TryGetValue(site.CalledName, out var declarations) && declarations.Count == 1)
+            var candidates = site.Language is { } language
+                ? declarationsByName[(language, site.CalledName)]
+                : legacyDeclarations[site.CalledName];
+            var declarations = candidates.Take(2).ToArray();
+            if (declarations.Length == 1 && IsCandidate(site, declarations[0]))
             {
                 var target = declarations[0];
                 edges.Add(new ResolvedEdge(site, target.Container, target.Name, EdgeConfidence.ByName));
@@ -67,5 +60,18 @@ public sealed class NameMatchResolver : ISymbolResolver
         }
 
         return edges;
+    }
+
+    private static bool IsCandidate(CallSite site, SymbolFact symbol)
+    {
+        if (site.Language != "typescript")
+        {
+            return true;
+        }
+
+        // A bare identifier can name a module-level function. A this-qualified call can name a
+        // method of the enclosing class. Keep ambiguity across all declarations of the name.
+        return symbol.Kind == SymbolKind.Member
+            && symbol.Container == (site.RequiredTargetContainer ?? symbol.ContainerNamespace);
     }
 }

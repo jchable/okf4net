@@ -171,8 +171,10 @@ are the concrete entry points.
 ## `producers/OkfProducer`
 
 - **`producers/OkfProducer` shipped** (repo scanner → OKF v0.3 bundle generator, `generate`/
-  `validate` commands, npm/NuGet/README detection, and a C# code-graph stage: one concept per
-  namespace, type and member, with resolved `## Calls` links — see
+  `validate` commands, README and npm/NuGet/Python/Go/Rust package detection, and
+  code graphs for C# and TypeScript (#169). TypeScript call links match unique
+  declaration names across the repository, including for `this.method()`. They
+  can match shadowed names and render like exact links. See
   [its design spec](docs/superpowers/specs/2026-07-31-okf-producer-design.md), the
   [core plan](docs/superpowers/plans/2026-07-31-okf-producer-core.md) and the
   [code-graph design](docs/superpowers/specs/2026-08-31-okf-producer-code-graph-design.md)).
@@ -181,13 +183,27 @@ are the concrete entry points.
     **not** go into CI: it stays outside `OKF4net.sln`/`ci.yml`. Two consequences, both accepted.
     The guarantee is local and it is one command, stated at the top of
     [`producers/README.md`](producers/README.md): `dotnet test producers/OkfProducer.sln`, run
-    before touching the producer and after any public `OKF4net` API change. And the per-RID
-    packaging smoke test cannot be a guarantee without CI, so it is a **documented manual step at
-    release time**, described as such rather than implied to be covered.
+    before touching the producer and after any public `OKF4net` API change. Installing each
+    RID package remains a manual release step.
   - **Documented.** [`producers/README.md`](producers/README.md) carries the flag surface, the
     verification command, the packaging step and the project layout.
+  - **Measured and dropped: parallel `dotnet msbuild` queries (#172).** The 2026-09-15
+    experiment reduced wall time by 37–40% but silently lost projects on a cold tree to
+    MSB3491 collisions in a shared referenced project's `obj/`. Re-measured after E13 on
+    2026-12-21 with 24 restored projects. Degree 8 cut cold query time from 21.462 s to
+    3.490 s, and the query results matched the sequential results byte for byte. Every cold
+    run created 72 directories under the scanned tree at every degree, including
+    degree 1. Repository-authored MSBuild logic can write outside scratch from
+    several processes. Queries remain sequential because safe containment could
+    not be shown, and the measured gain did not justify an opt-in on those terms.
+    See [the commands and measurements](producers/README.md#parallel-msbuild-query-measurement-172).
 
   Fixed:
+  - **Per-RID tool packages carried unused grammars (#170).** The SDK now uses the
+    same filtered tree-sitter asset list for the published files and `deps.json`.
+    The installed win-x64 payload is 28.9 MB with TypeScript (#169), down from
+    93.5 MB before pruning. The local producer
+    suite packs a RID package and checks both lists against the registered profiles.
   - **`LiftedMarkdown`'s escaping rules are a copy of a scanner that has since been rewritten.**
     Fixed (#111): `LiftedMarkdown` still *prefers* its own rendering of lifted text, but it now
     asks `LinkScanner.ExtractLinks` on what it is about to emit and falls back to an encoded form
