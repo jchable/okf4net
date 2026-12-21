@@ -50,6 +50,31 @@ internal static class OkfTimestamp
     internal static string FormatInstantUtc(DateTimeOffset instant) =>
         instant.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'", CultureInfo.InvariantCulture);
 
+    /// <summary>Formats an instant as UTC with exactly seven fractional digits.</summary>
+    internal static string FormatFixedUtc(DateTimeOffset instant) =>
+        instant.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Converts an instant to Unix milliseconds, rounding up so that comparison
+    /// with a whole-millisecond clock never marks a concept stale early.
+    /// </summary>
+    internal static long? CeilingUnixMilliseconds(DateTimeOffset? instant)
+    {
+        if (instant is not { } value)
+        {
+            return null;
+        }
+
+        var ticks = value.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks;
+        var milliseconds = ticks / TimeSpan.TicksPerMillisecond;
+        if (ticks % TimeSpan.TicksPerMillisecond > 0)
+        {
+            milliseconds++;
+        }
+
+        return milliseconds;
+    }
+
     /// <summary>Whether <paramref name="raw"/> is spelled exactly as <see cref="FormatUtc"/> spells a stamp.</summary>
     internal static bool IsEmittedUtcForm(string raw) =>
         DateTime.TryParseExact(raw, EmittedUtcFormat, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out _);

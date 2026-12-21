@@ -163,14 +163,14 @@ const buildHtml = `$ git clone https://github.com/jchable/okf4net
 $ dotnet publish src/OKF4net.Cli -c Release   <span class="c"># self-contained okf binary</span>`
 
 /**
- * Port of `website/docs/cli.html` — the eight `okf` subcommands: synopsis,
+ * Reference for the nine `okf` subcommands: synopsis,
  * per-command reference with real captured output, exit codes, build.
  */
 export default function Cli() {
   return (
     <DocsLayout
       title="CLI reference — OKF4net docs"
-      description="Reference for the okf command-line tool: validate, audit, verify, info, index, graph, parse and fmt — arguments, flags, real output, and exit codes. A self-contained Native AOT binary."
+      description="Arguments, flags, examples and exit codes for the nine okf commands."
       current="cli"
     >
       <PageDoc
@@ -187,7 +187,7 @@ export default function Cli() {
         }
         lede={
           <>
-            Eight subcommands over a bundle or a file, a self-contained <strong>Native AOT binary</strong> with no
+            Nine subcommands over a bundle or a file, a self-contained <strong>Native AOT binary</strong> with no
             runtime to install. <code>validate</code> exits non-zero on a non-conformant bundle, so the whole tool
             drops into CI as one line.
           </>
@@ -251,6 +251,13 @@ export default function Cli() {
                 <td>
                   Print the cross-link graph; <code>--dot</code> for Graphviz
                 </td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="#passages">passages</a>
+                </td>
+                <td>&lt;bundle&gt;</td>
+                <td>Export JSONL passages for embedding pipelines</td>
               </tr>
               <tr>
                 <td>
@@ -421,6 +428,20 @@ export default function Cli() {
           </p>
           <pre className="block" dangerouslySetInnerHTML={{ __html: graphHtml }} />
           <pre className="block" dangerouslySetInnerHTML={{ __html: graphDotHtml }} />
+        </Chapter>
+
+        <Chapter id="passages" title="passages <bundle> [--max-chars <n>]" refText="okf-passages/1">
+          <p>
+            Export each concept's Markdown sections to stdout as JSONL with passage IDs, embedding hashes, and
+            OKF v0.3 trust and lifecycle metadata (§3.2, §4.2, §5.2–§5.5). The export uses the OKF4net
+            <code> okf-passages/1</code> format. <code>--max-chars</code> counts Unicode code points in the
+            complete embedding text and splits oversized sections at block boundaries.
+          </p>
+          <pre className="block">{'okf passages ./my_bundle --max-chars 1200 > passages.jsonl.tmp && mv passages.jsonl.tmp passages.jsonl'}</pre>
+          <p>
+            Publish the export after exit code <code>0</code>. A recoverable parse problem returns code <code>1</code>
+            and can leave valid rows on stdout.
+          </p>
         </Chapter>
 
         <Chapter id="parse" title="parse <file>" refText="§4 — one document">

@@ -88,6 +88,36 @@ public class LinksTests
     }
 
     [Fact]
+    public void Fence_close_followed_by_nbsp_does_not_close()
+    {
+        // CommonMark §4.5: only spaces and tabs may follow a closing fence.
+        Assert.Empty(LinkScanner.ExtractAtxHeadings("~~~\n~~~\u00A0\n# H\nx\n~~~\n"));
+    }
+
+    [Fact]
+    public void Setext_underline_followed_by_nbsp_is_paragraph_text()
+    {
+        // An underline would close the paragraph and hide the indented link as code.
+        Assert.Equal(["a.md"], LinkScanner.ExtractLinks("Title\n===\u00A0\n    [x](a.md)\n").Select(l => l.Target));
+    }
+
+    [Fact]
+    public void Complete_tag_followed_by_nbsp_opens_type_seven_html_block()
+    {
+        // commonmark.js accepts trailing Unicode whitespace for a type-7 HTML block.
+        Assert.Empty(LinkScanner.ExtractLinks("<span>\u00A0\n[x](a.md)\n"));
+    }
+
+    [Fact]
+    public void Bundle_load_drops_link_hidden_by_nbsp_fence_close()
+    {
+        using var dir = new TempDir();
+        dir.Write("c.md", "---\ntype: Note\n---\n~~~\n~~~\u00A0\n[x](missing.md)\n~~~\n");
+        var bundle = Bundle.Load(dir.Path);
+        Assert.Empty(bundle.LinksFrom(ConceptId.Parse("c")));
+    }
+
+    [Fact]
     public void Resolve_absolute_link()
     {
         var source = ConceptId.Parse("tables/orders");

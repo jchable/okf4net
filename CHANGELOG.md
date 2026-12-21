@@ -59,6 +59,11 @@ and this project adheres to
   read-only default). The root README gains a GitHub Actions recipe and a
   pre-commit hook around `okf validate`, which already is the zero-dependency
   bundle linter: no separate linter is shipped.
+- **JSONL passage export (#282).** Run `okf passages <bundle>` to export Markdown
+  sections for RAG pipelines with stable IDs, embedding hashes, and OKF v0.3
+  trust, status, freshness and replacement metadata. Use `--max-chars` to split
+  long sections at block boundaries.
+
 - **Typed bundle write results (#262).** `BundleConceptWriter` now offers synchronous
   and asynchronous typed methods for writing concepts, updating concept bodies
   atomically, and appending log entries. Callers get the outcome, target key,
@@ -794,6 +799,10 @@ and this project adheres to
   regeneration retry a busy lock within their existing attempt limits.
   The provider can create a missing local cache directory on Unix.
 
+- `okf passages` keeps sections with nonblank Unicode whitespace in Markdown
+  (OKF v0.3 §4.2) and folds multiline titles to a single line in embedding
+  headers. Passage boundaries follow the shared parser's handling of type-7
+  HTML blocks (#282).
 - The `okf` and `okf-render` release archives now include the linked .NET runtime's MIT licence and third-party notices. The `okf` archive also includes the project's notice and licence texts, which `install.sh` installs alongside the runtime notices (#325).
   Release packaging checks that the notices match the runtime pack resolved during publish.
 - The `okf-mcp` tool package redistributes its dependencies, as a .NET tool package does, and did not say so nor carry their licences: `NOTICE`, which it ships, stated that nothing this project builds includes third-party code. The package now holds `THIRD-PARTY-NOTICES.md` and `third-party-licenses/`, and `NOTICE` and the README say what is redistributed, the .NET runtime compiled into the Native AOT binaries included (#312).

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Globalization;
 using System.Text;
+using OKF4net.Internal;
 
 namespace OKF4net.Viewer;
 
@@ -46,7 +47,7 @@ public static class SiteIndex
                 frontmatter.Tags,
                 SiteModel.PagePath(concept.Id), // Root-relative file path, URI-encoded by OkfSite.resolve.
                 AuditVocabulary.Name(finding.Trust),
-                CeilingMilliseconds(finding.Lifecycle.StaleAfter),
+                OkfTimestamp.CeilingUnixMilliseconds(finding.Lifecycle.StaleAfter),
                 finding.Lifecycle.StaleAfterDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
             {
                 StaleAfterMalformed = finding.Freshness == Freshness.Unreadable,
@@ -112,8 +113,6 @@ public static class SiteIndex
     /// <summary>The slot every type past the fifth, and the empty type, share (the "other" shape).</summary>
     internal const int OtherSlot = 5;
 
-    private const char Ellipsis = (char)0x2026;
-
     /// <summary>
     /// The types table (spec §12.1): one entry per distinct value, by count
     /// descending then <see cref="string.CompareOrdinal(string, string)"/> of
@@ -176,43 +175,7 @@ public static class SiteIndex
             collapsed.Append(ch);
         }
 
-        var text = collapsed.ToString();
-        var cut = 0;
-        var points = 0;
-        for (var i = 0; i < text.Length; points++)
-        {
-            if (points == limit - 1)
-            {
-                cut = i;
-            }
-
-            i += char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? 2 : 1;
-        }
-
-        return points <= limit ? text : text[..cut].TrimEnd() + Ellipsis;
-    }
-
-    /// <summary>
-    /// <paramref name="instant"/> as milliseconds since the Unix epoch,
-    /// rounded UP: <c>Date.now()</c> is a whole number of milliseconds, so
-    /// <c>now &gt;= ceiling(deadline)</c> holds exactly when
-    /// <c>now &gt;= deadline</c> (spec §4.4).
-    /// </summary>
-    private static long? CeilingMilliseconds(DateTimeOffset? instant)
-    {
-        if (instant is not { } value)
-        {
-            return null;
-        }
-
-        var ticks = value.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks;
-        var milliseconds = ticks / TimeSpan.TicksPerMillisecond;
-        if (ticks % TimeSpan.TicksPerMillisecond > 0)
-        {
-            milliseconds++;
-        }
-
-        return milliseconds;
+        return DisplayText.TruncateCodePoints(collapsed.ToString(), limit);
     }
 
     private static List<IndexTreeNode> BuildTree(List<IndexConcept> concepts)

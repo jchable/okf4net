@@ -10,6 +10,36 @@ public class OkfTimestampTests
     private static DateTimeOffset Utc(int year, int month, int day, int hour = 0, int minute = 0, int second = 0)
         => new(year, month, day, hour, minute, second, TimeSpan.Zero);
 
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(TimeSpan.TicksPerMillisecond, 1)]
+    [InlineData(-1, 0)]
+    [InlineData(-TimeSpan.TicksPerMillisecond, -1)]
+    public void Ceiling_unix_milliseconds_rounds_up(long ticksFromEpoch, long expected)
+    {
+        var instant = DateTimeOffset.UnixEpoch.AddTicks(ticksFromEpoch);
+        Assert.Equal(expected, OkfTimestamp.CeilingUnixMilliseconds(instant));
+    }
+
+    [Fact]
+    public void Ceiling_unix_milliseconds_preserves_no_deadline()
+    {
+        Assert.Null(OkfTimestamp.CeilingUnixMilliseconds(null));
+    }
+
+    [Fact]
+    public void Fixed_utc_format_writes_seven_fractional_digits_even_at_a_whole_second()
+    {
+        Assert.Equal("2026-06-30T14:00:00.0000000Z", OkfTimestamp.FormatFixedUtc(Utc(2026, 6, 30, 14)));
+    }
+
+    [Fact]
+    public void Fixed_utc_format_applies_the_offset_and_preserves_ticks()
+    {
+        var instant = new DateTimeOffset(2026, 6, 30, 16, 0, 0, TimeSpan.FromHours(2)).AddTicks(1);
+        Assert.Equal("2026-06-30T14:00:00.0000001Z", OkfTimestamp.FormatFixedUtc(instant));
+    }
+
     [Fact]
     public void The_section_5_form_parses_and_is_not_legacy()
     {

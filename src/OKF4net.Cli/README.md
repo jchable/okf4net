@@ -77,6 +77,7 @@ okf verify   <bundle> <id>…   Record a review of one or more concepts (--by <a
 okf info     <bundle>    Summarize a bundle (concepts, types, links, version)
 okf index    <bundle>    (Re)generate every index.md in the bundle
 okf graph    <bundle>    Print the cross-link graph (--dot for Graphviz DOT)
+okf passages <bundle>    Export JSONL passages for an embedding pipeline ([--max-chars <n>])
 okf parse    <file>      Parse one concept document and print its structure
 okf fmt      <file>      Normalize a document by parse + re-serialize (-w writes)
 okf help                 Show this help (same as -h, --help)

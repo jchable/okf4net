@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using OKF4net.Internal;
 
 namespace OKF4net.Tests;
 
 /// <summary>
-/// Full-projection tests for the four machine outputs (design §5.1, §5.3):
+/// Full-projection tests for the five machine outputs (design §5.1, §5.3):
 /// each compares the ENTIRE document to a hand-derived expectation, so a
 /// projected value that no field-by-field test asserted -- the round-1 hole
 /// was <c>findings[].status</c> -- cannot drift, and a property that appears
@@ -702,6 +705,89 @@ public class MachineOutputTests
         """;
 
         JsonShape.AssertEquivalent(expected, NormalizeJsonPaths(r.Out));
+    }
+
+    [Fact]
+    public void Passages_jsonl_projects_every_property_in_order()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", "---\ntype: Metric\ntitle: Orders\ntags: [sales, daily]\nstatus: deprecated\n"
+            + "generated: {by: pipeline, at: 2026-01-02T00:00:00Z}\n"
+            + "verified: [{by: human:ada, at: 2026-01-01T00:00:00Z}]\n"
+            + "superseded_by: b.md\nstale_after: 2000-01-01T02:00:00.0000001+02:00\n---\n\n# Schema\r\nfirst\r\n# Schema\r\nsecond\n");
+        const string note = "symbols \u0001\u0085\u202E\U0001F600";
+        tmp.Write("b.md", "---\ntype: Note\nstatus: retired\nstale_after: [unknown]\n---\n\n" + note + "\n");
+
+        var r = Run("passages", tmp.Path);
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+        Assert.EndsWith("\n", r.Out, StringComparison.Ordinal);
+        Assert.DoesNotContain('\r', r.Out);
+
+        string[] propertyOrder =
+        [
+            "format", "id", "sectionId", "conceptId", "ordinal", "headings", "text", "embedText", "embedHash", "oversize",
+            "type", "title", "tags", "trust", "reviewOutdated", "status", "statusKnown",
+            "staleAfter", "staleAfterEpochMs", "staleAfterMalformed", "statusRaw", "stale", "supersededBy", "replacementId",
+        ];
+        (string Text, string ExpectedJson)[] expected =
+        [
+            Deprecated("# Schema\nfirst\n", "a#schema", 0),
+            Deprecated("# Schema\nsecond", "a#schema.2", 1),
+            (note, ExpectedPassage("b#", "b", 0, [], note, "b\n\n" + note, "Note", null, [],
+                false, "unknown", false, null, null, "retired", null, null, null)),
+        ];
+
+        var lines = LfLines.Split(r.Out);
+        Assert.Equal(expected.Length, lines.Count);
+        for (var i = 0; i < lines.Count; i++)
+        {
+            JsonShape.AssertEquivalent(expected[i].ExpectedJson, lines[i]);
+            using var line = JsonDocument.Parse(lines[i]);
+            var passage = line.RootElement;
+            Assert.Equal(propertyOrder, passage.EnumerateObject().Select(property => property.Name));
+            Assert.Equal(expected[i].Text, passage.GetProperty("text").GetString());
+            Assert.Equal(Hash(passage.GetProperty("embedText").GetString()!), passage.GetProperty("embedHash").GetString());
+        }
+
+        static (string Text, string ExpectedJson) Deprecated(string text, string id, int ordinal) =>
+            (text, ExpectedPassage(id, "a", ordinal, ["Schema"], text, "Orders > Schema\n\n" + text, "Metric", "Orders",
+                ["sales", "daily"], true, "deprecated", true, "2000-01-01T00:00:00.0000001Z", 946684800001,
+                null, true, "b.md", "b"));
+
+        static string ExpectedPassage(
+            string id, string conceptId, int ordinal, string[] headings, string text, string embedText, string type,
+            string? title, string[] tags, bool reviewOutdated, string status, bool statusKnown,
+            string? staleAfter, long? staleAfterEpochMs, string? statusRaw, bool? stale, string? supersededBy, string? replacementId) =>
+            JsonSerializer.Serialize(new
+            {
+                format = "okf-passages/1",
+                id,
+                sectionId = id,
+                conceptId,
+                ordinal,
+                headings,
+                text,
+                embedText,
+                embedHash = Hash(embedText),
+                oversize = false,
+                type,
+                title,
+                tags,
+                trust = "unverified",
+                reviewOutdated,
+                status,
+                statusKnown,
+                staleAfter,
+                staleAfterEpochMs,
+                staleAfterMalformed = stale is null,
+                statusRaw,
+                stale,
+                supersededBy,
+                replacementId,
+            });
+
+        static string Hash(string text) => "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }
 
     /// <summary>

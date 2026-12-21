@@ -305,6 +305,24 @@ jobs:
           & $env:OKF_BIN validate tests/fixtures/appendix_a
           if ($LASTEXITCODE -ne 0) { throw "okf validate failed" }
 
+          $expected = 'format,id,sectionId,conceptId,ordinal,headings,text,embedText,embedHash,oversize,type,title,tags,trust,reviewOutdated,status,statusKnown,staleAfter,staleAfterEpochMs,staleAfterMalformed,statusRaw,stale,supersededBy,replacementId'
+          $lines = & $env:OKF_BIN passages tests/fixtures/okf_v02
+          if ($LASTEXITCODE -ne 0) { throw "okf passages failed" }
+          if (-not $lines) { throw "okf passages wrote nothing" }
+          foreach ($l in $lines) {
+            $o = $l | ConvertFrom-Json
+            $names = ($o.PSObject.Properties | ForEach-Object Name) -join ','
+            if ($names -cne $expected) { throw "unexpected passage properties: $names" }
+            if ($o.format -cne 'okf-passages/1' -or -not $o.embedHash.StartsWith('sha256:')) { throw "unexpected passage line: $l" }
+          }
+          $dir = New-Item -ItemType Directory -Force "dist/passages-smoke-${{ matrix.rid }}"
+          Set-Content -Encoding utf8NoBOM -Path "$dir/c.md" -Value "---`ntype: Note`ntitle: T`n---`n# Ωmega İstanbul`nx`n"
+          $slugLines = @(& $env:OKF_BIN passages $dir)
+          if ($LASTEXITCODE -ne 0) { throw "okf passages failed on the Unicode smoke bundle" }
+          if ($slugLines.Count -ne 1) { throw "expected exactly one passage, got $($slugLines.Count)" }
+          $o = $slugLines[0] | ConvertFrom-Json
+          if ($o.id -cne 'c#ωmega-istanbul') { throw "AOT slug differs from the pinned one: $($o.id)" }
+
       - name: Run published okf-render
         shell: pwsh
         run: |

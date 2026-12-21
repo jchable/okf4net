@@ -84,6 +84,11 @@ public class NoResidualFileIoTests
         Add(t, "BundleValidator.Validate(Bundle,IOkfClock)", c => Assert.NotNull(BundleValidator.Validate(c.Bundle)));
         Add(t, "BundleValidator.ValidateAsync(Bundle,IOkfClock,CancellationToken)", async c => Assert.NotNull(await BundleValidator.ValidateAsync(c.Bundle)));
         Add(t, "ConceptAudit.Run(Bundle,AuditQuery,IOkfClock)", c => Assert.NotNull(ConceptAudit.Run(c.Bundle)));
+        Add(t, "PassageExport.Enumerate(Bundle,PassageBudget)", c =>
+        {
+            Assert.NotEmpty(PassageExport.Enumerate(c.Bundle).ToArray());
+            Assert.Empty(c.Mem.Calls);
+        });
         Add(t, "SiteModel.Build(Bundle)", c => Assert.NotNull(SiteModel.Build(c.Bundle)));
         Add(t, "SiteIndex.Build(Bundle)", c => Assert.NotNull(SiteIndex.Build(c.Bundle)));
         Add(t, "BundleProviderExtensions.AsReadOnly(IBundleProvider)", c =>

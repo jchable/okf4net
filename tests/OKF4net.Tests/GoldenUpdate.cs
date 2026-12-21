@@ -52,6 +52,7 @@ public static class GoldenUpdate
         ["Audit_report_matches_golden"] = ["audit-v02.out"],
         ["Audit_json_matches_golden"] = ["audit-v02.json"],
         ["Graph_dot_matches_golden"] = ["graph.dot"],
+        ["Passages_jsonl_matches_golden"] = ["passages.jsonl"],
         ["Fmt_output_matches_golden"] = ["fmt/users.md"],
         ["Index_generation_matches_golden"] = ["index-input/index.md", "index-input/datasets/index.md", "index-input/tables/index.md"],
         ["Verify_output_matches_golden"] = ["verify.out", "verify-dau.md"],

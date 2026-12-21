@@ -7,9 +7,9 @@ using OKF4net.Yaml;
 namespace OKF4net.Cli;
 
 /// <summary>
-/// The <c>okf</c> command-line tool. Eight subcommands (<c>validate</c>,
+/// The <c>okf</c> command-line tool. Nine subcommands (<c>validate</c>,
 /// <c>audit</c>, <c>verify</c>, <c>info</c>, <c>index</c>, <c>graph</c>,
-/// <c>parse</c>, <c>fmt</c>) over hand-rolled argument parsing -- no
+/// <c>passages</c>, <c>parse</c>, <c>fmt</c>) over hand-rolled argument parsing -- no
 /// third-party dependencies. (The <c>render</c> verb — static HTML site
 /// generation — lives in the separate <c>okf-render</c> binary,
 /// <c>OKF4net.Render</c>, so this CI-facing validator does not carry the
@@ -55,6 +55,7 @@ public static class OkfCli
         "    info     <bundle>    Summarize a bundle (concepts, types, links, version)\n" +
         "    index    <bundle>    (Re)generate every index.md in the bundle\n" +
         "    graph    <bundle>    Print the cross-link graph (--dot for Graphviz DOT)\n" +
+        "    passages <bundle>    Export a bundle as JSONL passages for an embedding pipeline\n" +
         "    parse    <file>      Parse one concept document and print its structure\n" +
         "    fmt      <file>      Normalize a document by parse + re-serialize (-w writes)\n" +
         "    help                 Show this help (same as -h, --help)\n" +
@@ -68,6 +69,7 @@ public static class OkfCli
         "        --by <actor>     Who is recording the review, for `verify` (required)\n" +
         "        --at <ts>        UTC timestamp yyyy-MM-ddTHH:mm:ssZ for `verify` (default: now)\n" +
         "        --dry-run        Show what `verify` would record, write nothing\n" +
+        "        --max-chars <n>  Re-split sections whose embedText exceeds n characters\n" +
         "        --stale, --trust <tiers>, --status <s>, --type <t>, --review-outdated\n" +
         "                         Filter `audit`'s worklist";
 
@@ -90,6 +92,8 @@ public static class OkfCli
 
     /// <summary>The flag that pins "today", shared by <c>validate</c> and <c>audit</c>.</summary>
     private const string AsOfFlag = "--as-of";
+
+    private const string MaxCharsFlag = "--max-chars";
 
     /// <summary>Every <c>audit</c> flag that consumes the following token as its value.</summary>
     private static readonly string[] AuditValuedFlags = ["--trust", "--status", "--type", AsOfFlag];
@@ -184,6 +188,12 @@ public static class OkfCli
             [], ["--dot"],
             ["    --dot            Emit Graphviz DOT instead of plain text"],
             CmdGraph),
+        ["passages"] = new(
+            "okf passages <bundle> [--max-chars <n>]",
+            "Export a bundle as JSONL passages for an embedding pipeline.",
+            [MaxCharsFlag], [],
+            ["    --max-chars <n>  Re-split sections whose embedText exceeds n characters"],
+            CmdPassages),
         ["parse"] = new(
             "okf parse <file>",
             "Parse one concept document and print its structure.",
@@ -344,6 +354,36 @@ public static class OkfCli
         {
             throw new CliOperationException(e.Message);
         }
+    }
+
+    /// <summary>Implements the <c>passages</c> subcommand.</summary>
+    private static int CmdPassages(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
+    {
+        PassageBudget? budget = null;
+        if (parsed.Value(MaxCharsFlag) is { } value)
+        {
+            if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var n) || n <= 0)
+            {
+                throw new CliArgumentException($"{MaxCharsFlag} expects a positive integer, got '{value}'");
+            }
+
+            budget = new PassageBudget(n);
+        }
+
+        var bundle = Load(parsed.Positional("<bundle>"));
+        foreach (var passage in PassageExport.Enumerate(bundle, budget))
+        {
+            JsonOutput.WritePassage(stdout, passage);
+        }
+
+        foreach (var problem in bundle.ParseProblems)
+        {
+            // With an opening frontmatter fence, invalid UTF-8 is a §4/§11.1 error.
+            var severity = problem.Code == DiagnosticCode.NotUtf8 ? "error" : "warning";
+            stderr.Write($"{severity}: skipped {bundle.DisplayPath(problem)}: {problem.Error}\n");
+        }
+
+        return bundle.ParseProblems.Count > 0 ? 1 : 0;
     }
 
     /// <summary>
