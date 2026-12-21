@@ -204,6 +204,53 @@ public class BundleConceptWriterRetryTests
         Assert.Equal(Hand.Replace("'DAU'", "MAU", StringComparison.Ordinal), Text(storage, "metrics/dau.md"));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void WriteConcept_retries_a_commit_lock_timeout_within_its_attempt_budget(int timeouts)
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Hand);
+        var provider = new HookedReads(storage);
+        var (writer, delays) = WriterOver(provider);
+        for (var n = 1; n <= timeouts; n++)
+        {
+            storage.FailWrite(n, new BundleWriteNotCommittedException(K("metrics/dau.md"), new TimeoutException()));
+        }
+
+        var result = writer.TryWriteConcept("metrics/dau", Frontmatter.FromMapping((YamlMapping)YamlValue.Parse(FmMau)), "body\n");
+
+        var exhausted = timeouts == 3;
+        var attempts = exhausted ? 3 : 2;
+        Assert.Equal(attempts, provider.Reads);
+        Assert.Equal(attempts - 1, delays.Count);
+        Assert.Equal(Enumerable.Repeat("write metrics/dau.md IfMatch", attempts), Writes(storage));
+        Assert.Equal(exhausted ? ConceptWriteOutcome.Failed : ConceptWriteOutcome.Written, result.Outcome);
+        Assert.Equal(exhausted ? ConceptWriteReason.StorageFailure : ConceptWriteReason.None, result.Reason);
+        Assert.Equal(exhausted ? Hand : Hand.Replace("'DAU'", "MAU", StringComparison.Ordinal), Text(storage, "metrics/dau.md"));
+    }
+
+    [Fact]
+    public void WriteConcept_reports_a_commit_lock_timeout_on_the_unconditional_fallback()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("metrics/dau.md", Hand);
+        var (writer, delays) = WriterOver(storage);
+        var key = K("metrics/dau.md");
+        for (var n = 1; n <= 3; n++)
+        {
+            storage.FailWrite(n, new BundleWriteConflictException(key));
+        }
+
+        storage.FailWrite(4, new BundleWriteNotCommittedException(key, new TimeoutException()));
+
+        var result = writer.TryWriteConcept("metrics/dau", Frontmatter.FromMapping((YamlMapping)YamlValue.Parse(FmMau)), "body\n");
+
+        Assert.Equal(ConceptWriteOutcome.Failed, result.Outcome);
+        Assert.Equal(ConceptWriteReason.StorageFailure, result.Reason);
+        Assert.Equal(2, delays.Count);
+        Assert.Equal(["write metrics/dau.md IfMatch", "write metrics/dau.md IfMatch", "write metrics/dau.md IfMatch", "write metrics/dau.md None"], Writes(storage));
+        Assert.Equal(Hand, Text(storage, "metrics/dau.md"));
+    }
+
     /// <summary>
     /// <c>IfMatch(v)</c>: at version <c>v</c> the write is the targeted edit, under <c>IfMatch(v)</c>;
     /// at another version it is attempted as is, refused with the message of before, never retried.

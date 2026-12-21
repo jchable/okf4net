@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using OKF4net.Internal;
@@ -476,8 +477,8 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// before it is closed, while a new object's temporary gets the mode any new file gets in that
     /// directory (except that an object created because its predecessor vanished after its mode
     /// was read carries that predecessor's mode). The bytes are flushed to stable storage and the handle closed. (3) Under an
-    /// in-process lock per object, shared by every instance of this provider, the boundary, the
-    /// chain and the temporary are STRICT-checked again, the target's exact name and current
+    /// OS lock when available and then the in-process stripe, the boundary, the chain and the
+    /// temporary are STRICT-checked again, the target's exact name and current
     /// SHA-256 are read again, and the condition is checked against them. (4) The commit:
     /// <see cref="File.Replace(string, string, string?)"/> over an existing object,
     /// <see cref="File.Move(string, string, bool)"/> without overwrite for a new one.</para>
@@ -572,7 +573,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// flushed (no .NET API flushes a directory).</para>
     /// <para><b>Orphaned temporaries.</b> A temporary left behind — a process crash between its
     /// creation and the commit, an unknown outcome (on Windows, ordinary contention between
-    /// two processes writing one object can cause it: <c>ReplaceFile</c> errors 1176 and 1177), or a
+    /// writers outside the shared lock can cause it: <c>ReplaceFile</c> errors 1176 and 1177), or a
     /// failure whose temporary could no longer be reached safely or could not be removed — is not a <c>.md</c>, so the
     /// core ignores it as a concept; it still counts toward <see cref="BundleLimits.MaxEntries"/>
     /// and a producer that requires an empty output directory sees it. Nothing removes it
@@ -582,27 +583,29 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// the committed object (measured). An object whose explicit ACL is narrower than its
     /// directory's is therefore readable under the directory's ACL, through the temporary, while
     /// its next content is being written.</para>
-    /// <para><b>Inter-process window.</b> The condition of a write is checked atomically with
-    /// the replacement only within one process: the commit lock is an in-process lock, and
-    /// between the re-check and the commit another process can write the same object (issue
-    /// #178, the tracked follow-up; nothing here promises a cross-process lock). That write is
-    /// then overwritten although the condition held when it was checked, and its caller was told
-    /// it was committed. Measured during the review of this provider, with two processes each
-    /// making 150 <c>AppendLog</c>/<c>AppendToConceptAtomic</c> appends to one bundle: on Linux up to
-    /// 100 of 297 appends reported committed were lost; on Windows 17 were lost, with
-    /// <c>ReplaceFile</c> errors 1176/1177 (<see cref="BundleWriteOutcomeUnknownException"/>), a log
-    /// momentarily absent and <c>.okf-write-*.tmp</c> temporaries left behind by ordinary
-    /// contention (the former in-place writer lost more entries in the same Windows test but never
-    /// left a temporary). On Unix <see cref="File.Move(string, string, bool)"/> without
-    /// overwrite is an <c>lstat</c> then a <c>rename</c> (measured), so a name another process
-    /// creates in that window is replaced.</para>
+    /// <para><b>Cross-process writes (issue #178).</b> The provider acquires an exclusive
+    /// per-bundle file handle under <c>LocalApplicationData/okf4net/locks</c> before taking the
+    /// in-process stripe. The OS releases the handle on process exit. Contention waits
+    /// synchronously for up to five seconds, honoring <paramref name="ct"/>, and then raises
+    /// <see cref="BundleWriteNotCommittedException"/>.</para>
+    /// <para>Cooperating processes must see the same lock directory and use the same bundle
+    /// root spelling after reparse-point resolution and case folding. A virtualized data
+    /// directory (snap, MSIX, macOS sandbox), 8.3 names, substituted or mapped drives versus
+    /// UNC, NFC versus NFD on macOS, and bind mounts can lead to different lock files.
+    /// The provider leaves one empty file per distinct lock root it has written (one per
+    /// <c>FileMemoryStore</c> scope). The directory can be removed while no writers are running.</para>
+    /// <para>An unsafe or unavailable cache, or any failure to open the lock file other than
+    /// contention (such as EMFILE, EACCES, or ENOLCK), silently leaves only the in-process stripe.
+    /// On Unix the lock is advisory. .NET ignores <c>flock</c> failures other than EWOULDBLOCK,
+    /// so locking may be ineffective on CIFS, NFS with <c>nolock</c>, or FUSE.
+    /// <c>DOTNET_SYSTEM_IO_DISABLEFILELOCKING</c> disables .NET file locking on Unix.</para>
     /// </remarks>
     public ValueTask<BundleObjectVersion> WriteAsync(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition, CancellationToken ct)
     {
         try
         {
             ct.ThrowIfCancellationRequested();
-            return ValueTask.FromResult(WriteCore(key, content, condition));
+            return ValueTask.FromResult(WriteCore(key, content, condition, ct));
         }
         catch (Exception e)
         {
@@ -611,7 +614,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     }
 
     /// <summary>The synchronous body of <see cref="WriteAsync"/>: this provider completes every operation before it returns.</summary>
-    internal BundleObjectVersion WriteCore(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition)
+    private BundleObjectVersion WriteCore(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
         var written = new BundleObjectVersion(Convert.ToHexStringLower(SHA256.HashData(content.Span)));
@@ -626,7 +629,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
             }
 
             var temporary = WriteTemporary(parent, existing, content, out var preparedAsReplacement);
-            if (CommitTemporary(key, parent, temporary, preparedAsReplacement, written, condition))
+            if (CommitTemporary(key, parent, temporary, preparedAsReplacement, written, condition, ct))
             {
                 ForgetListings(key);
                 return written;
@@ -649,14 +652,15 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// Like a write, a delete needs the right to write the object's directory (an unprivileged
     /// process in a 0555 directory gets <see cref="UnauthorizedAccessException"/>, the file kept).
     /// A key that names a directory names no object, so nothing is deleted. The same exact-name
-    /// resolution, STRICT guards, boundary re-check and per-object lock as <see cref="WriteAsync"/>.
+    /// resolution, STRICT guards, boundary re-check and lock order as <see cref="WriteAsync"/>:
+    /// the per-bundle OS lock when available, followed by the in-process stripe.
     /// </remarks>
     public ValueTask DeleteAsync(BundleKey key, BundleWriteCondition condition, CancellationToken ct)
     {
         try
         {
             ct.ThrowIfCancellationRequested();
-            DeleteCore(key, condition);
+            DeleteCore(key, condition, ct);
             return ValueTask.CompletedTask;
         }
         catch (Exception e)
@@ -666,7 +670,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     }
 
     /// <summary>The synchronous body of <see cref="DeleteAsync"/>: this provider completes every operation before it returns.</summary>
-    internal void DeleteCore(BundleKey key, BundleWriteCondition condition)
+    private void DeleteCore(BundleKey key, BundleWriteCondition condition, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
         CheckBoundary();
@@ -681,8 +685,10 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
             return;
         }
 
+        using var commitLock = AcquireCommitLock(key, ct);
         lock (CommitLockFor(Path.Join(parent, key.Name)))
         {
+            ct.ThrowIfCancellationRequested();
             CheckBoundary();
             GuardStrict(key, parent);
             DeleteLockedForTest?.Invoke(parent);
@@ -808,7 +814,126 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
         [.. EnumerateCore(null, limits, includeDotNames: true).Select(l => l.RawName).Where(n => IsTemporaryName(n[(n.LastIndexOf('/') + 1)..]))];
 
     private static Lock CommitLockFor(string path) =>
-        CommitLocks[(StringComparer.OrdinalIgnoreCase.GetHashCode(path) & int.MaxValue) % CommitLocks.Length];
+        CommitLocks[CommitLockStripeIndex(path)];
+
+    internal static int CommitLockStripeIndex(string path) =>
+        (StringComparer.Ordinal.GetHashCode(FoldCommitPath(path)) & int.MaxValue) % CommitLocks.Length;
+
+    // Both locks fold case, even on a volume whose stored names are case-sensitive.
+    private static string FoldCommitPath(string path) => path.ToUpperInvariant();
+
+    /// <summary>Overrides LocalApplicationData for tests. An empty string disables the OS lock.</summary>
+    internal string? CommitLockCacheForTest { get; set; }
+
+    /// <summary>Overrides LocalApplicationData for the test process when there is no per-instance override.</summary>
+    internal static string? DefaultCommitLockCacheForTest { get; set; }
+
+    /// <summary>Called on the first failed attempt to acquire a held OS lock, in tests only.</summary>
+    internal Action? CommitLockContendedForTest { get; set; }
+
+    private static readonly TimeSpan CommitLockWait = TimeSpan.FromSeconds(5);
+
+    internal string? ResolveCommitLockPath() =>
+        ResolveCommitLockPath(_fullRoot, CommitLockCacheForTest ?? DefaultCommitLockCacheForTest, Environment.GetFolderPath);
+
+    internal static string? ResolveCommitLockPath(string fullRoot, string? cacheOverride,
+        Func<Environment.SpecialFolder, Environment.SpecialFolderOption, string> resolveFolder)
+    {
+        var local = cacheOverride ?? resolveFolder(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        if (!Path.IsPathFullyQualified(local)
+            || !ReparsePoints.TryResolveLockKey(local, out var cacheRoot)
+            || !ReparsePoints.TryResolveLockKey(fullRoot, out var bundleRoot))
+        {
+            return null;
+        }
+
+        var directory = Path.Join(cacheRoot, "okf4net", "locks");
+        if (ReparsePoints.IsWithin(bundleRoot, directory, StringComparison.OrdinalIgnoreCase)
+            || ReparsePoints.IsWithin(fullRoot, ReparsePoints.CanonicalizeRoot(Path.Join(local, "okf4net", "locks")), StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var name = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(FoldCommitPath(bundleRoot))));
+        return Path.Join(directory, name + ".lock");
+    }
+
+    /// <summary>Acquires the per-user lock before the in-process stripe, or falls back to the stripe alone.</summary>
+    private FileStream? AcquireCommitLock(BundleKey key, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            var path = ResolveCommitLockPath();
+            if (path is null)
+            {
+                return null;
+            }
+
+            var directory = Path.GetDirectoryName(path)!;
+            var volume = Path.GetPathRoot(path)!;
+            if (ReparsePoints.HasReparsePointOrUninspectableAncestor(volume, path, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None };
+            if (OperatingSystem.IsWindows())
+            {
+                Directory.CreateDirectory(directory);
+            }
+            else
+            {
+                Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            var started = Stopwatch.GetTimestamp();
+            var delay = 2;
+            while (Stopwatch.GetElapsedTime(started) < CommitLockWait)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (ReparsePoints.HasReparsePointOrUninspectableAncestor(volume, path, StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                try
+                {
+                    // The file stays in place. Only the handle's lifetime represents ownership.
+                    return new FileStream(path, options);
+                }
+                catch (IOException e) when (IsCommitLockContention(e))
+                {
+                    if (delay == 2)
+                    {
+                        CommitLockContendedForTest?.Invoke();
+                    }
+
+                    var remaining = CommitLockWait - Stopwatch.GetElapsedTime(started);
+                    if (remaining > TimeSpan.Zero)
+                    {
+                        Thread.Sleep(TimeSpan.FromMilliseconds(Math.Min(remaining.TotalMilliseconds, delay)));
+                    }
+
+                    delay = Math.Min(50, delay * 2);
+                }
+            }
+
+            ct.ThrowIfCancellationRequested();
+            throw new BundleWriteNotCommittedException(key, new TimeoutException("The filesystem commit lock stayed busy."));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            // An unavailable cache must not prevent a write through the in-process stripe.
+            return null;
+        }
+    }
+
+    // .NET reports a failed nonblocking flock with the raw EWOULDBLOCK errno on Unix.
+    private static bool IsCommitLockContention(IOException e) => OperatingSystem.IsWindows()
+        ? IsSharingViolation(e)
+        : e.HResult == (OperatingSystem.IsLinux() || OperatingSystem.IsAndroid() ? 11 : 35);
 
     /// <summary>Whether <paramref name="condition"/> holds for an object that <paramref name="exists"/> with version <paramref name="current"/> (read for <see cref="BundleWriteConditionKind.IfMatch"/> only).</summary>
     private static bool Holds(BundleWriteCondition condition, bool exists, BundleObjectVersion? current) => condition.Kind switch
@@ -1106,13 +1231,13 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     }
 
     /// <summary>
-    /// Re-checks and commits under the object's lock (see <see cref="WriteAsync"/>): <see langword="true"/>
+    /// Re-checks and commits under the commit locks (see <see cref="WriteAsync"/>): <see langword="true"/>
     /// once committed; <see langword="false"/>, with the temporary removed, when on Unix the object
     /// appeared since an unconditional creation was prepared — its temporary has a new file's mode
     /// where the object has its own, so <see cref="WriteAsync"/> prepares again as a replacement — or
     /// when an unconditional write found the object gone as it opened it to probe it.
     /// </summary>
-    private bool CommitTemporary(BundleKey key, string parent, string temporary, bool preparedAsReplacement, BundleObjectVersion written, BundleWriteCondition condition)
+    private bool CommitTemporary(BundleKey key, string parent, string temporary, bool preparedAsReplacement, BundleObjectVersion written, BundleWriteCondition condition, CancellationToken ct)
     {
         var settled = false;
         try
@@ -1127,8 +1252,10 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
                     Thread.Sleep(Random.Shared.Next(5, 26));
                 }
 
+                using var commitLock = AcquireCommitLock(key, ct);
                 lock (CommitLockFor(target))
                 {
+                    ct.ThrowIfCancellationRequested();
                     CheckBoundary();
                     GuardStrict(key, temporary); // the temporary and every directory up to the root
                     var current = FindExactForWrite(key, parent, key.Name);
@@ -1285,7 +1412,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// before anything is read: a guard that refuses, or a state that cannot be read, is
     /// <see cref="CommitFailure.Unknown"/> (the temporary is kept), never a success read through a
     /// path a link has entered since the commit's checks. That narrows the window between a check
-    /// and an access; it does not close it (issue #178). Then a temporary still present means the
+    /// and an access. Then a temporary still present means the
     /// rename did not happen: the target is as before (<see cref="CommitFailure.NothingChanged"/>)
     /// or changed by another writer (<see cref="CommitFailure.ChangedByAnother"/>; a directory
     /// under the key is <see cref="CommitFailure.NameTaken"/>, and an entry under the key that
@@ -1593,8 +1720,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// within that window an <see cref="ExistsAsync"/> answer about a name under it, or a read through
     /// it, is possible. That window lasts one call of this method plus the open. It lies inside the
     /// inter-process window already accepted for every path-based guard (a check on a path
-    /// always precedes the open of that path, and another process can act in between; the OS
-    /// lock that would close it is deferred to issue #178); a second walk would only have
+    /// always precedes the open of that path, and another process can act in between); a second walk would only have
     /// narrowed it, never closed it. Inside a scope, the name correspondence itself — which entry
     /// a segment names — comes from the scope's first listing of that directory, so for names
     /// that window is the whole scope, from the start of a load or a validation until it

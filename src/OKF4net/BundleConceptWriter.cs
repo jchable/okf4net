@@ -908,20 +908,15 @@ public sealed class BundleConceptWriter
     /// it does not serialize a second process writing the same bundle path.
     /// The write is therefore conditioned on the version read
     /// (<see cref="BundleWriteCondition.IfMatch"/>, or
-    /// <see cref="BundleWriteCondition.MustNotExist"/> for a creation): a
-    /// change another writer committed in between, in this process, is not
-    /// overwritten. Another process is not excluded: the filesystem provider
-    /// checks the condition atomically with the replacement only within one
-    /// process, so a write that lands between its last check and its commit
-    /// can still be overwritten by this call although that write reported
-    /// success (and this call's own entry can be lost the same way; issue #178; measured with two processes each appending 150
-    /// entries to one bundle: on Linux up to 100 of 297 reported-committed
-    /// appends were lost; on Windows 17 were lost, with unknown outcomes
-    /// reported and temporaries left behind). On a conflict, the
+    /// <see cref="BundleWriteCondition.MustNotExist"/> for a creation). The filesystem provider
+    /// coordinates the condition check and commit across cooperating processes of the same
+    /// user when its local lock cache is available (see <see cref="FileSystemBundleProvider.WriteAsync"/>).
+    /// On a conflict or commit-lock timeout, the
     /// whole read-transform-write is tried again on what is there now —
     /// at most <see cref="MaxAttempts"/> attempts, with a short random delay
-    /// between them (spec §4) — and after the last one the conflict is
-    /// returned as an <c>Error: ...</c> message. Reuses the exact same target validation (<see cref="ValidateConceptTarget"/>),
+    /// between them (spec §4). After the last attempt a conflict is returned as an
+    /// <c>Error: ...</c> message. A final commit-lock timeout is rethrown by the retry loop and
+    /// reported as a storage failure. Reuses the exact same target validation (<see cref="ValidateConceptTarget"/>),
     /// producer-grade validation (<see cref="OkfDocument.Validate"/>),
     /// and write (<see cref="WriteValidatedContentLockedAsync"/>) and notification (<see cref="WriteThenNotifyAsync"/>)
     /// steps <see cref="WriteConcept(string, string, string, ContentChange)"/> itself uses — this is a locked
@@ -1056,11 +1051,8 @@ public sealed class BundleConceptWriter
                 // the whole read-modify-write atomic against a concurrent
                 // WriteConcept/AppendToConceptAtomic call for the same concept.
                 // The write is conditioned on the version read, so a writer
-                // outside this lock but in this process (another provider
-                // instance) is not overwritten; its conflict re-reads and runs
-                // buildBody again (WithRetries). Another process is excluded
-                // only up to the provider's last check: the window before the
-                // commit is open (issue #178).
+                // outside this lock can be detected by the provider's commit check.
+                // A conflict re-reads and runs buildBody again (WithRetries).
                 return await WriteThenNotifyAsync(committed => WithRetriesAsync(target.Key, $"'{target.Id}'", async () =>
                 {
                     // Strict UTF-8: a non-UTF-8 concept file throws
@@ -1209,10 +1201,9 @@ public sealed class BundleConceptWriter
     /// the concepts whose write was committed, and a message ending
     /// <c>— already written: …</c>; <see cref="VerificationOutcome"/> states
     /// exactly what the list does and does not promise.
-    /// The lock is also in-process, so an external actor mutating the bundle
-    /// mid-batch is not stopped: the version condition refuses to overwrite a
-    /// change that landed before the provider's last check; one landing between that check
-    /// and the commit is overwritten (issue #178).
+    /// The writer's batch lock is in-process. The filesystem provider coordinates
+    /// each individual commit across cooperating processes when its local lock cache
+    /// is available (see <see cref="FileSystemBundleProvider.WriteAsync"/>).
     ///
     /// A stamp is a dated declaration, not an authentication result: this
     /// method cannot and does not check that the caller is who
@@ -1845,9 +1836,8 @@ public sealed class BundleConceptWriter
                 // other write of this writer): without it, two concurrent
                 // AppendLog calls could both read the same "before" text, each
                 // append their own entry to it, and the second write would
-                // silently clobber the first (a lost update). A writer outside
-                // the lock in this process is met by the version condition; another
-                // process only up to the provider's last check (issue #178).
+                // silently clobber the first (a lost update). The version
+                // condition protects the write from a stale read.
                 return await WriteThenNotifyAsync(async committed =>
                 {
                     if (refuseWrite is not null && await refuseWrite(key, run.Ct).ConfigureAwait(false) is { } refusal)
@@ -2152,7 +2142,7 @@ public sealed class BundleConceptWriter
     /// commit). Its refusals come back as exceptions, which <see cref="Translate"/>
     /// turns into this class's own messages. The checks and the commit are still
     /// separate system calls, so a substitution by another local actor racing
-    /// the last of them is a residual, documented limitation (issue #178); the
+    /// the last of them is a residual, documented limitation; the
     /// threat model is unchanged — an actor without write access to the bundle
     /// tree planting a reparse point ahead of time, or a stale one left over.
     /// </remarks>
@@ -2704,9 +2694,10 @@ public sealed class BundleConceptWriter
     /// message of before. Never retried.</item>
     /// <item><see cref="BundleWriteCondition.None"/>: absent, the document is created; without a
     /// base, it is written with no condition, as before; read, the targeted edit is written under the
-    /// version read, and a conflict reads again and edits again, <see cref="MaxAttempts"/> attempts in
-    /// all, after which the whole document is written with no condition. An unconditional write
-    /// therefore never fails on a conflict.</item>
+    /// version read. A conflict or commit-lock timeout reads and edits again (OKF v0.3 §4),
+    /// up to <see cref="MaxAttempts"/> attempts in all. A conflict on the last attempt falls
+    /// back to writing the whole document with no condition. A final timeout is a storage failure,
+    /// including on the unconditional fallback.</item>
     /// </list>
     /// An edit equal to the file is still written (the same bytes, the same version), reported
     /// "updated" and notified, as a write always was. An edit the engine cannot make — nothing it
@@ -2795,10 +2786,10 @@ public sealed class BundleConceptWriter
             {
                 return await WriteValidatedContentLockedAsync(target, edit.Text, BundleWriteCondition.IfMatch(current.Version), committed, run, existedBefore: true).ConfigureAwait(false);
             }
-            catch (BundleWriteConflictException e) when (e.Reason == BundleWriteConflictReason.ConditionFailed)
+            catch (BundleProviderException e) when (e is BundleWriteConflictException { Reason: BundleWriteConflictReason.ConditionFailed }
+                || (attempt < MaxAttempts && e is BundleWriteNotCommittedException { InnerException: TimeoutException }))
             {
-                // Another writer outside this lock changed the file since it was read: read it
-                // again and edit what it holds now.
+                // Re-read before editing again after a conflict or commit-lock timeout.
                 if (attempt < MaxAttempts)
                 {
                     await WaitBeforeRetryAsync(RetryDelay(attempt), run).ConfigureAwait(false);
@@ -2889,13 +2880,12 @@ public sealed class BundleConceptWriter
         TimeSpan.FromMilliseconds(attempt == 1 ? Random.Shared.Next(10, 41) : Random.Shared.Next(30, 121));
 
     /// <summary>
-    /// Runs one read-modify-write <paramref name="attempt"/> (called with 1, 2, 3) until it does not
-    /// meet a <see cref="BundleWriteConflictReason.ConditionFailed"/> conflict, waiting
-    /// <see cref="RetryDelay"/> between attempts. Each attempt must re-read the current state. After
-    /// <see cref="MaxAttempts"/> conflicting attempts, returns the writer's message for
-    /// <paramref name="subject"/>. CALLER MUST hold the write lock: the conflicts come from writers
-    /// outside it (a writer over another provider instance with another lock, or another process
-    /// whose write landed before the provider's last check; the window after it is issue #178).
+    /// Runs a read-modify-write <paramref name="attempt"/>, retrying a
+    /// <see cref="BundleWriteConflictReason.ConditionFailed"/> conflict or a commit-lock timeout
+    /// up to <see cref="MaxAttempts"/> total attempts. The caller must hold the write lock and
+    /// re-read the current state on each attempt. The loop waits <see cref="RetryDelay"/> between
+    /// attempts. A final conflict returns the writer's conflict result for <paramref name="subject"/>.
+    /// A final timeout is rethrown for the caller to report as a storage failure.
     /// An attempt holds the storage operation only — never the write notification, which its
     /// caller invokes once this method has returned (decision B48) — so a conflict caught here is
     /// always a refused write, never something that happened after a commit.
@@ -2908,10 +2898,16 @@ public sealed class BundleConceptWriter
             {
                 return await attempt().ConfigureAwait(false);
             }
-            catch (BundleWriteConflictException e) when (e.Reason == BundleWriteConflictReason.ConditionFailed)
+            catch (BundleProviderException e) when (e is BundleWriteConflictException { Reason: BundleWriteConflictReason.ConditionFailed }
+                or BundleWriteNotCommittedException { InnerException: TimeoutException })
             {
                 if (n == MaxAttempts)
                 {
+                    if (e is BundleWriteNotCommittedException)
+                    {
+                        throw;
+                    }
+
                     return WriteOperationResult.Rejected(ConceptWriteOutcome.Conflict, ConceptWriteReason.ConditionFailed,
                         ConceptWriteResultFormatter.KeptChangingDetail(subject, MaxAttempts), key);
                 }

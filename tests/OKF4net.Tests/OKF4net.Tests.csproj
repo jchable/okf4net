@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\CommitLockTestCache.cs" Link="Providers\CommitLockTestCache.cs" />
     <Using Include="Xunit" />
   </ItemGroup>
 
@@ -50,6 +51,8 @@
       TestProcessTests.cs uses its "sleep" mode as a process tree that never ends by itself.
     -->
     <ProjectReference Include="..\S3HostileEnvProbe\S3HostileEnvProbe.csproj" ReferenceOutputAssembly="false" />
+    <!-- Built, never referenced, for Providers/FileSystemBundleProviderProcessTests.cs. -->
+    <ProjectReference Include="..\FileSystemCommitProbe\FileSystemCommitProbe.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <!--

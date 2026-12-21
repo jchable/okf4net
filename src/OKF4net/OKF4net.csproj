@@ -33,6 +33,8 @@
     <!-- Lets the test project exercise internal helpers (e.g.
          UnicodeCaseFold) directly, without inflating the public API surface. -->
     <InternalsVisibleTo Include="OKF4net.Tests" />
+    <!-- The child-process regression pauses a real write at the existing commit test hook. -->
+    <InternalsVisibleTo Include="FileSystemCommitProbe" />
     <!-- Lets OKF4net.Cli and OKF4net.Agents share the internal helpers in
          Internal/ (encodings, debug quoting, path ordering) without
          promoting them to public API. The CLI project's assembly name is

@@ -23,6 +23,16 @@ and this project adheres to
 
 ### Changed
 
+- **Concurrent filesystem writes (#178).** The filesystem provider uses a
+  per-bundle OS lock during the final condition check and commit. It helps
+  prevent lost updates between cooperating processes that can open the same
+  local lock directory, resolve the bundle to the same path spelling after
+  case folding, and run where the OS enforces the lock. Sandboxed apps and
+  alternate paths can use different lock files. On Unix the lock is advisory
+  and can be disabled or ineffective on some mounts. If the lock file cannot
+  be opened for reasons other than contention, the provider silently uses
+  only the in-process lock. Each distinct bundle root leaves an empty lock
+  file. The lock directory can be removed while all writers are stopped.
 - **Index regeneration (OKF v0.3 §8).** Keeps a non-empty subdirectory description
   from the parent index only when the newly computed description starts with
   `Contains N: ` (`N` is one or more digits) and the existing description falls
@@ -777,6 +787,12 @@ and this project adheres to
   targeted edit (win-x64: 5 295 616 to 5 510 144 bytes).
 
 ### Fixed
+
+- **Filesystem lock contention (#178).** Conditional deletes now share the
+  same cross-process lock as writes. Waiting for that lock no longer stalls
+  unrelated bundles sharing an in-process stripe. Concept edits and index
+  regeneration retry a busy lock within their existing attempt limits.
+  The provider can create a missing local cache directory on Unix.
 
 - The `okf` and `okf-render` release archives now include the linked .NET runtime's MIT licence and third-party notices. The `okf` archive also includes the project's notice and licence texts, which `install.sh` installs alongside the runtime notices (#325).
   Release packaging checks that the notices match the runtime pack resolved during publish.

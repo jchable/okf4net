@@ -31,6 +31,9 @@ namespace OKF4net.Tests.Providers;
 /// <see cref="IBundleProvider"/>) and by being a public method of the writer, the tool set or the
 /// knowledge source — a bundle consumer that takes none of those and is not one of those types is
 /// invisible to it.</para>
+/// <para>The filesystem provider's direct I/O includes its per-user commit lock (#178).
+/// It creates the lock directory and opens the lock file outside the bundle to coordinate
+/// filesystem writers. This runtime probe exercises consumers through the in-memory provider.</para>
 /// </summary>
 #pragma warning disable CS0618 // RunComputation is obsolete but still a public entry point: it must stay provider-only until removed
 [Collection(CurrentDirectoryCollection.Name)]

@@ -339,6 +339,39 @@ public class IndexGeneratorProviderTests
         Assert.Equal("# Subdirectories\n\n* [a](a/index.md)\n", Text(storage, "index.md"));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void An_index_retries_a_commit_lock_timeout_within_its_attempt_budget(int timeouts)
+    {
+        var storage = Storage(("a.md", Doc("Note", "A", "A note.")), ("index.md", "# Old listing\n"));
+        var key = K("index.md");
+        var failure = new BundleWriteNotCommittedException(key, new TimeoutException());
+        for (var n = 1; n <= timeouts; n++)
+        {
+            storage.FailWrite(n, failure);
+        }
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        var exhausted = timeouts == 3;
+        var attempts = exhausted ? 3 : 2;
+        Assert.Equal(attempts, storage.Calls.Count(c => c == "read index.md"));
+        Assert.Equal(attempts, storage.Calls.Count(c => c == "write index.md IfMatch"));
+        if (exhausted)
+        {
+            Assert.Empty(report.Written);
+            Assert.Equal(failure.Message, Assert.Single(report.Failed).Reason);
+            Assert.Equal("# Old listing\n", Text(storage, "index.md"));
+        }
+        else
+        {
+            Assert.True(report.Succeeded);
+            Assert.Equal([key], report.Written);
+            Assert.Contains("[A](a.md)", Text(storage, "index.md"), StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void A_provider_refusal_is_a_failure_in_the_report_and_a_silent_skip_for_the_string_overloads()
     {

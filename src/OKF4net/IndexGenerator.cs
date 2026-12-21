@@ -175,10 +175,9 @@ public static class IndexGenerator
     /// <b>Atomic, conditional writes.</b> Each <c>index.md</c> is committed
     /// atomically, conditioned on the version just read (or on its absence), and a
     /// conflict with another writer is retried, at most three attempts in all, reading again
-    /// each time. A regeneration takes no lock of its own (its callers lock, or
-    /// not): a concurrent write in this process surfaces as a conflict and a retry; another
-    /// process's write landing between the provider's last check and its commit is
-    /// overwritten (issue #178).
+    /// each time. A regeneration relies on the provider to coordinate each commit.
+    /// The filesystem provider coordinates cooperating writers across processes
+    /// when its local lock cache is available (see <see cref="FileSystemBundleProvider.WriteAsync"/>).
     /// </para>
     /// <para>
     /// <b>Failures.</b> A root <c>index.md</c> that cannot be read or parsed, or that has no
@@ -644,7 +643,9 @@ public static class IndexGenerator
                 await provider.WriteAsync(key, OkfEncodings.NoBom.GetBytes(content), current is { } c ? BundleWriteCondition.IfMatch(c.Version) : BundleWriteCondition.MustNotExist, ct).ConfigureAwait(false);
                 return null;
             }
-            catch (BundleWriteConflictException e) when (e.Reason == BundleWriteConflictReason.ConditionFailed && attempt < BundleConceptWriter.MaxAttempts)
+            catch (BundleProviderException e) when (attempt < BundleConceptWriter.MaxAttempts
+                && e is BundleWriteConflictException { Reason: BundleWriteConflictReason.ConditionFailed }
+                    or BundleWriteNotCommittedException { InnerException: TimeoutException })
             {
                 if (synchronous)
                 {

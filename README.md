@@ -555,7 +555,8 @@ not hold throws `BundleWriteConflictException` and changes nothing.
 `.okf-write-<32 hex>.tmp` beside the target, flushes it to stable storage,
 then checks the confinement boundary, the path (no symlink or junction, the
 exact stored names) and the condition (on the SHA-256 of the stored bytes)
-again under a per-object lock, and commits with `File.Replace` or, for a new
+again under the per-user OS lock when available, followed by the in-process stripe,
+and commits with `File.Replace` or, for a new
 object, `File.Move` without overwrite. On Unix a replacement's temporary is
 owner-only until it takes the target's mode, and a read-only target is
 refused as before; only `IfMatch` reads the target. **What a write needs:** the
@@ -587,20 +588,29 @@ deployment for writes. What this promises:
 - **A replacement Windows refuses without effect** (`ReplaceFile` error 1175,
   or a sharing violation) is made again, at most three times in all, then
   fails with `BundleWriteNotCommittedException`, the object unchanged.
-- **Other processes:** a condition is checked atomically with the replacement
-  within one process only (the lock is an in-process lock); between the last
-  check and the commit another process can still write the same object, which is
-  then overwritten although its caller was told it was committed (#178, the
-  tracked follow-up; there is no cross-process lock yet). Measured in the review
-  of this change, with two processes each making 150 `AppendLog` /
-  `AppendToConceptAtomic` appends to one bundle: on Linux up to 100 of 297
-  appends reported committed were lost; on Windows 17 were lost, with
-  `ReplaceFile` errors 1176/1177 reported as unknown outcomes, the log
-  momentarily absent, and `.okf-write-*.tmp` files left behind by ordinary
-  contention. The old in-place writer lost more entries in the same Windows
-  test (127 + 136 reported committed, 83 + 89 present) but never left a
-  temporary. Do not run two processes writing the same objects of one bundle
-  where an append must not be lost.
+- **Concurrent writes across processes (#178).** An exclusive file handle
+  under `LocalApplicationData/okf4net/locks`, outside the bundle, covers the
+  final condition check and commit for writes and deletes. The provider
+  takes it before the in-process stripe. A process exit releases the handle.
+  The provider waits for a busy lock for up to five seconds, honoring
+  cancellation, then raises `BundleWriteNotCommittedException` if it is still busy.
+
+  Cooperating processes must see the same lock directory and use the same
+  bundle root spelling after reparse-point resolution and case folding.
+  Virtualized local data directories (snap, MSIX, macOS sandbox), 8.3 versus
+  long names, substituted or mapped drives versus UNC paths, NFC versus NFD
+  on macOS, and bind mounts can cause processes to use different lock files.
+  The provider leaves one empty file for each distinct bundle root it has
+  written, including one per `FileMemoryStore` scope. The lock directory can
+  be deleted whenever no writer is running.
+
+  An unavailable or unsafe cache, or any failure to open the lock file other
+  than contention (such as EMFILE, EACCES, or ENOLCK), silently leaves only the
+  in-process stripe. On Unix the lock is advisory, so nonparticipating
+  editors and programs can still write during a commit. .NET ignores
+  `flock` errors other than EWOULDBLOCK, so the lock may have no effect on
+  CIFS, NFS with `nolock`, or FUSE. Setting
+  `DOTNET_SYSTEM_IO_DISABLEFILELOCKING` disables .NET file locking on Unix.
 
 A write whose outcome cannot be established (`BundleWriteOutcomeUnknownException`,
 for instance Windows `ReplaceFile` error 1176, which can leave no object
