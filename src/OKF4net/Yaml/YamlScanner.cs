@@ -1329,7 +1329,8 @@ internal sealed class YamlScanner
 
         var afterHeader = Mark;
         var minIndent = indent + 1;
-        var contentIndent = increment > 0 ? indent + increment : -1;
+        // Match libyaml's base of zero for an explicit indicator at the document root (#335).
+        var contentIndent = increment > 0 ? Math.Max(indent, 0) + increment : -1;
         var value = buffer.Clear();
         var pendingBreaks = 0;
         var hasContent = false;
