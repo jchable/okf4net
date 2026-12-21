@@ -1502,6 +1502,52 @@ public class CliTests
 
 
     [Fact]
+    public void TypeScript_repository_generates_a_valid_bundle_with_only_unambiguous_name_links()
+    {
+        using var workspace = new ProducerFixture.TempDir();
+        var repo = Directory.CreateDirectory(Path.Combine(workspace.Path, "repo")).FullName;
+        var bundle = Path.Combine(workspace.Path, "bundle");
+        File.WriteAllText(Path.Combine(repo, "main.ts"), """
+            export type Result = number;
+            export class Runner {
+                run(): Result {
+                    ambiguous();
+                    csharpOnly();
+                    external();
+                    return helper() + this.finish();
+                }
+                finish(): Result { return 1; }
+                private hidden(): Result { return 0; }
+            }
+            export function helper(): Result { return 1; }
+            export function ambiguous(): void { }
+            """);
+        File.WriteAllText(Path.Combine(repo, "other.ts"), "export function ambiguous(): void {}");
+        File.WriteAllText(Path.Combine(repo, "Runner.cs"), "public class Runner { public void helper() { } public void csharpOnly() { } }");
+
+        var result = Run("generate", "--repo", repo, "--out", bundle, "--no-msbuild");
+
+        Assert.True(result.ExitCode == 0, result.Error);
+        AssertPresent(bundle, "code/typescript/main/result");
+        AssertPresent(bundle, "code/typescript/main/runner");
+        AssertPresent(bundle, "code/typescript/main/helper");
+        Assert.False(File.Exists(ConceptPath(bundle, "code/typescript/main/runner/hidden")));
+        var body = File.ReadAllText(ConceptPath(bundle, "code/typescript/main/runner/run"));
+        Assert.Contains("](/code/typescript/main/helper.md)", body, StringComparison.Ordinal);
+        Assert.Contains("](/code/typescript/main/runner/finish.md)", body, StringComparison.Ordinal);
+        Assert.Contains("## Calls (unresolved)", body, StringComparison.Ordinal);
+        Assert.Contains("`ambiguous`", body, StringComparison.Ordinal);
+        Assert.Contains("`csharpOnly`", body, StringComparison.Ordinal);
+        Assert.Contains("`external`", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("](/code/csharp/", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("](/code/typescript/other/ambiguous.md)", body, StringComparison.Ordinal);
+
+        var validation = Run("validate", "--okf", bundle);
+        Assert.Equal(0, validation.ExitCode);
+        Assert.Contains("0 error(s)", validation.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void The_validate_verb_reports_a_conformant_bundle_and_exits_zero()
     {
         // Nothing in the solution called Run("validate", ...) at all, so everything the composition

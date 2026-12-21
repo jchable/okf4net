@@ -1,8 +1,8 @@
 # `okfgen` — the OKF producer
 
 A standalone CLI that reads a repository and writes an OKF v0.3 bundle describing it:
-a repository `overview`, one concept per detected package and doc, and — for C# —
-one concept per namespace, type and member, with `## Calls` links between them.
+a repository `overview`, one concept per detected package and doc, and C# and
+TypeScript code concepts with `## Calls` links between them.
 
 It lives in its own solution (`producers/OkfProducer.sln`), references `src/OKF4net`
 by project reference, is **not** part of `OKF4net.sln`, is **not** published to NuGet
@@ -44,6 +44,43 @@ one command. That command carries, among 400-odd tests:
 dotnet run --project producers/src/OkfProducer.Cli -- generate --repo . --out ./bundle
 dotnet run --project producers/src/OkfProducer.Cli -- validate --okf ./bundle
 ```
+
+### Package detection
+
+The scanner visits ecosystems in this order.
+
+| Ecosystem | Manifest |
+|---|---|
+| npm | Root `package.json` |
+| NuGet | Projects referenced by repository solutions, or recursive `*.csproj` discovery when there is no solution |
+| Python | Root `pyproject.toml` with PEP 621 `[project]` metadata, or one root `requirements*.txt` if project metadata is unavailable |
+| Go | Root `go.mod` with a `module` directive |
+| Rust | Root `Cargo.toml` with a `[package]` table |
+
+The Python fallback uses the repository directory name. It prefers a readable
+`requirements.txt`, then the first readable match in ordinal order. The Python,
+Go, and Rust detectors skip linked, unreadable, and over-1-MiB manifests. The TOML
+reader extracts explicit string metadata from the named table. Versions up to 128
+characters appear in the package body when declared (OKF v0.3 §4.2). Go's `go`
+directive specifies the toolchain language version, so it leaves the package
+version empty. Dependency lists and inherited workspace metadata are outside the
+scan.
+
+### Code graphs
+
+C# emits namespace, type, and member concepts. TypeScript emits modules, named
+types, functions, classes, and class methods from `.ts` files. Module paths are
+repository-relative file paths without the extension. Exported declarations and
+their public methods are in the default scope. Use `--include-internal` for
+unexported declarations and protected methods.
+
+TypeScript uses the shared tree-sitter bounds and name resolver. Bare calls can
+link to a unique TypeScript module-level function. A `this.method()` call can
+link to a unique method declared on the enclosing class. Ambiguous and missing
+names appear as plain text. This syntax-level pass does not resolve imports,
+receiver types, or overloads. Roslyn supplies exact resolution for C#.
+
+### Flags
 
 `generate` flags:
 
@@ -645,44 +682,16 @@ None of this is applied to `src/OKF4net.Mcp`, which has real users and declares 
 | Project | Depends on | Holds |
 |---|---|---|
 | `src/OkfProducer.Core` | `OKF4net` only | Scanning, the code-graph contracts, concept generation, the bundle writer, `--check`, the generation manifest. |
-| `src/OkfProducer.CodeGraph.TreeSitter` | Core + `TreeSitter.DotNet` | The `ILanguageExtractor` and the C# profile. |
+| `src/OkfProducer.CodeGraph.TreeSitter` | Core + `TreeSitter.DotNet` | The shared `ILanguageExtractor` and the C# and TypeScript profiles. |
 | `src/OkfProducer.CodeGraph.Roslyn` | Core + `Microsoft.CodeAnalysis.CSharp` | The exact `ISymbolResolver`, and the `dotnet msbuild` query behind it. |
 | `src/OkfProducer.Cli` | all of the above | The composition root — the only project that can assemble the pipeline — and the `okfgen` command surface. |
 | `tests/OkfProducer.Tests` | all of the above | xunit, the fixture repository and the golden bundle. |
 
-### Adding a second language means editing Core, not only adding a profile
-
-That row used to say Core holds the **language-agnostic** code-graph contracts, and
-that word was doing work the code does not do. Three pieces of C#/MSBuild knowledge
-live in Core today, and each of them is a place a second language has to touch:
-
-- `LanguageProfile.SplitContainer` picks its separator from the language name —
-  `.` for `csharp` and `java`, `/` for everything else. It is not a profile field
-  on purpose: `ConceptGenerator.ProfileFor` synthesizes a throwaway profile from a
-  bare language name when a symbol's language matches none the caller supplied, and
-  that fallback produces the right concept ids only while this method is a pure
-  function of `Language`. Making the separator a field would silently mis-slug
-  every affected id (§3.1 treats id churn as unrecoverable), so the fallback would
-  have to become a hard requirement in the same change. Both ends say so.
-- `LanguageProfile.VisibilityOf` collapses modifier text using C#'s real access
-  rules, including its default-visibility rules per declaration kind.
-- `FileEligibility` reads `.csproj` XML to decide what a project owns and what is a
-  test project.
-
-And one that is not code organization but correctness, so it is the first thing to
-budget for: **`CallSite` carries no language field at all.** A call names its caller
-and its target as `(container, name)`, so both joins in `ConceptGenerator` are
-language-blind — unambiguous today only because v1 ships exactly one profile. With
-two, the same `(container, name)` declared in each attributes one call to *both*
-concepts, and a wrong edge in a knowledge bundle is worse than a missing one: an
-agent reading it gets a confidently false answer. That assumption does not sit in a
-comment waiting to be missed — `ConceptGenerator` **throws** on a graph carrying more
-than one language, and the throw is the specification of the fix: give both joins a
-language component, which means `CallSite` gaining a `Language` the resolvers supply.
-
-None of this is a defect to fix now — a second language is not on the roadmap, and
-inventing a general abstraction for one hypothetical consumer would be the worse
-trade. It is written down because the alternative is discovering it halfway through
-adding that language, having budgeted for "just add a profile".
+The scanner calls one internal detector per package ecosystem. The tree-sitter
+extractor shares its file handling, query execution, and offsets across profiles.
+Each grammar supplies its declaration queries and container and visibility rules.
+The graph keys declarations and call edges by language, container, and name.
+`LanguageProfile.SplitContainer` derives its separator from the language name so
+scope checks and concept IDs agree even when the caller supplies no profile.
 
 Design: [`docs/superpowers/specs/2026-08-31-okf-producer-code-graph-design.md`](../docs/superpowers/specs/2026-08-31-okf-producer-code-graph-design.md).

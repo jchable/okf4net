@@ -345,6 +345,12 @@ public sealed class ConceptGenerator : IConceptGenerator
         var body = new StringBuilder();
         body.Append("# ").Append(LiftedBodyText(package.Name)).Append("\n\n")
             .Append(LiftedBodyParagraph(description, preserved)).Append('\n');
+        // OKF v0.3 §4.2 allows package metadata in the Markdown body.
+        if (package.Version is { } version)
+        {
+            body.Append("\nVersion: ").Append(CodeSpan(version)).Append('\n');
+        }
+
         AppendContains(body, children);
 
         var builder = OkfDocumentBuilder
@@ -571,33 +577,6 @@ public sealed class ConceptGenerator : IConceptGenerator
         DisambiguateSharedRawPaths(groups);
         DisambiguateNamespacesAgainstTypes(groups, language => ProfileFor(language, options, profiles));
 
-        // A call site names its caller as (container, name) and its target as (container, name) -- and
-        // CallSite carries no language at all. Both joins below are therefore language-agnostic, which is
-        // unambiguous today only because v1 ships exactly one profile. It stops being true the moment a
-        // second one lands: two languages declaring the same container and name would attribute the same
-        // call to BOTH concepts, and nothing anywhere would say so. A wrong edge in a knowledge bundle is
-        // worse than a missing one -- an agent reading it gets a confidently false answer -- so the
-        // assumption fails loudly here rather than sitting in a comment for someone to not read. This
-        // throw is the specification of what to fix: give both joins a language component, which means
-        // CallSite gaining a Language field, since the resolvers are what would have to supply it.
-        var languages = groups
-            .Select(g => g.Key.Language)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(l => l, StringComparer.Ordinal)
-            .ToList();
-
-        if (languages.Count > 1)
-        {
-            throw new InvalidOperationException(
-                "ConceptGenerator: this code graph carries symbols in more than one language ("
-                + string.Join(", ", languages)
-                + "), but call edges are joined to their caller and to their target on (container, name) alone"
-                + " -- CallSite carries no language -- so two languages declaring the same container and name"
-                + " would attribute the same call to both concepts. Give both joins in"
-                + " ConceptGenerator.BuildCodeConcepts a language component (CallSite needs a Language field)"
-                + " before generating a multi-language bundle.");
-        }
-
         // §5.1: a namespace needs a concept of its own, because a link to its DIRECTORY cannot exist --
         // `index.md` is a reserved file, not a concept, so `/code/csharp/okf4net/index` would be a
         // BrokenLink. A container concept coexists with its directory exactly as a type's does
@@ -673,8 +652,7 @@ public sealed class ConceptGenerator : IConceptGenerator
         // real declaration outranks a synthesized container when both want the same id, and the loser
         // takes the numeric suffix.
         var ids = new Dictionary<SymbolKey, ConceptId>();
-        var idsByName = new Dictionary<(string Container, string Name), ConceptId>();
-        var primaryByName = new Dictionary<(string Container, string Name), SymbolFact>();
+        var primaryByName = new Dictionary<SymbolKey, SymbolFact>();
         var registeredByRawPath = new Dictionary<string, ConceptId>(StringComparer.Ordinal);
         var containerIds = new Dictionary<string, ConceptId>(StringComparer.Ordinal);
         var titlesByRawPath = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -700,11 +678,7 @@ public sealed class ConceptGenerator : IConceptGenerator
                 registeredByRawPath.TryAdd(RawKey(rawSegments), id);
                 titlesByRawPath.TryAdd(RawKey(rawSegments), QualifiedTitle(declarations[0], profile));
 
-                // Link targets, keyed the way an edge names them: (container, name), no language. The guard
-                // above is what makes that key unambiguous rather than merely lucky; TryAdd's first-wins is
-                // then only a same-language duplicate guard, which the group key already rules out.
-                idsByName.TryAdd((key.Container, key.Name), id);
-                primaryByName.TryAdd((key.Container, key.Name), declarations[0]);
+                primaryByName.Add(key, declarations[0]);
             }
 
             foreach (var segments in containers.Where(c => c.Length == depth))
@@ -719,7 +693,8 @@ public sealed class ConceptGenerator : IConceptGenerator
 
         // Calls are hung off the CALLER's concept (§4.5 rules out the reverse direction), so index the
         // edges by caller once rather than rescanning the edge list per concept.
-        var callsByCaller = new Dictionary<(string Container, string Name), List<ResolvedEdge>>();
+        var callsByCaller = new Dictionary<SymbolKey, List<ResolvedEdge>>();
+        var legacyLanguage = CallSite.SingleLanguage(groups.Select(g => g.Key.Language));
         foreach (var edge in graph.Edges
             .OrderBy(e => e.Site.CallerContainer, StringComparer.Ordinal)
             .ThenBy(e => e.Site.CallerName, StringComparer.Ordinal)
@@ -727,7 +702,12 @@ public sealed class ConceptGenerator : IConceptGenerator
             .ThenBy(e => e.Site.RelativePath, StringComparer.Ordinal)
             .ThenBy(e => e.Site.Offset))
         {
-            var callerKey = (edge.Site.CallerContainer, edge.Site.CallerName);
+            if ((edge.Site.Language ?? legacyLanguage) is not { } language)
+            {
+                continue;
+            }
+
+            var callerKey = new SymbolKey(language, edge.Site.CallerContainer, edge.Site.CallerName);
             if (!callsByCaller.TryGetValue(callerKey, out var list))
             {
                 list = [];
@@ -806,11 +786,11 @@ public sealed class ConceptGenerator : IConceptGenerator
             {
                 var id = ids[key];
                 var profile = ProfileFor(key.Language, options, profiles);
-                callsByCaller.TryGetValue((key.Container, key.Name), out var edges);
+                callsByCaller.TryGetValue(key, out var edges);
                 var extras = ExtrasFor(RawKey(rawSegments), childrenByParent, attribution, options.SourceOwnership, declarations);
 
                 concepts.Add(new GeneratedConcept(id, BuildCodeConcept(
-                    id, declarations, profile, edges ?? [], idsByName, primaryByName, options, extras, generatedAt))
+                    id, declarations, profile, edges ?? [], ids, primaryByName, options, extras, generatedAt))
                 {
                     SourceFiles = FilesOf(filesByRawPath, RawKey(rawSegments)),
                 });
@@ -1193,8 +1173,8 @@ public sealed class ConceptGenerator : IConceptGenerator
         IReadOnlyList<SymbolFact> declarations,
         LanguageProfile profile,
         IReadOnlyList<ResolvedEdge> edges,
-        IReadOnlyDictionary<(string Container, string Name), ConceptId> idsByName,
-        IReadOnlyDictionary<(string Container, string Name), SymbolFact> primaryByName,
+        IReadOnlyDictionary<SymbolKey, ConceptId> ids,
+        IReadOnlyDictionary<SymbolKey, SymbolFact> primaryByName,
         GenerateOptions options,
         NodeExtras extras,
         string? generatedAt)
@@ -1208,7 +1188,7 @@ public sealed class ConceptGenerator : IConceptGenerator
             .Title(title)
             .Description(description)
             .Tags(ConceptTags(primary))
-            .Body(BuildCodeBody(title, BodyDescription(description, descriptionSource), declarations, edges, idsByName, primaryByName, profile, extras));
+            .Body(BuildCodeBody(title, BodyDescription(description, descriptionSource), declarations, edges, ids, primaryByName, profile, extras));
 
         // §4.3: a URL short-circuits the validator's path classifier, so it is the only shape of
         // `resource` a code concept can carry without earning a warning. No URL => no field.
@@ -1243,8 +1223,8 @@ public sealed class ConceptGenerator : IConceptGenerator
         string description,
         IReadOnlyList<SymbolFact> declarations,
         IReadOnlyList<ResolvedEdge> edges,
-        IReadOnlyDictionary<(string Container, string Name), ConceptId> idsByName,
-        IReadOnlyDictionary<(string Container, string Name), SymbolFact> primaryByName,
+        IReadOnlyDictionary<SymbolKey, ConceptId> ids,
+        IReadOnlyDictionary<SymbolKey, SymbolFact> primaryByName,
         LanguageProfile profile,
         NodeExtras extras)
     {
@@ -1270,6 +1250,7 @@ public sealed class ConceptGenerator : IConceptGenerator
         AppendContains(body, extras.Children);
         AppendAlsoCompiledBy(body, extras.AlsoCompiledBy);
 
+        // OKF v0.3 §6.1: link to the concept representing a resolved target.
         // Both Exact and ByName become links; only Unresolved stays text. Measured: 54-58% of call
         // sites have no declaration anywhere in the repository (they are BCL or NuGet), so linking
         // them would emit that many BrokenLink diagnostics and drown `okf validate`. In a code span
@@ -1282,9 +1263,9 @@ public sealed class ConceptGenerator : IConceptGenerator
             if (edge.Confidence != EdgeConfidence.Unresolved
                 && edge.TargetContainer is { } targetContainer
                 && edge.TargetName is { } targetName
-                && idsByName.TryGetValue((targetContainer, targetName), out var targetId))
+                && ids.TryGetValue(new SymbolKey(profile.Language, targetContainer, targetName), out var targetId))
             {
-                var targetTitle = primaryByName.TryGetValue((targetContainer, targetName), out var targetFact)
+                var targetTitle = primaryByName.TryGetValue(new SymbolKey(profile.Language, targetContainer, targetName), out var targetFact)
                     ? QualifiedTitle(targetFact, profile)
                     : targetName;
 
@@ -1865,6 +1846,7 @@ public sealed class ConceptGenerator : IConceptGenerator
     private static string LanguageDisplayName(string language) => language switch
     {
         "csharp" => "C#",
+        "typescript" => "TypeScript",
         "" => "Code",
         // Invariant, never culture-aware: a Turkish-locale build must not title a "typescript" symbol
         // "Typescript" with a dotless capital I lurking anywhere in the pipeline (§6.2).

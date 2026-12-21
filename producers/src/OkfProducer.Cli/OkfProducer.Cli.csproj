@@ -60,7 +60,7 @@
   <Target Name="PruneUnusedTreeSitterGrammars" AfterTargets="ResolvePackageAssets"
           Condition="'$(RuntimeIdentifier)' != ''">
     <PropertyGroup>
-      <_TreeSitterToolNativePattern>^(lib)?tree-sitter(-c-sharp)?$</_TreeSitterToolNativePattern>
+      <_TreeSitterToolNativePattern>^(lib)?tree-sitter(-(c-sharp|typescript))?$</_TreeSitterToolNativePattern>
     </PropertyGroup>
     <ItemGroup>
       <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)"

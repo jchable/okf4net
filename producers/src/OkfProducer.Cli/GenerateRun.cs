@@ -114,7 +114,7 @@ internal sealed record GenerateRequest(
 /// </summary>
 internal static class GenerateRun
 {
-    internal static IReadOnlyList<LanguageProfile> CodeProfiles { get; } = [CSharpProfile.Instance];
+    internal static IReadOnlyList<LanguageProfile> CodeProfiles { get; } = [CSharpProfile.Instance, TypeScriptProfile.Instance];
 
     /// <summary>
     /// The concept-id prefix this producer owns, and therefore the only subtree pruning may ever

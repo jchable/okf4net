@@ -10,4 +10,18 @@ public sealed record CallSite(
     string CallerName,
     string CalledName,
     string RelativePath,
-    int Offset);
+    int Offset)
+{
+    /// <summary>The language of the caller and any resolved target.</summary>
+    public string? Language { get; init; }
+
+    // A TypeScript this.member() call can only name a member of its enclosing type here.
+    internal string? RequiredTargetContainer { get; init; }
+
+    // Older callers can omit Language when their graph has exactly one language.
+    internal static string? SingleLanguage(IEnumerable<string> languages)
+    {
+        var distinct = languages.Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        return distinct.Length == 1 ? distinct[0] : null;
+    }
+}

@@ -171,8 +171,8 @@ are the concrete entry points.
 ## `producers/OkfProducer`
 
 - **`producers/OkfProducer` shipped** (repo scanner → OKF v0.3 bundle generator, `generate`/
-  `validate` commands, npm/NuGet/README detection, and a C# code-graph stage: one concept per
-  namespace, type and member, with resolved `## Calls` links — see
+  `validate` commands, README and npm/NuGet/Python/Go/Rust package detection, and
+  code graphs for C# and TypeScript with resolved `## Calls` links (#169). See
   [its design spec](docs/superpowers/specs/2026-07-31-okf-producer-design.md), the
   [core plan](docs/superpowers/plans/2026-07-31-okf-producer-core.md) and the
   [code-graph design](docs/superpowers/specs/2026-08-31-okf-producer-code-graph-design.md)).

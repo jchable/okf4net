@@ -135,7 +135,14 @@ public static class FileEligibility
     {
         ArgumentNullException.ThrowIfNull(fact);
         ArgumentNullException.ThrowIfNull(declared);
+        return IsInScope(fact, (container, name) => declared.GetValueOrDefault((container, name)), scope);
+    }
 
+    internal static bool IsInScope(SymbolFact fact, IReadOnlyDictionary<(string Language, string Container, string Name), SymbolFact> declared, ScopeOptions scope) =>
+        IsInScope(fact, (container, name) => declared.GetValueOrDefault((fact.Language, container, name)), scope);
+
+    private static bool IsInScope(SymbolFact fact, Func<string, string, SymbolFact?> enclosingType, ScopeOptions scope)
+    {
         var effective = fact.Visibility;
         var container = fact.Container;
         var namespaceLength = fact.ContainerNamespace?.Length;
@@ -152,11 +159,11 @@ public static class FileEligibility
                 break;
             }
 
-            var lastDot = container.LastIndexOf('.');
-            var parentContainer = lastDot < 0 ? string.Empty : container[..lastDot];
-            var name = lastDot < 0 ? container : container[(lastDot + 1)..];
+            var separator = container.LastIndexOf(LanguageProfile.ContainerSeparator(fact.Language));
+            var parentContainer = separator < 0 ? string.Empty : container[..separator];
+            var name = container[(separator + 1)..];
 
-            if (declared.TryGetValue((parentContainer, name), out var enclosing) && enclosing.Kind == SymbolKind.Type)
+            if (enclosingType(parentContainer, name) is { Kind: SymbolKind.Type } enclosing)
             {
                 effective = Least(effective, enclosing.Visibility);
             }

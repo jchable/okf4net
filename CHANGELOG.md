@@ -40,6 +40,9 @@ and this project adheres to
 
 ### Added
 
+- **`okfgen` package and TypeScript support (#169).** Generate package concepts
+  from Python, Go, and Rust manifests, with versions where declared. Generate a
+  TypeScript code graph with call links for unambiguous repository names.
 - **Typed bundle write results (#262).** `BundleConceptWriter` now offers synchronous
   and asynchronous typed methods for writing concepts, updating concept bodies
   atomically, and appending log entries. Callers get the outcome, target key,

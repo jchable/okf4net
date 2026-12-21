@@ -34,6 +34,7 @@ public sealed class ToolPackageTests
             $"{pack.Outcome} ({pack.ExitCode})\n{pack.Stdout}\n{pack.Stderr}\n{pack.Exception}");
 
         using var archive = ZipFile.OpenRead(Assert.Single(Directory.GetFiles(output.Path, $"OkfProducer.Cli.{rid}.*.nupkg")));
+        Assert.Contains(GenerateRun.CodeProfiles, profile => profile.GrammarName == "typescript");
         var expected = GenerateRun.CodeProfiles.Select(profile => $"tree-sitter-{profile.GrammarName}")
             .Append("tree-sitter").Order(StringComparer.Ordinal).ToArray();
         var packaged = archive.Entries.Select(entry => NativeName(entry.Name))
