@@ -124,6 +124,10 @@ internal sealed class ModelTextBuilder
         return this;
     }
 
+    /// <summary>The fixed notice for a stale bundle image, shared by read tools and injected context.</summary>
+    public ModelTextBuilder StaleBundleNotice() =>
+        Line($"Note: the bundle is stale. This result may reflect the last copy that loaded.");
+
     /// <summary>Part of a line, with no terminator: its literals as written, every hole a value.</summary>
     /// <param name="part">The interpolated part.</param>
     public ModelTextBuilder Write([InterpolatedStringHandlerArgument("")] ref ModelLineHandler part) => this;

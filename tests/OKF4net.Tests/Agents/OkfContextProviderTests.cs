@@ -31,6 +31,8 @@ namespace OKF4net.Tests.Agents;
 /// </remarks>
 public class OkfContextProviderTests
 {
+    private const string StaleNotice = "Note: the bundle is stale. This result may reflect the last copy that loaded.\n";
+
     [Theory]
     [InlineData(1)]
     [InlineData(1000)]
@@ -73,7 +75,7 @@ public class OkfContextProviderTests
         var provider = new OkfContextProvider(new OkfBundleTools(handle), new OkfContextProviderOptions { TokenBudget = budget });
         var result = await provider.ProvideForTest(BuildInvokingContext("needle"), CancellationToken.None);
         var text = Assert.Single(result.Messages!).Text;
-        const string statuses = "Concepts scored without their body: 0.\nA required concept body could not be read. Search unavailable.\nRoot index unavailable at the loaded version. Showing the bundle listing.\n";
+        const string statuses = StaleNotice + "Concepts scored without their body: 0.\nA required concept body could not be read. Search unavailable.\nRoot index unavailable at the loaded version. Showing the bundle listing.\n";
         Assert.StartsWith(statuses, text, StringComparison.Ordinal);
         Assert.DoesNotContain("private", text, StringComparison.Ordinal);
         Assert.DoesNotContain("New index", text, StringComparison.Ordinal);
@@ -288,8 +290,8 @@ public class OkfContextProviderTests
     /// injected context was the only place that detail ever surfaced, so
     /// removing it there without a replacement channel would trade a leak for
     /// an undiagnosable failure. For a reload that fails after a successful load
-    /// the previous image stays served (spec §5.2, lot C): the model reads its
-    /// context as usual, <see cref="BundleHandle.IsStale"/> says so,
+    /// the previous image stays served (spec §5.2, lot C): the injected
+    /// context carries a notice while <see cref="BundleHandle.IsStale"/> is set,
     /// <see cref="BundleHandle.LastLoadError"/> carries the failure (path in its
     /// inner exception), and the host's <c>OnInternalError</c> receives that
     /// same exception, once per assembly while the failure lasts.
@@ -309,7 +311,7 @@ public class OkfContextProviderTests
         var result = await provider.ProvideForTest(BuildInvokingContext("orders"), CancellationToken.None);
 
         var text = Assert.Single(result.Messages!).Text;
-        Assert.StartsWith("<okf-context", text, StringComparison.Ordinal);
+        Assert.StartsWith(StaleNotice + "\n<okf-context", text, StringComparison.Ordinal);
         Assert.DoesNotContain(tmp.Path, text, StringComparison.Ordinal);
         Assert.True(tools.Handle.IsStale);
         // The library-authored message names no host path (spec §7); the raw cause does.
@@ -559,7 +561,7 @@ public class OkfContextProviderTests
         var result = await provider.ProvideForTest(BuildInvokingContext("orders"), CancellationToken.None);
 
         var text = Assert.Single(result.Messages!).Text;
-        Assert.StartsWith("<okf-context", text, StringComparison.Ordinal);
+        Assert.StartsWith(StaleNotice + "\n<okf-context", text, StringComparison.Ordinal);
         Assert.True(tools.Handle.IsStale);
     }
 

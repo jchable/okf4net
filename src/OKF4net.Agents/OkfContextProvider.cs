@@ -43,6 +43,8 @@ namespace OKF4net.Agents;
 /// blocks; <see cref="AIContext.Instructions"/> is always the same one fixed
 /// framing sentence, never bundle content, so a prompt-injection payload
 /// smuggled into a concept body cannot reach the instructions channel.
+/// A context assembled from a stale bundle handle starts with the same fixed
+/// notice as the read tools.
 /// </para>
 /// <para>
 /// <see cref="StoreAIContextAsync"/> is deterministic (no LLM) long-term
@@ -204,11 +206,10 @@ public sealed class OkfContextProvider : AIContextProvider
     /// note instead, and the failure goes to
     /// <see cref="OkfContextProviderOptions.OnInternalError"/>. A RELOAD that
     /// fails after a successful load keeps the previous image served
-    /// (spec §5.2): the context is built from that image, not from a
-    /// <c>bundle unavailable</c> note, and the failure is handed to
+    /// (spec §5.2). The context starts with a fixed stale bundle notice
+    /// while <see cref="BundleHandle.IsStale"/> is true. The failure is handed to
     /// <see cref="OkfContextProviderOptions.OnInternalError"/> on every
-    /// assembly while it lasts (see <see cref="OKF4net.Providers.BundleHandle.IsStale"/> and
-    /// <see cref="OKF4net.Providers.BundleHandle.LastLoadError"/>). See the type-level remarks
+    /// assembly while it lasts (see <see cref="BundleHandle.LastLoadError"/>). See the type-level remarks
     /// for the assembly algorithm.
     ///
     /// A cancelled <paramref name="cancellationToken"/> raises an
@@ -332,7 +333,13 @@ public sealed class OkfContextProvider : AIContextProvider
 
             ModelTextBuilder StatusText()
             {
-                var status = BodySearchText.Append(new ModelTextBuilder(), search is null ? [] : [search.Coverage], detailIssues,
+                var status = new ModelTextBuilder();
+                if (_tools.Handle.IsStale)
+                {
+                    status.StaleBundleNotice();
+                }
+
+                BodySearchText.Append(status, search is null ? [] : [search.Coverage], detailIssues,
                     fastSearch: bundle.Options.BodyOptions?.Search == BundleBodySearchMode.Fast);
                 if (rootUnavailable)
                 {

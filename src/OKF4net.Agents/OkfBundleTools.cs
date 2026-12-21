@@ -386,6 +386,9 @@ public sealed class OkfBundleTools
     /// methods record and require nothing. Observations are per instance: use
     /// one tool set per conversation.
     ///
+    /// Read tool results start with a fixed notice while <see cref="BundleHandle.IsStale"/>
+    /// is true. The notice carries no reload details and disappears when the handle is current.
+    ///
     /// Names are explicit snake_case (the default would be the C# method
     /// name); descriptions are omitted here and instead derived by
     /// <see cref="AIFunctionFactory"/> from each method's own
@@ -410,6 +413,8 @@ public sealed class OkfBundleTools
     /// <paramref name="mode"/> — see <see cref="OkfToolMode"/> for what each
     /// means and why.
     ///
+    /// <para>Read tool results carry the stale bundle notice described by <see cref="GetTools()"/>.</para>
+    ///
     /// <para>
     /// The parameterless <see cref="GetTools()"/> is
     /// <see cref="OkfToolMode.ReadWrite"/> and stays that way: flipping the
@@ -425,18 +430,18 @@ public sealed class OkfBundleTools
     {
         var tools = new List<AITool>
         {
-            AIFunctionFactory.Create(ReadConceptTool, "okf_read_concept"),
-            AIFunctionFactory.Create(BrowseAsync, "okf_browse"),
-            AIFunctionFactory.Create(GraphAsync, "okf_graph"),
-            AIFunctionFactory.Create(SearchAsync, "okf_search"),
-            AIFunctionFactory.Create(AuditAsync, "okf_audit"),
+            CreateReadTool(ReadConceptTool, "okf_read_concept"),
+            CreateReadTool(BrowseAsync, "okf_browse"),
+            CreateReadTool(GraphAsync, "okf_graph"),
+            CreateReadTool(SearchAsync, "okf_search"),
+            CreateReadTool(AuditAsync, "okf_audit"),
             AIFunctionFactory.Create(WriteConceptTool, "okf_write_concept"),
             AIFunctionFactory.Create(VerifyAsync, "okf_verify"),
             AIFunctionFactory.Create(AppendLogTool, "okf_append_log"),
             AIFunctionFactory.Create(RegenerateIndexesTool, "okf_regenerate_indexes"),
-            AIFunctionFactory.Create(ValidateBundleAsync, "okf_validate_bundle"),
-            AIFunctionFactory.Create(ChangesSinceAsync, "okf_changes_since"),
-            AIFunctionFactory.Create(GetComputationTool, "okf_get_computation"),
+            CreateReadTool(ValidateBundleAsync, "okf_validate_bundle"),
+            CreateReadTool(ChangesSinceAsync, "okf_changes_since"),
+            CreateReadTool(GetComputationTool, "okf_get_computation"),
         };
 
         if (_orchestrator is not null)
@@ -468,6 +473,26 @@ public sealed class OkfBundleTools
                     : t).ToList(),
             _ => tools,
         };
+    }
+
+    private AIFunction CreateReadTool(Delegate method, string name) =>
+        new StaleNoticeFunction(AIFunctionFactory.Create(method, name), _handle);
+
+    private sealed class StaleNoticeFunction(AIFunction inner, BundleHandle handle) : DelegatingAIFunction(inner)
+    {
+        protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+        {
+            // The read itself may refresh the handle. Preserve the factory's JSON string result
+            // and the already-rendered Markdown, including all of its fenced blocks.
+            var value = await base.InvokeCoreAsync(arguments, cancellationToken).ConfigureAwait(false);
+            if (handle.IsStale && value is JsonElement { ValueKind: JsonValueKind.String } text)
+            {
+                var result = new ModelTextBuilder().StaleBundleNotice().ToString() + text.GetString();
+                return JsonSerializer.SerializeToElement(result, JsonSerializerOptions.GetTypeInfo(typeof(string)));
+            }
+
+            return value;
+        }
     }
 
     /// <summary>

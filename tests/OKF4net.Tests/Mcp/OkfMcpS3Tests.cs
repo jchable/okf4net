@@ -320,10 +320,9 @@ public sealed class OkfMcpS3Tests
     }
 
     [Fact]
-    public async Task A_copy_served_after_a_failed_reload_is_reported_to_the_operator_once_and_recovery_too()
+    public async Task A_copy_served_after_a_failed_reload_is_marked_in_mcp_and_reported_to_the_operator_once()
     {
-        // Once a bundle has loaded, a later failure is absorbed: the tools go on answering from the
-        // last copy. Without this line in the log, an expired session looks like a healthy server.
+        const string StaleNotice = "Note: the bundle is stale. This result may reflect the last copy that loaded.\n";
         var fake = S3Test.Serving(S3Test.Objects(("kb/a.md", "---\ntype: Note\ntitle: A\ndescription: x\n---\nOld body.\n")));
         var serving = fake.Respond;
         using var provider = new S3BundleProvider(S3Test.Creds, S3Test.Local(), fake);
@@ -335,23 +334,30 @@ public sealed class OkfMcpS3Tests
         await using var __ = client;
         var read = new Dictionary<string, object?> { ["conceptId"] = "a" };
 
-        await client.CallToolAsync("okf_read_concept", read);
+        var fresh = Text(await client.CallToolAsync("okf_read_concept", read));
+        Assert.Contains("Old body.", fresh, StringComparison.Ordinal);
+        Assert.DoesNotContain(StaleNotice, fresh, StringComparison.Ordinal);
         Assert.Equal(string.Empty, log.ToString());
 
         fake.Respond = (_, _) => Task.FromResult(FakeS3Handler.Xml(HttpStatusCode.Forbidden, FakeS3Handler.Error("AccessDenied")));
         var stale = Text(await client.CallToolAsync("okf_read_concept", read));
-        await client.CallToolAsync("okf_read_concept", read);
+        var stillStale = Text(await client.CallToolAsync("okf_read_concept", read));
 
-        Assert.Contains("Old body.", stale, StringComparison.Ordinal);
+        Assert.DoesNotContain("AccessDenied", stale, StringComparison.Ordinal);
+        Assert.DoesNotContain(nameof(S3RequestException), stale, StringComparison.Ordinal);
+        Assert.DoesNotContain(provider.Id, stale, StringComparison.Ordinal);
         var failure = Assert.Single(Lines(log));
         Assert.Contains("still serving the last copy", failure, StringComparison.Ordinal);
         Assert.Contains("S3RequestException", failure, StringComparison.Ordinal); // the cause, not only the wrapper
 
         fake.Respond = serving;
-        await client.CallToolAsync("okf_read_concept", read);
+        var recovered = Text(await client.CallToolAsync("okf_read_concept", read));
 
         Assert.Equal(2, Lines(log).Length);
         Assert.Contains("readable again", Lines(log)[1], StringComparison.Ordinal);
+        Assert.Equal(fresh, recovered);
+        Assert.Equal(StaleNotice + fresh, stale);
+        Assert.Equal(stale, stillStale);
     }
 
     [Fact]
