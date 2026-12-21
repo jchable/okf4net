@@ -37,6 +37,12 @@ and this project adheres to
 
 ### Added
 
+- **Walkthrough: adopting OKF on an existing docs folder (#164).** A tutorial
+  converts the MkDocs user documentation (19 Markdown files, BSD-2-Clause, pinned
+  commit, nothing of it committed here) into a bundle with a short script and
+  `okf index` / `validate` / `info` / `audit`, and records the two places it needed
+  a human: a docs `index.md` is replaced by the generated listing (rename it
+  first), and a description derived from the first paragraph is a draft.
 - **Documentation: `okf-mcp` in VS Code (#16) and `okf validate` in CI (#161).**
   The MCP server README gains a "Use with VS Code" section (the Copilot
   `mcpServers` format and the editor-managed `servers` format, agent mode,

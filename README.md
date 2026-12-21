@@ -37,7 +37,9 @@ for newcomers.
 [library users](docs/tutorials/library-users.md) — write, index, load and
 validate a bundle through the provider API ·
 [agent builders](docs/tutorials/agent-builders.md) — expose a bundle through
-`OKF4net.Agents` and `okf-mcp`.
+`OKF4net.Agents` and `okf-mcp` ·
+[adopting OKF on an existing docs folder](docs/tutorials/adopting-okf-on-an-existing-docs-folder.md) —
+a real third-party project's docs converted with `okf` (#164).
 
 <!-- -->
 
