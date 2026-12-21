@@ -25,7 +25,7 @@ public static class SiteIndex
             .ToDictionary(f => f.Id.ToString(), StringComparer.Ordinal);
 
         var position = new Dictionary<string, int>(StringComparer.Ordinal);
-        var types = RankTypes(ordered.Select(c => c.Document.Frontmatter.Type ?? string.Empty));
+        var types = RankTypes(ordered.Select(c => c.Document.StoredFrontmatter.Type ?? string.Empty));
         var typePosition = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var i = 0; i < types.Count; i++)
         {
@@ -37,7 +37,7 @@ public static class SiteIndex
         {
             var id = concept.Id.ToString();
             var finding = findings[id];
-            var frontmatter = concept.Document.Frontmatter;
+            var frontmatter = concept.Document.StoredFrontmatter;
             position[id] = concepts.Count;
             concepts.Add(new IndexConcept(
                 concept.Id,

@@ -330,7 +330,7 @@ internal static class JsonOutput
         var byType = new SortedDictionary<string, int>(StringComparer.Ordinal);
         foreach (var c in bundle.Concepts)
         {
-            var t = c.Document.Frontmatter.Type ?? "(none)";
+            var t = c.Document.StoredFrontmatter.Type ?? "(none)";
             byType[t] = byType.GetValueOrDefault(t) + 1;
         }
 

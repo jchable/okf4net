@@ -79,19 +79,16 @@ public static class SiteModel
 
         foreach (var concept in concepts)
         {
-            // BuildPage already read this concept's frontmatter; reuse it
-            // here instead of a second bundle.Get(id) lookup for the index
-            // entry's Type/Description. The `?? string.Empty` fallbacks are
-            // load-bearing: IndexGenerator groups an empty `type` under
-            // "Other", so they must match the old TypeOf/DescriptionOf
-            // behaviour exactly.
+            // IndexGenerator groups an empty `type` under "Other" and expects
+            // a non-null description.
+            var frontmatter = concept.Document.StoredFrontmatter;
             var page = BuildPage(bundle, concept, indexed[concept.Id.ToString()], budget);
             pages.Add(page);
             entries.Add(new IndexEntry(
-                Type: concept.Document.Frontmatter.Type ?? string.Empty,
+                Type: frontmatter.Type ?? string.Empty,
                 Title: page.Title,
                 Link: OkfPathResolver.EncodePath(page.RelativeHtmlPath),
-                Description: concept.Document.Frontmatter.Description ?? string.Empty));
+                Description: frontmatter.Description ?? string.Empty));
         }
 
         // The location and the §8 display path of each problem (spec §9, Viewer row): the
@@ -111,7 +108,7 @@ public static class SiteModel
 
     private static ViewerPage BuildPage(Bundle bundle, Concept concept, IndexConcept indexed, DisplayBudget budget)
     {
-        var frontmatter = concept.Document.Frontmatter;
+        var frontmatter = concept.Document.StoredFrontmatter;
 
         var title = DisplayTitle(concept);
 
@@ -167,7 +164,7 @@ public static class SiteModel
     /// <summary>The display title: the frontmatter <c>title</c>, else the concept id.</summary>
     internal static string DisplayTitle(Concept concept)
     {
-        var title = concept.Document.Frontmatter.Title;
+        var title = concept.Document.StoredFrontmatter.Title;
         return string.IsNullOrWhiteSpace(title) ? concept.Id.ToString() : title;
     }
 

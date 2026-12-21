@@ -162,7 +162,7 @@ public sealed class OkfBundleKnowledgeSource : IKnowledgeSource
         var passages = scored
             .Select(hit =>
             {
-                var fm = hit.Concept.Document.Frontmatter;
+                var fm = hit.Concept.Document.StoredFrontmatter;
                 var lc = fm.Lifecycle;
                 return new KnowledgePassage(
                     SourceId: Id,
