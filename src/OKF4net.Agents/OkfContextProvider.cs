@@ -7,6 +7,7 @@ using Microsoft.Extensions.AI;
 using OKF4net.Agents.Internal;
 using OKF4net.Catalog;
 using OKF4net.Internal;
+using OKF4net.Providers;
 using OKF4net.Yaml;
 
 namespace OKF4net.Agents;
@@ -331,7 +332,8 @@ public sealed class OkfContextProvider : AIContextProvider
 
             ModelTextBuilder StatusText()
             {
-                var status = BodySearchText.Append(new ModelTextBuilder(), search is null ? [] : [search.Coverage], detailIssues);
+                var status = BodySearchText.Append(new ModelTextBuilder(), search is null ? [] : [search.Coverage], detailIssues,
+                    fastSearch: bundle.Options.BodyOptions?.Search == BundleBodySearchMode.Fast);
                 if (rootUnavailable)
                 {
                     status.Line($"Root index unavailable at the loaded version. Showing the bundle listing.");

@@ -1225,6 +1225,9 @@ public sealed class Bundle
 
     internal bool UsesEvictableBodies => _bodyCache is not null;
 
+    internal (byte[]? Bytes, bool Changed)[] CaptureBodyResidency(Concept[] candidates) =>
+        _bodyCache!.CaptureResidency(candidates);
+
     internal sealed class EvictableConceptList(IList<Concept> items) : SnapshotList<Concept>(items);
 
     internal BundleObjectVersion? RootIndexVersion { get; }

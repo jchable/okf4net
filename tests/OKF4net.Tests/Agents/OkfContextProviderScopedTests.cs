@@ -18,11 +18,13 @@ namespace OKF4net.Tests.Agents;
 public class OkfContextProviderScopedTests
 {
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task Scoped_context_renders_evictable_coverage_once_even_without_diagnostics(bool changed, bool fused)
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    public async Task Scoped_context_renders_evictable_coverage_once_even_without_diagnostics(bool changed, bool fused, bool fast)
     {
         using var root = new TempDir();
         root.Write("a/note.md", "---\ntype: Note\n---\n\nneedle");
@@ -42,7 +44,8 @@ public class OkfContextProviderScopedTests
             WatchForChanges = false,
             RefreshPolicy = BundleRefreshPolicy.Manual,
             MemoryCeilingFor = source => source.Id == "c" ? null : EvictableBodyTests.Options().MemoryCeilingBytes,
-            BodyOptionsFor = source => source.Id == "c" ? null : EvictableBodyTests.Options().BodyOptions,
+            BodyOptionsFor = source => source.Id == "c" ? null
+                : (fast ? EvictableConceptSearchTests.FastOptions() : EvictableBodyTests.Options()).BodyOptions,
         });
         if (changed)
         {
@@ -59,7 +62,7 @@ public class OkfContextProviderScopedTests
         var provider = new OkfContextProvider(resolver, store, ScopedOptions(scope));
         var result = await provider.ProvideForTest(Invoking(null, "needle"), CancellationToken.None);
         var text = Assert.Single(result.Messages!).Text;
-        Assert.StartsWith("Concepts scored without their body: 0.\n", text, StringComparison.Ordinal);
+        Assert.StartsWith($"Concepts scored without their body: {(fast ? 2 : 0)}.\n", text, StringComparison.Ordinal);
         Assert.Equal(changed, text.Contains("Concept body changed since the bundle was loaded. Refresh required.\n", StringComparison.Ordinal));
         Assert.Single(text.Split('\n'), line => line.StartsWith("Concepts scored without", StringComparison.Ordinal));
         Assert.Contains("resident needle", text, StringComparison.Ordinal);

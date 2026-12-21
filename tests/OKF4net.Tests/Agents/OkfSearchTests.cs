@@ -16,6 +16,36 @@ namespace OKF4net.Tests.Agents;
 public class OkfSearchTests
 {
     [Fact]
+    public async Task Fast_search_reports_all_omissions_and_keeps_hits_alongside_refresh()
+    {
+        var storage = new InMemoryBundleProvider();
+        for (var i = 0; i < 22; i++)
+        {
+            storage.Add($"note{i:D2}.md", "---\ntype: Note\ntitle: Refunds\n---\n\nrevenue");
+        }
+
+        using var handle = new BundleHandle(storage, EvictableConceptSearchTests.FastOptions(), BundleRefreshPolicy.Manual);
+        var image = await handle.GetCurrentAsync();
+        // Keep this generation available to exercise how the tool presents issues from it.
+        image.OnLoadedVersionMismatch(static () => { });
+        storage.Add("note00.md", "---\ntype: Note\n---\n\nchanged");
+        await Assert.ThrowsAsync<BundleVersionMismatchException>(async () => await image.Concepts[0].Document.GetBodyAsync());
+        var tools = new OkfBundleTools(handle);
+        storage.ClearCalls();
+
+        var empty = await tools.SearchAsync("rev");
+        Assert.Contains("Concepts scored without their body: 22.", empty);
+        Assert.Contains("No results for query 'rev'.", empty);
+        var limited = await tools.SearchAsync("refunds");
+        Assert.Contains("Concepts scored without their body: 22.", limited);
+        Assert.Contains("Concept body changed since the bundle was loaded. Refresh required.", limited);
+        Assert.Contains("note00", limited);
+        Assert.DoesNotContain("note20", limited);
+        Assert.DoesNotContain("Search unavailable.", limited);
+        Assert.Empty(storage.Calls);
+    }
+
+    [Fact]
     public async Task Evictable_search_reports_coverage_for_zero_hits_and_withholds_partial_results()
     {
         var storage = new InMemoryBundleProvider().Add("a.md", "---\ntype: Note\n---\n\nneedle");

@@ -534,14 +534,16 @@ using var handle = new BundleHandle(provider, new BundleLoadOptions
     BodyOptions = new BundleBodyOptions
     {
         Storage = BundleBodyStorageMode.Evictable,
+        Search = BundleBodySearchMode.Fast,
         MaxCacheBytes = 32L * 1024 * 1024,
     },
 });
 var image = await handle.GetCurrentAsync();
 var search = await ConceptSearch.SearchAsync(image, "revenue", includeExcerpts: true);
-if (search.Coverage.Issues.Count == 0 && search.Hits.Count > 0)
+Console.WriteLine($"Concepts scored without their body: {search.Coverage.ScoredWithoutBody}.");
+if (search.Hits.Count > 0)
 {
-    Console.WriteLine(await search.Hits[0].Match.Concept.Document.GetBodyAsync());
+    Console.WriteLine(search.Hits[0].Match.Concept.Id);
 }
 ```
 
@@ -562,13 +564,21 @@ Hosts that capture attested computations should use
 `AttestationOrchestrator.CaptureAsync`. Synchronous capture can throw when a
 read is still pending, depending on the cache, in-flight reads, and provider.
 
-Evictable search is exact. N cold eligible concepts cost N provider reads on
+Evictable search defaults to exact. N cold eligible concepts cost N provider reads on
 a complete search, up to `Limits.MaxConcurrentRequests` in parallel. The scan
 consumes bodies in candidate order and reports the first required read failure
 in that order. Validation reads bodies one concept at a time. Overlapping
 requests for one body share a provider read. Cancellation or an early search
 failure stops waiting for read-ahead. Reads already in flight remain governed
 by the provider's timeout.
+
+`Search = BundleBodySearchMode.Fast` ranks from one view of the cache and
+initiates zero concept body reads. It scores resident bodies in full and uses
+title, tags and description for cold concepts. Ranking is deterministic for
+the same image, query, tag filter and cache contents. Body-only matches are
+lost from cold candidates, and warming the cache can change a later ranking.
+Each eligible cold concept contributes to the omission count, even if it
+scores zero. Every score is exact when all bodies fit in the cache.
 
 A changed or missing object raises `BundleVersionMismatchException`. A
 transient not-found in the filesystem provider's replace window also counts

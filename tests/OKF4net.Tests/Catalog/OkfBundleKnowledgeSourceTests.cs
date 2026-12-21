@@ -15,6 +15,19 @@ namespace OKF4net.Tests.Catalog;
 public class OkfBundleKnowledgeSourceTests
 {
     [Fact]
+    public async Task Fast_body_only_query_reports_incomplete_coverage_without_passages()
+    {
+        var storage = new InMemoryBundleProvider().Add("a.md", Doc);
+        using var handle = new BundleHandle(storage, EvictableConceptSearchTests.FastOptions(), BundleRefreshPolicy.Manual);
+        var source = new OkfBundleKnowledgeSource("k", handle);
+        var result = await source.SearchAsync(new KnowledgeQuery("refunds"));
+        Assert.Empty(result.Passages);
+        Assert.Equal(KnowledgeDiagnosticCode.BodySearchCoverage, result.Diagnostic?.Code);
+        Assert.Same(result.BodyCoverage, result.Diagnostic?.BodyCoverage);
+        Assert.Equal(1, result.BodyCoverage?.ScoredWithoutBody);
+    }
+
+    [Fact]
     public async Task Complete_evictable_search_returns_typed_coverage_without_a_diagnostic()
     {
         var storage = new InMemoryBundleProvider().Add("a.md", Doc);

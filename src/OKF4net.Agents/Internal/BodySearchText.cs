@@ -12,7 +12,7 @@ internal static class BodySearchText
         error is BundleVersionMismatchException ? ConceptBodySearchIssueKind.RefreshNeeded : ConceptBodySearchIssueKind.Unavailable;
 
     internal static ModelTextBuilder Append(ModelTextBuilder text, IEnumerable<ConceptSearchCoverage> coverage,
-        IEnumerable<ConceptBodySearchIssueKind>? detailIssues = null)
+        IEnumerable<ConceptBodySearchIssueKind>? detailIssues = null, bool fastSearch = false)
     {
         var searchedEvictable = false;
         long omissions = 0;
@@ -41,7 +41,14 @@ internal static class BodySearchText
 
         if (issues.Contains(ConceptBodySearchIssueKind.Unavailable))
         {
-            text.Line($"A required concept body could not be read. Search unavailable.");
+            if (fastSearch)
+            {
+                text.Line($"A required concept body could not be read. Please try again.");
+            }
+            else
+            {
+                text.Line($"A required concept body could not be read. Search unavailable.");
+            }
         }
 
         return text;

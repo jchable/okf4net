@@ -34,6 +34,33 @@ public class OkfContextProviderTests
     [Theory]
     [InlineData(1)]
     [InlineData(1000)]
+    public async Task Fast_context_keeps_coverage_even_when_a_detail_cannot_be_injected(int budget)
+    {
+        var storage = new InMemoryBundleProvider()
+            .Add("a.md", "---\ntype: Note\ntitle: Needle\n---\n\nneedle");
+        using var handle = new BundleHandle(storage, EvictableConceptSearchTests.FastOptions(), BundleRefreshPolicy.Manual);
+        _ = await handle.GetCurrentAsync();
+        storage.FailReadOf("a.md", new IOException("private provider endpoint"));
+        var provider = new OkfContextProvider(new OkfBundleTools(handle), new OkfContextProviderOptions { TokenBudget = budget });
+        var result = await provider.ProvideForTest(BuildInvokingContext("needle"), CancellationToken.None);
+        var text = Assert.Single(result.Messages!).Text;
+        const string coverage = "Concepts scored without their body: 1.\n";
+        Assert.StartsWith(coverage, text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Search unavailable.", text);
+        Assert.DoesNotContain("private", text);
+        if (budget == 1)
+        {
+            Assert.Equal(coverage, text);
+        }
+        else
+        {
+            Assert.Contains("A required concept body could not be read. Please try again.", text);
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1000)]
     public async Task Evictable_context_pins_the_index_and_bodies_and_prefers_status_to_content(int budget)
     {
         var storage = new InMemoryBundleProvider()

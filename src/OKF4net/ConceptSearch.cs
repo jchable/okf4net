@@ -16,6 +16,7 @@ public sealed record ScoredConcept(Concept Concept, int Score);
 /// </summary>
 public static class ConceptSearch
 {
+    private const int EvictableExcerptLimit = 512;
     private static readonly ConceptSearchCoverage ResidentCoverage = new(false, 0, []);
     private static readonly ConceptSearchCoverage EvictableCoverage = new(true, 0, []);
 
@@ -23,7 +24,7 @@ public static class ConceptSearch
     /// <remarks>
     /// Exact search costs one read per cold eligible body, with up to
     /// <see cref="BundleLimits.MaxConcurrentRequests"/> bodies read in parallel on an evictable image.
-    /// Bodies are scored in candidate order.
+    /// Fast search uses a single view of the cache and scores cold concepts using their metadata.
     /// </remarks>
     /// <param name="bundle">The loaded image to search.</param>
     /// <param name="query">Whitespace-separated, case-insensitive substring terms.</param>
@@ -32,13 +33,20 @@ public static class ConceptSearch
     /// <param name="ct">Cancellation for the search.</param>
     /// <returns>The ordered hits and their body coverage.</returns>
     public static ValueTask<ConceptSearchResult> SearchAsync(
-        Bundle bundle, string query, string? tag = null, bool includeExcerpts = false, CancellationToken ct = default)
+        Bundle bundle, string query, string? tag = null, bool includeExcerpts = false, CancellationToken ct = default) =>
+        SearchAsyncCore(bundle, query, tag, includeExcerpts, ct);
+
+    // The optional callback lets tests pause a FAST search immediately before decoding.
+    internal static ValueTask<ConceptSearchResult> SearchAsyncCore(
+        Bundle bundle, string query, string? tag, bool includeExcerpts, CancellationToken ct, Action? beforeFastDecode = null)
     {
         ArgumentNullException.ThrowIfNull(bundle);
         ct.ThrowIfCancellationRequested();
         if (bundle.UsesEvictableBodies)
         {
-            return SearchEvictableAsync(bundle, query, tag, includeExcerpts, ct);
+            return bundle.Options.BodyOptions!.Search == BundleBodySearchMode.Fast
+                ? ValueTask.FromResult(SearchFast(bundle, query, tag, includeExcerpts, ct, beforeFastDecode))
+                : SearchEvictableAsync(bundle, query, tag, includeExcerpts, ct);
         }
 
         var hits = SearchCore(bundle.Concepts, query, tag, includeExcerpts, ct,
@@ -76,6 +84,49 @@ public static class ConceptSearch
 
     private static InvalidOperationException EvictableSearchRefusal() =>
         new("The concept body is not resident. Use SearchAsync.");
+
+    private static ConceptSearchResult SearchFast(
+        Bundle bundle, string query, string? tag, bool includeExcerpts, CancellationToken ct, Action? beforeDecode)
+    {
+        var terms = SplitTerms(query);
+        if (terms.Length == 0)
+        {
+            return new ConceptSearchResult([], EvictableCoverage);
+        }
+
+        var candidates = Candidates(bundle.Concepts, tag).ToArray();
+        var residency = bundle.CaptureBodyResidency(candidates);
+        var matches = new List<(ScoredConcept Match, string? Excerpt)>();
+        var issues = new List<ConceptBodySearchIssue>();
+        var omissions = 0;
+        for (var i = 0; i < candidates.Length; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var concept = candidates[i];
+            var (bytes, changed) = residency[i];
+            if (changed)
+            {
+                issues.Add(new(concept.Id, ConceptBodySearchIssueKind.RefreshNeeded));
+            }
+
+            if (bytes is null)
+            {
+                omissions++;
+                AddMatch(matches, concept, terms, default, includeExcerpts: false);
+            }
+            else
+            {
+                beforeDecode?.Invoke();
+                using var body = new OkfDocument.BodyBuffer(bytes);
+                AddMatch(matches, concept, terms, body.Text, includeExcerpts, EvictableExcerptLimit);
+            }
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return new ConceptSearchResult(
+            OrderMatches(matches, static (match, excerpt) => new ConceptSearchHit(match, excerpt)),
+            omissions == 0 ? EvictableCoverage : new ConceptSearchCoverage(true, omissions, issues.AsReadOnly()));
+    }
 
     private static async ValueTask<ConceptSearchResult> SearchEvictableAsync(
         Bundle bundle, string query, string? tag, bool includeExcerpts, CancellationToken ct)
@@ -119,7 +170,7 @@ public static class ConceptSearch
                     return new ConceptSearchResult([], new ConceptSearchCoverage(true, 0, [new(concept.Id, kind)]));
                 }
 
-                AddMatch(matches, concept, terms, body, includeExcerpts, excerptLimit: 512);
+                AddMatch(matches, concept, terms, body, includeExcerpts, EvictableExcerptLimit);
             }
         }
         finally

@@ -81,6 +81,11 @@ and this project adheres to
   in the knowledge catalog. Reads use the loaded object version. A changed or
   missing body requests a refresh and an incomplete exact search reports
   typed coverage instead of partial hits.
+- **Fast search for evictable concept bodies (#153, OKF v0.3 §4).** Hosts can
+  opt into searches that score cached bodies and use only title, tags and
+  description for cold concepts. Fast ranking initiates zero body reads and
+  reports how many eligible bodies it skipped, since body-only matches from
+  cold concepts can be absent.
 - **Typed bundle write results (#262).** `BundleConceptWriter` now offers synchronous
   and asynchronous typed methods for writing concepts, updating concept bodies
   atomically, and appending log entries. Callers get the outcome, target key,

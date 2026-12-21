@@ -26,6 +26,22 @@ internal sealed class EvictableBodyCache(int maxConcurrentRequests)
         }
     }
 
+    internal (byte[]? Bytes, bool Changed)[] CaptureResidency(Concept[] candidates)
+    {
+        var view = new (byte[]? Bytes, bool Changed)[candidates.Length];
+        lock (_gate)
+        {
+            for (var i = 0; i < candidates.Length; i++)
+            {
+                var slot = candidates[i].Document.BodySlot;
+                // Fills and eviction replace references and never mutate the published bytes.
+                view[i] = (slot.VersionChanged ? null : slot.Bytes, slot.VersionChanged);
+            }
+        }
+
+        return view;
+    }
+
     internal sealed class Slot(EvictableBodyCache cache, BundleKey key, BundleObjectVersion version, int byteCount, bool hasInlineComputation)
     {
         internal BundleKey Key { get; } = key;

@@ -18,8 +18,8 @@ public sealed record ConceptBodySearchIssue(ConceptId ConceptId, ConceptBodySear
 
 /// <summary>How completely a search examined the bodies of eligible concepts.</summary>
 /// <param name="UsesEvictableBodies">Whether the image uses evictable body storage.</param>
-/// <param name="ScoredWithoutBody">The number of eligible concepts scored without their body. Exact search always reports zero.</param>
-/// <param name="Issues">Body issues encountered during search, in candidate order.</param>
+/// <param name="ScoredWithoutBody">The number of eligible concepts scored using metadata alone, including those with no match. Exact search always reports zero.</param>
+/// <param name="Issues">Body issues observed during search, in candidate order.</param>
 public sealed record ConceptSearchCoverage(
     bool UsesEvictableBodies, int ScoredWithoutBody, IReadOnlyList<ConceptBodySearchIssue> Issues);
 

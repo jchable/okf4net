@@ -324,3 +324,30 @@ cached array.
 | Unicode | 1000 | 16000000 | 15676512 | 15428808 |
 | Empty bodies and long keys | 1000 | 0 | 3148512 | 2692832 |
 | Graph, reserved files and executable surveys | 500 | 0 | 2565812 | 2321336 |
+
+## Stage C measurements
+
+Windows x64, .NET 10.0.16, Release. Set `OKF_MEASURE_EVICTABLE=1` and run
+`dotnet test OKF4net.sln -c Release --filter FullyQualifiedName~with_simulated_read_latency --logger "console;verbosity=detailed"`.
+This uses the Stage B corpus (36 Acme Retail concepts), `revenue` query with
+excerpts, and 2 ms simulated provider latency per read. The first pass starts
+from load-time admission and includes first-use overhead. The second pass
+immediately repeats the query. These are elapsed times from one run.
+
+| Cache cap (B) | Mode | First (ms) | Repeat (ms) | Reads (first / repeat) | Omissions (first / repeat) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 0 | EXACT | 42.049 | 50.785 | 36 / 36 | 0 / 0 |
+| 0 | FAST | 0.887 | 0.056 | 0 / 0 | 36 / 36 |
+| 32,000 | EXACT | 40.896 | 44.560 | 36 / 36 | 0 / 0 |
+| 32,000 | FAST | 0.148 | 0.122 | 0 / 0 | 19 / 19 |
+| Residual (all bodies fit) | EXACT | 0.309 | 0.228 | 0 / 0 | 0 / 0 |
+| Residual (all bodies fit) | FAST | 0.458 | 0.215 | 0 / 0 | 0 / 0 |
+
+The gated concurrency test holds one FAST query immediately before decode.
+Another FAST query and a pinned fill can both complete during that pause.
+The first query still scores the resident array it captured before the fill
+evicted it. A later query scores the newly admitted body.
+
+Ruling: A fully resident FAST view goes through the shared scorer with every
+body present and reports zero omissions. The catalog retains the Stage B
+diagnostic precedence for unavailable bodies, refresh requests and omissions.

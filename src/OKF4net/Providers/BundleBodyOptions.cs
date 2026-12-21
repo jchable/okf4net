@@ -11,11 +11,28 @@ public enum BundleBodyStorageMode
     Evictable = 1,
 }
 
-/// <summary>Opt-in storage options for the bodies of loaded concepts.</summary>
+/// <summary>How search uses the bodies of loaded concepts.</summary>
+public enum BundleBodySearchMode
+{
+    /// <summary>Scores every eligible body, reading cold bodies at the loaded version.</summary>
+    Exact = 0,
+
+    /// <summary>Scores resident bodies and uses only metadata for cold concepts, without initiating reads.</summary>
+    Fast = 1,
+}
+
+/// <summary>Opt-in storage and search options for the bodies of loaded concepts.</summary>
 public sealed record BundleBodyOptions
 {
     /// <summary>The storage representation. Defaults to <see cref="BundleBodyStorageMode.Compact"/>.</summary>
     public BundleBodyStorageMode Storage { get; init; } = BundleBodyStorageMode.Compact;
+
+    /// <summary>
+    /// The search mode. Defaults to <see cref="BundleBodySearchMode.Exact"/>.
+    /// <see cref="BundleBodySearchMode.Fast"/> requires <see cref="BundleBodyStorageMode.Evictable"/> storage
+    /// and gives exact scores when all bodies fit in the cache.
+    /// </summary>
+    public BundleBodySearchMode Search { get; init; } = BundleBodySearchMode.Exact;
 
     /// <summary>
     /// The cache limit for evictable bodies. Null uses the part of the memory ceiling left by the

@@ -1014,7 +1014,8 @@ public sealed class OkfBundleTools
             var search = await ConceptSearch.SearchAsync(bundle, query, tag, bundle.UsesEvictableBodies, ct).ConfigureAwait(false);
             var text = BodySearchText.Append(new ModelTextBuilder(), [search.Coverage]);
 
-            if (search.Coverage.Issues.Count > 0)
+            // Exact search aborts on a required read. A changed FAST miss still has a metadata score.
+            if (search.Coverage.Issues.Count > 0 && search.Coverage.ScoredWithoutBody == 0)
             {
                 return text.ToString();
             }

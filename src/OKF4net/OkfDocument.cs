@@ -82,6 +82,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     internal bool HasEvictableBody => _body is EvictableBodyCache.Slot;
 
+    internal EvictableBodyCache.Slot BodySlot => (EvictableBodyCache.Slot)_body;
+
     internal bool HadInlineComputation => _body is EvictableBodyCache.Slot { HasInlineComputation: true };
 
     /// <summary>Returns the parsed body for a resident document, or false for an evictable document.</summary>

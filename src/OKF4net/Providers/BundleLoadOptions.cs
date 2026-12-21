@@ -40,6 +40,16 @@ public sealed record BundleLoadOptions
             throw new ArgumentOutOfRangeException(nameof(BodyOptions), body.Storage, "unknown body storage mode");
         }
 
+        if (body.Search is not (BundleBodySearchMode.Exact or BundleBodySearchMode.Fast))
+        {
+            throw new ArgumentOutOfRangeException(nameof(BodyOptions), body.Search, "unknown body search mode");
+        }
+
+        if (body.Search == BundleBodySearchMode.Fast && body.Storage != BundleBodyStorageMode.Evictable)
+        {
+            throw new ArgumentException("fast body search requires evictable storage", nameof(BodyOptions));
+        }
+
         if (body.MaxCacheBytes is < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(BodyOptions), body.MaxCacheBytes, "the body cache limit must be nonnegative");
