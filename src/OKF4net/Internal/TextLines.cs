@@ -20,7 +20,7 @@ internal static class TextLines
     /// last line), <c>"\n"</c>, <c>"\r\n"</c> or <c>"\r"</c>. A trailing terminator does not
     /// produce a trailing empty line, and the empty string has no lines.
     /// </summary>
-    internal static List<LineSpan> SplitSpans(string text)
+    internal static List<LineSpan> SplitSpans(ReadOnlySpan<char> text)
     {
         var result = new List<LineSpan>();
         var start = 0;
@@ -38,9 +38,9 @@ internal static class TextLines
     /// The line of <paramref name="text"/> that starts at <paramref name="start"/>, which is
     /// less than its length: the one place the three terminators are recognised.
     /// </summary>
-    internal static LineSpan Next(string text, int start)
+    internal static LineSpan Next(ReadOnlySpan<char> text, int start)
     {
-        var i = text.AsSpan(start).IndexOfAny('\n', '\r');
+        var i = text[start..].IndexOfAny('\n', '\r');
         if (i < 0)
         {
             return new LineSpan(start, text.Length, text.Length);

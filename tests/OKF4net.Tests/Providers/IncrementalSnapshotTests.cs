@@ -48,6 +48,38 @@ public sealed class IncrementalSnapshotTests
         Assert.Equal(reloaded.EstimatedMemoryBytes, current.EstimatedMemoryBytes);
     }
 
+    [Theory]
+    [InlineData(BundleBodyStorageMode.Compact)]
+    [InlineData(BundleBodyStorageMode.Evictable)]
+    public async Task Nondefault_body_storage_invalidates_and_reloads_after_a_write(BundleBodyStorageMode mode)
+    {
+        var storage = new CountingProvider(new InMemoryBundleProvider(canWrite: true) { IncludeListingVersions = true }
+            .Add("a.md", Doc("old a\n"))
+            .Add("b.md", Doc("old b\n")));
+        var options = new BundleLoadOptions
+        {
+            BodyOptions = new BundleBodyOptions { Storage = mode },
+            MemoryCeilingBytes = 1_000_000,
+        };
+        using var handle = new BundleHandle(storage, publishOwnWrites: true, options);
+        var original = await handle.GetCurrentAsync();
+        storage.ResetCounts();
+        var staleInCallback = false;
+        var writer = new BundleConceptWriter(handle, () => staleInCallback = handle.IsStale);
+
+        Assert.StartsWith("Written", await writer.WriteConceptAsync("a", Frontmatter, "new a\n"));
+
+        Assert.Equal(0, storage.TokenReads);
+        Assert.Equal(0, storage.Listings);
+        Assert.True(staleInCallback);
+        var reloaded = await handle.GetCurrentAsync();
+        Assert.Equal(1, storage.Listings);
+        Assert.Equal(mode, reloaded.Options.BodyOptions?.Storage);
+        Assert.NotSame(original.Get(ConceptId.Parse("b")), reloaded.Get(ConceptId.Parse("b")));
+        Assert.Same(reloaded, await handle.GetCurrentAsync());
+        Assert.Equal("new a", await reloaded.Get(ConceptId.Parse("a"))!.Document.GetBodyAsync());
+    }
+
     [Fact]
     public async Task A_versioned_listing_publishes_the_committed_write_before_notifying()
     {
@@ -249,6 +281,9 @@ public sealed class IncrementalSnapshotTests
         Assert.Equal(loaded.OkfVersion, derived.OkfVersion);
         Assert.Equal(loaded.Metadata.OkfVersion, derived.Metadata.OkfVersion);
         Assert.Equal(loaded.Metadata.Title, derived.Metadata.Title);
+        Assert.Equal(loaded.UsesEvictableBodies, derived.UsesEvictableBodies);
+        Assert.Equal(loaded.LoadedVersionInvalidated, derived.LoadedVersionInvalidated);
+        Assert.Equal(loaded.RootIndexVersion, derived.RootIndexVersion);
         Assert.Equal(loaded.Metadata.Description, derived.Metadata.Description);
         Assert.Equal(loaded.Metadata.License, derived.Metadata.License);
         Assert.Equal(loaded.Metadata.Extensions, derived.Metadata.Extensions);
@@ -325,14 +360,15 @@ public sealed class IncrementalSnapshotTests
             "Backlinks", "BrokenLinks", "Concepts", "Contains", "Count", "DisplayPath",
             "EstimatedMemoryBytes", "ExecutableResources", "Get", "HasMalformedReplacementPath",
             "IndexFiles", "IndexKeys", "IsDeclaredComputationResource", "IsEmpty", "IsKeyAllowed", "LinksFrom",
-            "Location", "LogFiles", "LogKeys", "Metadata", "NonConceptFiles", "ObjectVersions", "OkfVersion",
+            "LoadedVersionInvalidated", "Location", "LogFiles", "LogKeys", "Metadata", "NonConceptFiles", "ObjectVersions", "OkfVersion",
             "Options", "ParseErrors", "ParseProblems", "PortabilityIssues", "Provider", "RejectedKeys",
-            "RejectedPrefixes", "ReplacementOf", "Root", "Version",
+            "RejectedPrefixes", "ReplacementOf", "Root", "RootIndexVersion", "UsesEvictableBodies", "Version",
         ];
+        // Cache access and mismatch callbacks belong to evictable images, which never derive.
         string[] operations =
         [
-            "BuildGraph", "CanDeriveAfterWrite", "DeriveAfterWriteAsync", "EnumerateForBundle", "KeyByteBound", "ListNames", "ListNamesAsync",
-            "Load", "Load", "LoadAsync", "LoadAsync", "MarkdownEncodingException", "ReadChunkBytes", "ReadResourceText", "ReadResourceText", "ReadResourceText",
+            "BuildGraph", "CanDeriveAfterWrite", "CaptureBodyResidency", "DeriveAfterWriteAsync", "EnumerateForBundle", "EvictableConceptList", "KeyByteBound", "ListNames", "ListNamesAsync",
+            "Load", "Load", "LoadAsync", "LoadAsync", "MarkdownEncodingException", "OnLoadedVersionMismatch", "ReadAtLoadedVersionAsync", "ReadChunkBytes", "ReadResourceText", "ReadResourceText", "ReadResourceText",
             "ReadResourceTextAsync", "ReadResourceTextBoundedAsync", "ReadText", "ReadTextAt", "ReadTextAtAsync",
             "ReservedFilenames", "ResolveResourceKeyAsync", "ResolveRootIndexResourceAsync", "SnapshotWrite",
             "TryResolveResource", "TryResolveResourceKey",

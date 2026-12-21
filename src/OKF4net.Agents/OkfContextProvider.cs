@@ -7,6 +7,7 @@ using Microsoft.Extensions.AI;
 using OKF4net.Agents.Internal;
 using OKF4net.Catalog;
 using OKF4net.Internal;
+using OKF4net.Providers;
 using OKF4net.Yaml;
 
 namespace OKF4net.Agents;
@@ -29,7 +30,7 @@ namespace OKF4net.Agents;
 /// the bundle root's progressive-disclosure listing (<see cref="OkfBundleTools.Browse"/>
 /// with no path — its own <c>index.md</c> if one exists, otherwise a
 /// generated listing), then concepts scored against the last user message in
-/// the invocation's messages (the shared <see cref="OkfBundleTools.ScoreConceptsForAsync"/>
+/// the invocation's messages (the shared <see cref="ConceptSearch.SearchAsync"/>
 /// seam also used by <see cref="OkfBundleTools.Search"/>), each rendered via
 /// <see cref="OkfBundleTools.ReadConcept"/>. Which concepts get the scarce
 /// slots is decided by <see cref="ConceptSearch.TopDiversified"/>, not by a
@@ -233,99 +234,93 @@ public sealed class OkfContextProvider : AIContextProvider
             return await ProvideScopedAsync(context, totalBudget, cancellationToken).ConfigureAwait(false);
         }
 
-        // The V1 path below is synchronous and does real work — a full bundle
-        // walk off disk in GetBundle(), then a file read per injected concept —
-        // so a caller that has already cancelled must not pay for any of it.
-        // Deliberately OUTSIDE the try: the catch arm converts a failed load
-        // into a "bundle unavailable" context, and a cancellation is not a
-        // bundle failure to report to the model, it is the caller withdrawing.
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Everything from here on — the initial (re)load, Browse, the
-        // scoring seam, and ReadConcept — is wrapped in the SAME try/catch.
-        // Browse and ReadConcept already never throw (they're self-guarded
-        // internally and return "Error: ..." text instead), but
-        // OkfBundleTools.ScoreConceptsFor calls GetBundle() raw, with no
-        // guard of its own: a concurrent write's InvalidateBundle() could
-        // force a reload that then fails (bundle root gone, non-UTF-8
-        // content, ...) right at that call, after an earlier access in this
-        // same method already succeeded. Wrapping the whole block — not just
-        // an up-front probe — is what actually guarantees this method never
-        // throws, regardless of which internal call is the one that hits a
-        // failing reload.
         try
         {
-            // Force the (re)load now (or reuse the cache), so a bundle that
-            // fails to load is reported as our specific "bundle unavailable"
-            // note even in the no-query path below, where ScoreConceptsFor
-            // is never called at all and so could never surface it.
-            await _tools!.GetBundleAsync(cancellationToken).ConfigureAwait(false);
-
-            // A reload that failed keeps the previous image served (spec §5.2), so
-            // the model is told nothing; the host still hears of it, as it did when
-            // a failed reload surfaced here as an exception: every assembly while
-            // the handle holds the failure. The model-facing text is unchanged.
+            var bundle = await _tools!.GetBundleAsync(cancellationToken).ConfigureAwait(false);
             if (_tools.Handle.LastLoadError is { } reloadFailure && _tools.Handle.IsStale)
             {
                 ReportInternalError(reloadFailure);
             }
 
             var query = ExtractLastUserMessageText(context);
-            var remaining = totalBudget;
-            var text = new ModelTextBuilder();
+            var (root, rootUnavailable) = await _tools.ReadRootBlockAsync(bundle, cancellationToken).ConfigureAwait(false);
+            var search = query is null
+                ? null
+                : await ConceptSearch.SearchAsync(bundle, query, ct: cancellationToken).ConfigureAwait(false);
+            var detailIssues = new HashSet<ConceptBodySearchIssueKind>();
+            var status = StatusText();
+            var (rootBlock, rootUsed) = RenderRoot(status);
+            var remaining = totalBudget - TokenEstimate.Chars(status.ToString()) - rootUsed;
+            var details = new List<(ModelTextBuilder Block, int Used)>();
 
-            // (a) The root index/listing always goes first. When a query
-            // will also be scored below, it's capped to a quarter of the
-            // budget so concepts have room; with no query (nothing else
-            // will use the budget) it gets to use all of it.
-            var rootBudget = query is null ? remaining : totalBudget / 4;
-            var (rootBlock, rootUsed) = RenderBlock(RootBlockId, await _tools!.BrowseAsync(null, cancellationToken).ConfigureAwait(false), rootBudget, alwaysInclude: true);
-            text.Include(rootBlock!);
-            remaining -= rootUsed;
-
-            // (b) Concepts scored against the last user message and then
-            // family-rotated (see below) -- so the best-scoring concept is
-            // first, but the rest is NOT plain descending score. Each is
-            // capped to whatever budget remains. Stops (rather than skipping
-            // ahead) at the first concept that doesn't fit at all, since every
-            // following concept has the same or less room.
-            if (query is not null)
+            if (search is not null)
             {
                 var now = new DateTimeOffset(DateTime.SpecifyKind(UtcNow(), DateTimeKind.Utc), TimeSpan.Zero);
-
-                // Diversified rather than a plain Take, and applied after the
-                // stale filter so the injection window is spent on admitted
-                // concepts. With only MaxConceptsInjected slots (5 by default),
-                // a bundle carrying a generated `code/` subtree would otherwise
-                // inject nothing but members: measured at 1 curated concept
-                // across 55 slots (design §8.7). This covers THIS path only --
-                // the scoped (V2) path has its own selection site in
-                // ProvideScopedAsync, diversified separately.
-                var admitted = (await _tools!.ScoreConceptsForAsync(query, null, cancellationToken).ConfigureAwait(false))
+                var admitted = search.Hits.Select(hit => hit.Match)
                     .Where(hit => _options.StalePolicy.Admits(hit.Concept.Document.StoredFrontmatter.Lifecycle, now))
                     .ToList();
 
                 foreach (var (concept, _) in ConceptSearch.TopDiversified(admitted, _options.MaxConceptsInjected))
                 {
-                    // Each iteration reads a concept off disk, so a caller that
-                    // withdrew part-way should not pay for the rest. The guard
-                    // before the bundle walk above only covers a token that was
-                    // already cancelled on entry.
                     cancellationToken.ThrowIfCancellationRequested();
-
                     if (remaining <= 0)
                     {
                         break;
                     }
 
-                    var (block, used) = RenderBlock(concept.Id.ToString(), await _tools!.ReadConceptAsync(concept.Id.ToString(), cancellationToken).ConfigureAwait(false), remaining, alwaysInclude: false);
+                    string detail;
+                    try
+                    {
+                        detail = await _tools.ReadPinnedConceptAsync(bundle, concept, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception e) when (bundle.UsesEvictableBodies && BodySearchText.IsReadFailure(e, cancellationToken))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        ReportInternalError(e);
+                        if (detailIssues.Add(BodySearchText.IssueKind(e)))
+                        {
+                            status = StatusText();
+                            (rootBlock, rootUsed) = RenderRoot(status);
+                            remaining = totalBudget - TokenEstimate.Chars(status.ToString()) - rootUsed - details.Sum(d => d.Used);
+                        }
+
+                        continue;
+                    }
+
+                    var (block, used) = RenderBlock(concept.Id.ToString(), detail, remaining, alwaysInclude: false);
                     if (block is null)
                     {
                         break;
                     }
 
-                    text.Line().Include(block);
+                    details.Add((block, used));
                     remaining -= used;
+                }
+            }
+
+            var text = status;
+            if (rootBlock is not null)
+            {
+                if (!text.IsEmpty)
+                {
+                    text.Line();
+                }
+
+                text.Include(rootBlock);
+                // Status and root were already counted when sizing each detail. Reserve the exact
+                // final root cost as a late read failure may have introduced another status line.
+                var detailBudget = remaining + details.Sum(d => d.Used);
+                foreach (var (block, used) in details)
+                {
+                    if (used > detailBudget)
+                    {
+                        break;
+                    }
+
+                    text.Line().Include(block);
+                    detailBudget -= used;
                 }
             }
 
@@ -334,6 +329,29 @@ public sealed class OkfContextProvider : AIContextProvider
                 Instructions = FixedInstructions,
                 Messages = [new ChatMessage(ChatRole.User, text.ToString())],
             };
+
+            ModelTextBuilder StatusText()
+            {
+                var status = BodySearchText.Append(new ModelTextBuilder(), search is null ? [] : [search.Coverage], detailIssues,
+                    fastSearch: bundle.Options.BodyOptions?.Search == BundleBodySearchMode.Fast);
+                if (rootUnavailable)
+                {
+                    status.Line($"Root index unavailable at the loaded version. Showing the bundle listing.");
+                }
+
+                return status;
+            }
+
+            (ModelTextBuilder? Block, int Used) RenderRoot(ModelTextBuilder status)
+            {
+                var budget = totalBudget - TokenEstimate.Chars(status.ToString());
+                if (budget <= 0 && !status.IsEmpty)
+                {
+                    return (null, 0);
+                }
+
+                return RenderBlock(RootBlockId, root, query is null ? budget : Math.Min(budget, totalBudget / 4), alwaysInclude: true);
+            }
         }
         catch (Exception ex) when (ex is OkfException or IOException or UnauthorizedAccessException or DecoderFallbackException)
         {
@@ -421,11 +439,13 @@ public sealed class OkfContextProvider : AIContextProvider
 
         var knowledge = new List<KnowledgePassage>();
         var memory = new List<KnowledgePassage>();
+        var coverage = new List<ConceptSearchCoverage>();
         try
         {
             var knowledgeQuery = new KnowledgeQuery(query) { FairnessQuota = _options.KnowledgeQueryFairnessQuota, Scope = scope };
             var kc = await _resolver!.SearchAsync(knowledgeQuery, ct).ConfigureAwait(false);
             knowledge.AddRange(kc.Passages);
+            coverage.AddRange(kc.BodyCoverage);
         }
         catch (Exception ex) when (ex is OperationCanceledException) { throw; }
         catch (Exception ex) { ReportInternalError(ex); /* errors-as-data: knowledge degrades to empty */ }
@@ -434,6 +454,7 @@ public sealed class OkfContextProvider : AIContextProvider
         {
             var mr = await _memoryStore!.ReadAsync(scope, new KnowledgeQuery(query), ct).ConfigureAwait(false);
             memory.AddRange(mr.Passages);
+            coverage.AddRange(mr.BodyCoverage);
         }
         catch (Exception ex) when (ex is OperationCanceledException) { throw; }
         catch (Exception ex) { ReportInternalError(ex); /* errors-as-data: memory degrades to empty */ }
@@ -447,6 +468,8 @@ public sealed class OkfContextProvider : AIContextProvider
         // knowledge-first, then to memory -- unlike the previous formula,
         // which reserved only a memory floor and handed knowledge the entire
         // remainder, silently ignoring KnowledgeBudgetShare.
+        var text = BodySearchText.Append(new ModelTextBuilder(), coverage);
+        totalBudget = Math.Max(0, totalBudget - TokenEstimate.Chars(text.ToString()));
         var kFloor = (int)(totalBudget * _options.KnowledgeBudgetShare);
         var mFloor = (int)(totalBudget * _options.MemoryBudgetShare);
 
@@ -475,7 +498,6 @@ public sealed class OkfContextProvider : AIContextProvider
         // slots within it.
         var rankedKnowledge = ConceptSearch.TopDiversifiedBy(knowledge, FamilyOf, knowledge.Count);
 
-        var text = new ModelTextBuilder();
         var now = new DateTimeOffset(DateTime.SpecifyKind(UtcNow(), DateTimeKind.Utc), TimeSpan.Zero);
         var (kCount1, kUsed1) = AppendPassages(text, rankedKnowledge, "knowledge", kFloor, now);
         var (mCount1, mUsed1) = AppendPassages(text, memory, "memory", mFloor, now);

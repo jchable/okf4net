@@ -32,6 +32,25 @@ public class ObservationTests
 
     private static BundleKey K(string s) => BundleKey.Parse(s);
 
+    [Fact]
+    public async Task An_evictable_concept_read_authorizes_a_write_only_after_the_pinned_body_is_shown()
+    {
+        var storage = new InMemoryBundleProvider(canWrite: true).Add("notes/a.md", Doc);
+        var gated = new GatedProvider(storage, canWrite: true);
+        gated.Gate.SetResult();
+        using var handle = new BundleHandle(gated, EvictableBodyTests.Options(), BundleRefreshPolicy.Manual);
+        var tools = new OkfBundleTools(handle);
+        gated.PinnedRead = (_, _, _) => ValueTask.FromException<BundleObject>(new IOException("private\nendpoint"));
+        var failure = await tools.ReadConceptTool("notes/a");
+        Assert.DoesNotContain("private", failure, StringComparison.Ordinal);
+        Assert.Contains("could not be read", failure, StringComparison.Ordinal);
+        Assert.Equal(Refusal, await tools.WriteConceptTool("notes/a", Fm, "Changed.\n"));
+
+        gated.PinnedRead = null;
+        Assert.Contains("A.", await tools.ReadConceptTool("notes/a"), StringComparison.Ordinal);
+        Assert.StartsWith("Written", await tools.WriteConceptTool("notes/a", Fm, "Changed.\n"), StringComparison.Ordinal);
+    }
+
     private static (InMemoryBundleProvider Storage, OkfBundleTools Tools) ToolsOver(params (string Key, string Text)[] objects)
     {
         var storage = new InMemoryBundleProvider(canWrite: true);

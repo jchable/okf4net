@@ -43,6 +43,12 @@ writable providers. Writers without a handle
 leave refresh to the host. Bulk index regeneration continues to invalidate
 after the operation, including after a partial pass.
 
+Ruling: Incremental derivation requires default body storage
+(`BodyOptions` omitted) as part of the default load configuration.
+Compact and Evictable images retain no write-publication state. On a
+committed write, the handle invalidates before the callback, and the next
+access loads a fresh image in the configured storage mode.
+
 The provider's token and listing define what the handle can observe. As with
 a skipped policy refresh, an external edit that keeps a name, length and
 reported modification time unchanged can stay invisible. The filesystem

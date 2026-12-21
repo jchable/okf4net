@@ -485,11 +485,116 @@ is an approximation, not a heap measurement. A host can bound it with
 exceed the ceiling is refused with `BundleMemoryCeilingExceededException`, inside
 the `BundleLoadException`, carrying the ceiling and the estimate. The refusal
 comes before any read when the sizes the listing declares already exceed it,
-otherwise as soon as the running estimate crosses it, never after loading
-everything. The ceiling bounds one image: during a refresh the previous image is
-still held, so the peak can reach twice the ceiling. A `BundleHandle` whose reload
-is refused keeps serving its previous image, flagged stale. Keys are validated as a tree
-under the `Native` policy by default: the loader refuses only what the
+and the load checks the running estimate as it reads concepts. It also checks
+the graph's charge before returning the image. The ceiling bounds one image.
+During a refresh the previous image is still held, so the peak can reach twice
+the ceiling. A `BundleHandle` whose reload is refused keeps serving its previous
+image, flagged stale. The default estimate uses a fixed charge per link and can
+undercount long resolved keys and target IDs.
+
+Hosts can opt into compact resident bodies at load time.
+
+```csharp
+using OKF4net;
+using OKF4net.Providers;
+
+var provider = new FileSystemBundleProvider("/path/to/bundle");
+var options = new BundleLoadOptions
+{
+    MemoryCeilingBytes = 128L * 1024 * 1024,
+    BodyOptions = new BundleBodyOptions { Storage = BundleBodyStorageMode.Compact },
+};
+var bundle = await Bundle.LoadAsync(provider, options);
+```
+
+Compact mode keeps each parsed concept body (OKF v0.3 §4) resident as UTF-8.
+The ceiling accounts for retained storage as loading progresses, including
+the UTF-8 arrays, frontmatter, scanned link text and resolved link paths.
+The estimate excludes temporary read and decode buffers. Pooled decode buffers
+are cleared on return, and bodies above 1,048,576 UTF-16 code units use unpooled
+buffers. Body-heavy ASCII bundles can see the largest savings.
+CJK-heavy or frontmatter-heavy bundles can have a similar or larger estimate.
+`OkfDocument.Body` decodes to a string on each access. Serialization, validation,
+search scores, ranking and output bytes follow the same rules in both modes.
+`ConceptSearch.SearchAsync` offers the same ranking with optional excerpts and
+reports complete body coverage for either resident representation.
+Omit `BodyOptions` to keep the default UTF-16 storage and its declared-size
+preflight.
+
+Hosts that need to fit a larger bundle can opt into evictable bodies. This
+keeps frontmatter, graph links and the keys and versions needed for pinned
+reads in memory. The required positive ceiling must fit this skeleton.
+
+```csharp
+using OKF4net;
+using OKF4net.Providers;
+
+var provider = new FileSystemBundleProvider("/path/to/bundle");
+using var handle = new BundleHandle(provider, new BundleLoadOptions
+{
+    MemoryCeilingBytes = 128L * 1024 * 1024,
+    BodyOptions = new BundleBodyOptions
+    {
+        Storage = BundleBodyStorageMode.Evictable,
+        Search = BundleBodySearchMode.Fast,
+        MaxCacheBytes = 32L * 1024 * 1024,
+    },
+});
+var image = await handle.GetCurrentAsync();
+var search = await ConceptSearch.SearchAsync(image, "revenue", includeExcerpts: true);
+Console.WriteLine($"Concepts scored without their body: {search.Coverage.ScoredWithoutBody}.");
+if (search.Hits.Count > 0)
+{
+    Console.WriteLine(search.Hits[0].Match.Concept.Id);
+}
+```
+
+The cache uses the part of the ceiling left by the skeleton, capped by
+`MaxCacheBytes` when set. Zero bypasses the cache. An image whose bodies all
+fit retains them all. `EstimatedMemoryBytes` reports the skeleton plus the
+current cache charge for one image. In-flight reads and decoding, caller-owned
+strings and render models, and any earlier images retained during or after
+refresh are outside that single-image bound.
+
+Every evictable document requires `GetBodyAsync` for text. `TryGetBody`
+returns false and `Body` throws regardless of cache residency. Use
+`MaterializeAsync` for synchronous APIs that need a string-backed document.
+An evictable document and its materialized copy compare unequal. Use
+`ComputationAsync` for inline computations (OKF v0.3 §10.3), `ValidateAsync`
+for live validation (§11), and `SiteModel.BuildAsync` for viewing.
+Hosts that capture attested computations should use
+`AttestationOrchestrator.CaptureAsync`. Synchronous capture can throw when a
+read is still pending, depending on the cache, in-flight reads, and provider.
+
+Evictable search defaults to exact. N cold eligible concepts cost N provider reads on
+a complete search, up to `Limits.MaxConcurrentRequests` in parallel. The scan
+consumes bodies in candidate order and reports the first required read failure
+in that order. Validation reads bodies one concept at a time. Overlapping
+requests for one body share a provider read. Cancellation or an early search
+failure stops waiting for read-ahead. Reads already in flight remain governed
+by the provider's timeout.
+
+`Search = BundleBodySearchMode.Fast` ranks from one view of the cache and
+initiates zero concept body reads. It scores resident bodies in full and uses
+title, tags and description for cold concepts. Ranking is deterministic for
+the same image, query, tag filter and cache contents. Body-only matches are
+lost from cold candidates, and warming the cache can change a later ranking.
+Each eligible cold concept contributes to the omission count, even if it
+scores zero. Every score is exact when all bodies fit in the cache.
+
+A changed or missing object raises `BundleVersionMismatchException`. A
+transient not-found in the filesystem provider's replace window also counts
+as a mismatch for a pinned body on that image until reload. A handle refreshes
+on its next access, including under Manual policy. The core trusts the version
+the provider reports for the delivered bytes. The filesystem and S3 providers
+hash the buffered bytes for pinned reads. A provider that ignores the expected
+version and reports the old token for changed bytes violates the read contract.
+
+A failed exact search returns typed coverage and no ranked hits. Evictable
+excerpts are limited to 512 UTF-16 code units, and agent search output includes
+the body-coverage line even with zero hits.
+
+Keys are validated as a tree under the `Native` policy by default: the loader refuses only what the
 provider's storage itself cannot hold or would alias (OKF §11 imposes no naming
 constraint), so `Orders.md` beside `orders.md` (on any volume that holds
 both) or a decomposed `café.md` load as they always did, and so does `con.md`
@@ -783,6 +888,10 @@ time, the evidence differs, derivation would need another object read, or
 an invalidation intervenes. As with token-based refresh, a filesystem edit
 that preserves the reported name, size and modification time can go
 unnoticed. Call `RefreshAsync()` to force a reload.
+
+With Compact or Evictable body storage (`BodyOptions`), a committed write
+invalidates the handle before the callback even if `publishOwnWrites` is set.
+The next access loads a fresh image in the configured body mode.
 
 An `OkfContextProvider` built over the tool set uses the tool set's handle,
 and two consumers built from a root string

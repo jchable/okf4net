@@ -207,6 +207,11 @@ public sealed class Bundle
 
     private sealed record Derivation(Bundle Previous, SnapshotWrite Write);
 
+    private readonly EvictableBodyCache? _bodyCache;
+    private long _skeletonBytes;
+    private int _loadedVersionInvalidated;
+    private Action? _onLoadedVersionMismatch;
+
     private Bundle(
         IBundleProvider provider,
         BundleLoadOptions options,
@@ -229,6 +234,8 @@ public sealed class Bundle
         Dictionary<BundleKey, LoadedMarkdown>? markdown,
         long estimatedMemoryBytes,
         Bundle? previous,
+        EvictableBodyCache? bodyCache,
+        BundleObjectVersion? rootIndexVersion,
         CancellationToken ct)
     {
         Provider = provider;
@@ -243,7 +250,9 @@ public sealed class Bundle
             _surveyProbes = [];
             _surveyReads = [];
         }
-        Concepts = new SnapshotList<Concept>(concepts);
+        _bodyCache = bodyCache;
+        RootIndexVersion = rootIndexVersion;
+        Concepts = bodyCache is null ? new SnapshotList<Concept>(concepts) : new EvictableConceptList(concepts);
         NonConceptFiles = new SnapshotList<NonConceptFile>(nonConceptFiles);
         _index = index;
         IndexKeys = new SnapshotList<BundleKey>(indexKeys);
@@ -267,10 +276,18 @@ public sealed class Bundle
             ShareUnchanged(_backlinks, previous._backlinks);
         }
 
-        EstimatedMemoryBytes = estimatedMemoryBytes + SnapshotMemory.OfLinks(_outbound.Values.Sum(links => links.Count(link => link.Field is not null)));
-        if (Options.MemoryCeilingBytes is { } ceiling && EstimatedMemoryBytes > ceiling)
+        _skeletonBytes = checked(estimatedMemoryBytes + (options.BodyOptions is null
+            ? SnapshotMemory.OfLinks(_outbound.Values.Sum(links => links.Count(link => link.Field is not null)))
+            : _outbound.Values.Sum(links => SnapshotMemory.OfCompactGraphLinks(links))));
+        if (Options.MemoryCeilingBytes is { } ceiling && _skeletonBytes > ceiling)
         {
-            throw Translate(new BundleMemoryCeilingExceededException(ceiling, EstimatedMemoryBytes), null);
+            throw Translate(new BundleMemoryCeilingExceededException(ceiling, _skeletonBytes), null);
+        }
+
+        if (_bodyCache is not null)
+        {
+            _bodyCache.Image = this;
+            _bodyCache.SetCapacity(BodyCacheCapacity(options, _skeletonBytes));
         }
 
         BuildReplacements(ct);
@@ -353,13 +370,17 @@ public sealed class Bundle
     /// <param name="options">The key policy, extra validators and bounds, or <see langword="null"/> for <see cref="BundleLoadOptions.Default"/>.</param>
     /// <param name="ct">Cancels the load: it ends with an <see cref="OperationCanceledException"/>, never a <see cref="BundleLoadException"/>.</param>
     /// <exception cref="BundleLoadException">The provider failed, refused the access, or a global bound was exceeded. The raw cause is the inner exception.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> specifies an unknown body storage mode.</exception>
+    /// <exception cref="ArgumentException"><paramref name="options"/> specifies incompatible body storage settings.</exception>
     public static ValueTask<Bundle> LoadAsync(IBundleProvider provider, BundleLoadOptions? options = null, CancellationToken ct = default) =>
         LoadAsync(provider, options, ct, retainWriteState: false);
 
     internal static ValueTask<Bundle> LoadAsync(IBundleProvider provider, BundleLoadOptions? options, CancellationToken ct, bool retainWriteState)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        return LoadCoreAsync(provider, options, ct, (options ?? BundleLoadOptions.Default).Limits.MaxConcurrentRequests, retainWriteState);
+        options ??= BundleLoadOptions.Default;
+        options.ValidateBodyOptions();
+        return LoadCoreAsync(provider, options, ct, options.Limits.MaxConcurrentRequests, retainWriteState);
     }
 
     /// <summary>
@@ -372,6 +393,7 @@ public sealed class Bundle
     private static async ValueTask<Bundle> LoadCoreAsync(IBundleProvider provider, BundleLoadOptions? options, CancellationToken ct, int readDegree, bool retainWriteState = false)
     {
         options ??= BundleLoadOptions.Default;
+        var compact = options.BodyOptions is not null;
         if (options.ExtraKeyValidators is { } validators)
         {
             options = options with { ExtraKeyValidators = new SnapshotList<Func<BundleKey, string?>>(validators.ToArray()) };
@@ -403,7 +425,7 @@ public sealed class Bundle
         List<string> treeInput;
         List<string> overLength;
         var ceiling = options.MemoryCeilingBytes;
-        var declaredLengths = ceiling is null ? null : new Dictionary<string, long>(StringComparer.Ordinal);
+        var declaredLengths = ceiling is null || compact ? null : new Dictionary<string, long>(StringComparer.Ordinal);
         var listing = retainWriteState ? new List<BundleListing>() : null;
         try
         {
@@ -491,6 +513,10 @@ public sealed class Bundle
         List<string> treeInput, List<string> overLength, List<BundleListing>? listing,
         Dictionary<string, long>? declaredLengths, int readDegree, Derivation? derivation, CancellationToken ct)
     {
+        var compact = options.BodyOptions is not null;
+        var bodyCache = options.BodyOptions?.Storage == BundleBodyStorageMode.Evictable
+            ? new EvictableBodyCache(options.Limits.MaxConcurrentRequests)
+            : null;
         var limits = options.Limits;
         var ceiling = options.MemoryCeilingBytes;
         var validator = new BundleKeyValidator(provider.NativeConstraints, options.KeyPolicy, options.ExtraKeyValidators);
@@ -566,11 +592,24 @@ public sealed class Bundle
         // expanded tags, which count toward the ceiling, are known only once it is parsed, so reading everything first
         // would download a bundle the first concepts already refuse. A window is still read in parallel, and the loop still
         // meets the keys in order.
-        var prefetched = ceiling is null && derivation is null
+        var prefetched = ceiling is null && !compact && derivation is null
             ? await PrefetchConceptsAsync(provider, conceptKeys, limits, readDegree, null, ct).ConfigureAwait(false)
             : new Dictionary<BundleKey, PrefetchedRead>();
         var conceptRank = 0;
-        var estimate = listingEstimate;
+        var estimate = compact ? SnapshotMemory.OfCompactLoadSkeleton(
+            mdKeys.Where(key => key.Name is IndexFilename or LogFilename), parseProblems, rejectedKeys,
+            tree.RejectedPrefixes, portabilityIssues, provider.Location) : listingEstimate;
+        if (bodyCache is not null)
+        {
+            estimate = checked(estimate + SnapshotMemory.EvictableCacheBytes);
+        }
+
+        if (compact)
+        {
+            CheckMemoryCeiling(ceiling, estimate);
+            bodyCache?.SetCapacity(BodyCacheCapacity(options, estimate));
+        }
+
         var scannedLinks = new List<IReadOnlyList<ConceptLink>>();
 
         foreach (var key in mdKeys)
@@ -586,10 +625,10 @@ public sealed class Bundle
                     break;
                 default:
                     {
-                        if (ceiling is { } remaining && readDegree > 1 && !prefetched.ContainsKey(key))
+                        if ((compact || ceiling is not null) && readDegree > 1 && !prefetched.ContainsKey(key))
                         {
-                            // The next window, bounded by what the ceiling still allows after what was parsed so far.
-                            var window = await PrefetchConceptsAsync(provider, conceptKeys.GetRange(conceptRank, Math.Min(readDegree, conceptKeys.Count - conceptRank)), limits, readDegree, remaining - estimate, ct).ConfigureAwait(false);
+                            // Compact accounts for retained objects after parsing, never for these read buffers.
+                            var window = await PrefetchConceptsAsync(provider, conceptKeys.GetRange(conceptRank, Math.Min(readDegree, conceptKeys.Count - conceptRank)), limits, readDegree, compact ? null : ceiling - estimate, ct).ConfigureAwait(false);
                             foreach (var (windowKey, windowRead) in window)
                             {
                                 prefetched[windowKey] = windowRead;
@@ -600,7 +639,7 @@ public sealed class Bundle
                         LoadedMarkdown loaded;
                         if (derivation is null)
                         {
-                            loaded = await ReadMarkdownAsync(provider, key, options, chunk, prefetched, estimate, ct).ConfigureAwait(false);
+                            loaded = await ReadMarkdownAsync(provider, key, options, chunk, prefetched, estimate, bodyCache, ct).ConfigureAwait(false);
                         }
                         else if (derivation.Write.Key.Equals(key))
                         {
@@ -609,7 +648,7 @@ public sealed class Bundle
                                 return null;
                             }
 
-                            loaded = ParseMarkdown(provider, key, text, derivation.Write.ObjectVersion, estimate, ceiling);
+                            loaded = ParseMarkdown(provider, key, text, derivation.Write.ObjectVersion, options, estimate, bodyCache: null);
                         }
                         else if (!derivation.Previous._markdown!.TryGetValue(key, out loaded!))
                         {
@@ -623,7 +662,6 @@ public sealed class Bundle
                             estimate += SnapshotMemory.OfScannedLinks(retained);
                         }
 
-                        CheckMemoryCeiling(ceiling, estimate);
                         if (loaded.Version is { } objectVersion)
                         {
                             objectVersions.Add(key, objectVersion);
@@ -642,9 +680,16 @@ public sealed class Bundle
 
                         if (loaded.Problem is { } problem)
                         {
+                            if (compact)
+                            {
+                                estimate += SnapshotMemory.OfParseProblem(problem, provider.Location);
+                            }
+
                             parseProblems.Add(problem);
                         }
 
+                        CheckMemoryCeiling(ceiling, estimate);
+                        bodyCache?.SetCapacity(BodyCacheCapacity(options, estimate));
                         break;
                     }
             }
@@ -657,14 +702,14 @@ public sealed class Bundle
         }
 
         var rootIndex = BundleKey.Parse(IndexFilename);
-        (BundleMetadata Metadata, bool AllowsLegacyPathFallback, long Estimate) metadata;
+        (BundleMetadata Metadata, bool AllowsLegacyPathFallback, long Estimate, BundleObjectVersion? Version) metadata;
         if (derivation is null)
         {
             metadata = await ReadMetadataAsync(provider, limits, indexKeys, chunk, ct).ConfigureAwait(false);
         }
         else if (!indexKeys.Contains(rootIndex))
         {
-            metadata = (new BundleMetadata(), true, 0);
+            metadata = (new BundleMetadata(), true, 0, null);
         }
         else if (derivation.Write.Key.Equals(rootIndex))
         {
@@ -673,12 +718,12 @@ public sealed class Bundle
                 return null;
             }
 
-            metadata = ParseMetadata(text);
+            metadata = ParseMetadata(text, null);
         }
         else if (derivation.Previous.IndexKeys.Contains(rootIndex))
         {
             var old = derivation.Previous;
-            metadata = (old.Metadata, old._allowsLegacyPathFallback, old._metadataEstimate);
+            metadata = (old.Metadata, old._allowsLegacyPathFallback, old._metadataEstimate, null);
         }
         else
         {
@@ -686,6 +731,11 @@ public sealed class Bundle
         }
 
         estimate += metadata.Estimate;
+        if (bodyCache is not null)
+        {
+            estimate += SnapshotMemory.OfVersionToken(metadata.Version);
+        }
+
         CheckMemoryCeiling(ceiling, estimate);
 
         // One path order for every problem, whatever stage found it (a bound, the tree
@@ -695,7 +745,7 @@ public sealed class Bundle
         // names that compare equal (`a\b.md` and `a/b.md`) keep the order they were found in.
         parseProblems = [.. parseProblems.OrderBy(p => p.RawName, Comparer<string>.Create(PathOrdering.CompareComponentWise))];
 
-        var bundle = new Bundle(provider, options, validator, version, metadata, concepts, nonConceptFiles, index, indexKeys, logKeys, parseProblems, rejectedKeys, tree.RejectedPrefixes.ToList(), portabilityIssues, objectVersions, scannedLinks, tree.Accepted, listing, markdown, estimate, derivation?.Previous, ct);
+        var bundle = new Bundle(provider, options, validator, version, (metadata.Metadata, metadata.AllowsLegacyPathFallback, metadata.Estimate), concepts, nonConceptFiles, index, indexKeys, logKeys, parseProblems, rejectedKeys, tree.RejectedPrefixes.ToList(), portabilityIssues, objectVersions, scannedLinks, tree.Accepted, listing, markdown, estimate, derivation?.Previous, bodyCache, bodyCache is null ? null : metadata.Version, ct);
 
         // The executable resources of every §10 concept are read and hashed now (spec §5.1),
         // inside the load's scope, so that an execution can later be pinned to the version
@@ -703,10 +753,16 @@ public sealed class Bundle
         await bundle.SurveyExecutableResourcesAsync(chunk, derivation, ct).ConfigureAwait(false);
         if (bundle._surveyProbes is not null && bundle._surveyReads is not null)
         {
-            bundle.EstimatedMemoryBytes += SnapshotMemory.OfExecutableSurvey(bundle._surveyProbes.Count, bundle._surveyReads.Count);
+            bundle._skeletonBytes += SnapshotMemory.OfExecutableSurvey(bundle._surveyProbes.Count, bundle._surveyReads.Count);
         }
-        CheckMemoryCeiling(ceiling, bundle.EstimatedMemoryBytes);
+        CheckMemoryCeiling(ceiling, bundle._skeletonBytes);
         return bundle;
+    }
+
+    private static long BodyCacheCapacity(BundleLoadOptions options, long skeleton)
+    {
+        var residual = options.MemoryCeilingBytes!.Value - skeleton;
+        return Math.Min(residual, options.BodyOptions!.MaxCacheBytes ?? residual);
     }
 
     private static void CheckMemoryCeiling(long? ceiling, long estimate)
@@ -719,13 +775,18 @@ public sealed class Bundle
 
     private static async ValueTask<LoadedMarkdown> ReadMarkdownAsync(
         IBundleProvider provider, BundleKey key, BundleLoadOptions options, byte[] chunk,
-        Dictionary<BundleKey, PrefetchedRead> prefetched, long estimate, CancellationToken ct)
+        Dictionary<BundleKey, PrefetchedRead> prefetched, long estimate, EvictableBodyCache? bodyCache, CancellationToken ct)
     {
         try
         {
             (string Text, BundleObjectVersion Version) read;
             if (prefetched.TryGetValue(key, out var ahead))
             {
+                if (options.BodyOptions is not null)
+                {
+                    prefetched.Remove(key);
+                }
+
                 ahead.Failure?.Throw(); // the lowest-ranked failure is observed first
                 read = (ahead.Text!, ahead.Version);
             }
@@ -734,7 +795,7 @@ public sealed class Bundle
                 read = await ReadTextAtAsync(provider, key, options.Limits, chunk, null, ct, classifyMarkdownEncoding: true).ConfigureAwait(false);
             }
 
-            return ParseMarkdown(provider, key, read.Text, read.Version, estimate, options.MemoryCeilingBytes);
+            return ParseMarkdown(provider, key, read.Text, read.Version, options, estimate, bodyCache);
         }
         catch (BundleObjectTooLargeException e)
         {
@@ -754,8 +815,13 @@ public sealed class Bundle
             var problem = e.HasOpeningFence
                 ? new BundleParseError(key.ToString(), key, "file is not valid UTF-8") { Code = DiagnosticCode.NotUtf8 }
                 : null;
-            var bytes = SnapshotMemory.OfObject(e.ByteCount) + SnapshotMemory.OfName(key, provider.Location)
+            var bytes = SnapshotMemory.OfObject(options.BodyOptions is null ? e.ByteCount : 0) + SnapshotMemory.OfName(key, provider.Location)
                 + SnapshotMemory.OfNonConceptFiles(1);
+            if (bodyCache is not null)
+            {
+                bytes = checked(bytes + SnapshotMemory.OfExtraVersionToken(e.Version));
+            }
+
             return new(e.Version, bytes, NonConcept: new NonConceptFile(key, NonConceptReason.NotUtf8), Problem: problem);
         }
         catch (System.Text.DecoderFallbackException)
@@ -765,10 +831,18 @@ public sealed class Bundle
     }
 
     private static LoadedMarkdown ParseMarkdown(
-        IBundleProvider provider, BundleKey key, string text, BundleObjectVersion version, long estimate, long? ceiling)
+        IBundleProvider provider, BundleKey key, string text, BundleObjectVersion version,
+        BundleLoadOptions options, long estimate, EvictableBodyCache? bodyCache)
     {
-        var bytes = SnapshotMemory.OfText(text) + SnapshotMemory.OfName(key, provider.Location);
-        CheckMemoryCeiling(ceiling, estimate + bytes);
+        var compact = options.BodyOptions is not null;
+        var bytes = (compact ? SnapshotMemory.PerObjectBytes : SnapshotMemory.OfText(text))
+            + SnapshotMemory.OfName(key, provider.Location);
+        if (bodyCache is not null)
+        {
+            bytes = checked(bytes + SnapshotMemory.OfExtraVersionToken(version));
+        }
+
+        CheckMemoryCeiling(options.MemoryCeilingBytes, estimate + bytes);
         try
         {
             var document = OkfDocument.Parse(text);
@@ -784,10 +858,26 @@ public sealed class Bundle
             }
 
             var id = ConceptId.FromKey(key);
+            var links = document.Links();
+            bytes = checked(bytes + (compact ? SnapshotMemory.OfCompactScannedLinks(links) : SnapshotMemory.OfLinks(links.Count))
+                + SnapshotMemory.OfFrontmatter(document));
+            if (bodyCache is not null)
+            {
+                var slot = document.EvictableBody(bodyCache, key, version, out var body);
+                bytes = checked(bytes + SnapshotMemory.OfEvictableDocument(document, slot));
+                CheckMemoryCeiling(options.MemoryCeilingBytes, estimate + bytes);
+                bodyCache.SetCapacity(BodyCacheCapacity(options, estimate + bytes));
+                bodyCache.Initialize(slot, body);
+            }
+            else if (compact)
+            {
+                document.CompactBody();
+                bytes = checked(bytes + SnapshotMemory.OfCompactDocument(document));
+            }
+
             document.SealForSnapshot();
             var concept = new Concept(id, BundleDisplayPath.Compose(provider.Location, key), document) { Key = key };
-            var links = document.Links();
-            return new(version, bytes + SnapshotMemory.OfLinks(links.Count) + SnapshotMemory.OfFrontmatter(document), concept, links);
+            return new(version, bytes, concept, links);
         }
         catch (Exception e) when (e is DocumentParseException or ConceptIdException)
         {
@@ -805,6 +895,7 @@ public sealed class Bundle
     internal static Bundle Load(IBundleProvider provider, BundleLoadOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
+        options?.ValidateBodyOptions();
         return SyncBridge.RunCancellable(ct => LoadCoreAsync(provider, options, ct, readDegree: 1));
     }
 
@@ -935,9 +1026,21 @@ public sealed class Bundle
             }
 
             var contract = frontmatter.ComputationContract;
-            _executableResources[concept.Id] = new ExecutableResourceSurvey(
+            var survey = new ExecutableResourceSurvey(
                 await SurveyResourceAsync(concept, "computation", contract.ComputationPath, chunk, reads, derivation, ct).ConfigureAwait(false),
                 await SurveyResourceAsync(concept, "attester.resource", contract.Attester?.Resource, chunk, reads, derivation, ct).ConfigureAwait(false));
+            if (_bodyCache is not null)
+            {
+                _skeletonBytes = checked(_skeletonBytes + SnapshotMemory.OfExecutableSurvey(survey));
+                if (_skeletonBytes > Options.MemoryCeilingBytes!.Value)
+                {
+                    throw Translate(new BundleMemoryCeilingExceededException(Options.MemoryCeilingBytes.Value, _skeletonBytes), null);
+                }
+
+                _bodyCache.SetCapacity(BodyCacheCapacity(Options, _skeletonBytes));
+            }
+
+            _executableResources[concept.Id] = survey;
         }
     }
 
@@ -1246,11 +1349,16 @@ public sealed class Bundle
     /// With <paramref name="classifyMarkdownEncoding"/>, invalid UTF-8 reports the opening fence
     /// status, byte count and object version to the loader. All callers use strict decoding.
     /// </summary>
-    internal static async ValueTask<(string Text, BundleObjectVersion Version)> ReadTextAtAsync(IBundleProvider provider, BundleKey key, BundleLimits limits, byte[] chunk, BundleObjectVersion? expected, CancellationToken ct, bool classifyMarkdownEncoding = false)
+    internal static async ValueTask<(string Text, BundleObjectVersion Version)> ReadTextAtAsync(IBundleProvider provider, BundleKey key, BundleLimits limits, byte[] chunk, BundleObjectVersion? expected, CancellationToken ct, bool classifyMarkdownEncoding = false, bool verifyReturnedVersion = false)
     {
         var obj = await provider.ReadAsync(key, expected, ct).ConfigureAwait(false);
         try
         {
+            if (verifyReturnedVersion && expected != obj.Version)
+            {
+                throw BundleVersionMismatchException.ForLoadedVersion(key);
+            }
+
             using var buffer = obj.Length is { } declared && declared >= 0 && declared <= limits.MaxObjectBytes && declared <= Array.MaxLength
                 ? new MemoryStream((int)declared)
                 : new MemoryStream();
@@ -1325,11 +1433,47 @@ public sealed class Bundle
     /// <see cref="BundleLoadOptions.MemoryCeilingBytes"/> is enforced against. The root index's retained
     /// metadata is charged for its YAML block and parsed values. Index bodies, <c>log.md</c> and the
     /// executable resources surveyed at the load are discarded, so their contents are not counted.
-    /// Listing facts, reusable Markdown state and executable resource observations are charged.
+    /// When write publication is enabled and the listing supports it, the estimate also charges
+    /// listing facts, reusable Markdown state and executable resource observations.
     /// Non-concepts are charged only for their text (or byte count when not UTF-8) and name;
     /// their documents are discarded, so that part of the estimate is deliberately conservative.
+    /// With compact storage, the estimate counts the resident UTF-8 body arrays, frontmatter text
+    /// and retained link text. Discarded concept source text and transient read and decode buffers
+    /// are outside the compact estimate. For an evictable image this is the skeleton plus the
+    /// current cache charge, which can change as bodies are read.
     /// </summary>
-    public long EstimatedMemoryBytes { get; private set; }
+    public long EstimatedMemoryBytes => _skeletonBytes + (_bodyCache?.Charge ?? 0);
+
+    internal bool UsesEvictableBodies => _bodyCache is not null;
+
+    internal (byte[]? Bytes, bool Changed)[] CaptureBodyResidency(Concept[] candidates) =>
+        _bodyCache!.CaptureResidency(candidates);
+
+    internal sealed class EvictableConceptList(IList<Concept> items) : SnapshotList<Concept>(items);
+
+    internal BundleObjectVersion? RootIndexVersion { get; }
+
+    internal bool LoadedVersionInvalidated => Volatile.Read(ref _loadedVersionInvalidated) != 0;
+
+    internal void OnLoadedVersionMismatch(Action callback) => _onLoadedVersionMismatch = callback;
+
+    internal async ValueTask<string> ReadAtLoadedVersionAsync(BundleKey key, BundleObjectVersion expected, CancellationToken ct)
+    {
+        try
+        {
+            var read = await ReadResourceTextBoundedAsync(key, expected, Options.Limits.MaxObjectBytes, ct, verifyReturnedVersion: true).ConfigureAwait(false);
+            return read.Text;
+        }
+        catch (Exception e) when (e is BundleVersionMismatchException or FileNotFoundException)
+        {
+            if (Interlocked.Exchange(ref _loadedVersionInvalidated, 1) == 0)
+            {
+                _onLoadedVersionMismatch?.Invoke();
+            }
+
+            throw BundleVersionMismatchException.ForLoadedVersion(key);
+        }
+    }
 
     /// <summary>The keys of every <c>index.md</c>, in load order; <see cref="BundleDisplayPath.Compose"/> with <see cref="Location"/> gives their display paths (the obsolete <c>IndexFiles</c>).</summary>
     public IReadOnlyList<BundleKey> IndexKeys { get; }
@@ -1575,27 +1719,28 @@ public sealed class Bundle
     /// <summary>Bundle-level metadata captured at load time from the root <c>index.md</c> (v0.3 §8.1).</summary>
     public BundleMetadata Metadata { get; }
 
-    private static async ValueTask<(BundleMetadata Metadata, bool AllowsLegacyPathFallback, long Estimate)> ReadMetadataAsync(IBundleProvider provider, BundleLimits limits, List<BundleKey> indexKeys, byte[] chunk, CancellationToken ct)
+    private static async ValueTask<(BundleMetadata Metadata, bool AllowsLegacyPathFallback, long Estimate, BundleObjectVersion? Version)> ReadMetadataAsync(IBundleProvider provider, BundleLimits limits, List<BundleKey> indexKeys, byte[] chunk, CancellationToken ct)
     {
         var key = BundleKey.Parse(IndexFilename);
         if (!indexKeys.Contains(key))
         {
-            return (new BundleMetadata(), true, 0);
+            return (new BundleMetadata(), true, 0, null);
         }
 
         string text;
+        BundleObjectVersion versionAtRead;
         try
         {
-            text = (await ReadTextAtAsync(provider, key, limits, chunk, null, ct).ConfigureAwait(false)).Text;
+            (text, versionAtRead) = await ReadTextAtAsync(provider, key, limits, chunk, null, ct).ConfigureAwait(false);
         }
         catch (BundleObjectNotFoundException)
         {
-            return (new BundleMetadata(), true, 0);
+            return (new BundleMetadata(), true, 0, null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
         {
             // An unreadable version keeps the display value absent and disables the §12.1 fallback.
-            return (new BundleMetadata(), false, 0);
+            return (new BundleMetadata(), false, 0, null);
         }
         catch (BundleProviderException e)
         {
@@ -1603,10 +1748,10 @@ public sealed class Bundle
             throw Translate(e, key);
         }
 
-        return ParseMetadata(text);
+        return ParseMetadata(text, versionAtRead);
     }
 
-    private static (BundleMetadata Metadata, bool AllowsLegacyPathFallback, long Estimate) ParseMetadata(string text)
+    private static (BundleMetadata Metadata, bool AllowsLegacyPathFallback, long Estimate, BundleObjectVersion? Version) ParseMetadata(string text, BundleObjectVersion? versionAtRead)
     {
         OkfDocument doc;
         try
@@ -1615,7 +1760,7 @@ public sealed class Bundle
         }
         catch (DocumentParseException)
         {
-            return (new BundleMetadata(), false, 0);
+            return (new BundleMetadata(), false, 0, versionAtRead);
         }
 
         var declared = Frontmatter.Present(doc.Frontmatter.Get("okf_version"));
@@ -1638,7 +1783,7 @@ public sealed class Bundle
             estimate = SnapshotMemory.OfObject(bytes) + SnapshotMemory.OfFrontmatter(doc);
         }
 
-        return (new BundleMetadata(doc.Frontmatter.AsMapping()), allowsFallback, estimate);
+        return (new BundleMetadata(doc.Frontmatter.AsMapping()), allowsFallback, estimate, versionAtRead);
     }
 
     /// <summary>
@@ -1941,7 +2086,7 @@ public sealed class Bundle
     /// copy and its decoding are saved: the provider still reads what it reads, and the filesystem provider reads
     /// and hashes the whole object (up to its own bound) before the core sees a byte.
     /// </summary>
-    internal async ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextBoundedAsync(BundleKey key, BundleObjectVersion? expected, long maxBytes, CancellationToken ct)
+    internal async ValueTask<(string Text, BundleObjectVersion Version)> ReadResourceTextBoundedAsync(BundleKey key, BundleObjectVersion? expected, long maxBytes, CancellationToken ct, bool verifyReturnedVersion = false)
     {
         ArgumentNullException.ThrowIfNull(key);
         if (BundleNames.HasDotSegment(key.ToString()))
@@ -1957,7 +2102,11 @@ public sealed class Bundle
         var limits = maxBytes < Options.Limits.MaxObjectBytes ? Options.Limits with { MaxObjectBytes = maxBytes } : Options.Limits;
         try
         {
-            return await ReadTextAtAsync(Provider, key, limits, new byte[ReadChunkBytes], expected, ct).ConfigureAwait(false);
+            return await ReadTextAtAsync(Provider, key, limits, new byte[ReadChunkBytes], expected, ct, verifyReturnedVersion: verifyReturnedVersion).ConfigureAwait(false);
+        }
+        catch (FileNotFoundException) when (verifyReturnedVersion)
+        {
+            throw;
         }
         catch (BundleVersionMismatchException)
         {

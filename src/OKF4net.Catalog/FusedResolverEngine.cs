@@ -114,6 +114,7 @@ internal static class FusedResolverEngine
         }
 
         var diagnostics = new List<KnowledgeDiagnostic>();
+        var coverage = new List<ConceptSearchCoverage>();
 
         // Open + dedup BEFORE searching. Two manifest entries over the same
         // storage are the same bundle: searching both would load and score it
@@ -160,11 +161,18 @@ internal static class FusedResolverEngine
             ct.ThrowIfCancellationRequested();
 
             var result = await bundleSource.SearchAsync(query, ct).ConfigureAwait(false);
+            if (result.BodyCoverage is { UsesEvictableBodies: true } sourceCoverage)
+            {
+                coverage.Add(sourceCoverage);
+            }
 
             if (result.Diagnostic is not null)
             {
                 diagnostics.Add(result.Diagnostic);
-                continue;
+                if (result.BodyCoverage is null)
+                {
+                    continue;
+                }
             }
 
             anySourceSearchedSuccessfully = true;
@@ -189,7 +197,7 @@ internal static class FusedResolverEngine
             ranked = ApplyFairness(ranked, quota);
         }
 
-        if (ranked.Count == 0 && anySourceSearchedSuccessfully)
+        if (ranked.Count == 0 && anySourceSearchedSuccessfully && !coverage.Any(KnowledgeDiagnostic.IsBodyCoverageIncomplete))
         {
             diagnostics.Add(new KnowledgeDiagnostic(
                 KnowledgeDiagnosticCode.NoMatches, null, $"No passages matched query '{query.Text}'."));
@@ -201,7 +209,10 @@ internal static class FusedResolverEngine
         // view rather than exposing the mutable List<T> behind
         // IReadOnlyList<T> -- otherwise a caller could cast a published
         // KnowledgeContext's collections back and mutate them.
-        return new KnowledgeContext(query, snapshot.Generation, passages.AsReadOnly(), diagnostics.AsReadOnly());
+        return new KnowledgeContext(query, snapshot.Generation, passages.AsReadOnly(), diagnostics.AsReadOnly())
+        {
+            BodyCoverage = coverage.Count == 0 ? [] : coverage.AsReadOnly(),
+        };
     }
 
     /// <summary>

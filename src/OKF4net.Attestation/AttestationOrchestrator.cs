@@ -185,9 +185,15 @@ public sealed class AttestationOrchestrator
     /// it so that the next attempt starts from a fresh survey (spec §5.1); an undeclared or URL
     /// attester is not such a failure, since only a change of the concept can alter it.</para>
     /// </summary>
+    /// <remarks>
+    /// Whether a synchronous capture completes on an evictable image depends on the body cache,
+    /// any in-flight body read, and the provider. Hosts using evictable bodies should call
+    /// <see cref="CaptureAsync"/>.
+    /// </remarks>
     /// <param name="bundle">The image the concept was loaded from.</param>
     /// <param name="concept">The attested-computation concept, from that image.</param>
     /// <param name="expectedComputationFileVersion">The version of the <c>computation</c> file the caller observed, which must equal the version the image pinned; <see langword="null"/> uses the image's version alone.</param>
+    /// <exception cref="InvalidOperationException">The synchronous bridge found the capture still pending. Use <see cref="CaptureAsync"/>.</exception>
     public static AttestationCaptureResult Capture(Bundle bundle, Concept concept, BundleObjectVersion? expectedComputationFileVersion = null)
     {
         // The synchronous spelling (#152): the capture through the non-blocking bridge. It never
@@ -236,7 +242,20 @@ public sealed class AttestationOrchestrator
         }
 
         SanctionedComputation resolved;
-        var computation = concept.Document.Computation();
+        SanctionedComputation computation;
+        try
+        {
+            computation = await concept.Document.ComputationAsync(ct).ConfigureAwait(false);
+        }
+        catch (BundleVersionMismatchException)
+        {
+            return Refused("the concept body changed since the bundle was loaded", imageOutdated: true);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            ct.ThrowIfCancellationRequested();
+            return Refused($"the concept body could not be read ({e.GetType().Name})", imageOutdated: false);
+        }
         switch (computation.Source)
         {
             case ComputationSource.Inline when !string.IsNullOrEmpty(computation.InlineCode):

@@ -152,6 +152,7 @@ public sealed class FileMemoryStore : IMemoryStore
 
         var passages = new List<KnowledgePassage>();
         var diagnostics = new List<KnowledgeDiagnostic>();
+        var coverage = new List<ConceptSearchCoverage>();
 
         foreach (var tier in ReadOrder)
         {
@@ -208,14 +209,26 @@ public sealed class FileMemoryStore : IMemoryStore
                 continue;
             }
 
-            foreach (var hit in ConceptSearch.Search(bundle.Concepts, query.Text, query.Tag))
+            var search = await ConceptSearch.SearchAsync(bundle, query.Text, query.Tag, includeExcerpts: true, ct).ConfigureAwait(false);
+            if (search.Coverage.UsesEvictableBodies)
             {
+                coverage.Add(search.Coverage);
+            }
+
+            if (KnowledgeDiagnostic.ForBodyCoverage($"memory:{tier}", search.Coverage) is { } diagnostic)
+            {
+                diagnostics.Add(diagnostic);
+            }
+
+            foreach (var result in search.Hits)
+            {
+                var hit = result.Match;
                 var fm = hit.Concept.Document.StoredFrontmatter;
                 passages.Add(new KnowledgePassage(
                     SourceId: $"memory:{tier}",
                     ConceptId: $"{conceptIdPrefix}/{hit.Concept.Id}",
                     Title: fm.Title,
-                    Excerpt: ConceptSearch.Excerpt(hit.Concept.Document.Body, query.Text) ?? string.Empty,
+                    Excerpt: result.Excerpt ?? string.Empty,
                     Score: hit.Score,
                     BundleRelativePath: OkfBundleKnowledgeSource.RelativePathOf(bundle, hit.Concept),
                     TrustTier: fm.TrustTier,
@@ -223,7 +236,10 @@ public sealed class FileMemoryStore : IMemoryStore
             }
         }
 
-        return new MemoryReadResult(passages.AsReadOnly(), diagnostics.AsReadOnly());
+        return new MemoryReadResult(passages.AsReadOnly(), diagnostics.AsReadOnly())
+        {
+            BodyCoverage = coverage.Count == 0 ? [] : coverage.AsReadOnly(),
+        };
     }
 
     /// <inheritdoc/>

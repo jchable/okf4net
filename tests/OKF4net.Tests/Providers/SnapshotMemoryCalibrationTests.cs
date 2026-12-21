@@ -505,36 +505,136 @@ public class SnapshotMemoryCalibrationTests(ITestOutputHelper output)
     /// <see cref="Repetitions"/> measures is kept: outside noise can only add to a measure (one macOS run read
     /// 24.6 MB for an image the other runs and platforms put at 6.2 MB), never take from it.
     /// </summary>
-    private static (long Estimate, long Measured) Measure(IBundleProvider provider, bool retainWriteState = false)
+    private static (long Estimate, long Measured) Measure(IBundleProvider provider, BundleLoadOptions? options = null, bool retainWriteState = false)
     {
-        _ = LoadHeld(provider, retainWriteState, out _, out _); // warm-up: first-use allocations happen here, not in the measure
+        _ = LoadHeld(provider, options, retainWriteState, out _, out _); // warm-up: first-use allocations happen here, not in the measure
         var estimate = 0L;
         var smallest = long.MaxValue;
         for (var i = 0; i < Repetitions; i++)
         {
-            var image = LoadHeld(provider, retainWriteState, out estimate, out var held);
+            var image = LoadHeld(provider, options, retainWriteState, out estimate, out var held);
             var released = GC.GetTotalMemory(forceFullCollection: true);
             Assert.False(image.IsAlive, "the image was still reachable when its release was measured");
             smallest = Math.Min(smallest, held - released);
         }
 
+        GC.KeepAlive(provider);
         return (estimate, smallest);
     }
 
     /// <summary>How many times each shape is measured; the smallest measure is kept.</summary>
     private const int Repetitions = 3;
 
+    [SkippableTheory]
+    [InlineData("ASCII", "revenue ", 0)]
+    [InlineData("ASCII", "revenue ", 4_016_000)]
+    [InlineData("ASCII", "revenue ", 9_000_000)]
+    [InlineData("Unicode", "売上高🙂 ", 0)]
+    [InlineData("Unicode", "売上高🙂 ", 16_000_000)]
+    [InlineData("empty, deep keys", "", 0)]
+    public void The_evictable_estimate_covers_slots_and_retained_arrays(string shape, string unit, long cacheBytes)
+    {
+        SkipOnMacOS();
+        const int documents = 1_000;
+        var provider = new InMemoryBundleProvider();
+        var body = string.Concat(Enumerable.Repeat(unit, 1_000));
+        var prefix = unit.Length == 0 ? new string('k', 180) + "/nested/" : string.Empty;
+        for (var i = 0; i < documents; i++)
+        {
+            provider.Add($"{prefix}c{i:D4}.md", "---\ntype: Note\n---\n\n" + body + "\n");
+        }
+
+        var options = EvictableBodyTests.Options(cacheBytes) with { MemoryCeilingBytes = 20_000_000 };
+        var (estimate, measured) = Measure(provider, options);
+        var (_, compactMeasured) = Measure(provider, CompactBodyTests.Compact);
+        var payload = OkfEncodings.Strict.GetByteCount(body);
+        var actualArrayBytes = ((payload + 7L) & ~7L) + 24;
+        var bodyCharge = SnapshotMemory.OfBodyArray(payload);
+        var resident = Math.Min(documents, cacheBytes / bodyCharge);
+        var slotDelta = (double)(measured - compactMeasured + ((documents - resident) * actualArrayBytes)) / documents;
+        output.WriteLine($"Evictable {shape}, cap {cacheBytes}: estimate {estimate} B, measured {measured} B, extra slot {slotDelta:F2} B/document");
+        Assert.InRange(estimate, measured, options.MemoryCeilingBytes!.Value);
+        Assert.InRange((double)estimate / measured, 1, Tolerance);
+    }
+
+    [SkippableFact]
+    public void The_evictable_estimate_covers_resolved_links_reserved_files_and_executable_surveys()
+    {
+        SkipOnMacOS();
+        const int documents = 500;
+        var provider = new InMemoryBundleProvider();
+        provider.Add("index.md", "---\nokf_version: '0.3'\ntitle: Index\n---\n\n# Index");
+        provider.Add("log.md", "## Bad date\n");
+        const string frontmatter = "---\ntype: Attested Computation\nruntime: sql\ncomputation: /query.sql\nattester: {resource: /attest.txt}\nstatus: archived\nstale_after: next week\n---\n\n";
+        provider.Add("query.sql", "select 1");
+        provider.Add("attest.txt", "configuration");
+        for (var i = 0; i < documents; i++)
+        {
+            provider.Add($"area/c{i:D4}.md", frontmatter + $"[next](c{(i + 1) % documents:D4}.md)\n\n[missing](missing.md)");
+        }
+
+        var options = EvictableBodyTests.Options() with { MemoryCeilingBytes = 20_000_000 };
+        var (estimate, measured) = Measure(provider, options);
+        output.WriteLine($"Evictable surveys and links: estimate {estimate} B, measured {measured} B");
+        Assert.InRange(estimate, measured, options.MemoryCeilingBytes!.Value);
+    }
+
     /// <summary>Loads an image, measures the heap while it is alive, and returns it only weakly, so that it is unreachable once this returns.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference LoadHeld(IBundleProvider provider, bool retainWriteState, out long estimate, out long held)
+    private static WeakReference LoadHeld(IBundleProvider provider, BundleLoadOptions? options, bool retainWriteState, out long estimate, out long held)
     {
         var bundle = retainWriteState
-            ? SyncBridge.RunCancellable(ct => Bundle.LoadAsync(provider, null, ct, retainWriteState: true))
-            : Bundle.Load(provider);
+            ? SyncBridge.RunCancellable(ct => Bundle.LoadAsync(provider, options, ct, retainWriteState: true))
+            : Bundle.Load(provider, options);
         estimate = bundle.EstimatedMemoryBytes;
         held = GC.GetTotalMemory(forceFullCollection: true);
         GC.KeepAlive(bundle);
         return new WeakReference(bundle);
+    }
+
+    [SkippableTheory]
+    [InlineData("short", "", 0)]
+    [InlineData("ASCII", "revenue ", 0)]
+    [InlineData("CJK", "売上高 ", 0)]
+    [InlineData("supplementary", "𐐀🙂 ", 0)]
+    [InlineData("short links", "", 2)]
+    [InlineData("long links", "", 2_000)]
+    public void The_compact_estimate_covers_retained_bodies_and_links(string shape, string unit, int linkLength)
+    {
+        SkipOnMacOS();
+        const int documents = 1_000;
+        var provider = new InMemoryBundleProvider();
+        var body = linkLength > 0
+            ? $"[{new string('x', linkLength)}](target.md#{new string('y', linkLength)})"
+            : string.Concat(Enumerable.Repeat(unit, 1_000));
+        for (var i = 0; i < documents; i++)
+        {
+            provider.Add($"c{i:D4}.md", "---\ntype: Note\n---\n\n" + body + "\n");
+        }
+
+        var (estimate, measured) = Measure(provider, CompactBodyTests.Compact);
+        var (_, legacyMeasured) = Measure(provider);
+        output.WriteLine($"Compact {shape}: estimate {estimate} B, measured {measured} B, legacy measured {legacyMeasured} B, delta/document {(double)(measured - estimate) / documents:F2} B");
+        Assert.InRange((double)estimate / measured, 1, Tolerance);
+    }
+
+    [SkippableFact]
+    public void The_compact_estimate_covers_deep_missing_targets()
+    {
+        SkipOnMacOS();
+        const int documents = 100;
+        const int linksPerDocument = 400;
+        var provider = new InMemoryBundleProvider();
+        var directory = string.Join('/', Enumerable.Repeat(new string('d', 40), 20));
+        var body = string.Concat(Enumerable.Range(0, linksPerDocument).Select(i => $"[a](m{i}.md)\n"));
+        for (var i = 0; i < documents; i++)
+        {
+            provider.Add($"{directory}/c{i:D2}.md", "---\ntype: Note\n---\n\n" + body);
+        }
+
+        var (estimate, measured) = Measure(provider, CompactBodyTests.Compact);
+        output.WriteLine($"Compact deep missing targets: estimate {estimate} B, measured {measured} B, delta/link {(double)(measured - estimate) / (documents * linksPerDocument):F2} B");
+        Assert.InRange((double)estimate / measured, 1, Tolerance);
     }
 
     internal static InMemoryBundleProvider Build(int count, int bodyBytes, int linksPerConcept)

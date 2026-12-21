@@ -16,4 +16,32 @@ namespace OKF4net.Catalog;
 /// <see cref="KnowledgeDiagnosticCode.NoMatches"/>).
 /// </param>
 /// <param name="Message">A human-readable description, for logs and diagnostics.</param>
-public sealed record KnowledgeDiagnostic(KnowledgeDiagnosticCode Code, string? SourceId, string Message);
+public sealed record KnowledgeDiagnostic(KnowledgeDiagnosticCode Code, string? SourceId, string Message)
+{
+    /// <summary>Body coverage of the source search described by this diagnostic, when available.</summary>
+    public ConceptSearchCoverage? BodyCoverage { get; init; }
+
+    internal static bool IsBodyCoverageIncomplete(ConceptSearchCoverage coverage) =>
+        coverage.ScoredWithoutBody > 0 || coverage.Issues.Count > 0;
+
+    internal static KnowledgeDiagnostic? ForBodyCoverage(string sourceId, ConceptSearchCoverage coverage)
+    {
+        if (!IsBodyCoverageIncomplete(coverage))
+        {
+            return null;
+        }
+
+        var code = coverage.Issues.Any(issue => issue.Kind == ConceptBodySearchIssueKind.Unavailable)
+            ? KnowledgeDiagnosticCode.BodySearchUnavailable
+            : coverage.Issues.Any(issue => issue.Kind == ConceptBodySearchIssueKind.RefreshNeeded)
+                ? KnowledgeDiagnosticCode.BodySearchRefreshNeeded
+                : KnowledgeDiagnosticCode.BodySearchCoverage;
+        var message = code switch
+        {
+            KnowledgeDiagnosticCode.BodySearchUnavailable => "A required concept body could not be read.",
+            KnowledgeDiagnosticCode.BodySearchRefreshNeeded => "A required concept body changed since the bundle was loaded.",
+            _ => "Some concepts were scored without their bodies.",
+        };
+        return new KnowledgeDiagnostic(code, sourceId, message) { BodyCoverage = coverage };
+    }
+}

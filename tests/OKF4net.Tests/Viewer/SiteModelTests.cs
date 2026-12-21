@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using OKF4net.Providers;
+using OKF4net.Tests.Providers;
 using OKF4net.Viewer;
 using OKF4net.Yaml;
 
@@ -7,6 +9,29 @@ namespace OKF4net.Tests.Viewer;
 /// <summary>Tests for the viewer's pure Bundle -> display-model projection.</summary>
 public class SiteModelTests
 {
+    [Fact]
+    public async Task Synchronous_projection_refuses_an_evictable_image_even_when_empty()
+    {
+        var bundle = await Bundle.LoadAsync(new InMemoryBundleProvider(), EvictableBodyTests.Options());
+        var error = Assert.Throws<InvalidOperationException>(() => SiteModel.Build(bundle));
+        Assert.Contains("BuildAsync", error.Message);
+    }
+
+    [Fact]
+    public async Task Async_projection_matches_the_resident_bodies_and_refuses_a_mixed_image()
+    {
+        var provider = new InMemoryBundleProvider().Add("a.md", "---\ntype: Note\ntitle: Note\n---\n\n# Note\n\nBody");
+        var resident = SiteModel.Build(await Bundle.LoadAsync(provider));
+        var image = await Bundle.LoadAsync(provider, EvictableBodyTests.Options());
+        var site = await SiteModel.BuildAsync(image);
+        Assert.Equal(resident.IndexMarkdown, site.IndexMarkdown);
+        Assert.Equal(resident.Pages[0].DisplayBody, site.Pages[0].DisplayBody);
+        Assert.Equal(resident.Pages[0].Body, site.Pages[0].Body);
+
+        provider.Add("a.md", "---\ntype: Note\n---\n\nchanged");
+        await Assert.ThrowsAsync<BundleVersionMismatchException>(async () => await SiteModel.BuildAsync(image));
+    }
+
     [Fact]
     public void RelativeHref_between_two_root_concepts_is_a_bare_filename()
         => Assert.Equal("b.html",

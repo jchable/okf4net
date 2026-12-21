@@ -14,6 +14,10 @@ namespace OKF4net.Tests;
 /// </summary>
 public class ConceptSearchTests
 {
+    [Fact]
+    public void Excerpt_rejects_a_null_body() =>
+        Assert.Throws<ArgumentNullException>("body", () => ConceptSearch.Excerpt(null!, "query"));
+
     private static Concept MakeConcept(string id, string? title = null, string[]? tags = null, string? description = null, string body = "")
     {
         var frontmatterLines = new List<string> { "type: Widget" };

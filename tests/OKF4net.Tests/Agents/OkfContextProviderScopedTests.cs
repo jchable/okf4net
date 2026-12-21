@@ -4,6 +4,7 @@ using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using OKF4net.Agents;
 using OKF4net.Catalog;
+using OKF4net.Providers;
 
 namespace OKF4net.Tests.Agents;
 
@@ -16,6 +17,57 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfContextProviderScopedTests
 {
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    public async Task Scoped_context_renders_evictable_coverage_once_even_without_diagnostics(bool changed, bool fused, bool fast)
+    {
+        using var root = new TempDir();
+        root.Write("a/note.md", "---\ntype: Note\n---\n\nneedle");
+        root.Write("b/note.md", "---\ntype: Note\n---\n\nneedle");
+        root.Write("c/note.md", "---\ntype: Note\n---\n\nresident needle");
+        root.Write("catalog.json", """
+            { "version": 1, "sources": [
+              { "id": "a", "path": "./a" },
+              { "id": "b", "path": "./b" },
+              { "id": "c", "path": "./c" }
+            ] }
+            """);
+        using var catalog = new FileKnowledgeCatalog(new KnowledgeCatalogOptions
+        {
+            CatalogFilePath = Path.Combine(root.Path, "catalog.json"),
+            CatalogRoot = root.Path,
+            WatchForChanges = false,
+            RefreshPolicy = BundleRefreshPolicy.Manual,
+            MemoryCeilingFor = source => source.Id == "c" ? null : EvictableBodyTests.Options().MemoryCeilingBytes,
+            BodyOptionsFor = source => source.Id == "c" ? null
+                : (fast ? EvictableConceptSearchTests.FastOptions() : EvictableBodyTests.Options()).BodyOptions,
+        });
+        if (changed)
+        {
+            foreach (var id in new[] { "a", "b" })
+            {
+                _ = await catalog.Current.Handles[id].GetCurrentAsync();
+                root.Write($"{id}/note.md", "---\ntype: Note\n---\n\nnew text");
+            }
+        }
+
+        var scope = new KnowledgeAccessScope(userId: "alice");
+        IKnowledgeResolver resolver = fused ? new PriorityWeightedKnowledgeResolver(catalog) : new GroupedKnowledgeResolver(catalog);
+        var store = new FileMemoryStore(new Dictionary<MemoryTier, string>());
+        var provider = new OkfContextProvider(resolver, store, ScopedOptions(scope));
+        var result = await provider.ProvideForTest(Invoking(null, "needle"), CancellationToken.None);
+        var text = Assert.Single(result.Messages!).Text;
+        Assert.StartsWith($"Concepts scored without their body: {(fast ? 2 : 0)}.\n", text, StringComparison.Ordinal);
+        Assert.Equal(changed, text.Contains("Concept body changed since the bundle was loaded. Refresh required.\n", StringComparison.Ordinal));
+        Assert.Single(text.Split('\n'), line => line.StartsWith("Concepts scored without", StringComparison.Ordinal));
+        Assert.Contains("resident needle", text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Scoped_passages_show_current_trust_unknown_status_and_malformed_deadline()
     {

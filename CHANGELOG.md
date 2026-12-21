@@ -21,6 +21,12 @@ and this project adheres to
   clearer attested-computation diagnostics. New producer bundles can declare
   v0.3 through the opt-in index API.
 
+### Fixed
+
+- **Evictable computation files (#153, OKF v0.3 §10.2, §10.3).** When
+  `okf_get_computation` cannot show the computation file, the handle schedules
+  a reload so a later call can show the file after it becomes available.
+
 ### Changed
 
 - **Opt-in bundle refresh after host writes (#179).** By default, a committed
@@ -30,7 +36,8 @@ and this project adheres to
   read before the commit, one token read and listing after the commit, and
   snapshot derivation. Listings must supply a version or modification time
   for every entry. When the evidence is insufficient, the next access
-  reloads the bundle.
+  reloads the bundle. Compact and Evictable body storage also reload on
+  the next access after a write (#153).
 - **Concurrent filesystem writes (#178).** The filesystem provider uses a
   per-bundle OS lock during the final condition check and commit. It helps
   prevent lost updates between cooperating processes that can open the same
@@ -46,6 +53,13 @@ and this project adheres to
   creates the same 72 fixture output directories, including at degree 1. The
   speedup did not justify an opt-in without safe containment for concurrent
   repository-authored MSBuild logic.
+- **Evictable exact search (#153).** Cold eligible bodies are read in parallel
+  up to `Limits.MaxConcurrentRequests`. Ranking and the first required body
+  failure still follow the sequential scan. `KnowledgeSearchResult.BodyCoverage`
+  is populated for searches over evictable images. `Diagnostic` is populated
+  only when the source could not be searched or its coverage was incomplete.
+  Scoped agent context uses typed coverage to show the body-coverage line,
+  including on complete searches.
 - **Index regeneration (OKF v0.3 §8).** Keeps a non-empty subdirectory description
   from the parent index only when the newly computed description starts with
   `Contains N: ` (`N` is one or more digits) and the existing description falls
@@ -60,6 +74,18 @@ and this project adheres to
 
 ### Changed (breaking)
 
+- **Opt-in evictable bodies (#153).** `OkfDocument.Body`, `Links()`,
+  `Citations()`, `UsesLegacyCitations()`, and `Serialize()` throw on evictable
+  documents. `Sources()` throws when it needs the legacy body fallback, and
+  `Computation()` throws when it needs to inspect the body. Use `GetBodyAsync`,
+  `MaterializeAsync`, or `ComputationAsync` for these operations. `Equals`
+  compares evictable bodies by key and version, and by resident bytes when
+  there is no version. An evictable document compares unequal to its
+  materialized copy.
+  Use `ConceptSearch.SearchAsync`, `BundleValidator.ValidateAsync`, and
+  `SiteModel.BuildAsync` on evictable images. For attested computations, use
+  `AttestationOrchestrator.CaptureAsync` because synchronous capture can throw
+  while a read is pending.
 - Loaded bundle documents now return isolated, editable frontmatter instances,
   and root-index extensions return editable copies. The shared bundle's
   collections are read-only. Keep the edited frontmatter and pass it to
@@ -86,12 +112,25 @@ and this project adheres to
   sections for RAG pipelines with stable IDs, embedding hashes, and OKF v0.3
   trust, status, freshness and replacement metadata. Use `--max-chars` to split
   long sections at block boundaries.
-
 - **`okfgen` package and TypeScript support (#169).** Generate package concepts
   from Python, Go, and Rust manifests, with versions where declared. Generate a
   TypeScript code graph with call links that render like exact links and match
   unique names across the repository, including for `this.method()`. Parameters,
   locals, and globals can match same-named declarations.
+- **Compact resident concept bodies (#153).** Hosts can opt into UTF-8 body
+  storage when loading a bundle, with memory ceilings based on the retained
+  image. `ConceptSearch.SearchAsync` returns the existing ranking with optional
+  excerpts and complete body coverage.
+- **Evictable concept bodies with exact search (#153).** Hosts can opt into a
+  bounded UTF-8 cache for the parsed bodies (OKF v0.3 §4), including per-source
+  in the knowledge catalog. Reads use the loaded object version. A changed or
+  missing body requests a refresh and an incomplete exact search reports
+  typed coverage instead of partial hits.
+- **Fast search for evictable concept bodies (#153, OKF v0.3 §4).** Hosts can
+  opt into searches that score cached bodies and use only title, tags and
+  description for cold concepts. Fast ranking initiates zero body reads and
+  reports how many eligible bodies it skipped, since body-only matches from
+  cold concepts can be absent.
 - **Typed bundle write results (#262).** `BundleConceptWriter` now offers synchronous
   and asynchronous typed methods for writing concepts, updating concept bodies
   atomically, and appending log entries. Callers get the outcome, target key,
@@ -831,6 +870,11 @@ and this project adheres to
   (OKF v0.3 §4.2) and folds multiline titles to a single line in embedding
   headers. Passage boundaries follow the shared parser's handling of type-7
   HTML blocks (#282).
+- Compact bundle loads charge scanned link text while reading concepts and
+  include resolved link paths in the memory estimate (OKF v0.3 §6, #153).
+  Compact body reads clear pooled buffers and keep large decodes out of the
+  shared pool. The string link, citation, and excerpt APIs reject null bodies
+  again.
 - Bundle search, agent tools, site rendering, and CLI JSON reports avoid
   copying loaded frontmatter during read-only processing. Public typed
   frontmatter reads also avoid copying, and the first raw access or edit copies

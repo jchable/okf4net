@@ -180,6 +180,97 @@ internal static class SnapshotMemory
     /// <summary>The estimate for the links of one concept.</summary>
     internal static long OfLinks(int count) => PerLinkBytes * count;
 
+    // The empty-body shape adds 24 bytes per document for the array header.
+    // The short and long link shapes add up to 500 bytes per link after the
+    // array payload and the scanned and resolved UTF-16 strings are taken out.
+    // The deep missing-target shape adds about 37 bytes per extra segment after
+    // those same terms and the shallow link cost. Round up with at least 10% spare.
+    private const long CompactBodySlotBytes = 32;
+    private const long CompactLinkBytes = 552;
+    private const long CompactLinkExtraSegmentBytes = 41;
+
+    /// <summary>Compact storage replaces the full-source UTF-16 charge with its retained text and body array.</summary>
+    internal static long OfCompactDocument(OkfDocument document) =>
+        OfBodyArray(document.CompactBodyByteCount)
+        + OfUtf16(document.FrontmatterTextLength);
+
+    internal static long OfBodyArray(int byteCount) =>
+        CompactBodySlotBytes + ((byteCount + 7L) & ~7L);
+
+    internal const long EvictableCacheBytes = 512;
+
+    // The slot includes its recency links and its shared-flight reference.
+    private const long EvictableBodySlotBytes = 112;
+
+    internal static long OfEvictableDocument(OkfDocument document, EvictableBodyCache.Slot slot) =>
+        EvictableBodySlotBytes + OfUtf16(document.FrontmatterTextLength)
+        + (slot.Version.Token is null ? OfBodyArray(slot.ByteCount) : 0);
+
+    // PerObjectBytes already covers the ordinary SHA-256 token in the object's version entry.
+    internal static long OfExtraVersionToken(BundleObjectVersion version) =>
+        OfUtf16(Math.Max(0, (version.Token?.Length ?? 0) - 64));
+
+    internal static long OfVersionToken(BundleObjectVersion? version) =>
+        version?.Token is { } token ? 24 + OfUtf16(token.Length) : 0;
+
+    internal static long OfExecutableSurvey(ExecutableResourceSurvey survey) =>
+        384 + OfResource(survey.Computation) + OfResource(survey.Attester);
+
+    private static long OfResource(ExecutableResource resource) =>
+        (resource.Key is { } key ? OfName(key, string.Empty) : 0)
+        + OfVersionToken(resource.Version);
+
+    // Charge scanned §6 link text before reading further concepts.
+    internal static long OfCompactScannedLinks(IReadOnlyList<ConceptLink> links) =>
+        (CompactLinkBytes * links.Count) + links.Sum(link => OfLinkText(link.Text, link.Target));
+
+    // Graph construction adds §6.2 field links and the resolved paths of both link kinds.
+    // The §6.1 body links already paid their fixed and scanned-text charges.
+    internal static long OfCompactGraphLinks(IReadOnlyList<ResolvedLink> links) =>
+        links.Sum(link => OfCompactResolvedPath(link)
+            + (link.Field is null ? 0 : CompactLinkBytes + OfLinkText(link.Text, link.Raw)));
+
+    private static long OfLinkText(string text, string target) =>
+        OfUtf16(text.Length) + OfUtf16(target.Length);
+
+    private static long OfCompactResolvedPath(ResolvedLink link)
+    {
+        if (link.Key is not { } key)
+        {
+            return 0;
+        }
+
+        var estimate = OfUtf16(key.ToString().Length) + (CompactLinkExtraSegmentBytes * (key.Segments.Count - 1));
+        var target = link.Target;
+        for (var i = 0; i < key.Segments.Count; i++)
+        {
+            var segment = key.Segments[i];
+            estimate += OfUtf16(segment.Length);
+            // A target id uses the same segment positions. It can share the directories
+            // with its key, or retain its own copies when the graph uses a listed key.
+            if (target is not null && !ReferenceEquals(segment, target.Segments[i]))
+            {
+                estimate += OfUtf16(target.Segments[i].Length);
+            }
+        }
+
+        return estimate;
+    }
+
+    internal static long OfParseProblem(BundleParseError problem, string location) =>
+        PerObjectBytes + (PerKeyCharBytes * problem.RawName.Length) + OfUtf16(location.Length)
+        + OfUtf16(problem.Error.Length);
+
+    internal static long OfCompactLoadSkeleton(
+        IEnumerable<BundleKey> reserved, IEnumerable<BundleParseError> problems, IEnumerable<BundleKey> rejected,
+        IEnumerable<BundleKey> rejectedPrefixes, IEnumerable<BundlePortabilityIssue> portability, string location) =>
+        reserved.Sum(key => PerObjectBytes + OfName(key, location))
+        + problems.Sum(problem => OfParseProblem(problem, location))
+        + rejected.Concat(rejectedPrefixes).Sum(key => PerObjectBytes + OfName(key, location))
+        + portability.Sum(issue => PerObjectBytes + OfName(issue.Key, location) + OfUtf16(issue.Reason.Length));
+
+    private static long OfUtf16(int characters) => 2L * characters;
+
     /// <summary>The retained classifications of non-concepts (lot 3 design §8.5).</summary>
     internal static long OfNonConceptFiles(int count) => PerNonConceptFileBytes * count;
 

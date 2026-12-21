@@ -58,7 +58,12 @@ public sealed class BundleHandle : IDisposable
     /// <param name="options">The options of every load (bounds, key policy); <see langword="null"/>: <see cref="BundleLoadOptions.Default"/>.</param>
     /// <param name="refreshPolicy">When the image is reloaded; <see langword="null"/>: <see cref="BundleRefreshPolicy.Manual"/>.</param>
     /// <param name="time">The clock of <see cref="BundleRefreshMode.Interval"/>; <see langword="null"/>: <see cref="TimeProvider.System"/>.</param>
-    /// <exception cref="ArgumentException"><paramref name="refreshPolicy"/> is <see cref="BundleRefreshPolicy.Notify"/> and <paramref name="provider"/> is not an <see cref="IBundleChangeNotifier"/>: an explicit configuration error (spec §5.3).</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="refreshPolicy"/> is <see cref="BundleRefreshPolicy.Notify"/> but
+    /// <paramref name="provider"/> cannot notify (spec §5.3), or <paramref name="options"/>
+    /// selects <see cref="BundleBodyStorageMode.Evictable"/> without a memory ceiling.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> specifies an unknown body storage mode.</exception>
     public BundleHandle(IBundleProvider provider, BundleLoadOptions? options = null, BundleRefreshPolicy? refreshPolicy = null, TimeProvider? time = null)
         : this(provider, publishOwnWrites: false, options, refreshPolicy, time)
     {
@@ -68,7 +73,8 @@ public sealed class BundleHandle : IDisposable
     /// <param name="provider">Where the bundle is read.</param>
     /// <param name="publishOwnWrites">Enable incremental publication for providers whose object reads are expensive relative to one listing.
     /// With default load options and sufficient listing evidence, a write verifies one token before the commit, then reads a token
-    /// and lists the bundle after it, and derives the image under the writer lease.</param>
+    /// and lists the bundle after it, and derives the image under the writer lease.
+    /// Compact and evictable body storage invalidate the image for a full reload after a write.</param>
     /// <param name="options">The options of every load (bounds, key policy); <see langword="null"/>: <see cref="BundleLoadOptions.Default"/>.</param>
     /// <param name="refreshPolicy">When the image is reloaded; <see langword="null"/>: <see cref="BundleRefreshPolicy.Manual"/>.</param>
     /// <param name="time">The clock of <see cref="BundleRefreshMode.Interval"/>; <see langword="null"/>: <see cref="TimeProvider.System"/>.</param>
@@ -77,6 +83,7 @@ public sealed class BundleHandle : IDisposable
         ArgumentNullException.ThrowIfNull(provider);
         Provider = provider;
         Options = options ?? BundleLoadOptions.Default;
+        Options.ValidateBodyOptions();
         PublishOwnWrites = publishOwnWrites;
         RefreshPolicy = refreshPolicy ?? BundleRefreshPolicy.Manual;
         _time = time ?? TimeProvider.System;
@@ -100,6 +107,7 @@ public sealed class BundleHandle : IDisposable
     /// <summary>Whether to try publishing the next image from the handle's own writes.</summary>
     public bool PublishOwnWrites { get; }
 
+    // Default load options require default body storage. Other images reload after a write.
     private bool RetainWriteState => PublishOwnWrites && Options == BundleLoadOptions.Default && Provider.Capabilities.CanWrite;
 
     /// <summary>When the image is reloaded.</summary>
@@ -297,6 +305,9 @@ public sealed class BundleHandle : IDisposable
         }
     }
 
+    /// <summary>Test seam at the publication race between the image check and invalidation.</summary>
+    internal Action? BeforeBodyMismatchInvalidation { get; set; }
+
     /// <summary>
     /// Ends the subscription to the provider's change signals. A <see cref="BundleRefreshMode.Notify"/>
     /// handle should be disposed: the subscription closure captures the handle, so a long-lived
@@ -466,6 +477,11 @@ public sealed class BundleHandle : IDisposable
         {
             var bundle = await Bundle.LoadAsync(Provider, Options, CancellationToken.None, RetainWriteState).ConfigureAwait(false);
             var image = new Image(bundle, startedAt);
+            if (bundle.UsesEvictableBodies)
+            {
+                AttachMismatchCallback(bundle, new WeakReference<BundleHandle>(this));
+            }
+
             State current;
             do
             {
@@ -504,4 +520,14 @@ public sealed class BundleHandle : IDisposable
             return new Outcome(previous, failure);
         }
     }
+
+    private static void AttachMismatchCallback(Bundle bundle, WeakReference<BundleHandle> owner) =>
+        bundle.OnLoadedVersionMismatch(() =>
+        {
+            if (owner.TryGetTarget(out var handle) && ReferenceEquals(Volatile.Read(ref handle._state).Image?.Bundle, bundle))
+            {
+                handle.BeforeBodyMismatchInvalidation?.Invoke();
+                handle.Invalidate();
+            }
+        });
 }

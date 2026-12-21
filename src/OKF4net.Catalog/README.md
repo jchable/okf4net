@@ -274,6 +274,36 @@ A snapshot built by hand, or by `CatalogManifestParser.TryParse`, carries no
 handle: a resolver then resolves the source's path and loads at each request,
 as before.
 
+Set `BodyOptionsFor` to opt a knowledge source into evictable bodies. It
+composes with `MemoryCeilingFor` and the catalog's `LoadOptions`.
+Invalid body settings report `CatalogDiagnosticCode.InvalidBodyOptions`
+when the catalog reads the host configuration.
+
+```csharp
+using OKF4net.Catalog;
+using OKF4net.Providers;
+
+using var catalog = new FileKnowledgeCatalog(new KnowledgeCatalogOptions
+{
+    CatalogRoot = Path.GetFullPath("./knowledge"),
+    CatalogFilePath = Path.GetFullPath("./knowledge/catalog.json"),
+    MemoryCeilingFor = source => source.Id == "warehouse" ? 128L * 1024 * 1024 : null,
+    BodyOptionsFor = source => source.Id == "warehouse"
+        ? new BundleBodyOptions { Storage = BundleBodyStorageMode.Evictable, MaxCacheBytes = 32L * 1024 * 1024 }
+        : null,
+});
+```
+
+Evictable search is exact. N cold eligible concepts cost N provider reads on
+a complete search, up to `Limits.MaxConcurrentRequests` in parallel.
+`KnowledgeSearchResult.BodyCoverage` is populated for every search over an
+evictable image, including a complete search with no passages. Its `Diagnostic`
+is populated only when the source could not be searched or coverage is
+incomplete. A required read failure withholds that source's ranked hits.
+Resolvers expose typed coverage on `KnowledgeContext.BodyCoverage`, preserve
+the diagnostics alongside `SourceStale`, and omit `NoMatches` when body coverage
+was incomplete. Memory scopes keep their resident body storage.
+
 A reload that fails does not lose a source: its last good image is served and
 the search reports `KnowledgeDiagnosticCode.SourceStale` (the exception type
 of the cause, `BundleAccessRefusedException` or `DirectoryNotFoundException` for

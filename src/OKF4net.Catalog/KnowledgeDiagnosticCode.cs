@@ -44,4 +44,13 @@ public enum KnowledgeDiagnosticCode
     /// shipped members, so their numeric values are unchanged.
     /// </summary>
     SourceStale,
+
+    /// <summary>A search scored some concepts without their bodies.</summary>
+    BodySearchCoverage,
+
+    /// <summary>A required body changed or disappeared since the source was loaded.</summary>
+    BodySearchRefreshNeeded,
+
+    /// <summary>A required body could not be read.</summary>
+    BodySearchUnavailable,
 }
