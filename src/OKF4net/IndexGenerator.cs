@@ -784,9 +784,15 @@ public static class IndexGenerator
     }
 
     /// <summary>
-    /// The index entry of one <c>.md</c> child, or <see langword="null"/> when it cannot be read,
-    /// decoded or parsed — such a document is left out of its directory's index, as before. The
-    /// title is the frontmatter's, or the file stem; the link is the URI-encoded file name (§6).
+    /// The index entry of one <c>.md</c> child, or <see langword="null"/> when its CONTENT rules it
+    /// out — larger than <see cref="BundleLimits.MaxObjectBytes"/>, not valid UTF-8, frontmatter
+    /// that does not parse, no conformant <c>type</c> (v0.3 §3.2): such a document is left out of
+    /// its directory's index, as a load leaves it out of the concepts. A READ that fails (an I/O,
+    /// access or provider failure) is not a verdict on the content and propagates, as
+    /// <see cref="Bundle"/>'s own load does: the reads precede every write, so the run ends with
+    /// nothing written instead of reporting a success whose index silently omits the concept
+    /// (#331's class). The title is the frontmatter's, or the file stem; the link is the
+    /// URI-encoded file name (§6).
     /// </summary>
     private static async ValueTask<IndexEntry?> ReadEntryAsync(IBundleProvider provider, BundleKey key, BundleLimits limits, byte[] chunk, CancellationToken ct)
     {
@@ -795,7 +801,7 @@ public static class IndexGenerator
         {
             doc = OkfDocument.Parse((await Bundle.ReadTextAtAsync(provider, key, limits, chunk, null, ct).ConfigureAwait(false)).Text);
         }
-        catch (Exception e) when (e is BundleProviderException or IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException or DocumentParseException)
+        catch (Exception e) when (e is BundleObjectTooLargeException or System.Text.DecoderFallbackException or DocumentParseException)
         {
             return null;
         }

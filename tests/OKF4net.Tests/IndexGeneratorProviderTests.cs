@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Text;
+using OKF4net.Internal;
 using OKF4net.Providers;
 using OKF4net.Tests.Providers;
 using OKF4net.Yaml;
@@ -40,6 +41,59 @@ public class IndexGeneratorProviderTests
         Assert.True(report.Succeeded);
         Assert.Equal([K("parent/child/index.md"), K("parent/index.md"), K("index.md")], report.Written);
         Assert.Equal("# Subdirectories\n\n* [child](child/index.md) - Small topic.\n", Text(storage, "parent/index.md"));
+    }
+
+    /// <summary>
+    /// A concept whose read FAILS (I/O, access, provider) is not "no entry": the run ends before
+    /// any index is written, rather than reporting a success whose index silently omits it
+    /// (the same class as #331). The failure names no path when the host asks for path-free text.
+    /// </summary>
+    [Theory]
+    [InlineData("io")]
+    [InlineData("access")]
+    [InlineData("provider")]
+    public void A_concept_that_fails_to_read_ends_the_regeneration_and_writes_nothing(string failure)
+    {
+        Exception cause = failure switch
+        {
+            "io" => new IOException("locked"),
+            "access" => new UnauthorizedAccessException("denied"),
+            _ => new BundleAccessRefusedException(K("dau.md"), "refused"),
+        };
+        var storage = Storage(("dau.md", Doc("Note", "DAU", "Daily users.")), ("other.md", Doc("Note", "Other", "Other.")))
+            .FailReadOf("dau.md", cause);
+
+        Assert.ThrowsAny<Exception>(() => IndexGenerator.RegenerateIndexes(storage));
+        Assert.False(storage.Exists(K("index.md")));
+    }
+
+    [Fact]
+    public async Task A_concept_read_failure_names_the_concept_and_the_exception_type_only_when_asked_for_path_free_text()
+    {
+        var storage = Storage(("dau.md", Doc("Note", "DAU", "Daily users.")))
+            .FailReadOf("dau.md", new IOException(@"C:\secret\host\dau.md is locked"));
+
+        var failure = await Assert.ThrowsAsync<StorageFailureException>(async () => await IndexGenerator.RegenerateAsync(
+            storage, IndexGenerator.DefaultSynthesize, BundleLoadOptions.Default, legacy: false, synchronous: false,
+            CancellationToken.None, pathFreeStorageErrors: true));
+
+        Assert.Equal("'dau.md' could not be read (IOException)", failure.Message);
+        Assert.False(storage.Exists(K("index.md")));
+    }
+
+    /// <summary>What is wrong with the CONTENT keeps its old outcome: left out of the index (spec §3.2).</summary>
+    [Fact]
+    public void A_concept_whose_content_is_unusable_is_still_left_out_of_its_index()
+    {
+        var storage = Storage(("ok.md", Doc("Note", "Ok", "Fine.")), ("broken.md", "---\ntype: Note\n# unterminated\n"))
+            .Add("binary.md", [0xFF, 0xFE, 0x00, 0x80]);
+
+        var report = IndexGenerator.RegenerateIndexes(storage);
+
+        Assert.True(report.Succeeded);
+        Assert.Contains("(ok.md)", Text(storage, "index.md"), StringComparison.Ordinal);
+        Assert.DoesNotContain("broken.md", Text(storage, "index.md"), StringComparison.Ordinal);
+        Assert.DoesNotContain("binary.md", Text(storage, "index.md"), StringComparison.Ordinal);
     }
 
     /// <summary>The stored bytes as UTF-8 text, a leading byte-order mark kept (which <see cref="Text"/> drops).</summary>
