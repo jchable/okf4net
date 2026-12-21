@@ -262,14 +262,7 @@ public class OkfVerifyToolTests
 
         var text = ToolsOver(tmp).Verify("metrics/dau", "human:ada");
 
-        Assert.StartsWith("Error: concept \"metrics/dau\" could not be read: ", text);
-        Assert.DoesNotContain("does not exist", text);
-        // The OS message already ends in a period, so this is the one arm
-        // where DetailAsSentence must NOT append a second one -- the I1 fix
-        // itself, which until now no assertion pinned (reinstating "always
-        // append" left the whole suite green).
-        Assert.EndsWith(".", text);
-        Assert.False(text.EndsWith("..", StringComparison.Ordinal), "the detail's terminating period was doubled");
+        Assert.Equal("Error: concept \"metrics/dau\" could not be read (IOException)", text);
     }
 
     /// <summary>

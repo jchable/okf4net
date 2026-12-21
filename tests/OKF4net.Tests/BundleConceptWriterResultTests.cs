@@ -112,7 +112,7 @@ public class BundleConceptWriterResultTests
     }
 
     [Fact]
-    public void An_io_failure_keeps_its_legacy_text_out_of_the_public_result()
+    public void An_io_failure_reports_a_path_free_error_in_both_result_forms()
     {
         const string Detail = "Cannot write /private/host/secret.md";
         var storage = new InMemoryBundleProvider(canWrite: true)
@@ -124,7 +124,7 @@ public class BundleConceptWriterResultTests
         AssertRejected(result, ConceptWriteOutcome.Failed, ConceptWriteReason.StorageFailure, Key);
         Assert.DoesNotContain(Detail, result.Message);
         Assert.DoesNotContain(Detail, result.ToString());
-        Assert.Equal($"Error: {Detail}", writer.WriteConcept(Id, Yaml, Body));
+        Assert.Equal($"Error: '{Id}' could not be written (IOException)", writer.WriteConcept(Id, Yaml, Body));
     }
 
     [Fact]

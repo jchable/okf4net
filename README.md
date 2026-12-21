@@ -278,7 +278,7 @@ extensive test suite, including snapshot comparisons of the CLI's output.
   16 MiB, a text past 256 MiB, too deep for the stack). So it can refuse a value
   the reader accepted, when escaping or sharing takes that value past those
   bounds. It writes a whole file on a creation, for `okf fmt`, and for
-  `WriteConcept` over a file that gives no base or, under `None`, after three
+  `WriteConcept` over a file whose text can be read but gives no usable frontmatter or, under `None`, after three
   conflicts (see the table under the writer below): any other write over an
   existing file writes in this form only what it changes.
 
@@ -753,15 +753,14 @@ caller's condition is always the condition of the write:
 |---|---|---|---|
 | Absent | Created. | Refused, as before. | Created. |
 | Read | Edited, written under the version read; on a conflict read and edited again, three attempts in all, then the whole document written with no condition (an unconditional write never fails on a conflict). | Edited if the version read is `v`, written under `IfMatch(v)`; otherwise written as is under `IfMatch(v)`, which the provider refuses. Never retried. | Refused (nothing is read). |
-| No base: no frontmatter block, a frontmatter that does not read (invalid YAML, a duplicate key, a bound passed), not UTF-8, over `MaxObjectBytes`, or a read the provider refused or failed | The whole document, with no condition. | The whole document, under `IfMatch(v)`. | Refused. |
+| Text read, no usable frontmatter (no block, invalid YAML, duplicate key, or a parser bound) | The whole document, with no condition. | The whole document, under `IfMatch(v)`. | Refused. |
+| Read failed (including invalid UTF-8 or over `MaxObjectBytes`) | Checks existence. Creates only if the provider confirms absence. | Checks existence. If absent, the provider refuses `IfMatch(v)`. | Refused if present. |
 
-So `WriteConcept` remains the way to repair a file the reader refuses, and a
-read that fails never makes a write fail that would have succeeded. Only the
-caller's cancellation stops it: a cancellation the provider raises itself on
-the read counts as a failed read. (An append and a stamp, which refuse rather
-than write over what they could not read, refuse such a read, naming the
-concept: `Error: concept "<id>" could not be read: the provider cancelled the
-read (OperationCanceledException).`) An edit that cannot be made without
+When a read fails under `None` or `IfMatch(v)`, an existing file or a failed
+existence check returns an `Error:` and writes nothing. The caller can safely
+retry. A cancellation the provider raises itself on the read counts as a failed
+read. Cancellation requested by the caller stops the operation. Storage error
+text names the concept or bundle key and the failure type. An edit that cannot be made without
 changing a value writes nothing and returns `Error: '<id>': the existing file
 could not be edited into the document written (…); nothing was written.`
 Under `None` a creation now reads the key where it used to ask whether it

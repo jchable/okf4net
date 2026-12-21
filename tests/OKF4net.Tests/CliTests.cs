@@ -1827,7 +1827,7 @@ public class CliTests
         var r = Run("verify", bundle, "metrics/dau", "--by", "human:ada");
 
         Assert.Equal(1, r.Code);
-        Assert.StartsWith("error: concept \"metrics/dau\" could not be read:", r.Err);
+        Assert.StartsWith("error: concept \"metrics/dau\" could not be read (IOException)", r.Err);
         Assert.DoesNotContain("Unhandled exception", r.Err);
         Assert.DoesNotContain("   at ", r.Err);
         Assert.Equal("", r.Out);

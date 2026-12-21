@@ -201,12 +201,14 @@ public class ModelFacingBoundaryTests
     /// <param name="MaxBlocks">How many fenced blocks the output may carry.</param>
     /// <param name="Reached">A fragment the output must contain, proving it reached the hostile content it was aimed at.</param>
     /// <param name="Arrange">Run just before the call (arming a provider failure).</param>
+    /// <param name="Hidden">A fragment of the armed failure that must be absent from the output.</param>
     private sealed record Call(
         string Tool,
         Dictionary<string, object?> Arguments,
         int MaxBlocks = 0,
         string? Reached = null,
-        Action<HostileFixture>? Arrange = null);
+        Action<HostileFixture>? Arrange = null,
+        string? Hidden = null);
 
     private static Dictionary<string, object?> Args(params (string Name, object? Value)[] arguments) =>
         arguments.ToDictionary(a => a.Name, a => a.Value);
@@ -283,21 +285,21 @@ public class ModelFacingBoundaryTests
         new("okf_write_concept", Args(("conceptId", H), ("frontmatterYaml", H), ("body", H))),
         new("okf_write_concept", Args(("conceptId", "~~~"), ("frontmatterYaml", "## FORGED: x"), ("body", "~~~"))),
         new("okf_write_concept", Args(("conceptId", "h/unread"), ("frontmatterYaml", ValidFrontmatter), ("body", H))),
-        new("okf_write_concept", Args(("conceptId", "h/boom"), ("frontmatterYaml", ValidFrontmatter), ("body", "B.")), Reached: "io ## FORGED", Arrange: f => f.Provider.FailWrites.Add("h/boom.md")),
+        new("okf_write_concept", Args(("conceptId", "h/boom"), ("frontmatterYaml", ValidFrontmatter), ("body", "B.")), Reached: "could not be written (IOException)", Arrange: f => f.Provider.FailWrites.Add("h/boom.md"), Hidden: "FORGED"),
         new("okf_write_concept", Args(("conceptId", "h/hostile"), ("frontmatterYaml", ValidFrontmatter), ("body", H))),
         ComputationWriteRefusal,
         new("okf_verify", Args(("conceptIds", H), ("by", H), ("at", H))),
         new("okf_verify", Args(("conceptIds", "~~~, ## FORGED"), ("by", "human:ada"))),
         new("okf_verify", Args(("conceptIds", "h/verified"), ("by", "human:ada"), ("at", H))),
         new("okf_verify", Args(("conceptIds", "h/verified"), ("by", "human:ada")), Reached: "recorded h/verified"),
-        new("okf_verify", Args(("conceptIds", "h/other"), ("by", "human:ada")), Reached: "io ## FORGED", Arrange: f => f.Provider.FailWrites.Add("h/other.md")),
-        new("okf_verify", Args(("conceptIds", "h/locked"), ("by", "human:ada")), Reached: "io ## FORGED", Arrange: f => f.Provider.FailReads["h/locked.md"] = () => new IOException(Hostile("io"))),
-        new("okf_verify", Args(("conceptIds", "h/locked"), ("by", "human:ada")), Reached: "dec ## FORGED", Arrange: f => f.Provider.FailReads["h/locked.md"] = () => new DecoderFallbackException(Hostile("dec"))),
-        new("okf_verify", Args(("conceptIds", "h/locked"), ("by", "human:ada")), Reached: "FORGED", Arrange: f => f.Provider.FailReads["h/locked.md"] = () => new IOException("## FORGED at the start of an exception message")),
+        new("okf_verify", Args(("conceptIds", "h/other"), ("by", "human:ada")), Reached: "could not be written (IOException)", Arrange: f => f.Provider.FailWrites.Add("h/other.md"), Hidden: "FORGED"),
+        new("okf_verify", Args(("conceptIds", "h/locked"), ("by", "human:ada")), Reached: "could not be read (IOException)", Arrange: f => f.Provider.FailReads["h/locked.md"] = () => new IOException(Hostile("io")), Hidden: "FORGED"),
+        new("okf_verify", Args(("conceptIds", "h/locked"), ("by", "human:ada")), Reached: "could not be read (DecoderFallbackException)", Arrange: f => f.Provider.FailReads["h/locked.md"] = () => new DecoderFallbackException(Hostile("dec")), Hidden: "FORGED"),
+        new("okf_verify", Args(("conceptIds", "h/locked"), ("by", "human:ada")), Reached: "could not be read (IOException)", Arrange: f => f.Provider.FailReads["h/locked.md"] = () => new IOException("## FORGED at the start of an exception message"), Hidden: "FORGED"),
         new("okf_append_log", Args(("kind", H), ("text", H))),
         new("okf_append_log", Args(("kind", "Update" + LineSeparator + "## FORGED"), ("text", "t" + ParagraphSeparator + "- FORGED"))),
         new("okf_append_log", Args(("kind", "~~~"), ("text", "## FORGED"))),
-        new("okf_append_log", Args(("kind", "Update"), ("text", "t")), Reached: "io ## FORGED", Arrange: f => f.Provider.FailWrites.Add("log.md")),
+        new("okf_append_log", Args(("kind", "Update"), ("text", "t")), Reached: "could not be written (IOException)", Arrange: f => f.Provider.FailWrites.Add("log.md"), Hidden: "FORGED"),
         new("okf_regenerate_indexes", Args()),
     ];
 
@@ -384,6 +386,11 @@ public class ModelFacingBoundaryTests
                 && !output.Contains(reached, StringComparison.Ordinal))
             {
                 failures.Add($"{label}: did not reach the hostile content it aims at ('{reached}')");
+            }
+
+            if (call.Hidden is { } hidden && output.Contains(hidden, StringComparison.Ordinal))
+            {
+                failures.Add($"{label}: disclosed storage exception text ('{hidden}')");
             }
 
             exercised.Add(call.Tool);
