@@ -43,8 +43,11 @@ namespace OKF4net.Agents;
 /// blocks; <see cref="AIContext.Instructions"/> is always the same one fixed
 /// framing sentence, never bundle content, so a prompt-injection payload
 /// smuggled into a concept body cannot reach the instructions channel.
-/// A context assembled from a stale bundle handle starts with the same fixed
-/// notice as the read tools.
+/// Context from a stale bundle handle starts with the same fixed notice as the
+/// read tools. The notice counts toward the token budget like other status lines,
+/// so a small budget can leave room only for the notice. The notice uses the handle's
+/// state during response assembly. A concurrent successful refresh can leave context
+/// from the previous copy unmarked, and a concurrent failed reload can mark fresh context.
 /// </para>
 /// <para>
 /// <see cref="StoreAIContextAsync"/> is deterministic (no LLM) long-term

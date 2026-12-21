@@ -216,13 +216,22 @@ it has been tested with are in the
 ### Stale bundle results
 
 If a refresh fails after the bundle has loaded, the server keeps the last copy
-available. Read tool results start with the following notice while the handle is stale.
+available. Read tool results start with the following notice in its own paragraph
+while the handle is stale.
 
 > Note: the bundle is stale. This result may reflect the last copy that loaded.
 
-The notice disappears when the server confirms the bundle is current again. The
-cause of the refresh failure stays in the server's stderr log, which also records
-recovery. Claude Desktop keeps stderr in the server's log file.
+Read tools check the handle's state when returning the result. A concurrent
+successful refresh can leave a result from the previous copy unmarked, and a
+concurrent failed reload can mark a fresh result. The cause of the refresh failure
+stays in the server's stderr log, which also records recovery. Claude Desktop
+keeps stderr in the server's log file.
+
+Hosts using `OkfContextProvider` with the same handle get the notice in their
+injected context. It counts toward `TokenBudget` like other status lines, so a
+small budget can leave room only for the notice. The provider checks the handle's
+state during response assembly, so concurrent reloads can affect the notice in
+the same way.
 
 ## Bundle resolution order
 

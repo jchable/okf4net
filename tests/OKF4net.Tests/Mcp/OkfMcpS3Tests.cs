@@ -356,7 +356,7 @@ public sealed class OkfMcpS3Tests
         Assert.Equal(2, Lines(log).Length);
         Assert.Contains("readable again", Lines(log)[1], StringComparison.Ordinal);
         Assert.Equal(fresh, recovered);
-        Assert.Equal(StaleNotice + fresh, stale);
+        Assert.Equal(StaleNotice + "\n" + fresh, stale);
         Assert.Equal(stale, stillStale);
     }
 

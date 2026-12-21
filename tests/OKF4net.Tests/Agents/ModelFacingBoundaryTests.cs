@@ -408,10 +408,14 @@ public class ModelFacingBoundaryTests
         Call[] reads =
         [
             new("okf_read_concept", Args(("conceptId", "h/hostile")), MaxBlocks: 2, Reached: "title ## FORGED x"),
+            new("okf_read_concept", Args(("conceptId", "missing")), Reached: "Concept 'missing' not found."),
             new("okf_browse", Args(), MaxBlocks: 1, Reached: "# Root"),
             new("okf_browse", Args(("path", "h")), Reached: "FORGED title"),
+            new("okf_browse", Args(("path", "../outside")), Reached: "Error: invalid path"),
             new("okf_graph", Args(("conceptId", "h/hostile")), Reached: "ghost.md#a ## FORGED"),
             new("okf_search", Args(("query", "needle")), Reached: "FORGED needle heading"),
+            new("okf_search", Args(("query", "unmatched-query")), Reached: "No results for query"),
+            new("okf_audit", Args(), Reached: "as of:"),
             new("okf_audit", Args(("status", "unknown")), Reached: "status\\n## FORGED x"),
             new("okf_validate_bundle", Args(), Reached: "## FORGED"),
             new("okf_changes_since", Args(("sinceDate", "2000-01-01")), Reached: "Upd ## FORGED x"),
@@ -441,9 +445,9 @@ public class ModelFacingBoundaryTests
         {
             var call = reads[i];
             var output = await Invoke(call);
-            if (output != StaleNotice + fresh[i])
+            if (output != StaleNotice + "\n" + fresh[i])
             {
-                findings.Add($"{call.Tool}: expected one stale notice followed by the original result");
+                findings.Add($"{call.Tool}: expected one stale notice, a blank line, and the original result");
             }
 
             Assert.DoesNotContain(ReloadDetail, output, StringComparison.Ordinal);
@@ -467,6 +471,41 @@ public class ModelFacingBoundaryTests
             var result = Assert.IsType<JsonElement>(await functions[call.Tool].InvokeAsync(new AIFunctionArguments(call.Arguments)));
             return result.GetString()!;
         }
+    }
+
+    [Fact]
+    public async Task An_on_access_read_marks_its_own_failed_reload_and_shows_new_content_on_recovery()
+    {
+        using var tmp = new TempDir();
+        const string frontmatter = "---\ntype: Note\n---\n\n";
+        tmp.Write("a.md", frontmatter + "Old body.\n");
+        var storage = new FailingProvider(new FileSystemBundleProvider(tmp.Path));
+        using var handle = new BundleHandle(storage, refreshPolicy: BundleRefreshPolicy.OnAccess);
+        var function = new OkfBundleTools(handle).GetTools().OfType<AIFunction>().Single(f => f.Name == "okf_read_concept");
+
+        var fresh = await Read();
+        Assert.Contains("Old body.", fresh, StringComparison.Ordinal);
+        Assert.False(handle.IsStale);
+
+        var failure = new InvalidOperationException(ReloadDetail);
+        storage.VersionFailure = failure;
+        var stale = await Read();
+        Assert.True(handle.IsStale);
+        Assert.Same(failure, handle.LastLoadError!.InnerException);
+        Assert.DoesNotContain(ReloadDetail, stale, StringComparison.Ordinal);
+        Assert.DoesNotContain(ProviderId, stale, StringComparison.Ordinal);
+
+        tmp.Write("a.md", frontmatter + "The replacement body.\n");
+        storage.VersionFailure = null;
+        var recovered = await Read();
+        Assert.False(handle.IsStale);
+        Assert.Null(handle.LastLoadError);
+        Assert.DoesNotContain(StaleNotice, recovered, StringComparison.Ordinal);
+        Assert.Contains("The replacement body.", recovered, StringComparison.Ordinal);
+        Assert.DoesNotContain("Old body.", recovered, StringComparison.Ordinal);
+        Assert.Equal(StaleNotice + "\n" + fresh, stale);
+
+        async Task<string> Read() => ResultText(await function.InvokeAsync(new AIFunctionArguments(Args(("conceptId", "a")))));
     }
 
     [Fact]
@@ -495,6 +534,34 @@ public class ModelFacingBoundaryTests
         Assert.Equal(fresh, Assert.Single((await provider.ProvideForTest(Invoking("needle"))).Messages!).Text);
         Assert.Single(reported);
         Assert.Equal(StaleNotice + "\n" + fresh, stale);
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(10, false)]
+    [InlineData(40, true)]
+    public async Task Tight_stale_context_budgets_keep_the_notice_and_only_a_complete_root_if_present(int budget, bool includesRoot)
+    {
+        using var tmp = new TempDir();
+        var fixture = HostileFixture.Create(tmp);
+        using var handle = fixture.Tools.Handle;
+        _ = await handle.GetCurrentAsync();
+        fixture.Provider.VersionFailure = new InvalidOperationException(ReloadDetail);
+        await Assert.ThrowsAsync<BundleLoadException>(() => handle.RefreshAsync());
+
+        var provider = new OkfContextProvider(fixture.Tools, new OkfContextProviderOptions { TokenBudget = budget });
+        var message = Assert.Single((await provider.ProvideForTest(Invoking("needle"))).Messages!).Text;
+        if (!includesRoot)
+        {
+            Assert.Equal(StaleNotice, message);
+            return;
+        }
+
+        Assert.StartsWith(StaleNotice + "\n<okf-context id=\"index\">\n", message, StringComparison.Ordinal);
+        var failures = new List<string>();
+        var block = Assert.Single(ContextBlocks($"stale budget {budget}", message[StaleNotice.Length..], failures));
+        Assert.Equal("index", block.Id);
+        Assert.Empty(failures);
     }
 
     /// <summary>

@@ -386,8 +386,10 @@ public sealed class OkfBundleTools
     /// methods record and require nothing. Observations are per instance: use
     /// one tool set per conversation.
     ///
-    /// Read tool results start with a fixed notice while <see cref="BundleHandle.IsStale"/>
-    /// is true. The notice carries no reload details and disappears when the handle is current.
+    /// Read tool results start with a fixed notice and a blank line while
+    /// <see cref="BundleHandle.IsStale"/> is true at return time.
+    /// The notice carries no reload details. A concurrent successful refresh can leave a
+    /// result from the previous copy unmarked, and a concurrent failed reload can mark a fresh result.
     ///
     /// Names are explicit snake_case (the default would be the C# method
     /// name); descriptions are omitted here and instead derived by
@@ -487,7 +489,7 @@ public sealed class OkfBundleTools
             var value = await base.InvokeCoreAsync(arguments, cancellationToken).ConfigureAwait(false);
             if (handle.IsStale && value is JsonElement { ValueKind: JsonValueKind.String } text)
             {
-                var result = new ModelTextBuilder().StaleBundleNotice().ToString() + text.GetString();
+                var result = new ModelTextBuilder().StaleBundleNotice().Line().ToString() + text.GetString();
                 return JsonSerializer.SerializeToElement(result, JsonSerializerOptions.GetTypeInfo(typeof(string)));
             }
 
