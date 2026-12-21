@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Text;
+using OKF4net.Internal;
 using OkfProducer.Core.Generation;
 
 namespace OkfProducer.Core.Scanning;
@@ -24,7 +26,22 @@ public sealed class RepositoryScanner : IRepositoryScanner
         var packages = new List<PackageManifest>();
         foreach (var detector in Detectors)
         {
-            packages.AddRange(detector.Detect(scan));
+            foreach (var package in detector.Detect(scan))
+            {
+                var name = SanitizeMetadata(package.Name);
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                var version = SanitizeMetadata(package.Version);
+                packages.Add(package with
+                {
+                    Name = name,
+                    Version = string.IsNullOrWhiteSpace(version) ? null : version,
+                    Description = SanitizeMetadata(package.Description, multiline: true),
+                });
+            }
         }
 
         var docs = new List<DocFile>();
@@ -35,6 +52,35 @@ public sealed class RepositoryScanner : IRepositoryScanner
         }
 
         return new RepositorySnapshot(repoPath, repoName, packages, docs);
+    }
+
+    // Package text crosses into titles, headings and code spans (OKF v0.3 §4.1 and §4.2).
+    // Keep ordinary text, and retain line breaks and tabs in descriptions.
+    private static string? SanitizeMetadata(string? value, bool multiline = false)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+
+        var clean = new StringBuilder(value.Length);
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (ModelText.IsTagPair(value, i))
+            {
+                i++;
+                continue;
+            }
+
+            var c = value[i];
+            if ((multiline && c is '\t' or '\n' or '\r')
+                || (ModelText.Classify(c) == ModelTextCharClass.Ordinary && c is not ('\t' or '\u200c' or '\u200d')))
+            {
+                clean.Append(c);
+            }
+        }
+
+        return clean.ToString();
     }
 
     /// <summary>

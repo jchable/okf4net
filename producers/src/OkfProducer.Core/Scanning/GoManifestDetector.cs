@@ -107,7 +107,7 @@ internal sealed class GoManifestDetector : IPackageManifestDetector
 
         return (rest.IsEmpty || rest.StartsWith("//", StringComparison.Ordinal))
             && name is { Length: > 0 and <= 256 }
-            && !name.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '"' or '`' or '(' or ')' or '\\')
+            && !name.Any(c => (char.IsWhiteSpace(c) && !char.IsControl(c)) || c is '"' or '`' or '(' or ')' or '\\')
             ? name
             : null;
     }

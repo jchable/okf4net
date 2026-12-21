@@ -132,9 +132,9 @@ public static class OkfgenCli
                 + "ResolveReferences, inline code tasks, and any switch a Directory.Build.rsp adds to the "
                 + "invocation, all as you. Pass this for a repository you would not be willing to build. It "
                 + "costs two things: call links then come from name matching alone, so an ambiguous name is "
-                + "left unlinked rather than resolved exactly; and there is no source-ownership map, so NO "
-                + "packages -> namespace containment link is emitted (under --update that overwrites the ones "
-                + "a previous run wrote). It does not make the run process-free: `git` still runs in the "
+                + "left unlinked rather than resolved exactly. MSBuild package containment links require "
+                + "compiler inputs, and --update removes those links from previous runs. "
+                + "It does not make the run process-free: `git` still runs in the "
                 + "scanned tree, as it does on every run.",
         };
 

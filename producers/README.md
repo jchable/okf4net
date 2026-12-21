@@ -58,13 +58,20 @@ The scanner visits ecosystems in this order.
 | Rust | Root `Cargo.toml` with a `[package]` table |
 
 The Python fallback uses the repository directory name. It prefers a readable
-`requirements.txt`, then the first readable match in ordinal order. The Python,
-Go, and Rust detectors skip linked, unreadable, and over-1-MiB manifests. The TOML
-reader extracts explicit string metadata from the named table. Versions up to 128
-characters appear in the package body when declared (OKF v0.3 §4.2). Go's `go`
-directive specifies the toolchain language version, so it leaves the package
-version empty. Dependency lists and inherited workspace metadata are outside the
-scan.
+`requirements.txt`, then the first readable match in ordinal order. Requirements
+files support UTF-8 with or without a BOM and UTF-16 LE or BE with a BOM. The Python,
+Go, and Rust detectors skip linked, unreadable, and over-1-MiB manifests.
+
+The TOML reader extracts strings from explicit `[project]` and `[package]` tables.
+It silently skips a manifest with arrays nested deeper than 32 or TOML 1.1-only
+syntax such as `\e` and non-ASCII bare keys. Root-level dotted keys such as
+`project.name = ...` and inline tables such as `project = {...}` leave the package
+undetected. Python and Rust versions up to 128 characters appear in the package
+body (OKF v0.3 §4.2). Go's `go` directive specifies the toolchain language version.
+Dependency lists and inherited workspace metadata are outside the scan.
+
+A FIFO in a local tree named like a manifest or README can block a read. Git
+cannot store FIFOs.
 
 ### Code graphs
 
@@ -72,13 +79,17 @@ C# emits namespace, type, and member concepts. TypeScript emits modules, named
 types, functions, classes, and class methods from `.ts` files. Module paths are
 repository-relative file paths without the extension. Exported declarations and
 their public methods are in the default scope. Use `--include-internal` for
-unexported declarations and protected methods.
+unexported declarations and protected methods. The nearest enclosing detected
+manifest package links to its TypeScript modules. C# attribution uses MSBuild
+`Compile` items.
 
-TypeScript uses the shared tree-sitter bounds and name resolver. Bare calls can
-link to a unique TypeScript module-level function. A `this.method()` call can
-link to a unique method declared on the enclosing class. Ambiguous and missing
-names appear as plain text. This syntax-level pass does not resolve imports,
-receiver types, or overloads. Roslyn supplies exact resolution for C#.
+TypeScript matches calls by unique declaration name across the repository, without
+import resolution. A bare call through a parameter, local, or global can match a
+same-named declaration. For example, a single local wrapper declaration named
+`fetch` can capture calls to global `fetch()`. A `this.method()` call also requires
+the name to be unique among all TypeScript declarations. Two classes that each
+declare `render()` leave both `this.render()` calls unresolved. By-name links render
+like exact links. Roslyn supplies exact resolution for C#.
 
 ### Flags
 
@@ -93,10 +104,10 @@ receiver types, or overloads. Roslyn supplies exact resolution for C#.
 | `--repo-url <url>` | absent | Permalink base, e.g. `https://github.com/owner/repo`. With a ref, every concept gets a forge-URL `resource`: a code concept links to its declaration with a line span, a `packages/`/`docs/` one to the whole file it describes. Without both, a code concept emits **no `resource` at all** and a `packages/`/`docs/` one falls back to its repository-relative path — see below. |
 | `--rev <ref>` | current branch | The ref permalinks point at. Never a commit sha by default: a sha would rewrite every code concept's `resource` on the next commit. On a detached HEAD there is no branch name, so this becomes required for permalinks. |
 | `--check` | off | Regenerate over a copy of the bundle and exit non-zero if anything differs. Never writes to `--out`. Refused with `--reset`/`--force` (it would delete nothing while the operator believed a reset happened) and with `--no-code` (see below). |
-| `--include-tests` | off | Walk test projects and `test`/`tests`/`spec` directories too. |
+| `--include-tests` | off | Walk test projects, `test`/`tests`/`spec`/`__tests__`/`__mocks__` directories, and TypeScript files with `.test` or `.spec` suffixes. TypeScript declaration files stay excluded. |
 | `--include-internal` | off | Emit `internal` declarations, not only public ones. The filter is on **effective** visibility, so a `public` member of an `internal` type is capped at internal and stays out by default — it used to be emitted, and tagged `public`, a visibility C# does not give it. |
 | `--no-code` | off | Skip the code-graph stage entirely: `overview`, `packages/` and `docs/` only. |
-| `--no-msbuild` | off | Do not run `dotnet msbuild` on the scanned repository, and skip the Roslyn resolver built on it. Costs **two** things: call links then come from name matching alone, so an ambiguous name is left unlinked instead of resolved exactly; and the run has no source-ownership map, so **no `packages` → namespace containment link is emitted at all** — under `--update` that overwrites the ones a previous run wrote. **Read the section below before deciding you do not need this.** |
+| `--no-msbuild` | off | Skip the MSBuild queries and the Roslyn resolver. Call links come from name matching alone. MSBuild package containment links require compiler inputs, and `--update` removes those links from previous runs. |
 | `--roslyn-timeout <seconds>` | *none* | Wall-clock budget for the whole Roslyn stage — the `dotnet msbuild` queries and the compilations after them. **Absent means unbounded**, which is the default and is deliberate: each query is capped at two minutes on its own, but nothing caps their sum, so a large repository runs for as long as it runs, and a budget would make the emitted bundle a function of how fast this machine is (§6.2 pins determinism at a fixed extractor version, not a fixed CPU). If the budget runs out the stage is abandoned **whole**, never truncated — you get the same uniformly name-matched bundle `--no-msbuild` produces, with a note naming the same two losses, rather than one whose exact and name-matched links are divided by machine speed with nothing recording where the line fell. The budget is consulted between individual project queries and between compilations, never only once at the top of a stage — the finest thing it can interrupt is the gap between two projects, since one `dotnet msbuild` invocation has its own two-minute cap and is not interruptible by this. |
 | `--max-file-size <bytes>` | 2 MiB | Largest source file the code stage will read — by **both** engines. The tree-sitter engine skips a larger one *and counts it*, which makes the run partial: the concepts it owned are then not pruned. The Roslyn engine applies the same cap to the `Compile` items MSBuild reports, but drops an over-cap item **silently** — for a file the scan also walked the counted skip covers it, and for one it did not (a linked out-of-repository source, an SDK-generated file in the query's scratch directory) nothing reports it: the project simply fails to compile and is named as such. |
 
@@ -199,9 +210,9 @@ commit before it is used for permalinks. `--check` reads HEAD once more before
 regeneration. These commands read the repository's `.git/config` and run with
 stdout redirected, without invoking hooks, fsmonitor, or a pager.
 
-Source ownership comes from the same MSBuild query. With `--no-msbuild`, package
-concepts omit their namespace containment links. `--update` also removes the
-links from previously generated package concepts.
+MSBuild package ownership comes from the same query. With `--no-msbuild`, those
+package concepts omit their namespace containment links. Manifest-directory
+attribution still links modules to their packages.
 
 It is **off by default on purpose**. Turning it on by default would silently degrade the
 resolution quality of every run that exists today, which is a worse trade than a documented
@@ -358,24 +369,10 @@ unlabelled bullet means the mapping has not been checked, not that it holds.
   *library* compilation has no errors to report, so `Compiled` overstates it. A project
   that declares no `Compile` item at all is **not** this case and is not reported — it
   owns nothing because it has nothing, with no refusal behind it and no links to lose;
-- code containers no package's `Compile` item set claims, so they hang off their own
-  parent but off no package concept;
-- (`ConceptGenerator.AttributePackages`) no source-ownership map at all, so the
-  package → namespace level of the containment spine is missing entirely. This note is
-  gated on nothing but the loss itself — no map supplied, at least one package concept,
-  at least one namespace group — so it is what **every** shape of the loss has in common,
-  and it says the same thing in each. Three run shapes leave the map unsupplied
-  (`GenerateRun.Execute` assigns it at exactly one site, inside the branch that queries
-  MSBuild): `--no-msbuild`, which additionally prints its own note naming this loss
-  beside the call-resolution one; the stage running but MSBuild able to answer for no
-  project at all (no `dotnet` on `PATH`, a repository that was never restored), where
-  `GenerateRun.Attribution` additionally points at `dotnet restore`; and a scan that
-  detected no `.csproj` to query at all, where neither of those branches runs and this
-  note is the only signal there is. (`--no-code` leaves the map unsupplied too, but
-  analyses no source, so there is no namespace to attribute and no note.)
-  Nothing is guessed from the directory tree instead: a project can add, remove and
-  link sources across directories, so a directory-derived link would attribute a
-  namespace to the wrong package;
+- (`ConceptGenerator.AttributePackages`) code containers whose source paths fall
+  outside every detected manifest package, or whose C# sources were unclaimed by
+  MSBuild's `Compile` items. With no source-ownership map, the note reports that
+  MSBuild package links could not be emitted;
 - `--repo-url` on a detached HEAD, where there is no branch name to build permalinks
   from and a sha is refused as a default;
 - `--rev` supplied without `--repo-url`, which does nothing;
@@ -559,23 +556,21 @@ builds and redirected generated inputs to scratch. The 2026-12-21 re-measurement
 .NET SDK 11.0.101 on Windows 11 build 26300 with 20 logical processors, and a generated
 graph of 24 SDK-style `net10.0` projects in four layers of six. Every project outside the
 first layer referenced the one six positions earlier. Projects in the last five
-columns also referenced `P00` directly. Each project used implicit usings and one
+columns of those layers also referenced `P00` directly. Each project used implicit usings and one
 source file.
 
-The harness restored the fixture once, called the unmodified
-`MsBuildProjectQuery.Query(project, scratch)` in project path order (degree 1) or through
-`Parallel.For` with the stated `MaxDegreeOfParallelism`, and timed only the query loop.
+The [benchmark harness](tools/issue172-bench/) restores the fixture once and times
+the production `MsBuildProjectQuery.Query(project, scratch)` in project path order
+(degree 1) or through `Parallel.For` with the stated `MaxDegreeOfParallelism`.
 Cold means restored but with no `bin/` or query scratch from a previous pass. Warm means
 an immediate repeat reusing both. The project and scratch paths were fixed across runs
 so the serialized query results and hashes of scratch-generated C# could be compared
 byte for byte. The commands ran from the worktree root.
 
 ```powershell
-dotnet restore bin/issue172/RestoreFixture.csproj -p:NuGetAudit=false
-dotnet build bin/issue172/QueryBench.csproj -c Release -p:NuGetAudit=false
-dotnet bin/issue172/bin/Release/net10.0/OkfProducer.Tests.dll bin/issue172/repo 1 2 4 8
-dotnet build bin/issue172/QueryBench.csproj -c Release --no-restore
-dotnet bin/issue172/bin/Release/net10.0/OkfProducer.Tests.dll bin/issue172/repo --cold-only 8 8 8 8 8 8 8 8 8 8
+dotnet build producers/tools/issue172-bench/QueryBench.csproj -c Release -p:NuGetAudit=false
+dotnet producers/tools/issue172-bench/bin/Release/net10.0/OkfProducer.Tests.dll 1 2 4 8
+dotnet producers/tools/issue172-bench/bin/Release/net10.0/OkfProducer.Tests.dll --cold-only 1 8 8 8 8 8 8 8 8 8 8
 ```
 
 Each child ran the following command from its project directory, with `$project` set
@@ -600,12 +595,13 @@ Ten further cold runs at degree 8 took 4.343, 5.147, 4.989, 4.665, 3.805,
 3.688, 3.595, 3.431, 3.552 and 3.310 seconds. All runs returned 24 results
 byte-identical to the sequential cold baseline and preserved the scanned files
 and their hashes. Every cold run created 72 directories (`bin/Debug/net10.0/`
-and its parents for each project). Every warm run added zero directories.
+and its parents for each project), including the sequential run. Every warm run
+added zero directories.
 
-Degree 8 cleared the 25% speed threshold, but the cold tree changed. An opt-in
-switch alone would also leave repository-authored MSBuild logic free to write
-outside scratch from several processes. The production loop stays sequential
-and retains its existing deadline handling.
+Degree 8 cleared the 25% speed threshold. Queries stay sequential because
+repository-authored MSBuild logic can run in several processes and write outside
+scratch. The measured gain did not justify adding an opt-in without a way to
+contain those concurrent runs safely.
 
 ### What `--repo-url` changes, and what each family does without it
 
@@ -650,18 +646,17 @@ dotnet pack producers/src/OkfProducer.Cli -c Release
 
 Expect four packages in `producers/src/OkfProducer.Cli/bin/Release/`. On 2026-12-21,
 SDK 11.0.101 and `win-x64` tool version 0.1.0, local packing and installation
-measured the following sizes in bytes.
+measured the following sizes in bytes. The last column includes TypeScript (#169)
+and the producer review fixes.
 
-| Measurement | Before #170 | After #170 |
-|---|---:|---:|
-| RID archive | 14,395,154 | 7,787,228 |
-| Extracted RID archive | 93,515,528 | 27,384,967 |
-| Installed RID tool payload | 93,513,193 | 27,382,632 |
-| Entire tool directory, including cached archives | 122,318,634 | 42,970,419 |
+| Measurement | Before #170 | After #170 | With TypeScript |
+|---|---:|---:|---:|
+| RID archive | 14,395,154 | 7,787,228 | 7,995,543 |
+| Extracted RID archive | 93,515,528 | 27,384,967 | 28,928,474 |
+| Installed RID tool payload | 93,513,193 | 27,382,632 | 28,926,139 |
+| Entire tool directory, including cached archives | 122,318,634 | 42,970,419 | 44,930,627 |
 
-The pointer archive was 1,986 bytes in both packs. The local installation of the
-smaller package ran `okfgen --version` and generated and validated a C# bundle with
-zero errors.
+The pointer archive was 1,986 bytes in the first two packs and 1,988 with TypeScript.
 
 **Every sub-package must be pushed, not only the pointer** — the pointer contains
 nothing but `DotnetToolSettings.xml`, and an install resolves the RID package from the

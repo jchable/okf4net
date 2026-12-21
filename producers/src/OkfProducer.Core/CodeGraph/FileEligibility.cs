@@ -30,7 +30,8 @@ public static class FileEligibility
     private const string TestSdkPackageId = "Microsoft.NET.Test.Sdk";
 
     private static readonly string[] ExcludedDirectorySegments = ["bin", "obj", "node_modules", ".git"];
-    private static readonly string[] TestDirectorySegments = ["test", "tests", "spec"];
+    private static readonly string[] TestDirectorySegments = ["test", "tests", "spec", "__tests__", "__mocks__"];
+    private static readonly string[] TypeScriptTestSuffixes = [".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"];
 
     /// <summary>
     /// Whether <paramref name="relativePath"/> should be walked by <see cref="CodeGraphBuilder.Build"/>
@@ -40,7 +41,8 @@ public static class FileEligibility
     /// is set, a file owned by a project whose <c>.csproj</c> references a test SDK (e.g.
     /// <c>Microsoft.NET.Test.Sdk</c>, read from the project data <paramref name="snapshot"/> already
     /// discovered) is rejected, and so is a file under a conventionally-named <c>test</c>/
-    /// <c>tests</c>/<c>spec</c> directory, even one with no owning project at all. A file this method
+    /// <c>tests</c>/<c>spec</c>/<c>__tests__</c>/<c>__mocks__</c> directory or a colocated TypeScript
+    /// test file. TypeScript declaration files are excluded in either scope. A file this method
     /// rejects is out of scope for this run entirely: it produces no <see cref="FileStatus"/> entry
     /// and never affects <see cref="RunStatus.TraversalComplete"/> or <see cref="RunStatus.IsComplete"/>
     /// -- the same treatment <see cref="CodeGraphBuilder.Build"/> already gives a file matching no
@@ -49,6 +51,10 @@ public static class FileEligibility
     public static bool IsEligible(string relativePath, RepositorySnapshot snapshot, ScopeOptions scope, IFileSystemReader? reader = null)
     {
         var directorySegments = DirectorySegments(relativePath);
+        if (relativePath.EndsWith(".d.ts", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
 
         foreach (var segment in directorySegments)
         {
@@ -71,7 +77,8 @@ public static class FileEligibility
             }
         }
 
-        return !IsOwnedByTestProject(relativePath, snapshot, reader ?? SystemFileReader.Instance);
+        return !TypeScriptTestSuffixes.Any(suffix => relativePath.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            && !IsOwnedByTestProject(relativePath, snapshot, reader ?? SystemFileReader.Instance);
     }
 
     /// <summary>

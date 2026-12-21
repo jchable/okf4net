@@ -521,6 +521,29 @@ public class CodeConceptGeneratorTests
     }
 
     [Fact]
+    public void Manifest_directory_attribution_uses_the_nearest_package_and_leaves_outside_sources_unlinked()
+    {
+        using var repo = new ProducerFixture.TempDir();
+        var snapshot = new RepositorySnapshot(repo.Path, "repo",
+            [new("npm", "app/package.json", "app", null), new("rust", "app/plugin/Cargo.toml", "plugin", null)], []);
+        var graph = new CodeGraphModel(
+            [
+                Member("app/main", "Run", "function Run()") with { Language = "typescript", RelativePath = "app/main.ts" },
+                Member("app/plugin/main", "Run", "function Run()") with { Language = "typescript", RelativePath = "app/plugin/main.ts" },
+                Member("application/main", "Run", "function Run()") with { Language = "typescript", RelativePath = "application/main.ts" },
+            ], [], RunStatus.Complete);
+
+        var concepts = new ConceptGenerator().Generate(snapshot, graph, Options());
+
+        var app = Single(concepts, "packages/app").Document.Body;
+        var plugin = Single(concepts, "packages/plugin").Document.Body;
+        Assert.Contains("](/code/typescript/app/main.md)", app, StringComparison.Ordinal);
+        Assert.Contains("](/code/typescript/app/plugin/main.md)", plugin, StringComparison.Ordinal);
+        Assert.DoesNotContain("app/plugin/main.md", app, StringComparison.Ordinal);
+        Assert.DoesNotContain("application/main.md", app + plugin, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Mixed_languages_with_identical_symbol_names_keep_calls_in_their_own_language()
     {
         var caller = Member("Main", "Run", "public void Run()");

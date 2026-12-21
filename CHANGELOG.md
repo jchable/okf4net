@@ -24,8 +24,10 @@ and this project adheres to
 ### Changed
 
 - **`okfgen` MSBuild queries (#172).** Queries still run one project at a time.
-  The new benchmark found faster parallel queries, but a cold run still creates
-  output directories in the scanned repository.
+  The checked-in benchmark measured faster parallel queries. Every cold run
+  creates the same 72 fixture output directories, including at degree 1. The
+  speedup did not justify an opt-in without safe containment for concurrent
+  repository-authored MSBuild logic.
 - **Index regeneration (OKF v0.3 §8).** Keeps a non-empty subdirectory description
   from the parent index only when the newly computed description starts with
   `Contains N: ` (`N` is one or more digits) and the existing description falls
@@ -42,7 +44,9 @@ and this project adheres to
 
 - **`okfgen` package and TypeScript support (#169).** Generate package concepts
   from Python, Go, and Rust manifests, with versions where declared. Generate a
-  TypeScript code graph with call links for unambiguous repository names.
+  TypeScript code graph with call links that render like exact links and match
+  unique names across the repository, including for `this.method()`. Parameters,
+  locals, and globals can match same-named declarations.
 - **Typed bundle write results (#262).** `BundleConceptWriter` now offers synchronous
   and asynchronous typed methods for writing concepts, updating concept bodies
   atomically, and appending log entries. Callers get the outcome, target key,
@@ -772,9 +776,15 @@ and this project adheres to
 
 ### Fixed
 
+- **`okfgen` TypeScript and manifests (#169).** Keep same-named modules and declarations
+  distinct, and link modules from their nearest detected manifest package so readers
+  can reach them from `overview`. Colocated TypeScript tests require `--include-tests`.
+  Package text strips control and invisible formatting characters. Python requirements
+  files accept UTF-8 and BOM-marked UTF-16.
 - **`okfgen` tool package size (#170).** RID-specific packages now ship the
   tree-sitter engine and the grammars used by registered language profiles.
-  The installed Windows payload dropped from 93.5 MB to 27.4 MB.
+  The installed win-x64 payload is 28.9 MB with TypeScript (#169), down from
+  93.5 MB before pruning.
 - The `okf` and `okf-render` release archives now include the linked .NET runtime's MIT licence and third-party notices. The `okf` archive also includes the project's notice and licence texts, which `install.sh` installs alongside the runtime notices (#325).
   Release packaging checks that the notices match the runtime pack resolved during publish.
 - The `okf-mcp` tool package redistributes its dependencies, as a .NET tool package does, and did not say so nor carry their licences: `NOTICE`, which it ships, stated that nothing this project builds includes third-party code. The package now holds `THIRD-PARTY-NOTICES.md` and `third-party-licenses/`, and `NOTICE` and the README say what is redistributed, the .NET runtime compiled into the Native AOT binaries included (#312).
@@ -874,6 +884,10 @@ and this project adheres to
 
 ### Known limits
 
+- `okfgen` silently skips TOML metadata with more than 32 levels of array nesting,
+  TOML 1.1-only syntax such as `\e` and non-ASCII bare keys, or root-level dotted
+  keys and inline tables in place of the package table (#169). A local FIFO named
+  like a manifest or README can block a read.
 - The graph's listing-based fallback can skip past a refused junction or symlink
   directory that is absent from the listing. Live validation still reports `FrontmatterPathUnsafe`.
 - Empty directories are absent from the listing, so the graph reports a link such

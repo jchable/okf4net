@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Text;
+using OKF4net.Internal;
 using OkfProducer.Core.Generation;
 
 namespace OkfProducer.Core.Scanning;
@@ -12,10 +13,11 @@ internal interface IPackageManifestDetector
 internal sealed record PackageManifestScan(string Root, string RepositoryName)
 {
     private const int MaxManifestBytes = 1024 * 1024;
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private static readonly UnicodeEncoding StrictUtf16Le = new(false, true, true);
+    private static readonly UnicodeEncoding StrictUtf16Be = new(true, true, true);
 
     // Shared by the new detectors. The legacy detectors retain their existing read behavior.
-    internal string? ReadRootManifest(string fileName)
+    internal string? ReadRootManifest(string fileName, bool allowUtf16 = false)
     {
         var path = Path.Combine(Root, fileName);
         if (!File.Exists(path) || !BundlePaths.TryGetPathUnderRoot(Root, path, out _)
@@ -41,7 +43,17 @@ internal sealed record PackageManifestScan(string Root, string RepositoryName)
             }
 
             ReadOnlySpan<byte> contents = bytes;
-            return StrictUtf8.GetString(contents.StartsWith(Encoding.UTF8.Preamble) ? contents[3..] : contents);
+            if (allowUtf16 && contents.StartsWith(StrictUtf16Le.Preamble))
+            {
+                return StrictUtf16Le.GetString(contents[2..]);
+            }
+
+            if (allowUtf16 && contents.StartsWith(StrictUtf16Be.Preamble))
+            {
+                return StrictUtf16Be.GetString(contents[2..]);
+            }
+
+            return OkfEncodings.Strict.GetString(contents.StartsWith(Encoding.UTF8.Preamble) ? contents[3..] : contents);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException
             or System.Security.SecurityException or DecoderFallbackException)
@@ -54,16 +66,14 @@ internal sealed record PackageManifestScan(string Root, string RepositoryName)
     {
         if (ReadRootManifest(fileName) is not { } text
             || TomlPackageTable.Read(text, table) is not { } fields
-            || Field(fields, "name", 256) is not { } name
-            || name.Any(char.IsControl))
+            || Field(fields, "name", 256) is not { } name)
         {
             return null;
         }
 
-        var version = Field(fields, "version", 128);
         return new PackageManifest(ecosystem, fileName, name, Field(fields, "description", 4096))
         {
-            Version = version is not null && !version.Any(char.IsControl) ? version : null,
+            Version = Field(fields, "version", 128),
         };
     }
 

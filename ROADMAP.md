@@ -172,7 +172,9 @@ are the concrete entry points.
 
 - **`producers/OkfProducer` shipped** (repo scanner → OKF v0.3 bundle generator, `generate`/
   `validate` commands, README and npm/NuGet/Python/Go/Rust package detection, and
-  code graphs for C# and TypeScript with resolved `## Calls` links (#169). See
+  code graphs for C# and TypeScript (#169). TypeScript call links match unique
+  declaration names across the repository, including for `this.method()`. They
+  can match shadowed names and render like exact links. See
   [its design spec](docs/superpowers/specs/2026-07-31-okf-producer-design.md), the
   [core plan](docs/superpowers/plans/2026-07-31-okf-producer-core.md) and the
   [code-graph design](docs/superpowers/specs/2026-08-31-okf-producer-code-graph-design.md)).
@@ -190,14 +192,17 @@ are the concrete entry points.
     MSB3491 collisions in a shared referenced project's `obj/`. Re-measured after E13 on
     2026-12-21 with 24 restored projects. Degree 8 cut cold query time from 21.462 s to
     3.490 s, and the query results matched the sequential results byte for byte. Every cold
-    run still created 72 directories under the scanned tree. The unchanged-tree requirement
-    therefore fails, and repository-authored MSBuild logic can still write outside scratch.
-    Queries remain sequential. See [the commands and measurements](producers/README.md#parallel-msbuild-query-measurement-172).
+    run created 72 directories under the scanned tree at every degree, including
+    degree 1. Repository-authored MSBuild logic can write outside scratch from
+    several processes. Queries remain sequential because safe containment could
+    not be shown, and the measured gain did not justify an opt-in on those terms.
+    See [the commands and measurements](producers/README.md#parallel-msbuild-query-measurement-172).
 
   Fixed:
   - **Per-RID tool packages carried unused grammars (#170).** The SDK now uses the
     same filtered tree-sitter asset list for the published files and `deps.json`.
-    The installed Windows payload fell from 93.5 MB to 27.4 MB. The local producer
+    The installed win-x64 payload is 28.9 MB with TypeScript (#169), down from
+    93.5 MB before pruning. The local producer
     suite packs a RID package and checks both lists against the registered profiles.
   - **`LiftedMarkdown`'s escaping rules are a copy of a scanner that has since been rewritten.**
     Fixed (#111): `LiftedMarkdown` still *prefers* its own rendering of lifted text, but it now

@@ -53,6 +53,49 @@ public sealed class AdditionalPackageDetectorTests
         Assert.Equal(new PackageManifest("python", expectedPath, snapshot.RepoName, null), Assert.Single(snapshot.Packages));
     }
 
+    [Theory]
+    [InlineData("utf-16")]
+    [InlineData("utf-16BE")]
+    [InlineData("utf-8")]
+    public void Requirements_recognises_BOMs_but_skips_malformed_text(string encodingName)
+    {
+        using var repo = new ProducerFixture.TempDir();
+        var requirements = Path.Combine(repo.Path, "requirements-dev.txt");
+        var encoding = System.Text.Encoding.GetEncoding(encodingName);
+        File.WriteAllBytes(requirements, [.. encoding.GetPreamble(), .. encoding.GetBytes("example==1.0")]);
+        var scanner = new RepositoryScanner();
+
+        Assert.Equal("requirements-dev.txt", Assert.Single(scanner.Scan(repo.Path).Packages).RelativePath);
+
+        File.WriteAllBytes(requirements, [.. encoding.GetPreamble(), 0xff]);
+        Assert.Empty(scanner.Scan(repo.Path).Packages);
+    }
+
+    [Theory]
+    [InlineData("package.json", """{"name":"ab\u202ecd\u0007\u0080","description":"safe\u200d text\twith\nlines\u2064\uDB40\uDC61"}""")]
+    [InlineData("Sample.csproj", "<Project><PropertyGroup><PackageId>ab\u202ecd\u0080</PackageId><Description>safe\u200d text&#9;with&#10;lines\u2064\U000e0061</Description></PropertyGroup></Project>")]
+    [InlineData("pyproject.toml", "[project]\nname = \"ab\\u202ecd\\u0007\\u0080\"\ndescription = \"safe\\u200d text\\twith\\nlines\\u2064\\U000e0061\"\nversion = \"1\\u200c.2\\u2069\"")]
+    [InlineData("Cargo.toml", "[package]\nname = \"ab\\u202ecd\\u0007\\u0080\"\ndescription = \"safe\\u200d text\\twith\\nlines\\u2064\\U000e0061\"\nversion = \"1\\u200c.2\\ufeff\"")]
+    [InlineData("go.mod", """module "ab\u202ecd\u0007\u0080" """)]
+    public void Manifest_metadata_strips_controls_and_invisible_characters(string path, string contents)
+    {
+        using var repo = new ProducerFixture.TempDir();
+        File.WriteAllText(Path.Combine(repo.Path, path), contents);
+
+        var snapshot = new RepositoryScanner().Scan(repo.Path);
+        var package = Assert.Single(snapshot.Packages);
+        Assert.Equal("abcd", package.Name);
+        Assert.Equal(path == "go.mod" ? null : "safe text\twith\nlines", package.Description);
+        Assert.Equal(path is "pyproject.toml" or "Cargo.toml" ? "1.2" : null, package.Version);
+        var concept = Assert.Single(new ConceptGenerator().Generate(snapshot), c => c.Id.ToString() == "packages/abcd");
+        Assert.Equal("abcd", concept.Document.Frontmatter.Title);
+        Assert.StartsWith("# abcd\n", concept.Document.Body, StringComparison.Ordinal);
+        if (package.Version is not null)
+        {
+            Assert.Contains("Version: `1.2`", concept.Document.Body, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void Go_uses_the_module_path_and_ignores_the_Go_toolchain_version()
     {

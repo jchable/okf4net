@@ -1548,6 +1548,90 @@ public class CliTests
     }
 
     [Fact]
+    public void TypeScript_function_and_same_named_module_have_separate_concepts()
+    {
+        using var workspace = NewWorkspace(out var repo, out var bundle);
+        var src = Directory.CreateDirectory(Path.Combine(repo, "src")).FullName;
+        var utils = Directory.CreateDirectory(Path.Combine(src, "utils")).FullName;
+        File.WriteAllText(Path.Combine(src, "utils.ts"), "export function format() {}");
+        File.WriteAllText(Path.Combine(utils, "format.ts"), "export function render() {}");
+
+        var result = Run("generate", "--repo", repo, "--out", bundle, "--no-msbuild");
+
+        Assert.True(result.ExitCode == 0, result.Error);
+        AssertPresent(bundle, "code/typescript/src/utils/format");
+        AssertPresent(bundle, "code/typescript/src/utils/format-2");
+        AssertPresent(bundle, "code/typescript/src/utils/format-2/render");
+        Assert.DoesNotContain("## Contains", File.ReadAllText(ConceptPath(bundle, "code/typescript/src/utils/format")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TypeScript_class_and_same_named_folder_keep_their_own_children()
+    {
+        using var workspace = NewWorkspace(out var repo, out var bundle);
+        var src = Directory.CreateDirectory(Path.Combine(repo, "src")).FullName;
+        var utils = Directory.CreateDirectory(Path.Combine(src, "utils", "Format")).FullName;
+        File.WriteAllText(Path.Combine(src, "utils.ts"), "export class Format { method() {} }");
+        File.WriteAllText(Path.Combine(utils, "render.ts"), "export function render() {}");
+
+        var result = Run("generate", "--repo", repo, "--out", bundle, "--no-msbuild");
+
+        Assert.True(result.ExitCode == 0, result.Error);
+        AssertPresent(bundle, "code/typescript/src/utils/format/method");
+        AssertPresent(bundle, "code/typescript/src/utils/format-2/render/render");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Npm_manifest_makes_all_TypeScript_concepts_reachable_from_overview(bool noMsBuild)
+    {
+        using var workspace = new ProducerFixture.TempDir();
+        var repo = Directory.CreateDirectory(Path.Combine(workspace.Path, "repo")).FullName;
+        var bundle = Path.Combine(workspace.Path, "bundle");
+        var src = Directory.CreateDirectory(Path.Combine(repo, "src")).FullName;
+        File.WriteAllText(Path.Combine(repo, "package.json"), """{"name":"web-app"}""");
+        File.WriteAllText(Path.Combine(src, "main.ts"), "export function render() {}");
+
+        var result = noMsBuild
+            ? Run("generate", "--repo", repo, "--out", bundle, "--no-msbuild")
+            : Run("generate", "--repo", repo, "--out", bundle);
+
+        Assert.True(result.ExitCode == 0, result.Error);
+        Assert.Contains("all 2 `code` concept(s) are reachable from `overview`", result.Error, StringComparison.Ordinal);
+        Assert.Contains("](/code/typescript/src/main.md)", File.ReadAllText(ConceptPath(bundle, "packages/web-app")), StringComparison.Ordinal);
+        Assert.DoesNotContain("source-ownership map", result.Error, StringComparison.Ordinal);
+        var validation = Run("validate", "--okf", bundle);
+        Assert.Equal(0, validation.ExitCode);
+        Assert.Contains("0 error(s)", validation.Output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("src/widget.test.ts")]
+    [InlineData("src/widget.spec.ts")]
+    [InlineData("src/widget.test.tsx")]
+    [InlineData("src/widget.spec.tsx")]
+    [InlineData("src/__tests__/widget.ts")]
+    [InlineData("src/__mocks__/widget.ts")]
+    public void TypeScript_test_sources_require_include_tests(string path)
+    {
+        using var workspace = new ProducerFixture.TempDir();
+        var snapshot = new RepositorySnapshot(workspace.Path, "repo", [], []);
+
+        Assert.False(FileEligibility.IsEligible(path, snapshot, ScopeOptions.Default));
+        Assert.True(FileEligibility.IsEligible(path, snapshot, ScopeOptions.Default with { IncludeTests = true }));
+    }
+
+    [Fact]
+    public void TypeScript_declaration_files_stay_out_of_scope_even_with_include_tests()
+    {
+        using var workspace = new ProducerFixture.TempDir();
+        var snapshot = new RepositorySnapshot(workspace.Path, "repo", [], []);
+
+        Assert.False(FileEligibility.IsEligible("src/widget.d.ts", snapshot, ScopeOptions.Default with { IncludeTests = true }));
+    }
+
+    [Fact]
     public void The_validate_verb_reports_a_conformant_bundle_and_exits_zero()
     {
         // Nothing in the solution called Run("validate", ...) at all, so everything the composition

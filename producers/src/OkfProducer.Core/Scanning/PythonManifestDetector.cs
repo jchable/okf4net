@@ -20,7 +20,7 @@ internal sealed class PythonManifestDetector : IPackageManifestDetector
             .ThenBy(name => name, StringComparer.Ordinal);
         foreach (var name in candidates)
         {
-            if (scan.ReadRootManifest(name) is not null)
+            if (scan.ReadRootManifest(name, allowUtf16: true) is not null)
             {
                 yield return new PackageManifest("python", name, scan.RepositoryName, null);
                 yield break;

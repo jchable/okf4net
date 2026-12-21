@@ -224,20 +224,9 @@ internal static class GenerateRun
                 // links are name matches, and §2.1's whole point is that a name match on an ambiguous
                 // name is refused rather than guessed, so what an operator loses here is edges.
                 //
-                // And the SECOND cost, which this note used to leave to a reader of the generic
-                // "no source-ownership map" note further down: §5.1's ownership map is built from the
-                // Compile item sets this stage asks MSBuild for, so skipping the stage leaves it null
-                // and ConceptGenerator.AttributePackages emits no package -> namespace link at all.
-                // That is a missing level of the containment spine, not a missing edge, and under
-                // --update it overwrites previously-good packages/ concepts with link-less ones.
                 note("--no-msbuild was passed, so no `dotnet msbuild` was spawned and no project was"
-                    + " compiled. Two things are lost, not one. (1) Every `## Calls` link in this bundle"
-                    + " comes from the name-matching baseline alone, and an inter-type ambiguity it"
-                    + " cannot settle is left unlinked. (2) There is no source-ownership map either --"
-                    + " it is built from the same MSBuild query -- so NO `packages` -> namespace"
-                    + " containment link is emitted, and under --update that overwrites the ones a"
-                    + " previous run had. Drop --no-msbuild on a repository you are willing to build to"
-                    + " get both back.");
+                    + " compiled. Call links come from the name-matching baseline alone. MSBuild package containment"
+                    + " links require compiler inputs, and --update removes those links from previous runs.");
             }
             else if (projectPaths.Count > 0)
             {
@@ -262,9 +251,9 @@ internal static class GenerateRun
                             + " finished, so the stage was abandoned whole and this run resolved calls with the"
                             + " name-matching baseline alone. The two losses are the same ones --no-msbuild"
                             + " carries. (1) Every `## Calls` link here is a name match, and an inter-type"
-                            + " ambiguity it cannot settle is left unlinked. (2) There is no source-ownership map,"
-                            + " so NO `packages` -> namespace containment link is emitted, and under --update that"
-                            + " overwrites the ones a previous run had. Raise the budget, or drop --roslyn-timeout"
+                            + " ambiguity it cannot settle is left unlinked. (2) MSBuild package containment links"
+                            + " require compiler inputs, and --update removes those links from previous runs."
+                            + " Raise the budget, or drop --roslyn-timeout"
                             + " to let the stage take as long as it takes.");
                     }
                 }
@@ -763,9 +752,8 @@ internal static class GenerateRun
         {
             note(
                 "MSBuild could not report the compiler inputs of any project (no `dotnet` on PATH, or a"
-                + " repository that has never been restored), so this run has no source-ownership map and emits"
-                + " no package -> namespace containment link. Restoring the repository (`dotnet restore`) is what"
-                + " fixes it; nothing here is derived from the directory tree instead.");
+                + " repository that has never been restored). MSBuild package containment links require"
+                + " a source-ownership map. Run `dotnet restore` for a repository you are willing to build.");
             return null;
         }
 
