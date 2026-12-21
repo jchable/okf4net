@@ -228,6 +228,11 @@ export default function Mcp() {
           </p>
           <pre className="block" dangerouslySetInnerHTML={{ __html: cursorConfigHtml }} />
           <p>
+            In <strong>VS Code</strong> (agent mode), the same server goes in a workspace <code>.mcp.json</code>{' '}
+            (a top-level <code>mcpServers</code> object with <code>"type": "stdio"</code>) or in the editor-managed{' '}
+            <code>.vscode/mcp.json</code> (a <code>servers</code> object); the server README has both snippets.
+          </p>
+          <p>
             The essentials for any client are the same three: run <code>okf-mcp</code>, pass the bundle path as the
             first argument (or set <code>OKF_BUNDLE_ROOT</code>), and let it talk MCP over stdio.
           </p>

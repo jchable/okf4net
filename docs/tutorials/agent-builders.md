@@ -317,7 +317,7 @@ type: Note
 title: Purchaser FAQ
 description: Who counts as a purchaser.
 generated:
-  by: okf4net/0.8.1
+  by: okf4net/0.9.0
   at: 2026-12-18T11:11:34Z
 ```
 ````
@@ -476,7 +476,7 @@ node mcp-check.mjs dotnet path/to/okf4net/src/OKF4net.Mcp/bin/Debug/net10.0/okf-
 ```
 
 ```text
-server: okf 0.8.1
+server: okf 0.9.0
 protocol: 2025-06-18
   okf_read_concept
   okf_browse
@@ -505,7 +505,7 @@ OKF_MCP_WRITABLE=1 node mcp-check.mjs dotnet path/to/okf4net/src/OKF4net.Mcp/bin
 ```
 
 ```text
-server: okf 0.8.1
+server: okf 0.9.0
 protocol: 2025-06-18
   okf_read_concept
   okf_browse

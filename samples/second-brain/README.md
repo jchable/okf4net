@@ -264,7 +264,7 @@ bundle copy: <temp>/okf-second-brain-7a8f4a95
 server: dotnet run --no-build --project <repo>\src\OKF4net.Mcp -- <copy>
 
 == initialize
-  server: okf 0.8.1, protocol 2025-06-18
+  server: okf 0.9.0, protocol 2025-06-18
 
 == tools/list
   12 tools: okf_read_concept, okf_browse, okf_graph, okf_search, okf_audit, okf_write_concept, okf_verify, okf_append_log, okf_regenerate_indexes, okf_validate_bundle, okf_changes_since, okf_get_computation

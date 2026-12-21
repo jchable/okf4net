@@ -8,6 +8,38 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-21
+
+### Highlights
+
+- **OKF v0.3 is the conformance target.** `OkfSpec.Version` is `"0.3"`: a YAML 1.2 Core Schema
+  frontmatter reader, concept membership, links and path fields, trust and freshness, reserved files,
+  log and index handling and attested-computation diagnostics follow the vendored spec. The section
+  "Spec conformance: OKF v0.3" summarises it, "Known limits" and `docs/spec-conformance/` list what is
+  not covered and the documented divergences. This release does not claim full conformance.
+- **Large bundles (#153).** Opt-in compact UTF-8 bodies and evictable bodies with exact or FAST search
+  (`BundleLoadOptions.BodyOptions`), with explicit reporting of every concept scored without its body.
+- **`okf passages` (#282):** JSONL passages for RAG pipelines. **Typed write results (#262).**
+  **Concurrent writers (#178):** a per-user OS lock around the filesystem provider's commit.
+  **Opt-in own-write publication (#179).**
+- **`okfgen`:** Python, Go and Rust package detection, a TypeScript code graph, a tool package about a
+  third of its former size, and a re-measured decision to keep MSBuild queries sequential.
+- **Licences and docs:** `okf-mcp` ships third-party notices, the Native AOT archives carry the .NET
+  runtime licence texts (#312, #325); `okf-mcp` with VS Code (#16), `okf validate` in CI (#161) and a
+  walkthrough converting a real project's docs (#164).
+
+### Breaking changes at a glance
+
+- Loaded bundle documents hand out editable copies of their frontmatter and every collection a `Bundle`
+  exposes is read-only (#181).
+- Documents of an opt-in evictable load refuse the synchronous `Body` and related members (#153).
+- `okfgen` output keys and `okf_version: "0.3"`, `OkfSpec.Version` is `"0.3"` (rebuild callers of the
+  public constant), and the other items listed under "Changed (breaking)" below.
+- `okf verify --dry-run` now reports refusals and `okf index` leaves a displaced-fence root as it is
+  (#333, #334). A storage failure during an exact-name lookup fails the load instead of reading as an
+  absent object (#278).
+
+
 ### Spec conformance: OKF v0.3
 
 - YAML 1.2 Core Schema frontmatter, preserved extension keys, and diagnostics
@@ -20,12 +52,6 @@ and this project adheres to
 - Root index metadata, reserved-file validation, structured log handling, and
   clearer attested-computation diagnostics. New producer bundles can declare
   v0.3 through the opt-in index API.
-
-### Fixed
-
-- **Evictable computation files (#153, OKF v0.3 §10.2, §10.3).** When
-  `okf_get_computation` cannot show the computation file, the handle schedules
-  a reload so a later call can show the file after it becomes available.
 
 ### Changed
 
@@ -71,30 +97,6 @@ and this project adheres to
   and the second-brain sample declare v0.3. Tutorials and website links now
   refer to the current upstream and the v0.3 spec, including Appendix B.1
   for the legacy timestamp and citations fallbacks.
-
-### Changed (breaking)
-
-- **Opt-in evictable bodies (#153).** `OkfDocument.Body`, `Links()`,
-  `Citations()`, `UsesLegacyCitations()`, and `Serialize()` throw on evictable
-  documents. `Sources()` throws when it needs the legacy body fallback, and
-  `Computation()` throws when it needs to inspect the body. Use `GetBodyAsync`,
-  `MaterializeAsync`, or `ComputationAsync` for these operations. `Equals`
-  compares evictable bodies by key and version, and by resident bytes when
-  there is no version. An evictable document compares unequal to its
-  materialized copy.
-  Use `ConceptSearch.SearchAsync`, `BundleValidator.ValidateAsync`, and
-  `SiteModel.BuildAsync` on evictable images. `PassageExport.Enumerate` (#282)
-  refuses an evictable image with a fixed message: load with the default or
-  Compact storage to export passages (`okf passages` always does). For attested computations, use
-  `AttestationOrchestrator.CaptureAsync` because synchronous capture can throw
-  while a read is pending.
-- Loaded bundle documents now return isolated, editable frontmatter instances,
-  and root-index extensions return editable copies. The shared bundle's
-  collections are read-only. Keep the edited frontmatter and pass it to
-  `BundleConceptWriter` to save it (#181, OKF v0.3 §3.2, §4.1, §6.4 and §8.1).
-  For frontmatter containing `.nan`, `doc.Frontmatter.Equals(doc.Frontmatter)`
-  is false because each read returns a new instance and NaN compares unequal
-  to itself, so edit-detection code should keep one copy.
 
 ### Added
 
@@ -205,6 +207,29 @@ and this project adheres to
   ceilings now include calibrated retained classification storage as well as keys/text.
 
 ### Changed (breaking)
+
+- **Opt-in evictable bodies (#153).** `OkfDocument.Body`, `Links()`,
+  `Citations()`, `UsesLegacyCitations()`, and `Serialize()` throw on evictable
+  documents. `Sources()` throws when it needs the legacy body fallback, and
+  `Computation()` throws when it needs to inspect the body. Use `GetBodyAsync`,
+  `MaterializeAsync`, or `ComputationAsync` for these operations. `Equals`
+  compares evictable bodies by key and version, and by resident bytes when
+  there is no version. An evictable document compares unequal to its
+  materialized copy.
+  Use `ConceptSearch.SearchAsync`, `BundleValidator.ValidateAsync`, and
+  `SiteModel.BuildAsync` on evictable images. `PassageExport.Enumerate` (#282)
+  refuses an evictable image with a fixed message: load with the default or
+  Compact storage to export passages (`okf passages` always does). For attested computations, use
+  `AttestationOrchestrator.CaptureAsync` because synchronous capture can throw
+  while a read is pending.
+- Loaded bundle documents now return isolated, editable frontmatter instances,
+  and root-index extensions return editable copies. The shared bundle's
+  collections are read-only. Keep the edited frontmatter and pass it to
+  `BundleConceptWriter` to save it (#181, OKF v0.3 §3.2, §4.1, §6.4 and §8.1).
+  For frontmatter containing `.nan`, `doc.Frontmatter.Equals(doc.Frontmatter)`
+  is false because each read returns a new instance and NaN compares unequal
+  to itself, so edit-detection code should keep one copy.
+
 
 - **`okfgen` output and updates (OKF v0.3 §4.1, §5.2, §8.1, lot 8).** New
   bundles declare `okf_version: "0.3"`. The producer emits
@@ -5706,7 +5731,8 @@ host-scopeable long-term memory — all built on the same zero-dependency core.
 - Relicensed from Apache-2.0 to LGPL-3.0-or-later; Apache-2.0 attribution for
   upstream ported portions is preserved in `NOTICE` and `LICENSE.Apache-2.0`.
 
-[Unreleased]: https://github.com/jchable/okf4net/compare/v0.8.1...main
+[Unreleased]: https://github.com/jchable/okf4net/compare/v0.9.0...main
+[0.9.0]: https://github.com/jchable/okf4net/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/jchable/okf4net/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/jchable/okf4net/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jchable/okf4net/compare/v0.6.0...v0.7.0

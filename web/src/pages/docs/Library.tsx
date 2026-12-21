@@ -84,7 +84,12 @@ export default function Library() {
                   reading concepts with at most <code>MaxConcurrentRequests</code> reads in flight. With{' '}
                   <code>MemoryCeilingBytes</code> set, a load whose estimated image
                   (<code>EstimatedMemoryBytes</code>) would exceed it is refused before any read when the listed sizes
-                  already do, otherwise as soon as the running estimate crosses it.{' '}
+                  already do, otherwise as soon as the running estimate crosses it. A host can opt into{' '}
+                  <code>BodyOptions</code> to serve a bundle whose bodies would not fit: <code>Compact</code> keeps
+                  each body as UTF-8, <code>Evictable</code> keeps a skeleton and an LRU of bodies re-read at the
+                  loaded version (synchronous <code>Body</code> then refuses; use <code>GetBodyAsync</code> and{' '}
+                  <code>ConceptSearch.SearchAsync</code>, whose coverage reports every concept scored without its
+                  body).{' '}
                   <code>Load(string)</code> is the same implementation over a <code>FileSystemBundleProvider</code>,
                   through a bridge that never waits.
                 </>,
