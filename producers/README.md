@@ -514,6 +514,62 @@ behind; choosing "follow" keeps the current behaviour and the current exposure. 
 have a real cost and neither was picked here. A maintainer changing either site should settle
 this first, and change both.
 
+### Parallel MSBuild query measurement (#172)
+
+Queries remain sequential. The September 2026 experiment lost projects on a cold tree
+when queries built the same reference into a shared `obj/` directory. E13 disabled those
+builds and redirected generated inputs to scratch. The 2026-12-21 re-measurement used
+.NET SDK 11.0.101 on Windows 11 build 26300 with 20 logical processors, and a generated
+graph of 24 SDK-style `net10.0` projects in four layers of six. Every project outside the
+first layer referenced the one six positions earlier. Projects in the last five
+columns also referenced `P00` directly. Each project used implicit usings and one
+source file.
+
+The harness restored the fixture once, called the unmodified
+`MsBuildProjectQuery.Query(project, scratch)` in project path order (degree 1) or through
+`Parallel.For` with the stated `MaxDegreeOfParallelism`, and timed only the query loop.
+Cold means restored but with no `bin/` or query scratch from a previous pass. Warm means
+an immediate repeat reusing both. The project and scratch paths were fixed across runs
+so the serialized query results and hashes of scratch-generated C# could be compared
+byte for byte. The commands ran from the worktree root.
+
+```powershell
+dotnet restore bin/issue172/RestoreFixture.csproj -p:NuGetAudit=false
+dotnet build bin/issue172/QueryBench.csproj -c Release -p:NuGetAudit=false
+dotnet bin/issue172/bin/Release/net10.0/OkfProducer.Tests.dll bin/issue172/repo 1 2 4 8
+dotnet build bin/issue172/QueryBench.csproj -c Release --no-restore
+dotnet bin/issue172/bin/Release/net10.0/OkfProducer.Tests.dll bin/issue172/repo --cold-only 8 8 8 8 8 8 8 8 8 8
+```
+
+Each child ran the following command from its project directory, with `$project` set
+to the absolute project path and `$intermediate` to the per-project scratch path.
+
+```powershell
+dotnet msbuild $project -nodeReuse:false -p:BuildProjectReferences=false "-p:IntermediateOutputPath=$intermediate" `
+  -t:ResolveReferences -t:GenerateGlobalUsings -t:GenerateAssemblyInfo -t:AddImplicitDefineConstants `
+  -getItem:ReferencePath -getItem:Compile -getProperty:DefineConstants -getProperty:LangVersion `
+  -getProperty:Nullable -getProperty:AllowUnsafeBlocks -getProperty:TargetFramework -getProperty:OutputType `
+  -getProperty:AssemblyName -getProperty:SignAssembly -getProperty:KeyOriginatorFile -getProperty:AssemblyOriginatorKeyFile
+```
+
+| Degree | Cold (seconds) | Warm (seconds) |
+|---:|---:|---:|
+| 1 | 21.462 | 21.507 |
+| 2 | 12.814 | 14.036 |
+| 4 | 6.404 | 6.028 |
+| 8 | 3.490 | 3.722 |
+
+Ten further cold runs at degree 8 took 4.343, 5.147, 4.989, 4.665, 3.805,
+3.688, 3.595, 3.431, 3.552 and 3.310 seconds. All runs returned 24 results
+byte-identical to the sequential cold baseline and preserved the scanned files
+and their hashes. Every cold run created 72 directories (`bin/Debug/net10.0/`
+and its parents for each project). Every warm run added zero directories.
+
+Degree 8 cleared the 25% speed threshold, but the cold tree changed. An opt-in
+switch alone would also leave repository-authored MSBuild logic free to write
+outside scratch from several processes. The production loop stays sequential
+and retains its existing deadline handling.
+
 ### What `--repo-url` changes, and what each family does without it
 
 **With** a repo URL and a ref, there is one rule and no family is exempt: `resource` is a
@@ -542,29 +598,33 @@ Measured on this repository (701 concepts, `okf validate`, 2026-09-03): with
 Stripping `resource` from those same 10 concepts by hand gives **701** as well, which is
 the "costs the same" claim above, measured rather than assumed.
 
-## Packaging — a manual release step, not a guarantee
+## Packaging
 
 `okfgen` packs as a **RID-specific `dotnet tool`**: one pointer package plus one
-package per RID (`win-x64`, `linux-x64`, `osx-arm64`). A portable tool package would
-carry every RID's tree-sitter natives at once (~590 MB), and they cannot be trimmed by
-hand — `deps.json` is what feeds `NATIVE_DLL_SEARCH_DIRECTORIES`, not the contents of
-the folder.
+package per RID (`win-x64`, `linux-x64`, `osx-arm64`). The RID build filters
+`TreeSitter.DotNet`'s native assets before the SDK copies them and generates
+`deps.json`. This keeps the tree-sitter engine and the grammar for each registered
+profile. The dependency manifest feeds `NATIVE_DLL_SEARCH_DIRECTORIES` when the
+installed tool loads a grammar.
 
 ```sh
 dotnet pack producers/src/OkfProducer.Cli -c Release
 ```
 
-Expect four packages in `producers/src/OkfProducer.Cli/bin/Release/`. Measured on
-2026-09-01, version 0.1.0. **The size that matters is the installed one** — what a
-`dotnet tool install` leaves on disk; the download column is given because it is what
-the feed serves, not as a second target:
+Expect four packages in `producers/src/OkfProducer.Cli/bin/Release/`. On 2026-12-21,
+SDK 11.0.101 and `win-x64` tool version 0.1.0, local packing and installation
+measured the following sizes in bytes.
 
-| Package | Installed | Download |
-|---|---|---|
-| `OkfProducer.Cli.0.1.0.nupkg` (pointer) | — | 2 KB (5 entries, no payload) |
-| `OkfProducer.Cli.win-x64.0.1.0.nupkg` | 87.6 MB | 13.3 MB |
-| `OkfProducer.Cli.linux-x64.0.1.0.nupkg` | 83.7 MB | 11.6 MB |
-| `OkfProducer.Cli.osx-arm64.0.1.0.nupkg` | 80.7 MB | 11.5 MB |
+| Measurement | Before #170 | After #170 |
+|---|---:|---:|
+| RID archive | 14,395,154 | 7,787,228 |
+| Extracted RID archive | 93,515,528 | 27,384,967 |
+| Installed RID tool payload | 93,513,193 | 27,382,632 |
+| Entire tool directory, including cached archives | 122,318,634 | 42,970,419 |
+
+The pointer archive was 1,986 bytes in both packs. The local installation of the
+smaller package ran `okfgen --version` and generated and validated a C# bundle with
+zero errors.
 
 **Every sub-package must be pushed, not only the pointer** — the pointer contains
 nothing but `DotnetToolSettings.xml`, and an install resolves the RID package from the
@@ -572,18 +632,10 @@ feed. `ToolPackageRuntimeIdentifiers` **without** `RuntimeIdentifiers` fails
 `dotnet pack` with `NETSDK1047`; both properties are set in the `.csproj` and the
 comment there says why.
 
-**This is a manual step performed at release time, and it is not covered by any
-test.** `producers/` is outside CI, so a per-RID `dotnet tool install` smoke test
-cannot be honest: nothing would run it. Verifying the pack means running the command
-above and, for a real release, installing the resulting package on each target OS by
-hand. Saying otherwise would claim coverage that does not exist.
-
-Two related facts, recorded rather than fixed. The installed size is dominated by
-grammars this producer never loads (`verilog` 17.3 MB, `razor` 10.5 MB, `cpp` 5.1 MB
-on `linux-x64`), which cannot be removed one file at a time — `deps.json` is what feeds
-`NATIVE_DLL_SEARCH_DIRECTORIES`, not the contents of the folder. Getting the
-**installed** size below ~40 MB is a documented follow-up, not a v1 promise; the design
-spec's "~69 MB" was an estimate of that same installed dimension and came in low.
+The standalone producer suite runs `ToolPackageTests`, which packs a RID tool and
+compares the native libraries in both the archive and `deps.json` with the grammars
+registered by the CLI. For a release, install the resulting package on each target OS
+and run `okfgen --version` and a generation smoke test.
 
 None of this is applied to `src/OKF4net.Mcp`, which has real users and declares no
 `RuntimeIdentifier(s)` — so .NET 10's RID-specific tool behaviour does not touch it.

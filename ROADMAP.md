@@ -181,13 +181,24 @@ are the concrete entry points.
     **not** go into CI: it stays outside `OKF4net.sln`/`ci.yml`. Two consequences, both accepted.
     The guarantee is local and it is one command, stated at the top of
     [`producers/README.md`](producers/README.md): `dotnet test producers/OkfProducer.sln`, run
-    before touching the producer and after any public `OKF4net` API change. And the per-RID
-    packaging smoke test cannot be a guarantee without CI, so it is a **documented manual step at
-    release time**, described as such rather than implied to be covered.
+    before touching the producer and after any public `OKF4net` API change. Installing each
+    RID package remains a manual release step.
   - **Documented.** [`producers/README.md`](producers/README.md) carries the flag surface, the
     verification command, the packaging step and the project layout.
+  - **Measured and dropped: parallel `dotnet msbuild` queries (#172).** The 2026-09-15
+    experiment reduced wall time by 37–40% but silently lost projects on a cold tree to
+    MSB3491 collisions in a shared referenced project's `obj/`. Re-measured after E13 on
+    2026-12-21 with 24 restored projects. Degree 8 cut cold query time from 21.462 s to
+    3.490 s, and the query results matched the sequential results byte for byte. Every cold
+    run still created 72 directories under the scanned tree. The unchanged-tree requirement
+    therefore fails, and repository-authored MSBuild logic can still write outside scratch.
+    Queries remain sequential. See [the commands and measurements](producers/README.md#parallel-msbuild-query-measurement-172).
 
   Fixed:
+  - **Per-RID tool packages carried unused grammars (#170).** The SDK now uses the
+    same filtered tree-sitter asset list for the published files and `deps.json`.
+    The installed Windows payload fell from 93.5 MB to 27.4 MB. The local producer
+    suite packs a RID package and checks both lists against the registered profiles.
   - **`LiftedMarkdown`'s escaping rules are a copy of a scanner that has since been rewritten.**
     Fixed (#111): `LiftedMarkdown` still *prefers* its own rendering of lifted text, but it now
     asks `LinkScanner.ExtractLinks` on what it is about to emit and falls back to an encoded form

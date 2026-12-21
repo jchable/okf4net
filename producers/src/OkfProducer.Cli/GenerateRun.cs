@@ -114,6 +114,8 @@ internal sealed record GenerateRequest(
 /// </summary>
 internal static class GenerateRun
 {
+    internal static IReadOnlyList<LanguageProfile> CodeProfiles { get; } = [CSharpProfile.Instance];
+
     /// <summary>
     /// The concept-id prefix this producer owns, and therefore the only subtree pruning may ever
     /// touch. The same value <c>ProducerFixture</c> passes, for the same reason.
@@ -206,7 +208,7 @@ internal static class GenerateRun
 
         if (!request.NoCode)
         {
-            profiles = [CSharpProfile.Instance];
+            profiles = CodeProfiles;
             var resolvers = new List<ISymbolResolver> { new NameMatchResolver() };
             var projectPaths = CSharpProjectPaths(snapshot);
             projectsDetected = projectPaths.Count;

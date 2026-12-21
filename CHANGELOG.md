@@ -23,6 +23,9 @@ and this project adheres to
 
 ### Changed
 
+- **`okfgen` MSBuild queries (#172).** Queries still run one project at a time.
+  The new benchmark found faster parallel queries, but a cold run still creates
+  output directories in the scanned repository.
 - **Index regeneration (OKF v0.3 §8).** Keeps a non-empty subdirectory description
   from the parent index only when the newly computed description starts with
   `Contains N: ` (`N` is one or more digits) and the existing description falls
@@ -766,6 +769,9 @@ and this project adheres to
 
 ### Fixed
 
+- **`okfgen` tool package size (#170).** RID-specific packages now ship the
+  tree-sitter engine and the grammars used by registered language profiles.
+  The installed Windows payload dropped from 93.5 MB to 27.4 MB.
 - The `okf` and `okf-render` release archives now include the linked .NET runtime's MIT licence and third-party notices. The `okf` archive also includes the project's notice and licence texts, which `install.sh` installs alongside the runtime notices (#325).
   Release packaging checks that the notices match the runtime pack resolved during publish.
 - The `okf-mcp` tool package redistributes its dependencies, as a .NET tool package does, and did not say so nor carry their licences: `NOTICE`, which it ships, stated that nothing this project builds includes third-party code. The package now holds `THIRD-PARTY-NOTICES.md` and `third-party-licenses/`, and `NOTICE` and the README say what is redistributed, the .NET runtime compiled into the Native AOT binaries included (#312).
