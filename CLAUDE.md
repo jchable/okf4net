@@ -171,8 +171,12 @@ attributes cannot be read. **`producers/` is
 outside CI by decision (2026-08-01), not by omission**, so the guarantee is one
 local command — `dotnet test producers/OkfProducer.sln` — stated at the top of
 `producers/README.md`; run it before touching the producer and after any public
-`OKF4net` API change. Remaining follow-ups (more ecosystems, per-RID package
-weight) are tracked as issues #169 and #170.
+`OKF4net` API change. Since 0.9.0 it detects npm, NuGet, Python, Go and Rust
+packages through `IPackageManifestDetector` and builds a syntax-level TypeScript
+code graph beside the C# one (#169; language-aware name joins); the tool package
+carries only the grammars the producer registers (#170, guarded by
+`ToolPackageTests`); MSBuild queries stay sequential after a re-measurement
+(#172, `producers/tools/issue172-bench`). Further ecosystems remain open.
 
 ## graphify
 
