@@ -48,6 +48,7 @@ public static class PassageSplitter
         var nextHeading = 0;
         var nextAtomicBlock = 0;
         var firstLine = 0;
+        var foldedTitle = budget is null ? string.Empty : PassageText.FoldHeaderTitle(contextTitle);
 
         for (var i = 0; i < lines.Count; i++)
         {
@@ -88,7 +89,7 @@ public static class PassageSplitter
                 return;
             }
 
-            var prefix = PassageText.Prefix(PassageText.Header(contextTitle, headings));
+            var prefix = PassageText.Prefix(PassageText.Header(foldedTitle, headings));
             if (Measure(prefix + text) <= budget.MaxSize)
             {
                 sections.Add(new PassageSection(headings, text, 0, false));
@@ -164,7 +165,7 @@ public static class PassageSplitter
                 var insideAtomicBlock = nextAtomicBlock < outline.AtomicBlocks.Count
                     && outline.AtomicBlocks[nextAtomicBlock].FirstLine <= i + 1;
                 var line = lines[i];
-                if (!insideAtomicBlock && normalized.AsSpan(line.Start, line.ContentEnd - line.Start).IndexOfAnyExcept(' ', '\t') < 0)
+                if (!insideAtomicBlock && PassageText.IsBlankLine(normalized.AsSpan(line.Start, line.ContentEnd - line.Start)))
                 {
                     afterSeparator = hasContent;
                     continue;

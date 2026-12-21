@@ -102,10 +102,10 @@ public class LinksTests
     }
 
     [Fact]
-    public void Complete_tag_followed_by_nbsp_does_not_open_html_block()
+    public void Complete_tag_followed_by_nbsp_opens_type_seven_html_block()
     {
-        // CommonMark §4.6: a kind-7 HTML block needs only spaces/tabs after the tag.
-        Assert.Equal(["a.md"], LinkScanner.ExtractLinks("<span>\u00A0\n[x](a.md)\n").Select(l => l.Target));
+        // commonmark.js accepts trailing Unicode whitespace for a type-7 HTML block.
+        Assert.Empty(LinkScanner.ExtractLinks("<span>\u00A0\n[x](a.md)\n"));
     }
 
     [Fact]

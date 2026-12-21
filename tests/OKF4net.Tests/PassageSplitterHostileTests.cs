@@ -112,8 +112,9 @@ public class PassageSplitterHostileTests
         Assert.InRange(work.VisitedLines, lineCount, 2L * lineCount);
 
         var inputSize = (long)PassageText.CountCodePoints(normalized);
+        var foldedTitle = PassageText.FoldHeaderTitle(title);
         var outputSize = sections.Sum(section =>
-            (long)PassageText.CountCodePoints(PassageText.EmbedText(PassageText.Header(title, section.Headings), section.Text)));
+            (long)PassageText.CountCodePoints(PassageText.EmbedText(PassageText.Header(foldedTitle, section.Headings), section.Text)));
         var maximum = budget.Measure is null
             ? 2 * inputSize + 3 * outputSize
             : 4 * (inputSize + outputSize) * (1 + Math.Log2(Math.Max(1, lineCount)));

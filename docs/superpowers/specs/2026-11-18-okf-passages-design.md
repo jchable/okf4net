@@ -81,9 +81,9 @@ de code et de HTML, bornes incluses. Les numéros de ligne sont ceux de
 ### 2.3 Prérequis partagés
 
 - **A — Espaces Markdown.** La clôture d'une fence et le soulignement setext
-  d'un heading acceptent déjà l'espace et la tabulation exclusivement. La même
-  règle s'applique après la balise HTML seule (CommonMark §4.6). Un U+00A0 après
-  la balise laisse visibles les liens du paragraphe (§6).
+  d'un heading acceptent déjà l'espace et la tabulation exclusivement. Le
+  découpage suit le plan Markdown partagé pour les blocs HTML de type 7, qui
+  reconnaît une balise suivie d'un U+00A0 comme commonmark.js.
 - **B — Plages de blocs.** Les plages sont enregistrées au moment où la passe
   classe les lignes. Le code indenté conserve les blancs entre deux lignes du
   même bloc et exclut ceux de fin. Un changement de conteneur clôt le bloc.
@@ -321,14 +321,16 @@ selon `Trust.CurrentEvents` et l'audit (§5.2–§5.3).
 **Troncature.** Un « élément tronqué » fait **au plus 200 points de code,
 ellipse comprise** : au-delà, on garde les 199 premiers, on retire les espaces
 finaux et on ajoute `…`. C'est la coupe des descriptions du site index du
-viewer, **extraite dans le cœur et partagée** (le viewer y ajoute, avant, son
-propre repli des espaces, que l'export n'applique pas). Elle s'applique à chaque
+viewer, **extraite dans le cœur et partagée** (le viewer y ajoute son propre
+repli des espaces avant la coupe). Elle s'applique à chaque
 élément de `headings`, et à la **copie** du titre (ou de l'id) dans l'en-tête
 de `embedText`. Le champ JSON `title` reste **intégral**, comme les autres
 métadonnées du concept (§4.3, §8). `text` n'est jamais tronqué.
 
 **En-tête de `embedText`** : le titre du concept (ou son id s'il n'a pas de
-titre), puis chaque élément de `headings`, tronqués, joints par ` > `. Pour le
+titre), puis chaque élément de `headings`, tronqués, joints par ` > `. Avant la
+troncature, chaque suite de blancs et de fins de ligne dans la copie du titre
+est remplacée par une espace. Pour le
 préambule, le titre seul. Avec au plus 7 éléments (titre + 6 niveaux), l'en-tête
 fait au plus 7 × 200 + 6 × 3 = 1 418 points de code, et le préfixe
 1 420 avec sa ligne vide (un id utilisé à la place du titre est tronqué de la

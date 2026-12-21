@@ -75,6 +75,7 @@ public static class PassageExport
             var conceptId = finding.Id.ToString();
             var title = finding.Title ?? conceptId;
             var sections = PassageSplitter.Split(concept.Document.Body, title, budget);
+            var foldedTitle = PassageText.FoldHeaderTitle(title);
             var paths = new List<string>();
             var occurrences = new Dictionary<(string Parent, string Slug), int>();
             // Typed frontmatter applies the §11.2 absence rule. Audit uses the
@@ -107,7 +108,7 @@ public static class PassageExport
 
                 var sectionId = conceptId + "#" + path;
                 var headings = section.Headings.Select(PassageText.TruncateElement).ToArray();
-                var header = PassageText.Header(title, section.Headings);
+                var header = PassageText.Header(foldedTitle, section.Headings);
                 for (var i = first; i < afterLast; i++)
                 {
                     var piece = sections[i];
@@ -152,7 +153,7 @@ public static class PassageExport
     {
         var section = sections[first];
         var start = section.Headings.Count == 0 ? 0 : TextLines.Next(section.Text, 0).TerminatorEnd;
-        if (!section.Text.AsSpan(start).IsWhiteSpace())
+        if (ContainsNonBlankLine(section.Text, start))
         {
             return true;
         }
@@ -160,12 +161,28 @@ public static class PassageExport
         // A section's pieces collectively cover its original text. Skip its heading only once.
         for (var i = first + 1; i < afterLast; i++)
         {
-            if (!sections[i].Text.AsSpan().IsWhiteSpace())
+            if (ContainsNonBlankLine(sections[i].Text, 0))
             {
                 return true;
             }
         }
 
         return false;
+
+        static bool ContainsNonBlankLine(string text, int start)
+        {
+            while (start < text.Length)
+            {
+                var line = TextLines.Next(text, start);
+                if (!PassageText.IsBlankLine(text.AsSpan(start, line.ContentEnd - start)))
+                {
+                    return true;
+                }
+
+                start = line.TerminatorEnd;
+            }
+
+            return false;
+        }
     }
 }

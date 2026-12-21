@@ -80,6 +80,17 @@ public class PassageSplitterTests
     }
 
     [Theory]
+    [InlineData("\u00A0")]
+    [InlineData("\u3000")]
+    public void Type_seven_html_hides_headings_until_a_blank_line(string trailingWhitespace)
+    {
+        // The passage splitter follows the shared outline.
+        var preamble = "<span>" + trailingWhitespace + "\n# Hidden\nx\n\n";
+        const string section = "# H\nbody\n";
+        AssertSections(preamble + section, ([], preamble), (["H"], section));
+    }
+
+    [Theory]
     [InlineData("    ```\n")]
     [InlineData("```a`b\n")]
     [InlineData("- ~~~\n  # hidden\n\n  ~~~\n")]

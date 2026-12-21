@@ -771,6 +771,10 @@ and this project adheres to
 
 ### Fixed
 
+- `okf passages` keeps sections with nonblank Unicode whitespace in Markdown
+  (OKF v0.3 §4.2) and folds multiline titles to a single line in embedding
+  headers. Passage boundaries follow the shared parser's handling of type-7
+  HTML blocks (#282).
 - The `okf` and `okf-render` release archives now include the linked .NET runtime's MIT licence and third-party notices. The `okf` archive also includes the project's notice and licence texts, which `install.sh` installs alongside the runtime notices (#325).
   Release packaging checks that the notices match the runtime pack resolved during publish.
 - The `okf-mcp` tool package redistributes its dependencies, as a .NET tool package does, and did not say so nor carry their licences: `NOTICE`, which it ships, stated that nothing this project builds includes third-party code. The package now holds `THIRD-PARTY-NOTICES.md` and `third-party-licenses/`, and `NOTICE` and the README say what is redistributed, the .NET runtime compiled into the Native AOT binaries included (#312).

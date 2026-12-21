@@ -1619,7 +1619,7 @@ public static class LinkScanner
         // As in commonmark.js 0.31.2, complete tags that did not match kinds 1–6
         // can start kind 7. A self-closing raw-text tag such as `<script/>` qualifies.
         if (!paragraphOpen && name.Length > 0
-            && new InlineHtml(leaf).TokenEnd(0) is var end and > 0 && leaf.AsSpan(end).IndexOfAnyExcept(' ', '\t') < 0)
+            && new InlineHtml(leaf).TokenEnd(0) is var end and > 0 && leaf.AsSpan(end).IsWhiteSpace())
         {
             return 7;
         }

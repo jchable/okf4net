@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace OKF4net.Internal;
 
@@ -10,6 +11,9 @@ internal static class PassageText
     internal const int SlugLimit = 64;
     internal const string HeaderSeparator = " > ";
     internal const string PrefixTerminator = "\n\n";
+
+    // OKF v0.3 §4.2 uses CommonMark, where a blank line contains only spaces and tabs.
+    internal static bool IsBlankLine(ReadOnlySpan<char> line) => line.IndexOfAnyExcept(' ', '\t') < 0;
 
     /// <summary>Normalizes CRLF and replaces isolated UTF-16 surrogates in a body.</summary>
     internal static string Normalize(string body)
@@ -96,10 +100,12 @@ internal static class PassageText
 
     internal static string TruncateElement(string element) => DisplayText.TruncateCodePoints(element, ElementLimit);
 
-    internal static string Header(string titleOrId, IReadOnlyList<string> rawHeadings)
+    internal static string FoldHeaderTitle(string titleOrId) => Regex.Replace(titleOrId, @"\s+", " ");
+
+    internal static string Header(string foldedTitle, IReadOnlyList<string> rawHeadings)
     {
         var elements = new string[rawHeadings.Count + 1];
-        elements[0] = TruncateElement(titleOrId);
+        elements[0] = TruncateElement(foldedTitle);
         for (var i = 0; i < rawHeadings.Count; i++)
         {
             elements[i + 1] = TruncateElement(rawHeadings[i]);

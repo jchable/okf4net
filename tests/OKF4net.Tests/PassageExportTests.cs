@@ -189,6 +189,19 @@ public class PassageExportTests
     }
 
     [Fact]
+    public void Embedding_header_folds_title_whitespace_before_truncation()
+    {
+        using var dir = new TempDir();
+        const string body = "# H\nbody\n";
+        var spaces = new string(' ', 210);
+        WriteConcept(dir, "c.md", body, $"type: Note\ntitle: \"line1{spaces}\\r\\n\\tline2\\rline3\\nline4\\N\\L\\P\\_line5\"\n");
+
+        var passage = Assert.Single(PassageExport.Enumerate(Bundle.Load(dir.Path)));
+        Assert.Equal($"line1{spaces}\r\n\tline2\rline3\nline4\u0085\u2028\u2029\u00A0line5", passage.Title);
+        Assert.Equal("line1 line2 line3 line4 line5 > H\n\n" + body, passage.EmbedText);
+    }
+
+    [Fact]
     public void Large_ancestor_headings_keep_exported_heading_and_id_sizes_bounded()
     {
         using var dir = new TempDir();
@@ -247,6 +260,16 @@ public class PassageExportTests
     {
         Assert.Empty(Ids(body));
         Assert.Empty(Ids(body, new PassageBudget(1)));
+    }
+
+    [Fact]
+    public void Only_commonmark_blank_lines_are_omitted()
+    {
+        using var dir = new TempDir();
+        WriteConcept(dir, "ws.md", "# A\n \n# B\n\u3000\n# C\nreal\n");
+
+        var passages = PassageExport.Enumerate(Bundle.Load(dir.Path));
+        Assert.Equal(["ws#b", "ws#c"], passages.Select(p => p.Id));
     }
 
     [Fact]
