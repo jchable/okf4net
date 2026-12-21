@@ -9,12 +9,12 @@ namespace OKF4net;
 /// <summary>
 /// Generation of <c>index.md</c> directory listings (OKF v0.3 §8). Regeneration keeps
 /// a subdirectory's non-empty description from an existing parent entry whose link
-/// resolves to the directory or its <c>index.md</c> only when the newly computed
-/// description has the default fallback prefix <c>Contains N: </c> (one or more
-/// digits, then a colon and space) and the existing description falls outside that
-/// pattern. Otherwise, the computed description replaces the existing text,
-/// including hand-written text. The descriptions written in the child entries
-/// feed synthesis for ancestor indexes. Concept descriptions come from frontmatter.
+/// resolves to the directory or its <c>index.md</c> only when the description
+/// computed before carry-over has the default fallback prefix <c>Contains N: </c>
+/// (one or more digits, then a colon and space) and the existing description falls
+/// outside that pattern. Otherwise, the entry is written with the description
+/// synthesized from the descriptions written in its child entries. Concept
+/// descriptions come from frontmatter.
 ///
 /// Some producers synthesize subdirectory descriptions with an LLM; since
 /// OKF tooling must not require any particular model or network access, the
@@ -459,7 +459,7 @@ public static class IndexGenerator
 
         var written = new List<BundleKey>();
         var failed = new List<BundleWriteFailure>();
-        var dirDescriptions = new Dictionary<string, string>(StringComparer.Ordinal);
+        var dirDescriptions = new Dictionary<string, (string Final, Lazy<string>? Computed)>(StringComparer.Ordinal);
         for (var position = 0; position < order.Count; position++)
         {
             var directory = order[position];
@@ -482,6 +482,7 @@ public static class IndexGenerator
             }
 
             var entries = new List<IndexEntry>();
+            Dictionary<string, Lazy<string>>? computedDescriptions = null;
             var names = tree[directory].Keys.ToList();
             names.Sort(PathOrdering.CompareComponentWise);
             foreach (var name in names)
@@ -502,8 +503,13 @@ public static class IndexGenerator
                 }
                 else if (child.IsPrefix && (directories.Contains(path) || existingIndexes.Contains(path) || !markdownDirectories.Contains(path)))
                 {
-                    var description = dirDescriptions.GetValueOrDefault(path, string.Empty);
-                    entries.Add(new IndexEntry("Subdirectories", name, OkfPathResolver.EncodePath($"{name}/{IndexFile}"), description));
+                    var (description, computed) = dirDescriptions.GetValueOrDefault(path);
+                    var link = OkfPathResolver.EncodePath($"{name}/{IndexFile}");
+                    entries.Add(new IndexEntry("Subdirectories", name, link, description ?? string.Empty));
+                    if (computed is not null)
+                    {
+                        (computedDescriptions ??= new(StringComparer.Ordinal)).Add(link, computed);
+                    }
                 }
             }
 
@@ -515,7 +521,7 @@ public static class IndexGenerator
             BeforeLateReparseCheckForTest?.Invoke(directory.Length == 0 ? provider.Location : BundleDisplayPath.Compose(provider.Location, BundleKey.Parse(directory)));
 
             var indexKey = IndexKey(directory);
-            var (writtenEntries, failure) = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, entries, legacy, synchronous, onRootLeft, okfVersionWhenAbsent, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
+            var (writtenEntries, failure) = await WriteIndexAsync(provider, validator, limits, indexKey, isRoot: directory.Length == 0, entries, computedDescriptions, legacy, synchronous, onRootLeft, okfVersionWhenAbsent, written.Count > 0 ? CancellationToken.None : ct).ConfigureAwait(false);
             if (failure is not null)
             {
                 if (failure.Length > 0)
@@ -532,19 +538,14 @@ public static class IndexGenerator
                 continue;
             }
 
-            var pairs = writtenEntries.Select(e => (e.Title, e.Description)).ToList();
-            string desc;
-            if (pairs.Count == 1 && pairs[0].Description.Length != 0)
-            {
-                desc = pairs[0].Description;
-            }
-            else
-            {
-                var rel = legacy ? directory.Replace('/', Path.DirectorySeparatorChar) : directory;
-                desc = synthesize(rel, pairs);
-            }
-
-            dirDescriptions[directory] = desc;
+            var rel = legacy ? directory.Replace('/', Path.DirectorySeparatorChar) : directory;
+            var final = SynthesizeDescription(synthesize, rel, writtenEntries);
+            // A parent's carry-over decision uses the pre-carry-over synthesis throughout
+            // the subtree. Compute it only if the parent's decision can change the text.
+            var computedDescription = computedDescriptions is not null || !entries.SequenceEqual(writtenEntries)
+                ? new Lazy<string>(() => SynthesizeDescription(synthesize, rel, entries, computedDescriptions))
+                : null;
+            dirDescriptions[directory] = (final, computedDescription);
         }
 
         return new BundleWriteReport(written, [], failed);
@@ -552,6 +553,17 @@ public static class IndexGenerator
 
     private static BundleKey IndexKey(string directory) =>
         BundleKey.Parse(directory.Length == 0 ? IndexFile : directory + "/" + IndexFile);
+
+    private static string SynthesizeDescription(Synthesize synthesize, string relativeDir, IReadOnlyList<IndexEntry> entries, Dictionary<string, Lazy<string>>? computedDescriptions = null)
+    {
+        var pairs = entries.Select(entry => (entry.Title, Description: ComputedDescription(entry, computedDescriptions))).ToList();
+        return pairs.Count == 1 && pairs[0].Description.Length != 0
+            ? pairs[0].Description
+            : synthesize(relativeDir, pairs);
+    }
+
+    private static string ComputedDescription(IndexEntry entry, Dictionary<string, Lazy<string>>? computedDescriptions) =>
+        computedDescriptions?.GetValueOrDefault(entry.Link)?.Value ?? entry.Description;
 
     /// <summary>
     /// Reads and writes one <c>index.md</c>, retrying a conflict (spec §4, decision B5):
@@ -562,7 +574,7 @@ public static class IndexGenerator
     /// mode every other failure is thrown. A root skipped because of a read, parse or edit
     /// refusal, or a first non-blank line that only looks like a fence, is reported to <paramref name="onRootLeft"/>.
     /// </summary>
-    private static async ValueTask<(IReadOnlyList<IndexEntry> Entries, string? Failure)> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, IReadOnlyList<IndexEntry> entries, bool legacy, bool synchronous, Action<string>? onRootLeft, string? okfVersionWhenAbsent, CancellationToken ct)
+    private static async ValueTask<(IReadOnlyList<IndexEntry> Entries, string? Failure)> WriteIndexAsync(IBundleProvider provider, BundleKeyValidator validator, BundleLimits limits, BundleKey key, bool isRoot, IReadOnlyList<IndexEntry> entries, Dictionary<string, Lazy<string>>? computedDescriptions, bool legacy, bool synchronous, Action<string>? onRootLeft, string? okfVersionWhenAbsent, CancellationToken ct)
     {
         // The run's key policy covers the index keys it produces, as it covers every concept the
         // writer writes (spec §2, decision B2): an index.md the validator refuses — a host's own
@@ -597,7 +609,7 @@ public static class IndexGenerator
                 var root = current?.Root;
                 var previousBody = root?.Body ?? current?.Text;
                 var resolvedEntries = hasSubdirectories && previousBody is not null
-                    ? CarryOverDescriptions(key, previousBody, entries)
+                    ? CarryOverDescriptions(key, previousBody, entries, computedDescriptions)
                     : entries;
                 var body = BuildIndexText(resolvedEntries);
                 var content = body;
@@ -674,7 +686,7 @@ public static class IndexGenerator
         }
     }
 
-    private static IReadOnlyList<IndexEntry> CarryOverDescriptions(BundleKey indexKey, string body, IReadOnlyList<IndexEntry> entries)
+    private static IReadOnlyList<IndexEntry> CarryOverDescriptions(BundleKey indexKey, string body, IReadOnlyList<IndexEntry> entries, Dictionary<string, Lazy<string>>? computedDescriptions)
     {
         var descriptions = new Dictionary<string, string>(StringComparer.Ordinal);
         var directory = indexKey.Parent;
@@ -691,14 +703,14 @@ public static class IndexGenerator
                 : resolved.Key;
             if (target is not null && Equals(target.Parent, directory))
             {
-                descriptions.TryAdd(OkfPathResolver.EncodePath($"{target.Name}/{IndexFile}"), description);
+                descriptions.TryAdd(OkfPathResolver.EncodePath($"{target.Name}/{IndexFile}"), FoldWhitespace(description));
             }
         }
 
         return descriptions.Count == 0 ? entries :
             [.. entries.Select(entry => descriptions.TryGetValue(entry.Link, out var description) &&
-                HasDefaultDescriptionPrefix(entry.Description)
-                ? entry with { Description = FoldWhitespace(description) }
+                description != entry.Description && HasDefaultDescriptionPrefix(ComputedDescription(entry, computedDescriptions))
+                ? entry with { Description = description }
                 : entry)];
     }
 

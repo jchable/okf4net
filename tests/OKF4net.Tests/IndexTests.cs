@@ -1035,6 +1035,46 @@ public class IndexTests
     }
 
     [Fact]
+    public void Regenerate_keeps_the_ancestors_own_description_over_a_lifted_description()
+    {
+        using var tmp = new TempDir();
+        const string rootDescription = "Root's own hand-written words about A.";
+        const string childDescription = "A's hand-written words about B.";
+        var rootIndex = tmp.Write("index.md", $"* [A](a/index.md) - {rootDescription}\n");
+        var parentIndex = tmp.Write("a/index.md", $"* [B](b/index.md) - {childDescription}\n");
+        WriteDoc(tmp, "a/b/x.md", "Note", "X", "First.");
+        WriteDoc(tmp, "a/b/y.md", "Note", "Y", "Second.");
+
+        var written = IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Equal($"# Subdirectories\n\n* [a](a/index.md) - {rootDescription}\n", File.ReadAllText(rootIndex));
+        Assert.Equal($"# Subdirectories\n\n* [b](b/index.md) - {childDescription}\n", File.ReadAllText(parentIndex));
+        var firstPass = written.ToDictionary(path => path, File.ReadAllBytes);
+
+        Assert.Equal(written, IndexGenerator.RegenerateIndexes(tmp.Path));
+        Assert.All(firstPass, index => Assert.Equal(index.Value, File.ReadAllBytes(index.Key)));
+    }
+
+    [Fact]
+    public void Regenerate_lifts_a_carried_over_description_when_the_ancestor_has_none()
+    {
+        using var tmp = new TempDir();
+        const string childDescription = "A's hand-written words about B.";
+        var rootIndex = Path.Combine(tmp.Path, "index.md");
+        tmp.Write("a/index.md", $"* [B](b/index.md) - {childDescription}\n");
+        WriteDoc(tmp, "a/b/x.md", "Note", "X", "First.");
+        WriteDoc(tmp, "a/b/y.md", "Note", "Y", "Second.");
+
+        var written = IndexGenerator.RegenerateIndexes(tmp.Path);
+
+        Assert.Equal($"# Subdirectories\n\n* [a](a/index.md) - {childDescription}\n", File.ReadAllText(rootIndex));
+        var firstPass = written.ToDictionary(path => path, File.ReadAllBytes);
+
+        Assert.Equal(written, IndexGenerator.RegenerateIndexes(tmp.Path));
+        Assert.All(firstPass, index => Assert.Equal(index.Value, File.ReadAllBytes(index.Key)));
+    }
+
+    [Fact]
     public void Regenerate_refreshes_the_contains_description_after_adding_a_concept()
     {
         using var tmp = new TempDir();

@@ -217,6 +217,75 @@ public class IndexGeneratorProviderTests
     }
 
     [Fact]
+    public void Ancestor_synthesis_uses_the_entries_from_the_successful_index_write_attempt()
+    {
+        const string committed = "The concurrently edited description of B.";
+        var parent = K("a/index.md");
+        var storage = Storage(
+            ("a/index.md", "* [B](b/index.md) - The original description of B.\n"),
+            ("a/overview.md", Doc("Note", "Overview", "About A.")),
+            ("a/b/x.md", Doc("Note", "X", "First.")),
+            ("a/b/y.md", Doc("Note", "Y", "Second.")));
+        var provider = new ConcurrentIndexEdit(storage, parent, $"* [B](b/index.md) - {committed}\n");
+        var synthesisInputs = new List<string>();
+        string Synthesize(string directory, IReadOnlyList<(string Title, string Description)> children)
+        {
+            if (directory != "a")
+            {
+                return IndexGenerator.DefaultSynthesize(directory, children);
+            }
+
+            var child = Assert.Single(children, child => child.Title == "b");
+            synthesisInputs.Add(child.Description);
+            return $"Summary of A. {child.Description}";
+        }
+
+        var report = IndexGenerator.RegenerateIndexesWith(provider, Synthesize);
+
+        Assert.True(report.Succeeded);
+        Assert.Equal([K("a/b/index.md"), parent, K("index.md")], report.Written);
+        Assert.Equal(
+            ["read a/index.md", "write a/index.md IfMatch", "read a/index.md", "write a/index.md IfMatch"],
+            storage.Calls.Where(c => c.EndsWith(" a/index.md", StringComparison.Ordinal) || c.StartsWith("write a/index.md ", StringComparison.Ordinal)));
+        Assert.Contains($"(b/index.md) - {committed}\n", Text(storage, "a/index.md"), StringComparison.Ordinal);
+        Assert.Equal(committed, Assert.Single(synthesisInputs));
+        Assert.Equal($"# Subdirectories\n\n* [a](a/index.md) - Summary of A. {committed}\n", Text(storage, "index.md"));
+    }
+
+    private sealed class ConcurrentIndexEdit(InMemoryBundleProvider inner, BundleKey index, string replacement) : IBundleProvider
+    {
+        private bool _edited;
+
+        public string Id => inner.Id;
+        public string Location => inner.Location;
+        public BundleProviderCapabilities Capabilities => inner.Capabilities;
+        public BundleKeyConstraints NativeConstraints => inner.NativeConstraints;
+
+        public ValueTask<BundleVersion> GetVersionAsync(BundleLimits limits, CancellationToken ct) => inner.GetVersionAsync(limits, ct);
+
+        public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+            inner.EnumerateAsync(prefix, limits, ct);
+
+        public ValueTask<BundleObject> ReadAsync(BundleKey key, BundleObjectVersion? expected, CancellationToken ct) =>
+            inner.ReadAsync(key, expected, ct);
+
+        public ValueTask<bool> ExistsAsync(BundleKey key, CancellationToken ct) => inner.ExistsAsync(key, ct);
+
+        public ValueTask<BundleObjectVersion> WriteAsync(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition, CancellationToken ct)
+        {
+            if (!_edited && Equals(key, index))
+            {
+                _edited = true;
+                inner.BeforeNextWrite(p => p.Add(index.ToString(), replacement));
+            }
+
+            return inner.WriteAsync(key, content, condition, ct);
+        }
+
+        public ValueTask DeleteAsync(BundleKey key, BundleWriteCondition condition, CancellationToken ct) => inner.DeleteAsync(key, condition, ct);
+    }
+
+    [Fact]
     public void A_root_index_changed_meanwhile_is_read_again_and_the_new_text_is_edited()
     {
         var storage = Storage(("a.md", Doc("Note", "A", "a.")), ("index.md", "---\nokf_version: \"0.2\"\n---\n\n# stale\n"));
