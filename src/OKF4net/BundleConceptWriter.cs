@@ -914,8 +914,9 @@ public sealed class BundleConceptWriter
     /// On a conflict or commit-lock timeout, the
     /// whole read-transform-write is tried again on what is there now —
     /// at most <see cref="MaxAttempts"/> attempts, with a short random delay
-    /// between them (spec §4) — and after the last one the conflict is
-    /// returned as an <c>Error: ...</c> message. Reuses the exact same target validation (<see cref="ValidateConceptTarget"/>),
+    /// between them (spec §4). After the last attempt a conflict is returned as an
+    /// <c>Error: ...</c> message. A final commit-lock timeout is rethrown by the retry loop and
+    /// reported as a storage failure. Reuses the exact same target validation (<see cref="ValidateConceptTarget"/>),
     /// producer-grade validation (<see cref="OkfDocument.Validate"/>),
     /// and write (<see cref="WriteValidatedContentLockedAsync"/>) and notification (<see cref="WriteThenNotifyAsync"/>)
     /// steps <see cref="WriteConcept(string, string, string, ContentChange)"/> itself uses — this is a locked
@@ -2693,9 +2694,10 @@ public sealed class BundleConceptWriter
     /// message of before. Never retried.</item>
     /// <item><see cref="BundleWriteCondition.None"/>: absent, the document is created; without a
     /// base, it is written with no condition, as before; read, the targeted edit is written under the
-    /// version read, and a conflict reads again and edits again, <see cref="MaxAttempts"/> attempts in
-    /// all, after which the whole document is written with no condition. An unconditional write
-    /// therefore never fails on a conflict.</item>
+    /// version read. A conflict or commit-lock timeout reads and edits again (OKF v0.3 §4),
+    /// up to <see cref="MaxAttempts"/> attempts in all. A conflict on the last attempt falls
+    /// back to writing the whole document with no condition. A final timeout is a storage failure,
+    /// including on the unconditional fallback.</item>
     /// </list>
     /// An edit equal to the file is still written (the same bytes, the same version), reported
     /// "updated" and notified, as a write always was. An edit the engine cannot make — nothing it
@@ -2784,10 +2786,10 @@ public sealed class BundleConceptWriter
             {
                 return await WriteValidatedContentLockedAsync(target, edit.Text, BundleWriteCondition.IfMatch(current.Version), committed, run, existedBefore: true).ConfigureAwait(false);
             }
-            catch (BundleWriteConflictException e) when (e.Reason == BundleWriteConflictReason.ConditionFailed)
+            catch (BundleProviderException e) when (e is BundleWriteConflictException { Reason: BundleWriteConflictReason.ConditionFailed }
+                || (attempt < MaxAttempts && e is BundleWriteNotCommittedException { InnerException: TimeoutException }))
             {
-                // Another writer outside this lock changed the file since it was read: read it
-                // again and edit what it holds now.
+                // Re-read before editing again after a conflict or commit-lock timeout.
                 if (attempt < MaxAttempts)
                 {
                     await WaitBeforeRetryAsync(RetryDelay(attempt), run).ConfigureAwait(false);
@@ -2878,13 +2880,12 @@ public sealed class BundleConceptWriter
         TimeSpan.FromMilliseconds(attempt == 1 ? Random.Shared.Next(10, 41) : Random.Shared.Next(30, 121));
 
     /// <summary>
-    /// Runs one read-modify-write <paramref name="attempt"/> (called with 1, 2, 3) until it does not
-    /// meet a <see cref="BundleWriteConflictReason.ConditionFailed"/> conflict, waiting
-    /// <see cref="RetryDelay"/> between attempts. Each attempt must re-read the current state. After
-    /// <see cref="MaxAttempts"/> conflicting attempts, returns the writer's message for
-    /// <paramref name="subject"/>. CALLER MUST hold the write lock: the conflicts come from writers
-    /// outside it (a writer over another provider instance with another lock, or another process).
-    /// A commit-lock timeout can also be retried because the provider never attempted the commit.
+    /// Runs a read-modify-write <paramref name="attempt"/>, retrying a
+    /// <see cref="BundleWriteConflictReason.ConditionFailed"/> conflict or a commit-lock timeout
+    /// up to <see cref="MaxAttempts"/> total attempts. The caller must hold the write lock and
+    /// re-read the current state on each attempt. The loop waits <see cref="RetryDelay"/> between
+    /// attempts. A final conflict returns the writer's conflict result for <paramref name="subject"/>.
+    /// A final timeout is rethrown for the caller to report as a storage failure.
     /// An attempt holds the storage operation only — never the write notification, which its
     /// caller invokes once this method has returned (decision B48) — so a conflict caught here is
     /// always a refused write, never something that happened after a commit.

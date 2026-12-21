@@ -477,7 +477,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// before it is closed, while a new object's temporary gets the mode any new file gets in that
     /// directory (except that an object created because its predecessor vanished after its mode
     /// was read carries that predecessor's mode). The bytes are flushed to stable storage and the handle closed. (3) Under an
-    /// in-process stripe and the per-user OS lock when available, the boundary, the chain and the
+    /// OS lock when available and then the in-process stripe, the boundary, the chain and the
     /// temporary are STRICT-checked again, the target's exact name and current
     /// SHA-256 are read again, and the condition is checked against them. (4) The commit:
     /// <see cref="File.Replace(string, string, string?)"/> over an existing object,
@@ -583,14 +583,22 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// the committed object (measured). An object whose explicit ACL is narrower than its
     /// directory's is therefore readable under the directory's ACL, through the temporary, while
     /// its next content is being written.</para>
-    /// <para><b>Cross-process writes (issue #178).</b> The check and commit use the in-process
-    /// stripe and then an exclusive per-bundle file handle under <c>LocalApplicationData/okf4net/locks</c>.
-    /// The OS releases the handle when a process exits. Contention waits synchronously for up to
-    /// five seconds, honoring <paramref name="ct"/>, and then raises
-    /// <see cref="BundleWriteNotCommittedException"/>. An unavailable or unsafe cache leaves the
-    /// in-process stripe as the only lock. The file coordinates cooperating writes by the same OS
-    /// account. On Unix its sharing mode is advisory. Roots differing only by case share the lock
-    /// even on case-sensitive volumes.</para>
+    /// <para><b>Cross-process writes (issue #178).</b> The provider acquires an exclusive
+    /// per-bundle file handle under <c>LocalApplicationData/okf4net/locks</c> before taking the
+    /// in-process stripe. The OS releases the handle on process exit. Contention waits
+    /// synchronously for up to five seconds, honoring <paramref name="ct"/>, and then raises
+    /// <see cref="BundleWriteNotCommittedException"/>.</para>
+    /// <para>Cooperating processes must see the same lock directory and use the same bundle
+    /// root spelling after reparse-point resolution and case folding. A virtualized data
+    /// directory (snap, MSIX, macOS sandbox), 8.3 names, substituted or mapped drives versus
+    /// UNC, NFC versus NFD on macOS, and bind mounts can lead to different lock files.
+    /// The provider leaves one empty file per distinct lock root it has written (one per
+    /// <c>FileMemoryStore</c> scope). The directory can be removed while no writers are running.</para>
+    /// <para>An unsafe or unavailable cache, or any failure to open the lock file other than
+    /// contention (such as EMFILE, EACCES, or ENOLCK), silently leaves only the in-process stripe.
+    /// On Unix the lock is advisory. .NET ignores <c>flock</c> failures other than EWOULDBLOCK,
+    /// so locking may be ineffective on CIFS, NFS with <c>nolock</c>, or FUSE.
+    /// <c>DOTNET_SYSTEM_IO_DISABLEFILELOCKING</c> disables .NET file locking on Unix.</para>
     /// </remarks>
     public ValueTask<BundleObjectVersion> WriteAsync(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition, CancellationToken ct)
     {
@@ -644,14 +652,15 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// Like a write, a delete needs the right to write the object's directory (an unprivileged
     /// process in a 0555 directory gets <see cref="UnauthorizedAccessException"/>, the file kept).
     /// A key that names a directory names no object, so nothing is deleted. The same exact-name
-    /// resolution, STRICT guards, boundary re-check and per-object lock as <see cref="WriteAsync"/>.
+    /// resolution, STRICT guards, boundary re-check and lock order as <see cref="WriteAsync"/>:
+    /// the per-bundle OS lock when available, followed by the in-process stripe.
     /// </remarks>
     public ValueTask DeleteAsync(BundleKey key, BundleWriteCondition condition, CancellationToken ct)
     {
         try
         {
             ct.ThrowIfCancellationRequested();
-            DeleteCore(key, condition);
+            DeleteCore(key, condition, ct);
             return ValueTask.CompletedTask;
         }
         catch (Exception e)
@@ -661,7 +670,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     }
 
     /// <summary>The synchronous body of <see cref="DeleteAsync"/>: this provider completes every operation before it returns.</summary>
-    internal void DeleteCore(BundleKey key, BundleWriteCondition condition)
+    private void DeleteCore(BundleKey key, BundleWriteCondition condition, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
         CheckBoundary();
@@ -676,8 +685,10 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
             return;
         }
 
+        using var commitLock = AcquireCommitLock(key, ct);
         lock (CommitLockFor(Path.Join(parent, key.Name)))
         {
+            ct.ThrowIfCancellationRequested();
             CheckBoundary();
             GuardStrict(key, parent);
             DeleteLockedForTest?.Invoke(parent);
@@ -803,7 +814,10 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
         [.. EnumerateCore(null, limits, includeDotNames: true).Select(l => l.RawName).Where(n => IsTemporaryName(n[(n.LastIndexOf('/') + 1)..]))];
 
     private static Lock CommitLockFor(string path) =>
-        CommitLocks[(StringComparer.Ordinal.GetHashCode(FoldCommitPath(path)) & int.MaxValue) % CommitLocks.Length];
+        CommitLocks[CommitLockStripeIndex(path)];
+
+    internal static int CommitLockStripeIndex(string path) =>
+        (StringComparer.Ordinal.GetHashCode(FoldCommitPath(path)) & int.MaxValue) % CommitLocks.Length;
 
     // Both locks fold case, even on a volume whose stored names are case-sensitive.
     private static string FoldCommitPath(string path) => path.ToUpperInvariant();
@@ -811,34 +825,52 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// <summary>Overrides LocalApplicationData for tests. An empty string disables the OS lock.</summary>
     internal string? CommitLockCacheForTest { get; set; }
 
+    /// <summary>Overrides LocalApplicationData for the test process when there is no per-instance override.</summary>
+    internal static string? DefaultCommitLockCacheForTest { get; set; }
+
     /// <summary>Called on the first failed attempt to acquire a held OS lock, in tests only.</summary>
     internal Action? CommitLockContendedForTest { get; set; }
 
     private static readonly TimeSpan CommitLockWait = TimeSpan.FromSeconds(5);
 
-    /// <summary>Acquires the per-user lock while holding the in-process stripe, or falls back to the stripe alone.</summary>
+    internal string? ResolveCommitLockPath() =>
+        ResolveCommitLockPath(_fullRoot, CommitLockCacheForTest ?? DefaultCommitLockCacheForTest, Environment.GetFolderPath);
+
+    internal static string? ResolveCommitLockPath(string fullRoot, string? cacheOverride,
+        Func<Environment.SpecialFolder, Environment.SpecialFolderOption, string> resolveFolder)
+    {
+        var local = cacheOverride ?? resolveFolder(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        if (!Path.IsPathFullyQualified(local)
+            || !ReparsePoints.TryResolveLockKey(local, out var cacheRoot)
+            || !ReparsePoints.TryResolveLockKey(fullRoot, out var bundleRoot))
+        {
+            return null;
+        }
+
+        var directory = Path.Join(cacheRoot, "okf4net", "locks");
+        if (ReparsePoints.IsWithin(bundleRoot, directory, StringComparison.OrdinalIgnoreCase)
+            || ReparsePoints.IsWithin(fullRoot, ReparsePoints.CanonicalizeRoot(Path.Join(local, "okf4net", "locks")), StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var name = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(FoldCommitPath(bundleRoot))));
+        return Path.Join(directory, name + ".lock");
+    }
+
+    /// <summary>Acquires the per-user lock before the in-process stripe, or falls back to the stripe alone.</summary>
     private FileStream? AcquireCommitLock(BundleKey key, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         try
         {
-            var local = CommitLockCacheForTest ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (!Path.IsPathFullyQualified(local)
-                || !ReparsePoints.TryResolveLockKey(local, out var cacheRoot)
-                || !ReparsePoints.TryResolveLockKey(_fullRoot, out var bundleRoot))
+            var path = ResolveCommitLockPath();
+            if (path is null)
             {
                 return null;
             }
 
-            var directory = Path.Join(cacheRoot, "okf4net", "locks");
-            if (ReparsePoints.IsWithin(bundleRoot, directory, StringComparison.OrdinalIgnoreCase)
-                || ReparsePoints.IsWithin(_fullRoot, ReparsePoints.CanonicalizeRoot(Path.Join(local, "okf4net", "locks")), StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-
-            var name = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(FoldCommitPath(bundleRoot))));
-            var path = Path.Join(directory, name + ".lock");
+            var directory = Path.GetDirectoryName(path)!;
             var volume = Path.GetPathRoot(path)!;
             if (ReparsePoints.HasReparsePointOrUninspectableAncestor(volume, path, StringComparison.Ordinal))
             {
@@ -1199,7 +1231,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     }
 
     /// <summary>
-    /// Re-checks and commits under the object's lock (see <see cref="WriteAsync"/>): <see langword="true"/>
+    /// Re-checks and commits under the commit locks (see <see cref="WriteAsync"/>): <see langword="true"/>
     /// once committed; <see langword="false"/>, with the temporary removed, when on Unix the object
     /// appeared since an unconditional creation was prepared — its temporary has a new file's mode
     /// where the object has its own, so <see cref="WriteAsync"/> prepares again as a replacement — or
@@ -1220,9 +1252,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
                     Thread.Sleep(Random.Shared.Next(5, 26));
                 }
 
+                using var commitLock = AcquireCommitLock(key, ct);
                 lock (CommitLockFor(target))
                 {
-                    using var commitLock = AcquireCommitLock(key, ct);
                     ct.ThrowIfCancellationRequested();
                     CheckBoundary();
                     GuardStrict(key, temporary); // the temporary and every directory up to the root

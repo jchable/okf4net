@@ -643,7 +643,9 @@ public static class IndexGenerator
                 await provider.WriteAsync(key, OkfEncodings.NoBom.GetBytes(content), current is { } c ? BundleWriteCondition.IfMatch(c.Version) : BundleWriteCondition.MustNotExist, ct).ConfigureAwait(false);
                 return null;
             }
-            catch (BundleWriteConflictException e) when (e.Reason == BundleWriteConflictReason.ConditionFailed && attempt < BundleConceptWriter.MaxAttempts)
+            catch (BundleProviderException e) when (attempt < BundleConceptWriter.MaxAttempts
+                && e is BundleWriteConflictException { Reason: BundleWriteConflictReason.ConditionFailed }
+                    or BundleWriteNotCommittedException { InnerException: TimeoutException })
             {
                 if (synchronous)
                 {

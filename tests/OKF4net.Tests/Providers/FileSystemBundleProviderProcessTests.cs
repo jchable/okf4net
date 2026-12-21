@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Diagnostics;
+using OKF4net.Internal;
 using OKF4net.Providers;
 
 namespace OKF4net.Tests.Providers;
@@ -9,25 +10,23 @@ public class FileSystemBundleProviderProcessTests
 {
     private const string Seed = "---\ntype: Note\n---\n\nBody\n";
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Concurrent_conditional_writes_preserve_both_updates_only_with_the_os_lock(bool useLock)
+    [SkippableTheory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task Concurrent_conditional_writes_preserve_both_updates_only_with_the_os_lock(bool useLock, bool changeCase)
     {
         using var bundle = new TempDir();
         using var cache = new TempDir();
+        var otherSpelling = changeCase
+            ? Path.Combine(Path.GetDirectoryName(bundle.Path)!, Path.GetFileName(bundle.Path).ToUpperInvariant())
+            : bundle.Path;
+        Skip.If(changeCase && !Directory.Exists(otherSpelling), "The case-folding spelling cannot be exercised on this case-sensitive volume.");
         for (var round = 0; round < 3; round++)
         {
             var file = bundle.Write("concept.md", Seed);
             using var first = new Probe(bundle.Path, "first", useLock ? cache.Path : "");
             Assert.Equal("checked", await first.ReadLineAsync());
-
-            var otherSpelling = Path.Combine(bundle.Path, ".");
-            var upperCase = Path.Combine(Path.GetDirectoryName(bundle.Path)!, Path.GetFileName(bundle.Path).ToUpperInvariant());
-            if (Directory.Exists(upperCase))
-            {
-                otherSpelling = upperCase;
-            }
 
             using var second = new Probe(otherSpelling, "second", useLock ? cache.Path : "");
             var secondFirstLine = await second.ReadLineAsync();
@@ -58,15 +57,159 @@ public class FileSystemBundleProviderProcessTests
         var file = bundle.Write("concept.md", Seed);
         using var first = new Probe(bundle.Path, "first", cache.Path);
         Assert.Equal("checked", await first.ReadLineAsync());
-        using var second = new Probe(bundle.Path, "second", cache.Path);
+        using var second = new Probe(bundle.Path, "second", cache.Path, deadline: TimeSpan.FromSeconds(75));
+        Assert.Equal("contended", await second.ReadLineAsync());
+        // Keep the first process alive long enough to make the second exhaust one lock wait.
         Assert.Equal("contended", await second.ReadLineAsync());
 
         await first.KillAsync();
-        using var prompt = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-        Assert.Equal("checked", await second.ReadLineAsync(prompt.Token));
+        string line;
+        do
+        {
+            line = await second.ReadLineAsync();
+        } while (line == "contended");
+
+        Assert.Equal("checked", line);
         await second.CommitAsync();
-        await second.AssertCommittedAsync(prompt.Token);
+        await second.AssertCommittedAsync();
         Assert.Equal(Seed + "second\n", File.ReadAllText(file));
+    }
+
+    [Fact]
+    public async Task An_os_lock_wait_leaves_the_stripe_available_to_another_bundle()
+    {
+        using var bundles = new TempDir();
+        using var cache = new TempDir();
+        var firstRoot = Path.Combine(bundles.Path, "first");
+        bundles.Write("first/concept.md", Seed);
+        var stripe = FileSystemBundleProvider.CommitLockStripeIndex(Path.Combine(firstRoot, "concept.md"));
+        var secondRoot = Enumerable.Range(0, 4_096).Select(n => Path.Combine(bundles.Path, $"other-{n}"))
+            .First(root => FileSystemBundleProvider.CommitLockStripeIndex(Path.Combine(root, "concept.md")) == stripe);
+
+        using var first = new Probe(firstRoot, "first", cache.Path);
+        Assert.Equal("checked", await first.ReadLineAsync());
+        var contended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiter = new FileSystemBundleProvider(firstRoot)
+        {
+            CommitLockCacheForTest = cache.Path,
+            CommitLockContendedForTest = () => contended.TrySetResult(),
+        };
+        var other = new FileSystemBundleProvider(secondRoot) { CommitLockCacheForTest = cache.Path };
+        var key = BundleKey.Parse("concept.md");
+        using var cancel = new CancellationTokenSource();
+        var waitingWrite = Task.Run(async () => await waiter.WriteAsync(key, "waiting"u8.ToArray(), BundleWriteCondition.None, cancel.Token));
+        Task<BundleObjectVersion>? otherWrite = null;
+        try
+        {
+            await contended.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            otherWrite = Task.Run(async () => await other.WriteAsync(key, "unrelated"u8.ToArray(), BundleWriteCondition.None, cancel.Token));
+            Assert.True(await Task.WhenAny(otherWrite, Task.Delay(TimeSpan.FromSeconds(2))) == otherWrite,
+                "An unrelated commit on the same stripe waited for the held OS lock.");
+            await otherWrite;
+        }
+        finally
+        {
+            await cancel.CancelAsync();
+            if (otherWrite is not null)
+            {
+                await Record.ExceptionAsync(() => otherWrite);
+            }
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waitingWrite);
+        }
+    }
+
+    [Fact]
+    public async Task A_conditional_delete_waits_for_a_process_committing_a_new_version()
+    {
+        using var bundle = new TempDir();
+        using var cache = new TempDir();
+        var file = bundle.Write("concept.md", Seed);
+        using var first = new Probe(bundle.Path, "second version", cache.Path);
+        Assert.Equal("checked", await first.ReadLineAsync());
+
+        var contended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new FileSystemBundleProvider(bundle.Path)
+        {
+            CommitLockCacheForTest = cache.Path,
+            CommitLockContendedForTest = () => contended.TrySetResult(),
+        };
+        var key = BundleKey.Parse("concept.md");
+        using var snapshot = await provider.ReadAsync(key, expected: null, CancellationToken.None);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var deletion = Task.Run(async () => await Record.ExceptionAsync(() =>
+            provider.DeleteAsync(key, BundleWriteCondition.IfMatch(snapshot.Version), deadline.Token).AsTask()));
+        Assert.Same(contended.Task, await Task.WhenAny(contended.Task, deletion).WaitAsync(deadline.Token));
+
+        await first.CommitAsync();
+        await first.AssertCommittedAsync();
+        var conflict = Assert.IsType<BundleWriteConflictException>(await deletion.WaitAsync(deadline.Token));
+        Assert.Equal(BundleWriteConflictReason.ConditionFailed, conflict.Reason);
+        Assert.Equal(Seed + "second version\n", File.ReadAllText(file));
+    }
+
+    [Fact]
+    public void The_lock_path_can_use_an_uncreated_local_application_data_directory()
+    {
+        using var bundle = new TempDir();
+        using var cache = new TempDir();
+        var missing = Path.Combine(cache.Path, "not-created");
+
+        var path = FileSystemBundleProvider.ResolveCommitLockPath(bundle.Path, null, (folder, option) =>
+        {
+            Assert.Equal(Environment.SpecialFolder.LocalApplicationData, folder);
+            return option == Environment.SpecialFolderOption.DoNotVerify ? missing : "";
+        });
+
+        Assert.NotNull(path);
+        Assert.EndsWith(Path.Join("not-created", "okf4net", "locks"), Path.GetDirectoryName(path), StringComparison.Ordinal);
+        Assert.EndsWith(".lock", path, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_default_provider_in_tests_leaves_the_real_lock_cache_alone()
+    {
+        using var bundle = new TempDir();
+        var provider = new FileSystemBundleProvider(bundle.Path);
+        var path = provider.ResolveCommitLockPath();
+        Assert.NotNull(path);
+        // Fail before writing if the test process would use the developer's real cache.
+        var cache = FileSystemBundleProvider.DefaultCommitLockCacheForTest;
+        Assert.NotNull(cache);
+        Assert.True(ReparsePoints.TryResolveLockKey(cache, out var cacheRoot));
+        Assert.StartsWith(Path.Join(cacheRoot, "okf4net", "locks") + Path.DirectorySeparatorChar,
+            path, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        var before = CountRealLockFiles();
+
+        await provider.WriteAsync(BundleKey.Parse("concept.md"), "test"u8.ToArray(), BundleWriteCondition.None, CancellationToken.None);
+
+        Assert.True(File.Exists(path));
+        if (before is { } count && CountRealLockFiles() is { } after)
+        {
+            Assert.Equal(count, after);
+        }
+    }
+
+    private static int? CountRealLockFiles()
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        if (!Path.IsPathFullyQualified(local))
+        {
+            return null;
+        }
+
+        try
+        {
+            return Directory.EnumerateFiles(Path.Join(local, "okf4net", "locks"), "*.lock").Count();
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return 0;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return null;
+        }
     }
 
     [Theory]
@@ -154,12 +297,13 @@ public class FileSystemBundleProviderProcessTests
 
     private sealed class Probe : IDisposable
     {
-        private readonly CancellationTokenSource _deadline = new(TimeSpan.FromSeconds(30));
+        private readonly CancellationTokenSource _deadline;
         private readonly Process _process;
         private readonly Task<string> _stderr;
 
-        internal Probe(string root, string append, string cache)
+        internal Probe(string root, string append, string cache, TimeSpan? deadline = null)
         {
+            _deadline = new CancellationTokenSource(deadline ?? TimeSpan.FromSeconds(30));
             // Same discovery and build convention as YamlHostileInputTests.
             var testBin = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             var probe = Path.Combine(TestPaths.RepoRoot(), "tests", "FileSystemCommitProbe", "bin", testBin.Parent!.Name, testBin.Name, "FileSystemCommitProbe.dll");

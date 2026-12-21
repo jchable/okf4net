@@ -13,6 +13,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\CommitLockTestCache.cs" Link="CommitLockTestCache.cs" />
     <ProjectReference Include="..\..\src\OKF4net\OKF4net.csproj" />
   </ItemGroup>
 

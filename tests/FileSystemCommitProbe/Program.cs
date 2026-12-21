@@ -23,20 +23,29 @@ internal static class Program
             }
         };
 
-        for (var attempt = 1; ; attempt++)
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var conflicts = 0;
+        while (true)
         {
-            using var snapshot = await provider.ReadAsync(key, expected: null, CancellationToken.None);
+            using var snapshot = await provider.ReadAsync(key, expected: null, deadline.Token);
             using var reader = new StreamReader(snapshot.Content);
             var content = Encoding.UTF8.GetBytes(reader.ReadToEnd() + args[1] + "\n");
             try
             {
-                await provider.WriteAsync(key, content, BundleWriteCondition.IfMatch(snapshot.Version), CancellationToken.None);
+                await provider.WriteAsync(key, content, BundleWriteCondition.IfMatch(snapshot.Version), deadline.Token);
                 Console.WriteLine("committed");
                 return;
             }
-            catch (BundleWriteConflictException e) when (e.Reason == BundleWriteConflictReason.ConditionFailed && attempt < 3)
+            catch (BundleWriteConflictException e) when (e.Reason == BundleWriteConflictReason.ConditionFailed)
             {
-                // Retry the read-modify-write with the new version.
+                if (++conflicts == 3)
+                {
+                    throw;
+                }
+            }
+            catch (BundleWriteNotCommittedException e) when (e.InnerException is TimeoutException && !deadline.IsCancellationRequested)
+            {
+                // A slow test runner can hold the first process past a single lock wait.
             }
         }
     }

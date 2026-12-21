@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\CommitLockTestCache.cs" Link="Providers\CommitLockTestCache.cs" />
     <Using Include="Xunit" />
   </ItemGroup>
 
