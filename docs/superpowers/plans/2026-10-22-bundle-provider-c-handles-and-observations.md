@@ -1,6 +1,6 @@
 # Bundle provider, lot C: handles, observations and pinned attestation — Implementation Plan
 
-> The snapshot contract in this historical plan was superseded by #181. Loaded documents now return editable deep copies of frontmatter. [Frozen snapshot design](../specs/2026-12-21-frozen-snapshot-181-design.md)
+> The snapshot contract in this historical plan was superseded by #181. Loaded documents return isolated frontmatter instances that copy on first raw access or edit. [Frozen snapshot design](../specs/2026-12-21-frozen-snapshot-181-design.md)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

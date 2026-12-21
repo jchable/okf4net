@@ -95,9 +95,9 @@ public static class SiteModel
         // same strings the path-based members projected, so the generated HTML does not change.
         return new ViewerSite(
             bundle.Location,
-            pages,
+            new SnapshotList<ViewerPage>(pages),
             IndexGenerator.BuildIndexText(entries),
-            bundle.ParseProblems.Select(p => new ViewerParseError(bundle.DisplayPath(p), p.Error)).ToList())
+            new SnapshotList<ViewerParseError>(bundle.ParseProblems.Select(p => new ViewerParseError(bundle.DisplayPath(p), p.Error)).ToList()))
         {
             Index = index,
             BundleName = BundleNameOf(bundle.Location),
@@ -132,10 +132,10 @@ public static class SiteModel
             concept.Id,
             title,
             PagePath(concept.Id),
-            FrontmatterEntries(frontmatter, budget),
+            new SnapshotList<ViewerFrontmatterEntry>(FrontmatterEntries(frontmatter, budget)),
             concept.Document.Body,
-            links,
-            backlinks)
+            new SnapshotList<ViewerLink>(links),
+            new SnapshotList<ViewerLink>(backlinks))
         {
             DisplayBody = displayBody,
             Head = BuildHead(frontmatter, indexed),
@@ -143,7 +143,7 @@ public static class SiteModel
         };
     }
 
-    private static Dictionary<string, PathResolution> ResolveImages(Bundle bundle, BundleKey fileKey, string body)
+    private static IReadOnlyDictionary<string, PathResolution> ResolveImages(Bundle bundle, BundleKey fileKey, string body)
     {
         var images = new Dictionary<string, PathResolution>(StringComparer.Ordinal);
         foreach (var raw in LinkScanner.ExtractImageTargets(body).Distinct(StringComparer.Ordinal))
@@ -158,7 +158,7 @@ public static class SiteModel
             images.TryAdd(raw, path);
         }
 
-        return images;
+        return images.Count == 0 ? SnapshotDictionary<string, PathResolution>.Empty : new SnapshotDictionary<string, PathResolution>(images);
     }
 
     /// <summary>The display title: the frontmatter <c>title</c>, else the concept id.</summary>

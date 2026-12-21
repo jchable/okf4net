@@ -40,23 +40,13 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     /// <summary>
     /// The YAML frontmatter block (empty if the file had none). Each access on a document
-    /// loaded into a bundle returns an editable deep copy (OKF v0.3 §4.1).
+    /// loaded into a bundle returns an isolated <see cref="OKF4net.Frontmatter"/> (OKF v0.3 §4.1).
+    /// Typed getters read without copying. The first raw access or edit copies
+    /// the alias-expanded tree once for that instance.
     /// </summary>
-    public Frontmatter Frontmatter
-    {
-        get
-        {
-            if (!_inSnapshot)
-            {
-                return StoredFrontmatter;
-            }
+    public Frontmatter Frontmatter => _inSnapshot ? StoredFrontmatter.SnapshotView() : StoredFrontmatter;
 
-            Interlocked.Increment(ref FrontmatterCopyCount);
-            return Frontmatter.FromMapping(YamlReader.CopyMapping(StoredFrontmatter.AsMapping()));
-        }
-    }
-
-    /// <summary>Test seam that counts defensive frontmatter copies from snapshot documents.</summary>
+    /// <summary>Test seam that counts materialised defensive frontmatter copies.</summary>
     internal static long FrontmatterCopyCount;
 
     /// <summary>The original YAML frontmatter, for readers that neither edit it nor expose it.</summary>

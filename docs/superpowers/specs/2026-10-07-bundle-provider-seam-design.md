@@ -804,10 +804,12 @@ exceptions à la politique, et le message de refus le dit.
 asynchrone éventuel relève de #153).
 
 **Immuabilité des documents (#181).** L'image est remplacée d'un bloc au
-rafraîchissement. Chaque accès au frontmatter d'un document chargé donne une
-copie profonde éditable, y compris les collections YAML imbriquées. Les
-extensions de l'index racine suivent la même règle. Une modification de la
-copie reste locale à l'appelant. Voir le [modèle de copie](2026-12-21-frozen-snapshot-181-design.md).
+rafraîchissement et ses collections sont en lecture seule. Chaque accès au
+frontmatter d'un document chargé donne une instance isolée. Les lectures
+typées se font sans copie. Le premier accès au YAML brut ou la première
+modification copie l'arbre YAML avec ses alias développés, une fois par
+instance. Les extensions de l'index racine sont copiées à chaque accès.
+Voir le [modèle de copie](2026-12-21-frozen-snapshot-181-design.md).
 
 **5.2 Le détenteur d'image : `BundleHandle`.** Un objet par source réunit
 provider, options (politique de rafraîchissement, bornes, portabilité) et image
@@ -1697,7 +1699,8 @@ Ajoutés par la révision 6 :
   du dépôt n'est dans ce cas ; des hôtes externes peuvent l'être, d'où l'entrée
   de conformance et le CHANGELOG.
 - **Immuabilité (#181)** : chaque lecture du frontmatter d'un document chargé
-  donne une copie éditable. Le writer reçoit la copie éditée pour l'enregistrer.
+  donne une instance isolée qui se copie au premier accès au YAML brut ou à la
+  première modification. Le writer reçoit l'instance éditée pour l'enregistrer.
 - **Bundles existants sous Linux** dont des noms tombent sous `Strict` :
   diagnostics nouveaux. C'est l'hôte qui choisit de passer en `Native`.
 - **Borne d'entrées et gros dossiers** : comme elle compte toutes les entrées,

@@ -19,6 +19,8 @@ namespace OKF4net;
 /// absent, including subfields. Optional text accessors return null for
 /// empty text. <see cref="Get"/> and <see cref="AsMapping"/> keep
 /// the original values for edits and round trips.
+/// A frontmatter instance from a loaded bundle can read typed fields without
+/// copying. Its first raw access or edit copies the alias-expanded mapping.
 /// </remarks>
 public sealed class Frontmatter : IEquatable<Frontmatter>
 {
@@ -27,10 +29,10 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// document is considered publishable. This is stricter than the concept eligibility
     /// rule in §3.2, which requires a non-empty <c>type</c>.
     /// </summary>
-    public static IReadOnlyList<string> RequiredKeys { get; } = Array.AsReadOnly(["type", "title", "description"]);
+    public static IReadOnlyList<string> RequiredKeys { get; } = new SnapshotList<string>(["type", "title", "description"]);
 
     /// <summary>The §4.1 recommended keys a well-formed concept is expected to carry, before <see cref="RecommendedFieldsFor"/>'s per-document carve-out.</summary>
-    public static IReadOnlyList<string> RecommendedFields { get; } = Array.AsReadOnly(["title", "description", "resource", "tags"]);
+    public static IReadOnlyList<string> RecommendedFields { get; } = new SnapshotList<string>(["title", "description", "resource", "tags"]);
 
     /// <summary>
     /// The §4.1 recommended keys <paramref name="frontmatter"/> is expected to
@@ -52,8 +54,8 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// </summary>
     /// <param name="frontmatter">The document's frontmatter.</param>
     public static IReadOnlyList<string> RecommendedFieldsFor(Frontmatter frontmatter) =>
-        frontmatter.IsAttestedComputation && Present(frontmatter.Get("resource")) is null
-            ? Array.AsReadOnly(RecommendedFields.Where(f => f != "resource").ToArray())
+        frontmatter.IsAttestedComputation && Present(frontmatter.Map.Get("resource")) is null
+            ? new SnapshotList<string>(RecommendedFields.Where(f => f != "resource").ToArray())
             : RecommendedFields;
 
     /// <summary>Well-known OKF fields excluded from <see cref="ExtensionKeys"/>.</summary>
@@ -67,30 +69,63 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
         "runtime", "parameters", "computation", "executor", "attester", // §10
     ];
 
-    private readonly YamlMapping _map;
+    private YamlMapping? _editable;
+    private volatile YamlMapping? _snapshotSource;
+
+    // Typed accessors return scalar data, value types, or newly projected collections.
+    // Any public method exposing raw YAML or editing it must use AsMapping instead.
+    private YamlMapping Map => _snapshotSource ?? _editable!;
 
     /// <summary>Creates an empty frontmatter block.</summary>
     public Frontmatter()
     {
-        _map = new YamlMapping();
+        _editable = new YamlMapping();
     }
 
-    private Frontmatter(YamlMapping map)
+    private Frontmatter(YamlMapping map, bool copyOnAccess = false)
     {
-        _map = map;
+        if (copyOnAccess)
+        {
+            _snapshotSource = map;
+        }
+        else
+        {
+            _editable = map;
+        }
     }
 
     /// <summary>Wraps an existing mapping.</summary>
     public static Frontmatter FromMapping(YamlMapping map) => new(map);
 
-    /// <summary>The underlying ordered mapping, in full.</summary>
-    public YamlMapping AsMapping() => _map;
+    /// <summary>Creates a caller-owned view of a mapping whose storage belongs to a bundle snapshot.</summary>
+    internal Frontmatter SnapshotView() => new(Map, copyOnAccess: true);
+
+    /// <summary>The editable ordered mapping, in full. Materialises a snapshot copy on first raw access.</summary>
+    public YamlMapping AsMapping()
+    {
+        if (_snapshotSource is { } source)
+        {
+            // Serialize the first materialisation for callers sharing this instance.
+            // The source is private snapshot storage. Release it once the edit copy is published.
+            lock (source)
+            {
+                if (_snapshotSource is not null)
+                {
+                    _editable = YamlReader.CopyMapping(source);
+                    Interlocked.Increment(ref OkfDocument.FrontmatterCopyCount);
+                    _snapshotSource = null;
+                }
+            }
+        }
+
+        return _editable!;
+    }
 
     /// <summary><c>true</c> if there are no keys.</summary>
-    public bool IsEmpty => _map.IsEmpty;
+    public bool IsEmpty => Map.IsEmpty;
 
     /// <summary>Raw value for an arbitrary key (including producer extensions).</summary>
-    public YamlValue? Get(string key) => _map.Get(key);
+    public YamlValue? Get(string key) => AsMapping().Get(key);
 
     /// <summary>
     /// OKF v0.3 §11.2 rule 1: null, an empty string and an empty list read as
@@ -104,31 +139,31 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     };
 
     /// <summary>Sets a raw value for a key, preserving position if it already exists.</summary>
-    public void Set(string key, YamlValue value) => _map.Insert(key, value);
+    public void Set(string key, YamlValue value) => AsMapping().Insert(key, value);
 
     /// <summary>The **required** <c>type</c> field (§4.1). <c>null</c> if absent or not a scalar.</summary>
-    public string? Type => Present(_map.Get("type"))?.AsDisplayString();
+    public string? Type => Present(Map.Get("type"))?.AsDisplayString();
 
     /// <summary>The optional <c>title</c> field.</summary>
-    public string? Title => Present(_map.Get("title"))?.AsDisplayString();
+    public string? Title => Present(Map.Get("title"))?.AsDisplayString();
 
     /// <summary>The optional one-line <c>description</c>.</summary>
-    public string? Description => Present(_map.Get("description"))?.AsDisplayString();
+    public string? Description => Present(Map.Get("description"))?.AsDisplayString();
 
     /// <summary>The optional <c>resource</c> URI for the underlying asset.</summary>
-    public string? Resource => Present(_map.Get("resource"))?.AsDisplayString();
+    public string? Resource => Present(Map.Get("resource"))?.AsDisplayString();
 
     /// <summary>The optional text of the <c>superseded_by</c> path (OKF v0.3 §5.4).</summary>
-    public string? SupersededBy => Present(_map.Get("superseded_by"))?.AsString();
+    public string? SupersededBy => Present(Map.Get("superseded_by"))?.AsString();
 
     /// <summary>The optional ISO-8601 <c>timestamp</c> of last meaningful change.</summary>
-    public string? Timestamp => Present(_map.Get("timestamp"))?.AsDisplayString();
+    public string? Timestamp => Present(Map.Get("timestamp"))?.AsDisplayString();
 
     /// <summary>The §5.1 provenance sources (frontmatter field only; empty if the field is absent or malformed).</summary>
-    public IReadOnlyList<Source> Sources => Provenance.ParseSources(Present(_map.Get("sources")));
+    public IReadOnlyList<Source> Sources => Provenance.ParseSources(Present(Map.Get("sources")));
 
     /// <summary>The §5.1 <c>usage_window</c> sibling of <c>sources</c>, if present.</summary>
-    public UsageWindow? UsageWindow => Provenance.ParseUsageWindow(Present(_map.Get("usage_window")));
+    public UsageWindow? UsageWindow => Provenance.ParseUsageWindow(Present(Map.Get("usage_window")));
 
     /// <summary>
     /// The <c>usage_window</c> framing <paramref name="source"/>'s <c>usage_count</c>
@@ -150,10 +185,10 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     public UsageWindow? EffectiveUsageWindow(Source source) => source.UsageWindow ?? this.UsageWindow;
 
     /// <summary>The §5.2 <c>generated</c> stamp, if present.</summary>
-    public Stamp? Generated => Trust.ParseGenerated(Present(_map.Get("generated")));
+    public Stamp? Generated => Trust.ParseGenerated(Present(Map.Get("generated")));
 
     /// <summary>The §5.2 <c>verified</c> stamps (a bare mapping normalizes to one element).</summary>
-    public IReadOnlyList<Stamp> Verified => Trust.ParseVerified(Present(_map.Get("verified")));
+    public IReadOnlyList<Stamp> Verified => Trust.ParseVerified(Present(Map.Get("verified")));
 
     /// <summary>The current verification events, in document order (OKF v0.3 §5.3). <see cref="Verified"/> retains the complete history.</summary>
     public IReadOnlyList<Stamp> CurrentVerified => Trust.CurrentEvents(Verified, Generated, Timestamp);
@@ -165,14 +200,14 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     // The static factory is namespace-qualified because this property shares
     // its name with the Lifecycle type (the C# "Color Color" case) — qualifying
     // keeps the static call unambiguous.
-    public Lifecycle Lifecycle => OKF4net.Lifecycle.From(_map.Get("status"), _map.Get("stale_after"));
+    public Lifecycle Lifecycle => OKF4net.Lifecycle.From(Map.Get("status"), Map.Get("stale_after"));
 
     /// <summary><c>true</c> if <see cref="Type"/> is exactly <c>"Attested Computation"</c> (§10, ordinal comparison).</summary>
     public bool IsAttestedComputation =>
         string.Equals(Type, "Attested Computation", StringComparison.Ordinal);
 
     /// <summary>The §10.2 Attested Computation contract (<c>runtime</c>, <c>parameters</c>, <c>computation</c>, <c>executor</c>, <c>attester</c>), projected regardless of <see cref="IsAttestedComputation"/>.</summary>
-    public AttestedComputationContract ComputationContract => AttestedComputation.Project(_map);
+    public AttestedComputationContract ComputationContract => AttestedComputation.Project(Map);
 
     /// <summary>The §5.2 <c>generated.at</c> timestamp, if any.</summary>
     public string? GeneratedAt => Generated?.At;
@@ -189,7 +224,7 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// The optional <c>tags</c> list. A single scalar is one tag, never split
     /// at commas (OKF v0.3 §11.2). Non-scalar and empty elements are dropped.
     /// </summary>
-    public IReadOnlyList<string> Tags => YamlValue.AsStringList(Present(_map.Get("tags")));
+    public IReadOnlyList<string> Tags => YamlValue.AsStringList(Present(Map.Get("tags")));
 
     /// <summary>
     /// The keys present that are not well-known OKF fields — i.e. the
@@ -197,17 +232,17 @@ public sealed class Frontmatter : IEquatable<Frontmatter>
     /// <see cref="YamlMapping.Keys"/>, it lists untagged string keys only.
     /// </summary>
     public IReadOnlyList<string> ExtensionKeys =>
-        _map.Keys.Where(k => !KnownKeys.Contains(k, StringComparer.Ordinal)).ToList();
+        Map.Keys.Where(k => !KnownKeys.Contains(k, StringComparer.Ordinal)).ToList();
 
     /// <summary>
     /// Structural equality: the underlying <see cref="YamlMapping"/>s are
     /// structurally equal (key/value-wise, order-preserving).
     /// </summary>
-    public bool Equals(Frontmatter? other) => other is not null && (ReferenceEquals(this, other) || _map.Equals(other._map));
+    public bool Equals(Frontmatter? other) => other is not null && (ReferenceEquals(this, other) || Map.Equals(other.Map));
 
     /// <inheritdoc/>
     public override bool Equals(object? obj) => Equals(obj as Frontmatter);
 
     /// <inheritdoc/>
-    public override int GetHashCode() => _map.GetHashCode();
+    public override int GetHashCode() => Map.GetHashCode();
 }

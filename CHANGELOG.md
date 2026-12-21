@@ -37,12 +37,13 @@ and this project adheres to
 
 ### Changed (breaking)
 
-- Loaded bundle documents now return an editable copy of their frontmatter,
-  including nested YAML. Root-index extensions also return a copy. Edits stay
-  local to the copy and leave every reader's snapshot intact. `Bundle.Concepts`
-  now exposes a read-only list even when cast to a list interface. Keep the
-  edited frontmatter and pass it to `BundleConceptWriter` to save it (#181,
-  OKF v0.3 §4.1 and §8.1).
+- Loaded bundle documents now return isolated, editable frontmatter instances,
+  and root-index extensions return editable copies. The shared bundle's
+  collections are read-only. Keep the edited frontmatter and pass it to
+  `BundleConceptWriter` to save it (#181, OKF v0.3 §3.2, §4.1, §6.4 and §8.1).
+  For frontmatter containing `.nan`, `doc.Frontmatter.Equals(doc.Frontmatter)`
+  is false because each read returns a new instance and NaN compares unequal
+  to itself, so edit-detection code should keep one copy.
 
 ### Added
 
@@ -776,7 +777,9 @@ and this project adheres to
 ### Fixed
 
 - Bundle search, agent tools, site rendering, and CLI JSON reports avoid
-  copying loaded frontmatter during read-only processing (#181).
+  copying loaded frontmatter during read-only processing. Public typed
+  frontmatter reads also avoid copying, and the first raw access or edit copies
+  the alias-expanded tree once per instance (#181).
 - The `okf` and `okf-render` release archives now include the linked .NET runtime's MIT licence and third-party notices. The `okf` archive also includes the project's notice and licence texts, which `install.sh` installs alongside the runtime notices (#325).
   Release packaging checks that the notices match the runtime pack resolved during publish.
 - The `okf-mcp` tool package redistributes its dependencies, as a .NET tool package does, and did not say so nor carry their licences: `NOTICE`, which it ships, stated that nothing this project builds includes third-party code. The package now holds `THIRD-PARTY-NOTICES.md` and `third-party-licenses/`, and `NOTICE` and the README say what is redistributed, the .NET runtime compiled into the Native AOT binaries included (#312).

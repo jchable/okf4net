@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using OKF4net.Internal;
@@ -26,7 +25,7 @@ public sealed class BundleKey : IEquatable<BundleKey>, IComparable<BundleKey>
 
     private BundleKey(List<string> segments, int utf8ByteCount)
     {
-        Segments = new ReadOnlyCollection<string>(segments);
+        Segments = new SnapshotList<string>(segments);
         _text = string.Join('/', segments);
         Utf8ByteCount = utf8ByteCount;
     }

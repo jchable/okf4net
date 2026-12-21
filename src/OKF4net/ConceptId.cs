@@ -35,7 +35,7 @@ public sealed class ConceptId : IEquatable<ConceptId>, IComparable<ConceptId>, I
     /// </summary>
     private ConceptId(List<string> segments)
     {
-        Segments = new ReadOnlyCollection<string>(segments);
+        Segments = new SnapshotList<string>(segments);
     }
 
     /// <summary>
