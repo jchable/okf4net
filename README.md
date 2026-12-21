@@ -553,7 +553,8 @@ not hold throws `BundleWriteConflictException` and changes nothing.
 `.okf-write-<32 hex>.tmp` beside the target, flushes it to stable storage,
 then checks the confinement boundary, the path (no symlink or junction, the
 exact stored names) and the condition (on the SHA-256 of the stored bytes)
-again under a per-object lock, and commits with `File.Replace` or, for a new
+again under the in-process stripe and, when available, a per-user OS lock,
+and commits with `File.Replace` or, for a new
 object, `File.Move` without overwrite. On Unix a replacement's temporary is
 owner-only until it takes the target's mode, and a read-only target is
 refused as before; only `IfMatch` reads the target. **What a write needs:** the
@@ -585,20 +586,16 @@ deployment for writes. What this promises:
 - **A replacement Windows refuses without effect** (`ReplaceFile` error 1175,
   or a sharing violation) is made again, at most three times in all, then
   fails with `BundleWriteNotCommittedException`, the object unchanged.
-- **Other processes:** a condition is checked atomically with the replacement
-  within one process only (the lock is an in-process lock); between the last
-  check and the commit another process can still write the same object, which is
-  then overwritten although its caller was told it was committed (#178, the
-  tracked follow-up; there is no cross-process lock yet). Measured in the review
-  of this change, with two processes each making 150 `AppendLog` /
-  `AppendToConceptAtomic` appends to one bundle: on Linux up to 100 of 297
-  appends reported committed were lost; on Windows 17 were lost, with
-  `ReplaceFile` errors 1176/1177 reported as unknown outcomes, the log
-  momentarily absent, and `.okf-write-*.tmp` files left behind by ordinary
-  contention. The old in-place writer lost more entries in the same Windows
-  test (127 + 136 reported committed, 83 + 89 present) but never left a
-  temporary. Do not run two processes writing the same objects of one bundle
-  where an append must not be lost.
+- **Concurrent writes across processes (#178):** an exclusive file handle
+  under `LocalApplicationData/okf4net/locks`, outside the bundle, covers the
+  final condition check and commit. It coordinates writers using this
+  provider under the same OS account. On Unix the lock is advisory, so
+  editors and other programs that do not participate can still write during a
+  commit. Roots differing only by case share a lock even on case-sensitive
+  volumes. A process exit releases the handle. A writer waits for a busy
+  lock for up to five seconds, honoring cancellation, then raises
+  `BundleWriteNotCommittedException`. If the local cache is unavailable or
+  unsafe, the provider uses only the in-process lock.
 
 A write whose outcome cannot be established (`BundleWriteOutcomeUnknownException`,
 for instance Windows `ReplaceFile` error 1176, which can leave no object

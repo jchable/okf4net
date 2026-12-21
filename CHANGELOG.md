@@ -23,6 +23,12 @@ and this project adheres to
 
 ### Changed
 
+- **Concurrent filesystem writes (#178).** The filesystem provider uses a
+  per-bundle OS lock in the user's local cache during the final condition
+  check and commit. This prevents lost updates between cooperating writers
+  running under the same OS account when the cache is available. If the
+  cache is unavailable, writes use the in-process lock alone. On Unix the
+  lock is advisory and coordinates participating .NET processes.
 - **Index regeneration (OKF v0.3 §8).** Keeps a non-empty subdirectory description
   from the parent index only when the newly computed description starts with
   `Contains N: ` (`N` is one or more digits) and the existing description falls

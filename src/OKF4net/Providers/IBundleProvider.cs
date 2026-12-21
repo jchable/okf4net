@@ -58,10 +58,9 @@ public interface IBundleProvider
     /// <paramref name="condition"/> holds, and returns the version a later <see cref="ReadAsync"/> of
     /// these bytes reports (spec §1, §4).
     /// <para><b>Conditions</b>, checked against the stored state before the replacement. A
-    /// provider documents how far that check is atomic with the replacement:
-    /// <see cref="FileSystemBundleProvider"/> makes it so only within one process (an in-process
-    /// lock), and another process can write the same object between its last check and its commit
-    /// (issue #178).
+    /// provider documents how far that check is atomic with the replacement.
+    /// The filesystem provider coordinates same-user processes that share its local lock cache
+    /// (see <see cref="FileSystemBundleProvider.WriteAsync"/>).
     /// <see cref="BundleWriteCondition.None"/> holds whatever the object's state (the storage may
     /// still report a creation that loses a race to another writer as
     /// <see cref="BundleWriteConflictException"/>: on the filesystem, a <c>None</c> creation can be
@@ -93,7 +92,7 @@ public interface IBundleProvider
     /// <exception cref="BundleWriteConflictException">The condition did not hold, or the storage cannot hold an object under that exact name (<see cref="BundleWriteConflictException.Reason"/>); nothing was changed.</exception>
     /// <exception cref="BundleAccessRefusedException">The key's path is refused (a reparse point, an entry that cannot be inspected, the confinement boundary); nothing was changed.</exception>
     /// <exception cref="BundleWriteOutcomeUnknownException">The commit itself failed and what the storage now holds could not be established.</exception>
-    /// <exception cref="BundleWriteNotCommittedException">The storage refused the commit, without any effect, on every one of a bounded number of attempts (the filesystem provider: Windows, a replacement kept refused); the object is unchanged.</exception>
+    /// <exception cref="BundleWriteNotCommittedException">The commit could not proceed within a bounded wait or number of attempts (for the filesystem provider, a busy commit lock or a replacement repeatedly refused by Windows). The object is unchanged by this call.</exception>
     /// <exception cref="BundleObjectTooLargeException">An <see cref="BundleWriteCondition.IfMatch"/> write found the existing object longer than <see cref="BundleLimits.MaxObjectBytes"/>, whose version cannot be established; nothing was changed.</exception>
     /// <exception cref="IOException">The storage failed before the commit, or at a commit that changed nothing (the filesystem provider passes a raw <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> up as it is: its message may name a host path, decision B15, issue #211); the object is unchanged.</exception>
     /// <exception cref="UnauthorizedAccessException">The storage denied an access before the commit, as above; the object is unchanged.</exception>
