@@ -15,14 +15,25 @@ namespace OKF4net.Tests.Catalog;
 public class OkfBundleKnowledgeSourceTests
 {
     [Fact]
-    public async Task Evictable_search_returns_a_coverage_diagnostic_when_no_passage_matches()
+    public async Task Complete_evictable_search_returns_typed_coverage_without_a_diagnostic()
     {
         var storage = new InMemoryBundleProvider().Add("a.md", Doc);
         using var handle = new BundleHandle(storage, EvictableBodyTests.Options(), BundleRefreshPolicy.Manual);
         var source = new OkfBundleKnowledgeSource("k", handle);
         var result = await source.SearchAsync(new KnowledgeQuery("unknown"));
         Assert.Empty(result.Passages);
-        Assert.Equal("BodySearchCoverage", result.Diagnostic?.Code.ToString());
+        Assert.Null(result.Diagnostic);
+        Assert.NotNull(result.BodyCoverage);
+        Assert.True(result.BodyCoverage.UsesEvictableBodies);
+        Assert.Equal(0, result.BodyCoverage.ScoredWithoutBody);
+        Assert.Empty(result.BodyCoverage.Issues);
+
+        storage.Add("a.md", Doc.Replace("refunds", "returns", StringComparison.Ordinal));
+        var incomplete = await source.SearchAsync(new KnowledgeQuery("unknown"));
+        Assert.Empty(incomplete.Passages);
+        Assert.Equal(KnowledgeDiagnosticCode.BodySearchRefreshNeeded, incomplete.Diagnostic?.Code);
+        Assert.NotNull(incomplete.BodyCoverage);
+        Assert.Single(incomplete.BodyCoverage.Issues);
     }
 
     [Theory]

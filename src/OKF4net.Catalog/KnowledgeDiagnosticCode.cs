@@ -45,7 +45,7 @@ public enum KnowledgeDiagnosticCode
     /// </summary>
     SourceStale,
 
-    /// <summary>A search over evictable bodies reports its coverage.</summary>
+    /// <summary>A search scored some concepts without their bodies.</summary>
     BodySearchCoverage,
 
     /// <summary>A required body changed or disappeared since the source was loaded.</summary>

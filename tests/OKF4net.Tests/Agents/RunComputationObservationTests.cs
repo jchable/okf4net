@@ -77,6 +77,38 @@ public class RunComputationObservationTests
 
     private static Task<string> Run(OkfBundleTools tools) => tools.RunComputationToolAsync("c/rev", new Dictionary<string, object?>());
 
+    [Theory]
+    [InlineData(true, "unavailable when the bundle was loaded")]
+    [InlineData(false, "could not be read")]
+    public async Task An_evictable_computation_file_that_could_not_be_shown_schedules_a_reload(bool missingAtLoad, string refusal)
+    {
+        var storage = new InMemoryBundleProvider().Add("c/rev.md", FromFile);
+        if (!missingAtLoad)
+        {
+            storage.Add("q.sql", "SELECT 2\n");
+        }
+
+        var provider = new GatedProvider(storage);
+        provider.Gate.SetResult();
+        using var handle = new BundleHandle(provider, EvictableBodyTests.Options(), BundleRefreshPolicy.Manual);
+        var tools = new OkfBundleTools(handle);
+        _ = await handle.GetCurrentAsync();
+        if (missingAtLoad)
+        {
+            storage.Add("q.sql", "SELECT 2\n");
+        }
+        else
+        {
+            provider.PinnedRead = (_, _, _) => throw new IOException("transient read failure");
+        }
+
+        Assert.Contains(refusal, await tools.GetComputationTool("c/rev"), StringComparison.Ordinal);
+        Assert.True(handle.IsStale);
+        provider.PinnedRead = null;
+        Assert.Contains("SELECT 2", await tools.GetComputationTool("c/rev"), StringComparison.Ordinal);
+        Assert.False(handle.IsStale);
+    }
+
     [Fact]
     public async Task An_evictable_concept_without_inline_code_keeps_the_capture_refusal()
     {

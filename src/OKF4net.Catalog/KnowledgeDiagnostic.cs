@@ -21,12 +21,12 @@ public sealed record KnowledgeDiagnostic(KnowledgeDiagnosticCode Code, string? S
     /// <summary>Body coverage of the source search described by this diagnostic, when available.</summary>
     public ConceptSearchCoverage? BodyCoverage { get; init; }
 
-    internal bool HasIncompleteBodyCoverage =>
-        BodyCoverage is { } coverage && (coverage.ScoredWithoutBody > 0 || coverage.Issues.Count > 0);
+    internal static bool IsBodyCoverageIncomplete(ConceptSearchCoverage coverage) =>
+        coverage.ScoredWithoutBody > 0 || coverage.Issues.Count > 0;
 
     internal static KnowledgeDiagnostic? ForBodyCoverage(string sourceId, ConceptSearchCoverage coverage)
     {
-        if (!coverage.UsesEvictableBodies && coverage.ScoredWithoutBody == 0 && coverage.Issues.Count == 0)
+        if (!IsBodyCoverageIncomplete(coverage))
         {
             return null;
         }
@@ -40,7 +40,7 @@ public sealed record KnowledgeDiagnostic(KnowledgeDiagnosticCode Code, string? S
         {
             KnowledgeDiagnosticCode.BodySearchUnavailable => "A required concept body could not be read.",
             KnowledgeDiagnosticCode.BodySearchRefreshNeeded => "A required concept body changed since the bundle was loaded.",
-            _ => "The search reports coverage for evictable concept bodies.",
+            _ => "Some concepts were scored without their bodies.",
         };
         return new KnowledgeDiagnostic(code, sourceId, message) { BodyCoverage = coverage };
     }

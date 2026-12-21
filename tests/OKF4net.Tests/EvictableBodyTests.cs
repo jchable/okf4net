@@ -26,7 +26,9 @@ public class EvictableBodyTests
         Assert.Equal(first.GetHashCode(), same.GetHashCode());
         Assert.NotEqual(first, warm.Concepts[1].Document);
         Assert.Empty(provider.Calls);
-        Assert.Equal(OkfDocument.Parse(text), await first.MaterializeAsync());
+        var materialized = await first.MaterializeAsync();
+        Assert.Equal(OkfDocument.Parse(text), materialized);
+        Assert.NotEqual(first, materialized);
     }
 
     [Fact]
@@ -74,7 +76,7 @@ public class EvictableBodyTests
     }
 
     [Fact]
-    public async Task A_provider_which_ignores_expected_cannot_publish_a_different_version()
+    public async Task A_returned_version_different_from_expected_is_rejected()
     {
         var provider = new InMemoryBundleProvider().Add("a.md", "---\ntype: Note\n---\n\nold");
         var decorator = new GatedProvider(provider);
@@ -89,6 +91,23 @@ public class EvictableBodyTests
 
         provider.Add("a.md", "---\ntype: Note\n---\n\nnew");
         await Assert.ThrowsAsync<BundleVersionMismatchException>(async () => await image.Concepts[0].Document.GetBodyAsync());
+    }
+
+    [Fact]
+    public async Task The_core_trusts_the_provider_to_report_the_version_of_the_bytes_it_delivers()
+    {
+        var storage = new InMemoryBundleProvider().Add("a.md", "---\ntype: Note\n---\n\nold");
+        var provider = new GatedProvider(storage);
+        provider.Gate.SetResult();
+        var image = await Bundle.LoadAsync(provider, Options());
+        storage.Add("a.md", "---\ntype: Note\n---\n\nnew");
+        provider.PinnedRead = async (key, expected, ct) =>
+        {
+            var actual = await storage.ReadAsync(key, null, ct);
+            return new BundleObject(actual.Content, expected, actual.Length);
+        };
+
+        Assert.Equal("new", await image.Concepts[0].Document.GetBodyAsync());
     }
 
     [Fact]
@@ -204,5 +223,144 @@ public class EvictableBodyTests
         var failed = await ConceptSearch.SearchAsync(bundle, "rev", "sales");
         Assert.Empty(failed.Hits);
         Assert.Equal(new ConceptBodySearchIssue(ConceptId.Parse("b"), ConceptBodySearchIssueKind.RefreshNeeded), Assert.Single(failed.Coverage.Issues));
+    }
+
+    [Theory]
+    [InlineData(2, 3)]
+    [InlineData(4, 3)]
+    public async Task Exact_search_reads_a_bounded_window_and_ranks_like_the_sequential_scan(int candidates, int window)
+    {
+        var storage = new InMemoryBundleProvider();
+        var keys = Enumerable.Range(0, candidates).Select(i => BundleKey.Parse($"note-{i}.md")).ToArray();
+        for (var i = 0; i < keys.Length; i++)
+        {
+            storage.Add(keys[i].ToString(), $"---\ntype: Note\n---\n\n{(i % 2 == 0 ? "needle" : "needle and pin")}");
+        }
+
+        var provider = new GatedProvider(storage);
+        provider.Gate.SetResult();
+        var sequential = await Bundle.LoadAsync(storage, Options() with
+        {
+            Limits = BundleLimits.Default with { MaxConcurrentRequests = 1 },
+        });
+        var expected = await ConceptSearch.SearchAsync(sequential, "needle pin", includeExcerpts: true);
+        var image = await Bundle.LoadAsync(provider, Options() with
+        {
+            Limits = BundleLimits.Default with { MaxConcurrentRequests = window },
+        });
+        var gates = keys.ToDictionary(key => key, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        var initial = provider.Calls;
+        var active = 0;
+        var concurrency = new System.Collections.Concurrent.ConcurrentQueue<int>();
+        provider.PinnedRead = async (key, version, ct) =>
+        {
+            concurrency.Enqueue(Interlocked.Increment(ref active));
+            try
+            {
+                await gates[key].Task;
+                return await storage.ReadAsync(key, version, ct);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref active);
+            }
+        };
+
+        var scan = ConceptSearch.SearchAsync(image, "needle pin", includeExcerpts: true).AsTask();
+        try
+        {
+            Assert.Equal(Math.Min(window, candidates), provider.Calls - initial);
+            Assert.False(scan.IsCompleted);
+        }
+        finally
+        {
+            foreach (var key in keys.Reverse())
+            {
+                gates[key].SetResult();
+            }
+        }
+
+        var actual = await scan;
+        Assert.Equal(Math.Min(window, candidates), concurrency.Max());
+        Assert.Equal(candidates, provider.Calls - initial);
+        Assert.Equal(expected.Hits.Select(Projection), actual.Hits.Select(Projection));
+
+        static (ConceptId, int, string?) Projection(ConceptSearchHit hit) =>
+            (hit.Match.Concept.Id, hit.Match.Score, hit.Excerpt);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Exact_search_stops_at_the_first_required_failure_or_cancellation_without_waiting_for_other_flights(bool cancel)
+    {
+        const string text = "---\ntype: Note\n---\n\nneedle";
+        var storage = new InMemoryBundleProvider().Add("a.md", text).Add("b.md", text).Add("c.md", text).Add("d.md", text);
+        var provider = new GatedProvider(storage);
+        provider.Gate.SetResult();
+        var sequential = await Bundle.LoadAsync(provider, Options() with
+        {
+            Limits = BundleLimits.Default with { MaxConcurrentRequests = 1 },
+        });
+        var image = await Bundle.LoadAsync(provider, Options() with
+        {
+            Limits = BundleLimits.Default with { MaxConcurrentRequests = 3 },
+        });
+        provider.PinnedRead = (key, _, _) => key.ToString() == "a.md"
+            ? throw new IOException("first")
+            : throw new InvalidOperationException("unexpected read");
+        var expected = await ConceptSearch.SearchAsync(sequential, "needle");
+        Assert.Equal(new ConceptBodySearchIssue(ConceptId.Parse("a"), ConceptBodySearchIssueKind.Unavailable), Assert.Single(expected.Coverage.Issues));
+
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var third = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.PinnedRead = async (key, version, ct) =>
+        {
+            if (key.ToString() == "a.md")
+            {
+                await first.Task;
+                throw new IOException("first");
+            }
+
+            if (key.ToString() == "b.md")
+            {
+                throw BundleVersionMismatchException.ForLoadedVersion(key);
+            }
+
+            await third.Task;
+            return await storage.ReadAsync(key, version, ct);
+        };
+        var timeout = TimeSpan.FromSeconds(10);
+        using var cts = new CancellationTokenSource();
+        var initial = provider.Calls;
+        var scan = ConceptSearch.SearchAsync(image, "needle", ct: cts.Token).AsTask();
+        try
+        {
+            Assert.Equal(3, provider.Calls - initial);
+            var shared = image.Get(ConceptId.Parse("c"))!.Document.GetBodyAsync().AsTask();
+            Assert.False(scan.IsCompleted);
+            if (cancel)
+            {
+                cts.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scan.WaitAsync(timeout));
+            }
+            else
+            {
+                first.SetResult();
+                var failure = await scan.WaitAsync(timeout);
+                Assert.Empty(failure.Hits);
+                Assert.Equal(expected.Coverage.Issues, failure.Coverage.Issues);
+            }
+
+            Assert.False(shared.IsCompleted);
+            third.SetResult();
+            Assert.Equal("needle", await shared.WaitAsync(timeout));
+            Assert.Equal(3, provider.Calls - initial);
+        }
+        finally
+        {
+            first.TrySetResult();
+            third.TrySetResult();
+        }
     }
 }

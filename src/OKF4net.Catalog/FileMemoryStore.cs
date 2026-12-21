@@ -152,6 +152,7 @@ public sealed class FileMemoryStore : IMemoryStore
 
         var passages = new List<KnowledgePassage>();
         var diagnostics = new List<KnowledgeDiagnostic>();
+        var coverage = new List<ConceptSearchCoverage>();
 
         foreach (var tier in ReadOrder)
         {
@@ -209,9 +210,14 @@ public sealed class FileMemoryStore : IMemoryStore
             }
 
             var search = await ConceptSearch.SearchAsync(bundle, query.Text, query.Tag, includeExcerpts: true, ct).ConfigureAwait(false);
-            if (KnowledgeDiagnostic.ForBodyCoverage($"memory:{tier}", search.Coverage) is { } coverage)
+            if (search.Coverage.UsesEvictableBodies)
             {
-                diagnostics.Add(coverage);
+                coverage.Add(search.Coverage);
+            }
+
+            if (KnowledgeDiagnostic.ForBodyCoverage($"memory:{tier}", search.Coverage) is { } diagnostic)
+            {
+                diagnostics.Add(diagnostic);
             }
 
             foreach (var result in search.Hits)
@@ -230,7 +236,10 @@ public sealed class FileMemoryStore : IMemoryStore
             }
         }
 
-        return new MemoryReadResult(passages.AsReadOnly(), diagnostics.AsReadOnly());
+        return new MemoryReadResult(passages.AsReadOnly(), diagnostics.AsReadOnly())
+        {
+            BodyCoverage = coverage.Count == 0 ? [] : coverage.AsReadOnly(),
+        };
     }
 
     /// <inheritdoc/>

@@ -17,8 +17,12 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfContextProviderScopedTests
 {
-    [Fact]
-    public async Task Scoped_context_keeps_mixed_source_diagnostics_and_renders_the_status_once()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Scoped_context_renders_evictable_coverage_once_even_without_diagnostics(bool changed, bool fused)
     {
         using var root = new TempDir();
         root.Write("a/note.md", "---\ntype: Note\n---\n\nneedle");
@@ -40,19 +44,23 @@ public class OkfContextProviderScopedTests
             MemoryCeilingFor = source => source.Id == "c" ? null : EvictableBodyTests.Options().MemoryCeilingBytes,
             BodyOptionsFor = source => source.Id == "c" ? null : EvictableBodyTests.Options().BodyOptions,
         });
-        foreach (var id in new[] { "a", "b" })
+        if (changed)
         {
-            _ = await catalog.Current.Handles[id].GetCurrentAsync();
-            root.Write($"{id}/note.md", "---\ntype: Note\n---\n\nnew text");
+            foreach (var id in new[] { "a", "b" })
+            {
+                _ = await catalog.Current.Handles[id].GetCurrentAsync();
+                root.Write($"{id}/note.md", "---\ntype: Note\n---\n\nnew text");
+            }
         }
 
         var scope = new KnowledgeAccessScope(userId: "alice");
-        var resolver = new GroupedKnowledgeResolver(catalog);
+        IKnowledgeResolver resolver = fused ? new PriorityWeightedKnowledgeResolver(catalog) : new GroupedKnowledgeResolver(catalog);
         var store = new FileMemoryStore(new Dictionary<MemoryTier, string>());
         var provider = new OkfContextProvider(resolver, store, ScopedOptions(scope));
         var result = await provider.ProvideForTest(Invoking(null, "needle"), CancellationToken.None);
         var text = Assert.Single(result.Messages!).Text;
-        Assert.StartsWith("Concepts scored without their body: 0.\nConcept body changed since the bundle was loaded. Refresh required.\n", text, StringComparison.Ordinal);
+        Assert.StartsWith("Concepts scored without their body: 0.\n", text, StringComparison.Ordinal);
+        Assert.Equal(changed, text.Contains("Concept body changed since the bundle was loaded. Refresh required.\n", StringComparison.Ordinal));
         Assert.Single(text.Split('\n'), line => line.StartsWith("Concepts scored without", StringComparison.Ordinal));
         Assert.Contains("resident needle", text, StringComparison.Ordinal);
     }

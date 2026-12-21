@@ -554,20 +554,33 @@ refresh are outside that single-image bound.
 
 Every evictable document requires `GetBodyAsync` for text. `TryGetBody`
 returns false and `Body` throws regardless of cache residency. Use
-`MaterializeAsync` for synchronous APIs that need a string-backed document,
+`MaterializeAsync` for synchronous APIs that need a string-backed document.
+An evictable document and its materialized copy compare unequal. Use
 `ComputationAsync` for inline computations (OKF v0.3 §10.3), `ValidateAsync`
 for live validation (§11), and `SiteModel.BuildAsync` for viewing.
+Hosts that capture attested computations should use
+`AttestationOrchestrator.CaptureAsync`. Synchronous capture can throw when a
+read is still pending, depending on the cache, in-flight reads, and provider.
 
-Evictable search is exact and costs one provider read per cold eligible
-concept per search. Validation reads bodies one concept at a time, at the same
-cost for cold concepts. Overlapping requests for one body share a provider
-read. Each image limits concurrent fills to `Limits.MaxConcurrentRequests`.
-Cancellation stops a caller's wait. A shared read already in flight is
-governed by the provider's timeout. A changed or missing object raises
-`BundleVersionMismatchException`. A handle refreshes on its next access,
-including under Manual policy. A failed exact search returns typed coverage
-and no ranked hits. Evictable excerpts are limited to 512 UTF-16 code units,
-and agent search output includes the body-coverage line even with zero hits.
+Evictable search is exact. N cold eligible concepts cost N provider reads on
+a complete search, up to `Limits.MaxConcurrentRequests` in parallel. The scan
+consumes bodies in candidate order and reports the first required read failure
+in that order. Validation reads bodies one concept at a time. Overlapping
+requests for one body share a provider read. Cancellation or an early search
+failure stops waiting for read-ahead. Reads already in flight remain governed
+by the provider's timeout.
+
+A changed or missing object raises `BundleVersionMismatchException`. A
+transient not-found in the filesystem provider's replace window also counts
+as a mismatch for a pinned body on that image until reload. A handle refreshes
+on its next access, including under Manual policy. The core trusts the version
+the provider reports for the delivered bytes. The filesystem and S3 providers
+hash the buffered bytes for pinned reads. A provider that ignores the expected
+version and reports the old token for changed bytes violates the read contract.
+
+A failed exact search returns typed coverage and no ranked hits. Evictable
+excerpts are limited to 512 UTF-16 code units, and agent search output includes
+the body-coverage line even with zero hits.
 
 Keys are validated as a tree under the `Native` policy by default: the loader refuses only what the
 provider's storage itself cannot hold or would alias (OKF §11 imposes no naming

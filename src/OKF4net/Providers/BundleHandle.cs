@@ -53,7 +53,11 @@ public sealed class BundleHandle : IDisposable
     /// <param name="options">The options of every load (bounds, key policy); <see langword="null"/>: <see cref="BundleLoadOptions.Default"/>.</param>
     /// <param name="refreshPolicy">When the image is reloaded; <see langword="null"/>: <see cref="BundleRefreshPolicy.Manual"/>.</param>
     /// <param name="time">The clock of <see cref="BundleRefreshMode.Interval"/>; <see langword="null"/>: <see cref="TimeProvider.System"/>.</param>
-    /// <exception cref="ArgumentException"><paramref name="refreshPolicy"/> is <see cref="BundleRefreshPolicy.Notify"/> and <paramref name="provider"/> is not an <see cref="IBundleChangeNotifier"/>: an explicit configuration error (spec §5.3).</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="refreshPolicy"/> is <see cref="BundleRefreshPolicy.Notify"/> but
+    /// <paramref name="provider"/> cannot notify (spec §5.3), or <paramref name="options"/>
+    /// selects <see cref="BundleBodyStorageMode.Evictable"/> without a memory ceiling.
+    /// </exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> specifies an unknown body storage mode.</exception>
     public BundleHandle(IBundleProvider provider, BundleLoadOptions? options = null, BundleRefreshPolicy? refreshPolicy = null, TimeProvider? time = null)
     {

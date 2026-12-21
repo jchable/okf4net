@@ -20,6 +20,11 @@ public static class ConceptSearch
     private static readonly ConceptSearchCoverage EvictableCoverage = new(true, 0, []);
 
     /// <summary>Searches a loaded bundle and optionally returns a matching body line per hit.</summary>
+    /// <remarks>
+    /// Exact search costs one read per cold eligible body, with up to
+    /// <see cref="BundleLimits.MaxConcurrentRequests"/> bodies read in parallel on an evictable image.
+    /// Bodies are scored in candidate order.
+    /// </remarks>
     /// <param name="bundle">The loaded image to search.</param>
     /// <param name="query">Whitespace-separated, case-insensitive substring terms.</param>
     /// <param name="tag">An optional exact, case-insensitive tag filter.</param>
@@ -82,29 +87,61 @@ public static class ConceptSearch
         }
 
         var matches = new List<(ScoredConcept Match, string? Excerpt)>();
-        foreach (var concept in Candidates(bundle.Concepts, tag))
+        var pending = new Queue<(Concept Concept, Task<string> Body)>();
+        var window = bundle.Options.Limits.MaxConcurrentRequests;
+        using var candidates = Candidates(bundle.Concepts, tag).GetEnumerator();
+        using var waiters = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
         {
-            string body;
-            try
+            var hasCandidate = candidates.MoveNext();
+            while (hasCandidate || pending.Count > 0)
             {
-                body = await concept.Document.GetBodyAsync(ct).ConfigureAwait(false);
-            }
-            catch (Exception e) when (e is not OutOfMemoryException)
-            {
-                ct.ThrowIfCancellationRequested();
-                var kind = e is BundleVersionMismatchException
-                    ? ConceptBodySearchIssueKind.RefreshNeeded
-                    : ConceptBodySearchIssueKind.Unavailable;
-                return new ConceptSearchResult([], new ConceptSearchCoverage(true, 0, [new(concept.Id, kind)]));
-            }
+                while (hasCandidate && pending.Count < window && !ct.IsCancellationRequested)
+                {
+                    var next = candidates.Current;
+                    pending.Enqueue((next, ReadBodyAsync(next, waiters.Token)));
+                    hasCandidate = candidates.MoveNext();
+                }
 
-            AddMatch(matches, concept, terms, body, includeExcerpts, excerptLimit: 512);
+                ct.ThrowIfCancellationRequested();
+                var (concept, read) = pending.Dequeue();
+                string body;
+                try
+                {
+                    body = await read.ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var kind = e is BundleVersionMismatchException
+                        ? ConceptBodySearchIssueKind.RefreshNeeded
+                        : ConceptBodySearchIssueKind.Unavailable;
+                    return new ConceptSearchResult([], new ConceptSearchCoverage(true, 0, [new(concept.Id, kind)]));
+                }
+
+                AddMatch(matches, concept, terms, body, includeExcerpts, excerptLimit: 512);
+            }
+        }
+        finally
+        {
+            if (pending.Count > 0)
+            {
+                // Drain our cancelled waiters so only already-started shared flights can outlive the search.
+                waiters.Cancel();
+                foreach (var (_, read) in pending)
+                {
+                    await ((Task)read).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
+            }
         }
 
         ct.ThrowIfCancellationRequested();
         return new ConceptSearchResult(
             OrderMatches(matches, static (match, excerpt) => new ConceptSearchHit(match, excerpt)),
             EvictableCoverage);
+
+        static async Task<string> ReadBodyAsync(Concept concept, CancellationToken token) =>
+            await concept.Document.GetBodyAsync(token).ConfigureAwait(false);
     }
 
     private static IReadOnlyList<T> SearchCore<T>(

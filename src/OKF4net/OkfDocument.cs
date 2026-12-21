@@ -62,7 +62,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// the blank separator line is removed and the last line's line break is dropped (a body
     /// that ends with blank lines keeps the line breaks before them).
     /// </summary>
-    /// <exception cref="InvalidOperationException">The document was loaded with evictable bodies. Use <see cref="GetBodyAsync"/>.</exception>
+    /// <exception cref="InvalidOperationException">The document is evictable, even if its body is cached. Use <see cref="GetBodyAsync"/>.</exception>
     public string Body
     {
         get
@@ -93,6 +93,8 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
 
     /// <summary>Returns the parsed §4 body, reading at the loaded version if it was evicted.</summary>
     /// <exception cref="BundleVersionMismatchException">The evicted object changed or disappeared.</exception>
+    /// <exception cref="IOException">Storage could not supply the evicted object.</exception>
+    /// <exception cref="System.Text.DecoderFallbackException">The evicted object could not be decoded as UTF-8.</exception>
     /// <exception cref="OperationCanceledException">The caller cancelled its wait.</exception>
     public ValueTask<string> GetBodyAsync(CancellationToken ct = default)
     {
@@ -101,6 +103,11 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     }
 
     /// <summary>Returns a string-backed document with the same parsed text and metadata.</summary>
+    /// <remarks>An evictable document and its materialized copy compare unequal under <see cref="Equals(OkfDocument?)"/>.</remarks>
+    /// <exception cref="BundleVersionMismatchException">The evicted object changed or disappeared.</exception>
+    /// <exception cref="IOException">Storage could not supply the evicted object.</exception>
+    /// <exception cref="System.Text.DecoderFallbackException">The evicted object could not be decoded as UTF-8.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled its wait.</exception>
     public async ValueTask<OkfDocument> MaterializeAsync(CancellationToken ct = default)
     {
         var body = await GetBodyAsync(ct).ConfigureAwait(false);
@@ -646,6 +653,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// normalization). A body ending in a lone CR is terminated by a CRLF, so that
     /// the CR stays part of it.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The document is evictable. Use <see cref="MaterializeAsync"/> first.</exception>
     public string Serialize()
     {
         // Only the emitter's final line feed is removed: any other character .NET calls
@@ -714,6 +722,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// fenced code blocks and inline code spans. Delegates to
     /// <see cref="LinkScanner.ExtractLinks(string)"/>.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The document is evictable. Use <see cref="MaterializeAsync"/> first.</exception>
     public IReadOnlyList<ConceptLink> Links()
     {
         using var body = ReadBody();
@@ -725,6 +734,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// section of <see cref="Body"/> (Appendix B.1, legacy). Delegates to
     /// <see cref="LinkScanner.ExtractCitations(string)"/>.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The document is evictable. Use <see cref="MaterializeAsync"/> first.</exception>
     public IReadOnlyList<Citation> Citations()
     {
         using var body = ReadBody();
@@ -746,6 +756,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// <see cref="Frontmatter.Sources"/> only when the frontmatter-only value
     /// is specifically what is needed.
     /// </remarks>
+    /// <exception cref="InvalidOperationException">An evictable document requires the legacy citation fallback. Use <see cref="MaterializeAsync"/> first.</exception>
     public IReadOnlyList<Source> Sources()
     {
         var fromFrontmatter = StoredFrontmatter.Sources;
@@ -773,6 +784,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// flag documents still using the pre-v0.2 citation form instead of the
     /// <c>sources</c> field.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The document is evictable. Use <see cref="MaterializeAsync"/> first.</exception>
     public bool UsesLegacyCitations()
     {
         using var body = ReadBody();
@@ -792,6 +804,7 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     /// inline code. An inline computation is unavailable if the Markdown container
     /// nesting limit was exceeded.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The computation requires inspecting the body of an evictable document. Use <see cref="ComputationAsync"/>.</exception>
     public SanctionedComputation Computation()
     {
         if (ComputationFromFrontmatter() is { } computation)
@@ -804,6 +817,10 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     }
 
     /// <summary>Returns the §10.3 sanctioned computation, retrieving the body only for inline code.</summary>
+    /// <exception cref="BundleVersionMismatchException">The evicted object needed for inline code changed or disappeared.</exception>
+    /// <exception cref="IOException">Storage could not supply the evicted object needed for inline code.</exception>
+    /// <exception cref="System.Text.DecoderFallbackException">The evicted object needed for inline code could not be decoded as UTF-8.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled its wait.</exception>
     public async ValueTask<SanctionedComputation> ComputationAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
@@ -879,10 +896,13 @@ public sealed class OkfDocument : IEquatable<OkfDocument>
     }
 
     /// <summary>
-    /// Structural equality: <see cref="Frontmatter"/> equality AND ordinal
-    /// <see cref="Body"/> equality — componentwise over the document's two
-    /// fields.
+    /// Compares the frontmatter and body. Resident bodies compare by ordinal text.
     /// </summary>
+    /// <remarks>
+    /// Evictable bodies compare by key and loaded version. For versionless bodies the resident
+    /// bytes must also match. Equality never reads from a provider. An evictable document
+    /// compares unequal to any resident document, including its own materialized copy.
+    /// </remarks>
     public bool Equals(OkfDocument? other) =>
         other is not null
         && (ReferenceEquals(this, other)

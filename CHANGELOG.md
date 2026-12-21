@@ -21,8 +21,21 @@ and this project adheres to
   clearer attested-computation diagnostics. New producer bundles can declare
   v0.3 through the opt-in index API.
 
+### Fixed
+
+- **Evictable computation files (#153, OKF v0.3 §10.2, §10.3).** When
+  `okf_get_computation` cannot show the computation file, the handle schedules
+  a reload so a later call can show the file after it becomes available.
+
 ### Changed
 
+- **Evictable exact search (#153).** Cold eligible bodies are read in parallel
+  up to `Limits.MaxConcurrentRequests`. Ranking and the first required body
+  failure still follow the sequential scan. `KnowledgeSearchResult.BodyCoverage`
+  is populated for searches over evictable images. `Diagnostic` is populated
+  only when the source could not be searched or its coverage was incomplete.
+  Scoped agent context uses typed coverage to show the body-coverage line,
+  including on complete searches.
 - **Index regeneration (OKF v0.3 §8).** Keeps a non-empty subdirectory description
   from the parent index only when the newly computed description starts with
   `Contains N: ` (`N` is one or more digits) and the existing description falls
@@ -37,11 +50,18 @@ and this project adheres to
 
 ### Changed (breaking)
 
-- **Opt-in evictable bodies (#153).** On an evictable image, synchronous body
-  access, search, validation and site projection refuse. Use `GetBodyAsync`,
-  `ConceptSearch.SearchAsync`, `BundleValidator.ValidateAsync` and
-  `SiteModel.BuildAsync`. Use `MaterializeAsync` for synchronous APIs that
-  need a document's parsed text.
+- **Opt-in evictable bodies (#153).** `OkfDocument.Body`, `Links()`,
+  `Citations()`, `UsesLegacyCitations()`, and `Serialize()` throw on evictable
+  documents. `Sources()` throws when it needs the legacy body fallback, and
+  `Computation()` throws when it needs to inspect the body. Use `GetBodyAsync`,
+  `MaterializeAsync`, or `ComputationAsync` for these operations. `Equals`
+  compares evictable bodies by key and version, and by resident bytes when
+  there is no version. An evictable document compares unequal to its
+  materialized copy.
+  Use `ConceptSearch.SearchAsync`, `BundleValidator.ValidateAsync`, and
+  `SiteModel.BuildAsync` on evictable images. For attested computations, use
+  `AttestationOrchestrator.CaptureAsync` because synchronous capture can throw
+  while a read is pending.
 - Loaded bundle documents now return isolated, editable frontmatter instances,
   and root-index extensions return editable copies. The shared bundle's
   collections are read-only. Keep the edited frontmatter and pass it to

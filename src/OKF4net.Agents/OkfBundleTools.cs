@@ -1924,6 +1924,7 @@ public sealed class OkfBundleTools
                     if (!bundle.ExecutableResources.TryGetValue(id, out var survey)
                         || survey.Computation is not { IsPinned: true, Key: { } key, Version: { } version })
                     {
+                        failedFile = true;
                         return ModelTextBuilder.Message($"The computation file was unavailable when the bundle was loaded.");
                     }
 
@@ -1939,6 +1940,7 @@ public sealed class OkfBundleTools
                     catch (Exception e) when (BodySearchText.IsReadFailure(e, ct))
                     {
                         ct.ThrowIfCancellationRequested();
+                        failedFile = true;
                         return ModelTextBuilder.Message($"The computation file could not be read.");
                     }
 

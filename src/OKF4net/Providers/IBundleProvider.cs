@@ -36,6 +36,11 @@ public interface IBundleProvider
     IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct);
 
     /// <summary>Reads one object. With <paramref name="expected"/>, succeeds only if the current version matches, else throws <see cref="BundleVersionMismatchException"/>.</summary>
+    /// <remarks>
+    /// The core trusts the reported <see cref="BundleObject.Version"/> to identify the bytes
+    /// delivered. Reporting the expected token while delivering bytes from a different version
+    /// violates this contract.
+    /// </remarks>
     /// <exception cref="BundleObjectNotFoundException">No object under the key.</exception>
     ValueTask<BundleObject> ReadAsync(BundleKey key, BundleObjectVersion? expected, CancellationToken ct);
 

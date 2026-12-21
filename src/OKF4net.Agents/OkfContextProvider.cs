@@ -443,7 +443,7 @@ public sealed class OkfContextProvider : AIContextProvider
             var knowledgeQuery = new KnowledgeQuery(query) { FairnessQuota = _options.KnowledgeQueryFairnessQuota, Scope = scope };
             var kc = await _resolver!.SearchAsync(knowledgeQuery, ct).ConfigureAwait(false);
             knowledge.AddRange(kc.Passages);
-            coverage.AddRange(kc.Diagnostics.Select(d => d.BodyCoverage).OfType<ConceptSearchCoverage>());
+            coverage.AddRange(kc.BodyCoverage);
         }
         catch (Exception ex) when (ex is OperationCanceledException) { throw; }
         catch (Exception ex) { ReportInternalError(ex); /* errors-as-data: knowledge degrades to empty */ }
@@ -452,7 +452,7 @@ public sealed class OkfContextProvider : AIContextProvider
         {
             var mr = await _memoryStore!.ReadAsync(scope, new KnowledgeQuery(query), ct).ConfigureAwait(false);
             memory.AddRange(mr.Passages);
-            coverage.AddRange(mr.Diagnostics.Select(d => d.BodyCoverage).OfType<ConceptSearchCoverage>());
+            coverage.AddRange(mr.BodyCoverage);
         }
         catch (Exception ex) when (ex is OperationCanceledException) { throw; }
         catch (Exception ex) { ReportInternalError(ex); /* errors-as-data: memory degrades to empty */ }

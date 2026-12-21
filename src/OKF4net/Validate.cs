@@ -487,6 +487,9 @@ public static class BundleValidator
     /// <param name="clock">Supplies "now" for staleness checks (§5.5); defaults to <see cref="SystemClock"/>.</param>
     /// <param name="ct">Cancels the validation: the call ends with an <see cref="OperationCanceledException"/>.</param>
     /// <exception cref="BundleLoadException">A provider failure or raw storage error occurred while looking up or reading <c>index.md</c> or <c>log.md</c> (#247, #278). A missing or unreadable file still gives an <see cref="DiagnosticCode.UnparseableIndex"/> or <see cref="DiagnosticCode.UnparseableLog"/> finding.</exception>
+    /// <exception cref="BundleVersionMismatchException">A required object changed or disappeared on an evictable image.</exception>
+    /// <exception cref="IOException">Storage could not supply a required object on an evictable image.</exception>
+    /// <exception cref="System.Text.DecoderFallbackException">A required object on an evictable image could not be decoded as UTF-8.</exception>
     public static async ValueTask<ValidationReport> ValidateAsync(Bundle bundle, IOkfClock? clock = null, CancellationToken ct = default)
     {
         // Checked first, whatever the bundle holds: a bundle with nothing to ask its provider

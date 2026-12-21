@@ -561,7 +561,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, 
     /// <c>ReplaceFile</c> is atomic for the stored state but not for readers: while it runs, a
     /// reader can for a moment find no entry under the name or meet a sharing violation (measured
     /// on Windows 11); <see cref="ReadAsync"/> shares writing and deletion, so it never denies a
-    /// replacement the sharing it needs, and retries that window a bounded number of times.</para>
+    /// replacement the sharing it needs, and retries that window a bounded number of times.
+    /// If a pinned body read on an evictable image still reports the object missing, the image
+    /// treats that absence as a version mismatch until the next reload.</para>
     /// <para><b>Durability.</b> When this method returns, the new bytes reached stable
     /// storage (<see cref="FileStream.Flush(bool)"/>) before the rename. A process crash or an I/O
     /// error during the write never leaves a part of either content: the object holds its whole

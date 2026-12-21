@@ -27,4 +27,8 @@ namespace OKF4net.Catalog;
 /// </param>
 public sealed record KnowledgeContext(
     KnowledgeQuery Query, long CatalogGeneration,
-    IReadOnlyList<KnowledgePassage> Passages, IReadOnlyList<KnowledgeDiagnostic> Diagnostics);
+    IReadOnlyList<KnowledgePassage> Passages, IReadOnlyList<KnowledgeDiagnostic> Diagnostics)
+{
+    /// <summary>Typed body coverage for each evictable source searched, in source search order.</summary>
+    public IReadOnlyList<ConceptSearchCoverage> BodyCoverage { get; init; } = [];
+}

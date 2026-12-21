@@ -294,13 +294,15 @@ using var catalog = new FileKnowledgeCatalog(new KnowledgeCatalogOptions
 });
 ```
 
-Evictable search is exact. Each cold eligible concept costs one provider read
-per search. An evictable search reports `BodyCoverage` and a per-source
-`BodySearchCoverage`, `BodySearchRefreshNeeded`, or `BodySearchUnavailable`
-diagnostic, even when it returns no passages. A required read failure
-withholds that source's ranked hits. Resolvers preserve those diagnostics
-alongside `SourceStale` and omit `NoMatches` when a source could not complete
-the search. Memory scopes keep their resident body storage.
+Evictable search is exact. N cold eligible concepts cost N provider reads on
+a complete search, up to `Limits.MaxConcurrentRequests` in parallel.
+`KnowledgeSearchResult.BodyCoverage` is populated for every search over an
+evictable image, including a complete search with no passages. Its `Diagnostic`
+is populated only when the source could not be searched or coverage is
+incomplete. A required read failure withholds that source's ranked hits.
+Resolvers expose typed coverage on `KnowledgeContext.BodyCoverage`, preserve
+the diagnostics alongside `SourceStale`, and omit `NoMatches` when body coverage
+was incomplete. Memory scopes keep their resident body storage.
 
 A reload that fails does not lose a source: its last good image is served and
 the search reports `KnowledgeDiagnosticCode.SourceStale` (the exception type
