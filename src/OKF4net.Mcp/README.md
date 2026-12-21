@@ -207,19 +207,31 @@ the server at startup, with one line on stderr. No request is sent then: a wrong
 bucket, a refused access or an expired session shows as an `Error:` result at the
 first tool call. Tool results never name the bucket.
 
-**Once the bundle has loaded, a later failure does not stop the answers.** If the
-session expires, the access is revoked or the store stops answering, the tools go
-on answering from the last copy that loaded, and **nothing in their results says
-so**. The server writes a line to stderr, with the cause, when the bundle can no
-longer be read, and another when it can again; Claude Desktop keeps stderr in the
-server's log file. If answers must never come from an old copy, check that log or
-restart the client.
-
 **Cost and freshness.** A check lists the whole prefix, one request per 1,000
 objects, and happens at a tool call, at most once per interval. When the listing
 changed, the bundle is read again in full. The provider's limits and the stores
 it has been tested with are in the
 [`OKF4net.Providers.S3` README](https://github.com/jchable/okf4net/blob/main/src/OKF4net.Providers.S3/README.md).
+
+### Stale bundle results
+
+If a refresh fails after the bundle has loaded, the server keeps the last copy
+available. Read tool results start with the following notice in its own paragraph
+while the handle is stale.
+
+> Note: the bundle is stale. This result may reflect the last copy that loaded.
+
+Read tools check the handle's state when returning the result. A concurrent
+successful refresh can leave a result from the previous copy unmarked, and a
+concurrent failed reload can mark a fresh result. The cause of the refresh failure
+stays in the server's stderr log, which also records recovery. Claude Desktop
+keeps stderr in the server's log file.
+
+Hosts using `OkfContextProvider` with the same handle get the notice in their
+injected context. It counts toward `TokenBudget` like other status lines, so a
+small budget can leave room only for the notice. The provider checks the handle's
+state during response assembly, so concurrent reloads can affect the notice in
+the same way.
 
 ## Bundle resolution order
 

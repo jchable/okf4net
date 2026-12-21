@@ -11,6 +11,7 @@ namespace OKF4net.Mcp;
 /// <see cref="AIFunction"/>s produced by <see cref="OkfBundleTools.GetTools()"/>.
 /// This is the single seam shared by the stdio host (<c>Program</c>) and the
 /// tests, so both expose exactly the same tools.
+/// Read tool results include a fixed notice while the bundle handle is stale.
 /// </summary>
 public static class OkfMcpToolset
 {
