@@ -132,9 +132,9 @@ public static class OkfgenCli
                 + "ResolveReferences, inline code tasks, and any switch a Directory.Build.rsp adds to the "
                 + "invocation, all as you. Pass this for a repository you would not be willing to build. It "
                 + "costs two things: call links then come from name matching alone, so an ambiguous name is "
-                + "left unlinked rather than resolved exactly; and there is no source-ownership map, so NO "
-                + "packages -> namespace containment link is emitted (under --update that overwrites the ones "
-                + "a previous run wrote). It does not make the run process-free: `git` still runs in the "
+                + "left unlinked rather than resolved exactly. MSBuild package containment links require "
+                + "compiler inputs, and --update removes those links from previous runs. "
+                + "It does not make the run process-free: `git` still runs in the "
                 + "scanned tree, as it does on every run.",
         };
 
@@ -527,7 +527,7 @@ public static class OkfgenCli
             // stopped being true the moment --check learned to skip a link, and a note that overstates
             // its own coverage is the thing this run exists to avoid. What was and was not compared at
             // FILE granularity is said by the link notes below, which name each one.
-            note("the repository has no HEAD commit to stamp from, so `generated.at` and `revision` on `overview` were excluded from the comparison -- both fall back to the wall clock there and cannot be reproduced by regenerating. Every other field was compared byte for byte, on every file compared.");
+            note("the repository has no HEAD commit to stamp from, so `generated.at` and `revision` on `overview` were excluded for compatibility with older bundles. Every other field was compared byte for byte, on every file compared.");
         }
 
         foreach (var link in report.LinksSkipped.Except(report.LinksReportedAsDrift, StringComparer.Ordinal))

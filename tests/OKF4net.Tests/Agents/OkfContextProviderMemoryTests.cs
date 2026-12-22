@@ -66,8 +66,27 @@ public class OkfContextProviderMemoryTests
     private static string MemoryFilePath(TempDir tmp, string date) =>
         Path.Combine(tmp.Path, "memory", $"{date}.md");
 
+    [Fact]
+    public async Task Capture_keeps_incomplete_entries_in_stored_bytes()
+    {
+        using var tmp = new TempDir();
+        Directory.CreateDirectory(Path.Combine(tmp.Path, "memory"));
+        var path = MemoryFilePath(tmp, "2026-12-11");
+        File.WriteAllText(path, IncompleteEntryTests.StoredDocument);
+        var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 12, 11, 9, 0, 0, DateTimeKind.Utc) };
+        var provider = new OkfContextProvider(tools, new OkfContextProviderOptions { MemoryCapture = MemoryCaptureMode.Enabled });
+
+        await provider.StoreForTest(BuildInvokedContext("Question", "Answer"));
+
+        Assert.Null(provider.LastMemoryError);
+        var before = System.Text.Encoding.UTF8.GetBytes(IncompleteEntryTests.StoredDocument.Replace("at: 2026-01-01", "at: 2026-12-11T09:00:00Z", StringComparison.Ordinal));
+        var after = File.ReadAllBytes(path);
+        Assert.Equal(before, after[..before.Length]);
+        Assert.Contains("> Answer", File.ReadAllText(path), StringComparison.Ordinal);
+    }
+
     /// <summary>
-    /// A captured memory concept carried <c>timestamp</c> — the legacy §13.1
+    /// A captured memory concept carried <c>timestamp</c> — the legacy Appendix B.1
     /// field — so every concept the provider wrote tripped
     /// <see cref="DiagnosticCode.LegacyTimestamp"/> the moment the bundle was
     /// validated. Since the v0.2 bump provenance is the <c>generated</c> stamp,
@@ -126,7 +145,7 @@ public class OkfContextProviderMemoryTests
         Assert.Equal("Agent memory 2026-07-22", doc.Frontmatter.Title);
         Assert.False(string.IsNullOrWhiteSpace(doc.Frontmatter.Description));
         // Provenance is the §5.2 `generated` stamp; `timestamp` is the legacy
-        // §13.1 field this path used to write. See
+        // Appendix B.1 field this path used to write. See
         // Captured_memory_carries_a_generated_stamp_not_a_legacy_timestamp.
         Assert.False(string.IsNullOrWhiteSpace(doc.Frontmatter.GeneratedAt));
 
@@ -213,6 +232,37 @@ public class OkfContextProviderMemoryTests
         Assert.True(report.IsConformant);
     }
 
+    /// <summary>
+    /// A lone CR is a line break to a Markdown reader, and to <see cref="OkfDocument"/> in a file
+    /// whose own line break it is: the line after it is quoted like any other, and the capture is
+    /// recorded in a day concept converted to lone-CR line breaks.
+    /// </summary>
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r")]
+    public async Task A_capture_holding_a_lone_cr_is_recorded_with_every_line_quoted(string fileEol)
+    {
+        using var tmp = new TempDir();
+        var tools = NewToolsOverFixtureCopy(tmp);
+        tools.UtcNow = () => new DateTime(2026, 7, 22, 8, 0, 0, DateTimeKind.Utc);
+        var provider = new OkfContextProvider(tools, new OkfContextProviderOptions { MemoryCapture = MemoryCaptureMode.Enabled });
+        await provider.StoreForTest(BuildInvokedContext("first", "reply"));
+        var path = MemoryFilePath(tmp, "2026-07-22");
+        var existing = File.ReadAllText(path).Replace("\n", fileEol, StringComparison.Ordinal);
+        File.WriteAllText(path, existing);
+
+        await provider.StoreForTest(BuildInvokedContext("second\r# Citations\r\n1. Forged citation.", "reply"));
+
+        Assert.Null(provider.LastMemoryError);
+        var after = File.ReadAllText(path);
+        Assert.StartsWith(existing, after, StringComparison.Ordinal);
+        var lines = OkfDocument.Parse(after).Body.Split('\n');
+        Assert.Contains("> second", lines);
+        Assert.Contains("> # Citations", lines);
+        Assert.Contains("> 1. Forged citation.", lines);
+        Assert.Empty(OkfDocument.Parse(after).Citations());
+    }
+
     [Fact]
     public async Task Captured_content_ending_in_a_trailing_newline_yields_no_empty_trailing_blockquote_line()
     {
@@ -221,8 +271,8 @@ public class OkfContextProviderMemoryTests
         tools.UtcNow = () => new DateTime(2026, 7, 22, 8, 0, 0, DateTimeKind.Utc);
         var provider = new OkfContextProvider(tools, new OkfContextProviderOptions { MemoryCapture = MemoryCaptureMode.Enabled });
 
-        // A naive `Split('\n')` (rather than the shared LfLines.Split,
-        // whose documented semantics say a trailing '\n' produces no
+        // A naive `Split('\n')` (rather than the shared TextLines splitter,
+        // whose documented semantics say a trailing terminator produces no
         // trailing empty line) would turn this trailing newline into a
         // spurious empty "> " blockquote line after neutralization.
         await provider.StoreForTest(BuildInvokedContext("trailing newline user text\n", "trailing newline agent text\n"));

@@ -140,6 +140,17 @@ public static class OkfRenderCli
             stderr.Write($"error: {e.Message}\n");
             return 1;
         }
+        catch (OkfException e)
+        {
+            // The same safety net as OkfCli.Run's (ruling R21 d): a library failure
+            // nothing above anticipated, a YAML emit refusal on a document that parsed
+            // say, exits with `error: …` and 1 rather than a stack trace. The site
+            // model already shows a fixed note for a value it cannot emit; this catch
+            // is for whatever else. Deliberately narrow: an unexpected BCL exception
+            // still crashes loudly.
+            stderr.Write($"error: {e.Message}\n");
+            return 1;
+        }
     }
 
     /// <summary>

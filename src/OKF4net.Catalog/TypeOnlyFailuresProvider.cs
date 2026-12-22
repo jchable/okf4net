@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Runtime.CompilerServices;
+using OKF4net.Internal;
 using OKF4net.Providers;
 
 namespace OKF4net.Catalog;
@@ -10,16 +11,14 @@ namespace OKF4net.Catalog;
 /// <see cref="IOException"/> whose message names the failure's type only (spec §7). The
 /// library's own exceptions (the typed <see cref="BundleProviderException"/>s, whose messages
 /// it builds from their fields) pass through, as do a cancellation of the caller's token and
-/// <see cref="OutOfMemoryException"/>. Without this, the core writer, which reports an
-/// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> by its message, and the
-/// store's deletion, which reports a <see cref="BundleProviderException"/> by its message, would
-/// hand a host provider's own text (a connection string, a path) to whoever reads the result:
-/// a host can throw either, or derive its own <see cref="BundleProviderException"/>.
+/// <see cref="OutOfMemoryException"/>. The adapter also screens host-derived provider exceptions,
+/// whose messages may otherwise reach the store's deletion results. The writer preserves the
+/// adapter's path-free diagnostic, which names the original failure type.
 /// </summary>
 /// <remarks>Only a host's provider is wrapped: a <see cref="FileSystemBundleProvider"/> is the
 /// library's own, and wrapping it would change the writer's lock key (derived from its root),
 /// which the writer shares with every other writer of that directory.</remarks>
-internal sealed class TypeOnlyFailuresProvider(IBundleProvider inner) : IBundleProvider, IProviderScope
+internal sealed class TypeOnlyFailuresProvider(IBundleProvider inner) : IBundleProvider, IProviderScope, IPrunedBundleListing
 {
     /// <summary>The provider this one wraps.</summary>
     internal IBundleProvider Inner { get; } = inner ?? throw new ArgumentNullException(nameof(inner));
@@ -53,12 +52,21 @@ internal sealed class TypeOnlyFailuresProvider(IBundleProvider inner) : IBundleP
     }
 
     /// <inheritdoc/>
-    public async IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, [EnumeratorCancellation] CancellationToken ct)
+    public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        EnumerateCore(prefix, limits, ct, prune: false);
+
+    IAsyncEnumerable<BundleListing> IPrunedBundleListing.EnumeratePrunedAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        EnumerateCore(prefix, limits, ct, prune: true);
+
+    private async IAsyncEnumerable<BundleListing> EnumerateCore(BundleKey? prefix, BundleLimits limits, [EnumeratorCancellation] CancellationToken ct, bool prune)
     {
         IAsyncEnumerator<BundleListing> enumerator;
         try
         {
-            enumerator = Inner.EnumerateAsync(prefix, limits, ct).GetAsyncEnumerator(ct);
+            var listings = prune && Inner is IPrunedBundleListing pruned
+                ? pruned.EnumeratePrunedAsync(prefix, limits, ct)
+                : Inner.EnumerateAsync(prefix, limits, ct);
+            enumerator = listings.GetAsyncEnumerator(ct);
         }
         catch (Exception e) when (Replacement(e, ct) is { } replacement)
         {
@@ -161,11 +169,11 @@ internal sealed class TypeOnlyFailuresProvider(IBundleProvider inner) : IBundleP
 
 /// <summary>
 /// A failure of a host's provider, as <see cref="TypeOnlyFailuresProvider"/> rethrows it: an
-/// <see cref="IOException"/> (so the core writer reports it like any I/O failure) whose message
+/// <see cref="PathFreeIOException"/> whose message
 /// names the original's type only, the original kept as the inner exception for the host's log.
 /// </summary>
 internal sealed class HostProviderFailureException(Exception inner)
-    : IOException($"the memory tier's provider failed ({inner.GetType().Name})", inner)
+    : PathFreeIOException($"the memory tier's provider failed ({inner.GetType().Name})", inner)
 {
     /// <summary>The name of the original failure's type, which the memory store reports in its place.</summary>
     internal string FailureType { get; } = inner.GetType().Name;

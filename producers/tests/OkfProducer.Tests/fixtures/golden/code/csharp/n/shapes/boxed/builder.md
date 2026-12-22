@@ -7,7 +7,7 @@ tags:
   - csharp
   - type
   - public
-description_source: doc-comment
+x-okfgen-description-source: doc-comment
 generated:
   by: okfgen/0.1.0
 ---
@@ -22,4 +22,4 @@ A nested type, so the containment spine has a type inside a type to describe.
 
 ## Contains
 
-- [Builder.Build](/code/csharp/n/shapes/boxed/builder/build)
+- [Builder.Build](/code/csharp/n/shapes/boxed/builder/build.md)

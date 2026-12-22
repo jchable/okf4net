@@ -129,6 +129,7 @@ public sealed class GroupedKnowledgeResolver : IKnowledgeResolver
 
         var passages = new List<KnowledgePassage>();
         var diagnostics = new List<KnowledgeDiagnostic>();
+        var coverage = new List<ConceptSearchCoverage>();
         var anySourceSearchedSuccessfully = false;
 
         foreach (var source in enabledSources)
@@ -142,11 +143,18 @@ public sealed class GroupedKnowledgeResolver : IKnowledgeResolver
             }
 
             var result = await bundleSource!.SearchAsync(query, ct).ConfigureAwait(false);
+            if (result.BodyCoverage is { UsesEvictableBodies: true } sourceCoverage)
+            {
+                coverage.Add(sourceCoverage);
+            }
 
             if (result.Diagnostic is not null)
             {
                 diagnostics.Add(result.Diagnostic);
-                continue;
+                if (result.BodyCoverage is null)
+                {
+                    continue;
+                }
             }
 
             anySourceSearchedSuccessfully = true;
@@ -163,7 +171,7 @@ public sealed class GroupedKnowledgeResolver : IKnowledgeResolver
             .Where(p => query.StalePolicy.Admits(p.Lifecycle, now))
             .ToList();
 
-        if (admitted.Count == 0 && anySourceSearchedSuccessfully)
+        if (admitted.Count == 0 && anySourceSearchedSuccessfully && !coverage.Any(KnowledgeDiagnostic.IsBodyCoverageIncomplete))
         {
             diagnostics.Add(new KnowledgeDiagnostic(
                 KnowledgeDiagnosticCode.NoMatches, null, $"No passages matched query '{query.Text}'."));
@@ -174,6 +182,9 @@ public sealed class GroupedKnowledgeResolver : IKnowledgeResolver
         // -- otherwise a caller could `(List<T>)context.Passages` and mutate a
         // published KnowledgeContext (same containment reasoning as
         // KnowledgeCatalogSnapshot.Sources; see CatalogManifestParser).
-        return new KnowledgeContext(query, snapshot.Generation, admitted.AsReadOnly(), diagnostics.AsReadOnly());
+        return new KnowledgeContext(query, snapshot.Generation, admitted.AsReadOnly(), diagnostics.AsReadOnly())
+        {
+            BodyCoverage = coverage.Count == 0 ? [] : coverage.AsReadOnly(),
+        };
     }
 }

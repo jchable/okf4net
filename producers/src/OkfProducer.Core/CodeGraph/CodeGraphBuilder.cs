@@ -207,14 +207,14 @@ public sealed class CodeGraphBuilder(ILanguageExtractor extractor, IReadOnlyList
         // container's own visibility. `declared` is the unfiltered set on purpose -- filtering first
         // would remove the containers that do the capping.
         //
-        // Keyed by (Container, Name), the same join every other consumer uses. A duplicate key is
+        // Keyed by (Language, Container, Name), the same join every other consumer uses. A duplicate key is
         // possible in principle (two declarations reduced to one identity) and is resolved by keeping
         // the FIRST, which `declared` has already sorted deterministically; the alternative, throwing,
         // would fail a run over a shape §3.2 exists to merge rather than reject.
-        var declaredByKey = new Dictionary<(string Container, string Name), SymbolFact>();
+        var declaredByKey = new Dictionary<(string Language, string Container, string Name), SymbolFact>();
         foreach (var symbol in declared)
         {
-            declaredByKey.TryAdd((symbol.Container, symbol.Name), symbol);
+            declaredByKey.TryAdd((symbol.Language, symbol.Container, symbol.Name), symbol);
         }
 
         var symbols = declared.Where(s => FileEligibility.IsInScope(s, declaredByKey, scope)).ToList();
@@ -299,12 +299,13 @@ public sealed class CodeGraphBuilder(ILanguageExtractor extractor, IReadOnlyList
         // internal method) would otherwise survive into the output with no SymbolFact for Task 8 to
         // hang a `## Calls` entry on. Preserving input order here (Where/Select over an already-sorted
         // list) keeps the deterministic edge order established above.
-        var symbolKeys = new HashSet<(string Container, string Name)>(symbols.Select(s => (s.Container, s.Name)));
+        var legacyLanguage = CallSite.SingleLanguage(declared.Select(s => s.Language));
+        var symbolKeys = symbols.Select(s => ((string?)s.Language, s.Container, s.Name)).ToHashSet();
         var edges = sortedEdges
-            .Where(e => symbolKeys.Contains((e.Site.CallerContainer, e.Site.CallerName)))
+            .Where(e => symbolKeys.Contains((e.Site.Language ?? legacyLanguage, e.Site.CallerContainer, e.Site.CallerName)))
             .Select(e => e.Confidence != EdgeConfidence.Unresolved
                     && e.TargetContainer is not null && e.TargetName is not null
-                    && !symbolKeys.Contains((e.TargetContainer, e.TargetName))
+                    && !symbolKeys.Contains((e.Site.Language ?? legacyLanguage, e.TargetContainer, e.TargetName))
                 // A resolved target absent from Symbols (filtered by scope, or never a real symbol at
                 // all) would otherwise point at a concept that will not exist; degrading to Unresolved
                 // renders it as plain text instead (§4.5 already prescribes that fallback).

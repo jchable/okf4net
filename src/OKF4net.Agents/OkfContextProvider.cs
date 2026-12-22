@@ -7,6 +7,7 @@ using Microsoft.Extensions.AI;
 using OKF4net.Agents.Internal;
 using OKF4net.Catalog;
 using OKF4net.Internal;
+using OKF4net.Providers;
 using OKF4net.Yaml;
 
 namespace OKF4net.Agents;
@@ -29,7 +30,7 @@ namespace OKF4net.Agents;
 /// the bundle root's progressive-disclosure listing (<see cref="OkfBundleTools.Browse"/>
 /// with no path — its own <c>index.md</c> if one exists, otherwise a
 /// generated listing), then concepts scored against the last user message in
-/// the invocation's messages (the shared <see cref="OkfBundleTools.ScoreConceptsForAsync"/>
+/// the invocation's messages (the shared <see cref="ConceptSearch.SearchAsync"/>
 /// seam also used by <see cref="OkfBundleTools.Search"/>), each rendered via
 /// <see cref="OkfBundleTools.ReadConcept"/>. Which concepts get the scarce
 /// slots is decided by <see cref="ConceptSearch.TopDiversified"/>, not by a
@@ -42,6 +43,11 @@ namespace OKF4net.Agents;
 /// blocks; <see cref="AIContext.Instructions"/> is always the same one fixed
 /// framing sentence, never bundle content, so a prompt-injection payload
 /// smuggled into a concept body cannot reach the instructions channel.
+/// Context from a stale bundle handle starts with the same fixed notice as the
+/// read tools. The notice counts toward the token budget like other status lines,
+/// so a small budget can leave room only for the notice. The notice uses the handle's
+/// state during response assembly. A concurrent successful refresh can leave context
+/// from the previous copy unmarked, and a concurrent failed reload can mark fresh context.
 /// </para>
 /// <para>
 /// <see cref="StoreAIContextAsync"/> is deterministic (no LLM) long-term
@@ -126,8 +132,7 @@ public sealed class OkfContextProvider : AIContextProvider
     /// <exception cref="ArgumentNullException"><paramref name="tools"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
     /// <paramref name="options"/>.<see cref="OkfContextProviderOptions.MemoryDirectory"/>
-    /// is not a single valid <see cref="ConceptId"/> segment (see
-    /// <see cref="ConceptId.ValidateSegment"/>).
+    /// fails the ASCII identifier rule <c>[A-Za-z0-9_][A-Za-z0-9_.-]*</c>.
     /// </exception>
     public OkfContextProvider(OkfBundleTools tools, OkfContextProviderOptions? options = null)
     {
@@ -138,7 +143,7 @@ public sealed class OkfContextProvider : AIContextProvider
         try
         {
 #pragma warning disable CS0618 // MemoryDirectory: deliberately retained V1 path.
-            ConceptId.ValidateSegment(effectiveOptions.MemoryDirectory);
+            OKF4net.Internal.CatalogIdentifier.ValidateSegment(effectiveOptions.MemoryDirectory);
 #pragma warning restore CS0618
         }
         catch (ConceptIdException ex)
@@ -204,11 +209,10 @@ public sealed class OkfContextProvider : AIContextProvider
     /// note instead, and the failure goes to
     /// <see cref="OkfContextProviderOptions.OnInternalError"/>. A RELOAD that
     /// fails after a successful load keeps the previous image served
-    /// (spec §5.2): the context is built from that image, not from a
-    /// <c>bundle unavailable</c> note, and the failure is handed to
+    /// (spec §5.2). The context starts with a fixed stale bundle notice
+    /// while <see cref="BundleHandle.IsStale"/> is true. The failure is handed to
     /// <see cref="OkfContextProviderOptions.OnInternalError"/> on every
-    /// assembly while it lasts (see <see cref="OKF4net.Providers.BundleHandle.IsStale"/> and
-    /// <see cref="OKF4net.Providers.BundleHandle.LastLoadError"/>). See the type-level remarks
+    /// assembly while it lasts (see <see cref="BundleHandle.LastLoadError"/>). See the type-level remarks
     /// for the assembly algorithm.
     ///
     /// A cancelled <paramref name="cancellationToken"/> raises an
@@ -234,99 +238,93 @@ public sealed class OkfContextProvider : AIContextProvider
             return await ProvideScopedAsync(context, totalBudget, cancellationToken).ConfigureAwait(false);
         }
 
-        // The V1 path below is synchronous and does real work — a full bundle
-        // walk off disk in GetBundle(), then a file read per injected concept —
-        // so a caller that has already cancelled must not pay for any of it.
-        // Deliberately OUTSIDE the try: the catch arm converts a failed load
-        // into a "bundle unavailable" context, and a cancellation is not a
-        // bundle failure to report to the model, it is the caller withdrawing.
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Everything from here on — the initial (re)load, Browse, the
-        // scoring seam, and ReadConcept — is wrapped in the SAME try/catch.
-        // Browse and ReadConcept already never throw (they're self-guarded
-        // internally and return "Error: ..." text instead), but
-        // OkfBundleTools.ScoreConceptsFor calls GetBundle() raw, with no
-        // guard of its own: a concurrent write's InvalidateBundle() could
-        // force a reload that then fails (bundle root gone, non-UTF-8
-        // content, ...) right at that call, after an earlier access in this
-        // same method already succeeded. Wrapping the whole block — not just
-        // an up-front probe — is what actually guarantees this method never
-        // throws, regardless of which internal call is the one that hits a
-        // failing reload.
         try
         {
-            // Force the (re)load now (or reuse the cache), so a bundle that
-            // fails to load is reported as our specific "bundle unavailable"
-            // note even in the no-query path below, where ScoreConceptsFor
-            // is never called at all and so could never surface it.
-            await _tools!.GetBundleAsync(cancellationToken).ConfigureAwait(false);
-
-            // A reload that failed keeps the previous image served (spec §5.2), so
-            // the model is told nothing; the host still hears of it, as it did when
-            // a failed reload surfaced here as an exception: every assembly while
-            // the handle holds the failure. The model-facing text is unchanged.
+            var bundle = await _tools!.GetBundleAsync(cancellationToken).ConfigureAwait(false);
             if (_tools.Handle.LastLoadError is { } reloadFailure && _tools.Handle.IsStale)
             {
                 ReportInternalError(reloadFailure);
             }
 
             var query = ExtractLastUserMessageText(context);
-            var remaining = totalBudget;
-            var text = new ModelTextBuilder();
+            var (root, rootUnavailable) = await _tools.ReadRootBlockAsync(bundle, cancellationToken).ConfigureAwait(false);
+            var search = query is null
+                ? null
+                : await ConceptSearch.SearchAsync(bundle, query, ct: cancellationToken).ConfigureAwait(false);
+            var detailIssues = new HashSet<ConceptBodySearchIssueKind>();
+            var status = StatusText();
+            var (rootBlock, rootUsed) = RenderRoot(status);
+            var remaining = totalBudget - TokenEstimate.Chars(status.ToString()) - rootUsed;
+            var details = new List<(ModelTextBuilder Block, int Used)>();
 
-            // (a) The root index/listing always goes first. When a query
-            // will also be scored below, it's capped to a quarter of the
-            // budget so concepts have room; with no query (nothing else
-            // will use the budget) it gets to use all of it.
-            var rootBudget = query is null ? remaining : totalBudget / 4;
-            var (rootBlock, rootUsed) = RenderBlock(RootBlockId, await _tools!.BrowseAsync(null, cancellationToken).ConfigureAwait(false), rootBudget, alwaysInclude: true);
-            text.Include(rootBlock!);
-            remaining -= rootUsed;
-
-            // (b) Concepts scored against the last user message and then
-            // family-rotated (see below) -- so the best-scoring concept is
-            // first, but the rest is NOT plain descending score. Each is
-            // capped to whatever budget remains. Stops (rather than skipping
-            // ahead) at the first concept that doesn't fit at all, since every
-            // following concept has the same or less room.
-            if (query is not null)
+            if (search is not null)
             {
                 var now = new DateTimeOffset(DateTime.SpecifyKind(UtcNow(), DateTimeKind.Utc), TimeSpan.Zero);
-
-                // Diversified rather than a plain Take, and applied after the
-                // stale filter so the injection window is spent on admitted
-                // concepts. With only MaxConceptsInjected slots (5 by default),
-                // a bundle carrying a generated `code/` subtree would otherwise
-                // inject nothing but members: measured at 1 curated concept
-                // across 55 slots (design §8.7). This covers THIS path only --
-                // the scoped (V2) path has its own selection site in
-                // ProvideScopedAsync, diversified separately.
-                var admitted = (await _tools!.ScoreConceptsForAsync(query, null, cancellationToken).ConfigureAwait(false))
-                    .Where(hit => _options.StalePolicy.Admits(hit.Concept.Document.Frontmatter.Lifecycle, now))
+                var admitted = search.Hits.Select(hit => hit.Match)
+                    .Where(hit => _options.StalePolicy.Admits(hit.Concept.Document.StoredFrontmatter.Lifecycle, now))
                     .ToList();
 
                 foreach (var (concept, _) in ConceptSearch.TopDiversified(admitted, _options.MaxConceptsInjected))
                 {
-                    // Each iteration reads a concept off disk, so a caller that
-                    // withdrew part-way should not pay for the rest. The guard
-                    // before the bundle walk above only covers a token that was
-                    // already cancelled on entry.
                     cancellationToken.ThrowIfCancellationRequested();
-
                     if (remaining <= 0)
                     {
                         break;
                     }
 
-                    var (block, used) = RenderBlock(concept.Id.ToString(), await _tools!.ReadConceptAsync(concept.Id.ToString(), cancellationToken).ConfigureAwait(false), remaining, alwaysInclude: false);
+                    string detail;
+                    try
+                    {
+                        detail = await _tools.ReadPinnedConceptAsync(bundle, concept, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception e) when (bundle.UsesEvictableBodies && BodySearchText.IsReadFailure(e, cancellationToken))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        ReportInternalError(e);
+                        if (detailIssues.Add(BodySearchText.IssueKind(e)))
+                        {
+                            status = StatusText();
+                            (rootBlock, rootUsed) = RenderRoot(status);
+                            remaining = totalBudget - TokenEstimate.Chars(status.ToString()) - rootUsed - details.Sum(d => d.Used);
+                        }
+
+                        continue;
+                    }
+
+                    var (block, used) = RenderBlock(concept.Id.ToString(), detail, remaining, alwaysInclude: false);
                     if (block is null)
                     {
                         break;
                     }
 
-                    text.Line().Include(block);
+                    details.Add((block, used));
                     remaining -= used;
+                }
+            }
+
+            var text = status;
+            if (rootBlock is not null)
+            {
+                if (!text.IsEmpty)
+                {
+                    text.Line();
+                }
+
+                text.Include(rootBlock);
+                // Status and root were already counted when sizing each detail. Reserve the exact
+                // final root cost as a late read failure may have introduced another status line.
+                var detailBudget = remaining + details.Sum(d => d.Used);
+                foreach (var (block, used) in details)
+                {
+                    if (used > detailBudget)
+                    {
+                        break;
+                    }
+
+                    text.Line().Include(block);
+                    detailBudget -= used;
                 }
             }
 
@@ -335,6 +333,35 @@ public sealed class OkfContextProvider : AIContextProvider
                 Instructions = FixedInstructions,
                 Messages = [new ChatMessage(ChatRole.User, text.ToString())],
             };
+
+            ModelTextBuilder StatusText()
+            {
+                var status = new ModelTextBuilder();
+                if (_tools.Handle.IsStale)
+                {
+                    status.StaleBundleNotice();
+                }
+
+                BodySearchText.Append(status, search is null ? [] : [search.Coverage], detailIssues,
+                    fastSearch: bundle.Options.BodyOptions?.Search == BundleBodySearchMode.Fast);
+                if (rootUnavailable)
+                {
+                    status.Line($"Root index unavailable at the loaded version. Showing the bundle listing.");
+                }
+
+                return status;
+            }
+
+            (ModelTextBuilder? Block, int Used) RenderRoot(ModelTextBuilder status)
+            {
+                var budget = totalBudget - TokenEstimate.Chars(status.ToString());
+                if (budget <= 0 && !status.IsEmpty)
+                {
+                    return (null, 0);
+                }
+
+                return RenderBlock(RootBlockId, root, query is null ? budget : Math.Min(budget, totalBudget / 4), alwaysInclude: true);
+            }
         }
         catch (Exception ex) when (ex is OkfException or IOException or UnauthorizedAccessException or DecoderFallbackException)
         {
@@ -422,11 +449,13 @@ public sealed class OkfContextProvider : AIContextProvider
 
         var knowledge = new List<KnowledgePassage>();
         var memory = new List<KnowledgePassage>();
+        var coverage = new List<ConceptSearchCoverage>();
         try
         {
             var knowledgeQuery = new KnowledgeQuery(query) { FairnessQuota = _options.KnowledgeQueryFairnessQuota, Scope = scope };
             var kc = await _resolver!.SearchAsync(knowledgeQuery, ct).ConfigureAwait(false);
             knowledge.AddRange(kc.Passages);
+            coverage.AddRange(kc.BodyCoverage);
         }
         catch (Exception ex) when (ex is OperationCanceledException) { throw; }
         catch (Exception ex) { ReportInternalError(ex); /* errors-as-data: knowledge degrades to empty */ }
@@ -435,6 +464,7 @@ public sealed class OkfContextProvider : AIContextProvider
         {
             var mr = await _memoryStore!.ReadAsync(scope, new KnowledgeQuery(query), ct).ConfigureAwait(false);
             memory.AddRange(mr.Passages);
+            coverage.AddRange(mr.BodyCoverage);
         }
         catch (Exception ex) when (ex is OperationCanceledException) { throw; }
         catch (Exception ex) { ReportInternalError(ex); /* errors-as-data: memory degrades to empty */ }
@@ -448,6 +478,8 @@ public sealed class OkfContextProvider : AIContextProvider
         // knowledge-first, then to memory -- unlike the previous formula,
         // which reserved only a memory floor and handed knowledge the entire
         // remainder, silently ignoring KnowledgeBudgetShare.
+        var text = BodySearchText.Append(new ModelTextBuilder(), coverage);
+        totalBudget = Math.Max(0, totalBudget - TokenEstimate.Chars(text.ToString()));
         var kFloor = (int)(totalBudget * _options.KnowledgeBudgetShare);
         var mFloor = (int)(totalBudget * _options.MemoryBudgetShare);
 
@@ -476,14 +508,14 @@ public sealed class OkfContextProvider : AIContextProvider
         // slots within it.
         var rankedKnowledge = ConceptSearch.TopDiversifiedBy(knowledge, FamilyOf, knowledge.Count);
 
-        var text = new ModelTextBuilder();
-        var (kCount1, kUsed1) = AppendPassages(text, rankedKnowledge, "knowledge", kFloor);
-        var (mCount1, mUsed1) = AppendPassages(text, memory, "memory", mFloor);
+        var now = new DateTimeOffset(DateTime.SpecifyKind(UtcNow(), DateTimeKind.Utc), TimeSpan.Zero);
+        var (kCount1, kUsed1) = AppendPassages(text, rankedKnowledge, "knowledge", kFloor, now);
+        var (mCount1, mUsed1) = AppendPassages(text, memory, "memory", mFloor, now);
 
         var remaining = totalBudget - kUsed1 - mUsed1;
-        var (_, kUsed2) = AppendPassages(text, rankedKnowledge.Skip(kCount1), "knowledge", remaining);
+        var (_, kUsed2) = AppendPassages(text, rankedKnowledge.Skip(kCount1), "knowledge", remaining, now);
         remaining -= kUsed2;
-        AppendPassages(text, memory.Skip(mCount1), "memory", remaining);
+        AppendPassages(text, memory.Skip(mCount1), "memory", remaining, now);
 
         if (text.IsEmpty)
         {
@@ -510,7 +542,7 @@ public sealed class OkfContextProvider : AIContextProvider
     }
 
     /// <returns>How many passages were rendered (a contiguous prefix of <paramref name="passages"/>), and the total token estimate they used.</returns>
-    private static (int Rendered, int TokensUsed) AppendPassages(ModelTextBuilder text, IEnumerable<KnowledgePassage> passages, string surface, int budget)
+    private static (int Rendered, int TokensUsed) AppendPassages(ModelTextBuilder text, IEnumerable<KnowledgePassage> passages, string surface, int budget, DateTimeOffset now)
     {
         var used = 0;
         var rendered = 0;
@@ -522,17 +554,19 @@ public sealed class OkfContextProvider : AIContextProvider
                 break;
             }
 
-            // A passage is two lines, each one value: the title and the excerpt are
-            // folded (#122, defects 2 and 3: the title, a frontmatter value, used to be
-            // prepended raw, and an excerpt from any IKnowledgeResolver is folded here
-            // whatever its source did).
-            var content = ModelTextBuilder.Message(p.Excerpt ?? string.Empty);
+            // Host-supplied passages cross the same boundary as concept reads, including
+            // raw unknown status and unreadable deadline values (OKF v0.3 §5.4–§5.5).
+            var content = new ModelTextBuilder();
             if (p.Title is not null)
             {
-                content = ModelTextBuilder.Message(p.Title) + "\n" + content;
+                content.Line($"{p.Title}");
             }
 
-            var (block, blockUsed) = RenderBlock($"{surface}:{p.SourceId}:{p.ConceptId}", content, remaining, alwaysInclude: false);
+            // KnowledgePassage uses the all-zero value for an omitted lifecycle (OKF v0.3 §5.4).
+            content.LifecycleHeader(p.Lifecycle == default ? null : p.Lifecycle, p.TrustTier, now);
+            content.Write($"{p.Excerpt ?? string.Empty}");
+
+            var (block, blockUsed) = RenderBlock($"{surface}:{p.SourceId}:{p.ConceptId}", content.ToString(), remaining, alwaysInclude: false);
             if (block is null)
             {
                 break;
@@ -805,7 +839,7 @@ public sealed class OkfContextProvider : AIContextProvider
     /// One helper rather than a copy per path: the two copies it replaced were
     /// identical, and both were identically wrong.
     ///
-    /// Provenance is the §5.2 <c>generated</c> stamp, not the legacy §13.1
+    /// Provenance is the §5.2 <c>generated</c> stamp, not the legacy Appendix B.1
     /// <c>timestamp</c> these paths used to write. The provider is a producer,
     /// and a <c>timestamp</c> here made every captured concept trip
     /// <c>BundleValidator</c>'s <c>LegacyTimestamp</c> warning the moment the
@@ -814,9 +848,8 @@ public sealed class OkfContextProvider : AIContextProvider
     /// re-spelling of it — one actor string, not two copies that could drift.
     ///
     /// This is the ONLY place the stamp can come from on these paths: both
-    /// write through <c>AppendToConceptAtomic</c>, which reaches
-    /// <c>BuildValidatedContent</c>'s string overload directly and so never
-    /// runs the writer's <c>MaybeStampGenerated</c> — turning on
+    /// write through <c>AppendToConceptAtomic</c>, which never runs the
+    /// writer's <c>MaybeStampGenerated</c> — turning on
     /// <c>AutoStampGenerated</c> would not stamp these concepts.
     ///
     /// Every scalar here is built as a <see cref="YamlValue"/> and emitted
@@ -1053,16 +1086,15 @@ public sealed class OkfContextProvider : AIContextProvider
     /// body, so an injected <c>---</c>, <c># heading</c>, or <c># Citations</c>
     /// line (which <see cref="OkfDocument.Citations"/> would otherwise parse
     /// as real citation data) cannot be mistaken for genuine document
-    /// structure, while the captured text stays human-readable. Lines are
-    /// split via the shared <see cref="LfLines.Split"/> (the same helper
-    /// <see cref="OkfDocument"/>/<see cref="LinkScanner"/> use) rather than a
-    /// second, ad hoc <c>Split('\n')</c> copy -- as a side effect, content
-    /// ending in a trailing newline yields no spurious empty trailing
-    /// blockquote line, matching <see cref="LfLines.Split"/>'s documented
-    /// "a trailing '\n' does not produce a trailing empty line" semantics.
+    /// structure, while the captured text stays human-readable. A line ends at
+    /// LF, CRLF or a lone CR (the shared <see cref="TextLines"/>): a lone CR is
+    /// a line break to a Markdown reader, and to <see cref="OkfDocument"/> in a
+    /// day concept whose own line break it is, so splitting on LF alone would
+    /// leave the text after it unquoted. Content ending in a line break yields
+    /// no empty trailing blockquote line.
     /// </summary>
     private static string Neutralize(string content) =>
-        string.Join('\n', LfLines.Split(content).Select(line => "> " + line));
+        string.Join('\n', TextLines.SplitSpans(content).Select(line => "> " + content[line.Start..line.ContentEnd]));
 
     /// <summary>
     /// Replaces every U+0000 (NUL) in <paramref name="content"/> with U+FFFD

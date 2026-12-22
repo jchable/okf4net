@@ -7,8 +7,7 @@ import RawRenderedToggle from '../components/RawRenderedToggle'
 // part of the displayed code) and mix inline syntax-highlighting spans with
 // literal text, so they are kept as verbatim HTML strings — reproducing
 // them as nested JSX would have JSX's automatic whitespace-collapsing strip
-// the blank lines that are part of the sample. Sourced verbatim from
-// website/index.html:113-124 and :141-145.
+// the blank lines that are part of the sample.
 const libraryUsageHtml = `<span class="k">using</span> OKF4net;
 
 <span class="k">var</span> bundle = Bundle.Load(<span class="s">"./my_bundle"</span>);
@@ -24,15 +23,16 @@ Console.WriteLine(<span class="s">$"{bundle.Count} concepts"</span>);
 
 const cliSessionHtml = `$ okf validate ./bundles/ga4
 
-42 concept(s); 0 error(s), 0 warning(s), 0 info.
-<span class="ok">✓ conformant with OKF v0.2</span>
+9 concept(s); 0 error(s), 0 warning(s), 0 info.
+<span class="ok">✓ conformant with OKF v0.3</span>
+
 $ okf graph ./bundles/ga4 --dot | dot -Tsvg &gt; graph.svg`
 
 export default function Home() {
   return (
     <Layout
       title="OKF4net — knowledge is a directory of markdown files"
-      description="OKF4net is a zero-dependency .NET implementation of the Open Knowledge Format (OKF) v0.2 — a C# library and a Native AOT okf CLI to parse, validate, index and graph bundles of markdown concepts."
+      description="OKF4net is a zero-dependency .NET implementation of the Open Knowledge Format (OKF) v0.3 — a C# library and a Native AOT okf CLI to parse, validate, index and graph bundles of markdown concepts."
       current="home"
     >
       {/* ============ HERO: this page is itself an OKF concept document ============ */}
@@ -51,7 +51,7 @@ export default function Home() {
             <span className="ref">§2–§3 — terminology, bundle structure</span>
           </div>
           <blockquote>If you can <code>cat</code> a file, you can read OKF; if you can <code>git clone</code> a repo, you can ship it.</blockquote>
-          <p>The <a href="https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md">Open Knowledge Format</a> represents knowledge as a directory of UTF-8 markdown files with YAML frontmatter. No database, no binary format, no runtime — files that humans, git, and agents already understand.</p>
+          <p>The <a href="https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md">Open Knowledge Format</a> represents knowledge as a directory of UTF-8 markdown files with YAML frontmatter. No database, no binary format, no runtime — files that humans, git, and agents already understand.</p>
           <div className="concept-grid">
             <div className="cell">
               <div className="term">bundle</div>
@@ -70,7 +70,7 @@ export default function Home() {
               <p>Ordinary markdown links between concepts — absolute or relative; backlinks derived.</p>
             </div>
           </div>
-          <p>The only hard conformance requirement (§11): a non-empty <code>type</code> on every concept. Everything else — unknown types, unknown keys, broken links — must be tolerated by consumers.</p>
+          <p>Bundle conformance checks frontmatter and reserved files (§11.1). Consumers accept unknown types and keys, broken links, and missing optional fields (§11.2).</p>
           <p className="next">→ <Link to="/what-okf-is">what-okf-is.md</Link> — reserved files, conformance, and the section-by-section spec mapping</p>
         </section>
 
@@ -97,12 +97,13 @@ export default function Home() {
           <table className="map">
             <tbody>
               <tr><th>Command</th><th>Does</th></tr>
-              <tr><td>okf validate &lt;bundle&gt;</td><td>Conformance check (§11), non-zero exit on failure</td></tr>
+              <tr><td>okf validate &lt;bundle&gt;</td><td>Check a bundle against OKF v0.3 conformance (§11). Exits non-zero on failure.</td></tr>
               <tr><td>okf audit &lt;bundle&gt;</td><td>Trust, freshness and lifecycle across the bundle (§5.3–§5.5)</td></tr>
               <tr><td>okf verify &lt;bundle&gt; &lt;id&gt;…</td><td>Record a review (§5.2) — clears the unverified worklist, not staleness</td></tr>
               <tr><td>okf info &lt;bundle&gt;</td><td>Concepts, types, links, version</td></tr>
               <tr><td>okf index &lt;bundle&gt;</td><td>(Re)generate every index.md (§8)</td></tr>
               <tr><td>okf graph &lt;bundle&gt;</td><td>Cross-link graph, <code>--dot</code> for Graphviz</td></tr>
+              <tr><td>okf passages &lt;bundle&gt;</td><td>Export JSONL passages for embedding pipelines</td></tr>
               <tr><td>okf parse &lt;file&gt;</td><td>One document's structure</td></tr>
               <tr><td>okf fmt &lt;file&gt;</td><td>Normalize by parse + re-serialize (-w writes)</td></tr>
             </tbody>

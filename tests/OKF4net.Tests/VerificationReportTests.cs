@@ -54,12 +54,12 @@ public class VerificationReportTests
         var outcome = WriterOver(storage).RecordVerifications(["a", "b", "c"], "human:ada");
 
         Assert.False(outcome.Recorded);
-        Assert.Equal("Error: disk full — already written: a", outcome.Message);
+        Assert.Equal("Error: 'b' could not be written (IOException) — already written: a", outcome.Message);
         Assert.Equal(["a"], outcome.Records.Select(r => r.ConceptId));
         Assert.Equal([K("a.md")], outcome.Report.Written);
         var failed = Assert.Single(outcome.Report.Failed);
         Assert.Equal(K("b.md"), failed.Key);
-        Assert.Equal("disk full", failed.Reason);
+        Assert.Equal("'b' could not be written (IOException)", failed.Reason);
         Assert.False(outcome.Report.Succeeded);
     }
 
@@ -72,20 +72,18 @@ public class VerificationReportTests
         var outcome = WriterOver(storage).RecordVerifications(["a", "b"], "human:ada");
 
         Assert.False(outcome.Recorded);
-        Assert.Equal("Error: disk full", outcome.Message);
+        Assert.Equal("Error: 'a' could not be written (IOException)", outcome.Message);
         Assert.DoesNotContain("already written", outcome.Message, StringComparison.Ordinal);
         Assert.Empty(outcome.Records);
         Assert.Empty(outcome.Report.Written);
         var failed = Assert.Single(outcome.Report.Failed);
         Assert.Equal(K("a.md"), failed.Key);
-        Assert.Equal("disk full", failed.Reason);
+        Assert.Equal("'a' could not be written (IOException)", failed.Reason);
     }
 
     /// <summary>
-    /// A failure whose exception carries no message leaves the writer's text as exactly
-    /// <c>Error: </c>: the report still gets its entry, with a fixed reason, and the outcome keeps
-    /// its message and its <c>— already written: …</c> suffix instead of being replaced by the
-    /// refusal of an empty reason.
+    /// A storage exception with no message still supplies the key and exception type.
+    /// The outcome retains the successfully written prefix.
     /// </summary>
     [Fact]
     public void A_write_failing_with_an_empty_message_still_reports_a_reason_and_keeps_the_outcome()
@@ -96,12 +94,12 @@ public class VerificationReportTests
         var outcome = WriterOver(storage).RecordVerifications(["a", "b"], "human:ada");
 
         Assert.False(outcome.Recorded);
-        Assert.Equal("Error:  — already written: a", outcome.Message);
+        Assert.Equal("Error: 'b' could not be written (IOException) — already written: a", outcome.Message);
         Assert.Equal(["a"], outcome.Records.Select(r => r.ConceptId));
         Assert.Equal([K("a.md")], outcome.Report.Written);
         var failed = Assert.Single(outcome.Report.Failed);
         Assert.Equal(K("b.md"), failed.Key);
-        Assert.False(string.IsNullOrWhiteSpace(failed.Reason));
+        Assert.Equal("'b' could not be written (IOException)", failed.Reason);
     }
 
     [Fact]

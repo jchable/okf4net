@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Text.Json;
 using OKF4net;
+using OKF4net.Internal;
 
 namespace OKF4net.Catalog;
 
@@ -123,7 +124,7 @@ public static class CatalogManifestParser
                 return false;
             }
 
-            snapshot = new KnowledgeCatalogSnapshot(version, sources.AsReadOnly(), manifestDirectory, Generation: 0);
+            snapshot = new KnowledgeCatalogSnapshot(version, new SnapshotList<KnowledgeCatalogSource>(sources), manifestDirectory, Generation: 0);
             return true;
         }
     }
@@ -311,7 +312,7 @@ public static class CatalogManifestParser
 
         try
         {
-            OKF4net.ConceptId.ValidateSegment(id);
+            OKF4net.Internal.CatalogIdentifier.ValidateSegment(id);
         }
         catch (OKF4net.ConceptIdException)
         {

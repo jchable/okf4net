@@ -34,12 +34,12 @@ public class BundleValidationRunnerTests
     }
 
     [Fact]
-    public void Validate_a_bundle_missing_type_reports_an_error()
+    public void Validate_a_bundle_with_a_frontmatter_that_is_not_a_mapping_reports_an_error()
     {
         var bundleRoot = CreateTempBundle();
         try
         {
-            File.WriteAllText(Path.Combine(bundleRoot, "broken.md"), "---\ntitle: t\n---\n\nbody\n");
+            File.WriteAllText(Path.Combine(bundleRoot, "broken.md"), "---\n- not a mapping\n---\n\nbody\n");
 
             var outcome = new BundleValidationRunner().Validate(bundleRoot);
 

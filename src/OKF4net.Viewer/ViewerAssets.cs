@@ -18,6 +18,8 @@ namespace OKF4net.Viewer;
 public static class ViewerAssets
 {
     private const string Prefix = "Assets/";
+    internal const string OutputPrefix = "assets/";
+    internal const string IndexScriptPath = OutputPrefix + "okf-index.js";
 
     /// <summary>The generated site's stylesheet.</summary>
     public static string Css { get; } = Text("viewer.css");
@@ -54,6 +56,11 @@ public static class ViewerAssets
         .Select(name => name[Prefix.Length..])
         .OrderBy(path => path, StringComparer.Ordinal)
         .ToList();
+
+    internal static IReadOnlySet<string> OutputFiles { get; } = Paths
+        .Select(path => OutputPrefix + path)
+        .Append(IndexScriptPath)
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>An embedded text asset, by its path below <c>Assets/</c>.</summary>
     /// <param name="path">The asset's <c>/</c>-separated path, e.g. <c>viewer.css</c>.</param>

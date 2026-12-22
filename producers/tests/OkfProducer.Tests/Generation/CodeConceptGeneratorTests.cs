@@ -26,9 +26,9 @@ public class CodeConceptGeneratorTests
 
         Assert.Equal("C# Member", fm.Type);
         Assert.Equal("Scanner.Scan", fm.Title);
-        Assert.Equal("doc-comment", fm.Get("description_source")?.AsDisplayString());
+        Assert.Equal("doc-comment", fm.Get("x-okfgen-description-source")?.AsDisplayString());
         Assert.Contains("csharp", fm.Tags);
-        Assert.Null(fm.Get("generated")?.AsMapping()?.Get("at"));   // §4.4: `at` is on overview only
+        Assert.Null(fm.Get("generated")?.AsMapping()?.Get("at"));   // This synthetic repository path has no HEAD.
     }
 
     [Fact]
@@ -36,7 +36,7 @@ public class CodeConceptGeneratorTests
     {
         // §4.5 / §6.1: absolute so the generator does no relative-path
         // arithmetic, and so `okf graph` resolves them.
-        Assert.Contains("[Other.Callee](/code/csharp/n/other/callee)", Single(Generate(), "code/csharp/n/scanner/scan").Document.Body, StringComparison.Ordinal);
+        Assert.Contains("[Other.Callee](/code/csharp/n/other/callee.md)", Single(Generate(), "code/csharp/n/scanner/scan").Document.Body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -103,7 +103,7 @@ public class CodeConceptGeneratorTests
         // Only Unresolved falls back to text. A ByName match is a real declaration in this repository
         // -- it just was not resolved with full type information -- so it has a concept to point at,
         // and dropping it to text would lose an edge the graph legitimately has.
-        Assert.Contains("[Other.Helper](/code/csharp/n/other/helper)",
+        Assert.Contains("[Other.Helper](/code/csharp/n/other/helper.md)",
             Single(Generate(), "code/csharp/n/t/validate").Document.Body, StringComparison.Ordinal);
     }
 
@@ -242,7 +242,7 @@ public class CodeConceptGeneratorTests
         var fm = Single(Generate(options), "code/csharp/n/scanner/scan").Document.Frontmatter;
 
         Assert.Equal("Hand written.", fm.Description);
-        Assert.Equal("manual", fm.Get("description_source")?.AsDisplayString());
+        Assert.Equal("manual", fm.Get("x-okfgen-description-source")?.AsDisplayString());
         Assert.Contains("Hand written.", Single(Generate(options), "code/csharp/n/scanner/scan").Document.Body, StringComparison.Ordinal);
     }
 
@@ -506,7 +506,7 @@ public class CodeConceptGeneratorTests
     public void Two_call_sites_to_the_same_target_collapse_to_one_bullet()
     {
         var body = Single(Generate(), "code/csharp/n/scanner/scan").Document.Body;
-        var occurrences = body.Split("[Other.Callee](/code/csharp/n/other/callee)").Length - 1;
+        var occurrences = body.Split("[Other.Callee](/code/csharp/n/other/callee.md)").Length - 1;
 
         Assert.Equal(1, occurrences);
     }
@@ -521,32 +521,52 @@ public class CodeConceptGeneratorTests
     }
 
     [Fact]
-    public void A_second_language_fails_loudly_because_the_call_join_carries_no_language()
+    public void Manifest_directory_attribution_uses_the_nearest_package_and_leaves_outside_sources_unlinked()
     {
-        // CallSite names its caller and its target as (container, name) with no language, so both joins
-        // are language-agnostic -- unambiguous only while v1 ships one profile. Left as a comment, the
-        // day a second profile lands two languages sharing a container and name would attribute the same
-        // call to BOTH concepts, silently: a confidently wrong edge, which is worse than a missing one.
-        // The guard is the specification of what to fix, so it must name the languages and the join.
-        var graph = GraphOf(
-            Member("N.Scanner", "Scan", "public void Scan()"),
-            new SymbolFact(SymbolKind.Member, "typescript", "src/lib/scanner", "scan", "function scan()",
-                SymbolVisibility.Public, "src/lib/scanner.ts", 0, 1, 1, 2, null));
+        using var repo = new ProducerFixture.TempDir();
+        var snapshot = new RepositorySnapshot(repo.Path, "repo",
+            [new("npm", "app/package.json", "app", null), new("rust", "app/plugin/Cargo.toml", "plugin", null)], []);
+        var graph = new CodeGraphModel(
+            [
+                Member("app/main", "Run", "function Run()") with { Language = "typescript", RelativePath = "app/main.ts" },
+                Member("app/plugin/main", "Run", "function Run()") with { Language = "typescript", RelativePath = "app/plugin/main.ts" },
+                Member("application/main", "Run", "function Run()") with { Language = "typescript", RelativePath = "application/main.ts" },
+            ], [], RunStatus.Complete);
 
-        var ex = Assert.Throws<InvalidOperationException>(
-            () => new ConceptGenerator().Generate(Snapshot(), graph, Options()));
+        var concepts = new ConceptGenerator().Generate(snapshot, graph, Options());
 
-        Assert.Contains("csharp", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("typescript", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("CallSite", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("BuildCodeConcepts", ex.Message, StringComparison.Ordinal);
+        var app = Single(concepts, "packages/app").Document.Body;
+        var plugin = Single(concepts, "packages/plugin").Document.Body;
+        Assert.Contains("](/code/typescript/app/main.md)", app, StringComparison.Ordinal);
+        Assert.Contains("](/code/typescript/app/plugin/main.md)", plugin, StringComparison.Ordinal);
+        Assert.DoesNotContain("app/plugin/main.md", app, StringComparison.Ordinal);
+        Assert.DoesNotContain("application/main.md", app + plugin, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void One_language_and_no_language_at_all_both_generate_without_the_guard_firing()
+    public void Mixed_languages_with_identical_symbol_names_keep_calls_in_their_own_language()
     {
-        // The guard must key off "more than one", not "not exactly one": an empty graph is the ordinary
-        // no-code-found case and must still produce the non-code families.
+        var caller = Member("Main", "Run", "public void Run()");
+        var callee = Member("Main", "Helper", "public void Helper()");
+        var tsCaller = caller with { Language = "typescript", RelativePath = "Main.ts" };
+        var tsCallee = callee with { Language = "typescript", RelativePath = "Main.ts" };
+        var site = new CallSite("Main", "Run", "Helper", "Main.ts", 15) { Language = "typescript" };
+        var graph = new CodeGraphModel(
+            [caller, callee, tsCaller, tsCallee],
+            [new ResolvedEdge(site, "Main", "Helper", EdgeConfidence.ByName)],
+            RunStatus.Complete);
+
+        var concepts = new ConceptGenerator().Generate(Snapshot(), graph, Options());
+
+        var tsBody = Single(concepts, "code/typescript/main/run").Document.Body;
+        Assert.Contains("](/code/typescript/main/helper.md)", tsBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("](/code/csharp/main/helper.md)", tsBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("## Calls", Single(concepts, "code/csharp/main/run").Document.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Single_language_and_empty_graphs_both_generate()
+    {
         Assert.Contains("code/csharp/n/scanner/scan", Ids(Generate()));
         Assert.Equal(["overview"], Ids(new ConceptGenerator().Generate(Snapshot(), GraphOf(), Options())));
     }
@@ -608,7 +628,7 @@ public class CodeConceptGeneratorTests
 
         // The fence is defused, so the concept's own `## Calls` link (present in the fixture graph --
         // see Resolved_calls_become_absolute_markdown_links) is not swallowed as code.
-        Assert.Contains(LinkScanner.ExtractLinks(concept.Document.Body), link => link.Target == "/code/csharp/n/other/callee");
+        Assert.Contains(LinkScanner.ExtractLinks(concept.Document.Body), link => link.Target == "/code/csharp/n/other/callee.md");
 
         // And ONLY the fence: the bullet marker on line 2 is left exactly as written, proving this is a
         // narrow fence-only exception rather than BodyDescription silently escaping again.
@@ -634,7 +654,7 @@ public class CodeConceptGeneratorTests
 
         var body = Single(Generate(options), "code/csharp/n/scanner/scan").Document.Body;
 
-        Assert.Contains(LinkScanner.ExtractLinks(body), link => link.Target == "/code/csharp/n/other/callee");
+        Assert.Contains(LinkScanner.ExtractLinks(body), link => link.Target == "/code/csharp/n/other/callee.md");
     }
 
     [Fact]
@@ -656,7 +676,7 @@ public class CodeConceptGeneratorTests
         Assert.DoesNotContain("\\```", body, StringComparison.Ordinal);
 
         // And the pair still costs the concept nothing: `## Calls` sits after the closing fence.
-        Assert.Contains(LinkScanner.ExtractLinks(body), link => link.Target == "/code/csharp/n/other/callee");
+        Assert.Contains(LinkScanner.ExtractLinks(body), link => link.Target == "/code/csharp/n/other/callee.md");
     }
 
     [Fact]
@@ -673,7 +693,7 @@ public class CodeConceptGeneratorTests
         var body = Single(Generate(options), "code/csharp/n/scanner/scan").Document.Body;
 
         Assert.Contains("\n\n```\nvar x = 1;\n```\ntext\n\\```\nstray.\n", body, StringComparison.Ordinal);
-        Assert.Contains(LinkScanner.ExtractLinks(body), link => link.Target == "/code/csharp/n/other/callee");
+        Assert.Contains(LinkScanner.ExtractLinks(body), link => link.Target == "/code/csharp/n/other/callee.md");
     }
 
     [Fact]
@@ -690,7 +710,7 @@ public class CodeConceptGeneratorTests
 
         var body = Single(Generate(options), "code/csharp/n/scanner/scan").Document.Body;
 
-        Assert.Contains(LinkScanner.ExtractLinks(body), link => link.Target == "/code/csharp/n/other/callee");
+        Assert.Contains(LinkScanner.ExtractLinks(body), link => link.Target == "/code/csharp/n/other/callee.md");
     }
 
     [Fact]
@@ -757,7 +777,7 @@ public class CodeConceptGeneratorTests
 
         var body = Single(new ConceptGenerator().Generate(Snapshot(), graph, Options()), "code/csharp/n/scanner").Document.Body;
 
-        Assert.Contains(LinkScanner.ExtractLinks(body), link => link.Target == "/code/csharp/n/scanner/scan");
+        Assert.Contains(LinkScanner.ExtractLinks(body), link => link.Target == "/code/csharp/n/scanner/scan.md");
     }
 
     [Theory]
@@ -957,7 +977,7 @@ public class CodeConceptGeneratorTests
         Assert.Equal(ConceptGenerator.ProducerActor, generated.Get("by")?.AsDisplayString());
 
         // And the provenance survives, in a producer key OKF preserves across a round-trip.
-        var engines = generated.Get("engines")?.AsSequence();
+        var engines = generated.Get("x-okfgen-engines")?.AsSequence();
         Assert.NotNull(engines);
         Assert.Equal(
             ["tree-sitter/1.3.0", "roslyn/5.3.0"],
@@ -1000,7 +1020,7 @@ public class CodeConceptGeneratorTests
     [Fact]
     public void A_code_concept_does_not_repeat_the_engine_versions()
     {
-        // On `overview` alone, like `at` and for the same reason (6.1): the engines are a fact about the
+        // On `overview` alone: the engines are a fact about the
         // RUN, and repeating them on hundreds of `code/` concepts would rewrite every file on a version
         // bump that changed nothing else in them.
         var options = Options() with { EngineVersions = ["tree-sitter/1.3.0", "roslyn/5.3.0"] };
@@ -1034,7 +1054,7 @@ public class CodeConceptGeneratorTests
     private static Frontmatter ExistingFrontmatter(string description, string descriptionSource) =>
         OkfDocumentBuilder.ForType("C# Member")
             .Description(description)
-            .Extension(DescriptionResolver.DescriptionSourceKey, new YamlString(descriptionSource))
+            .Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new YamlString(descriptionSource))
             .Body("body\n")
             .Build()
             .Frontmatter;

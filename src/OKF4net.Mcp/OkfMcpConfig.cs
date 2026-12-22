@@ -36,6 +36,9 @@ public static class OkfMcpConfig
     private static readonly IReadOnlySet<string> TruthyValues =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "1", "true", "yes", "on" };
 
+    /// <summary>Whether a switch variable's value turns it on: <c>1</c>, <c>true</c>, <c>yes</c> or <c>on</c>.</summary>
+    internal static bool IsTruthy(string? value) => TruthyValues.Contains(value?.Trim() ?? string.Empty);
+
     /// <summary>
     /// Resolves configuration. The bundle root is the first positional argument,
     /// else the <c>OKF_BUNDLE_ROOT</c> environment variable. Returns
@@ -111,8 +114,7 @@ public static class OkfMcpConfig
         // ReadOnlyEnv still wins over WritableEnv. The two can only disagree
         // through a configuration mistake, and of the two ways to resolve one,
         // only this one cannot turn a mistake into a writable server.
-        readOnly = !TruthyValues.Contains(getEnv(WritableEnv)?.Trim() ?? string.Empty)
-            || TruthyValues.Contains(getEnv(ReadOnlyEnv)?.Trim() ?? string.Empty);
+        readOnly = !IsTruthy(getEnv(WritableEnv)) || IsTruthy(getEnv(ReadOnlyEnv));
 
         var root = args.Count > 0 && !string.IsNullOrWhiteSpace(args[0])
             ? args[0]
@@ -140,6 +142,25 @@ public static class OkfMcpConfig
         }
 
         root = root.Trim();
+        if (OkfMcpS3Config.IsS3Root(root))
+        {
+            // The S3 provider is read-only. Refused rather than served without the write tools,
+            // which would look like a server that has lost them.
+            if (!readOnly)
+            {
+                error = $"an s3:// bundle is read-only: unset {WritableEnv} (or set {ReadOnlyEnv}=1).";
+                return false;
+            }
+
+            if (!OkfMcpS3Config.TryParse(root, getEnv, out _, out error))
+            {
+                return false;
+            }
+
+            bundleRoot = root;
+            return true;
+        }
+
         if (!Directory.Exists(root))
         {
             error = $"bundle root not found: {root}";
@@ -168,6 +189,6 @@ public static class OkfMcpConfig
             message += ".";
         }
 
-        return $"okf-mcp: {message} Usage: okf-mcp <bundle-root> (or set {BundleRootEnv}, or run inside a bundle whose root index.md declares okf_version; read-only unless {WritableEnv}=1).";
+        return $"okf-mcp: {message} Usage: okf-mcp <bundle-root | s3://bucket/prefix> (or set {BundleRootEnv}, or run inside a bundle whose root index.md declares okf_version; read-only unless {WritableEnv}=1).";
     }
 }

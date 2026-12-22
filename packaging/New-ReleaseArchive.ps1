@@ -17,20 +17,11 @@
     "RelativeFilePath: <bin>.exe", and ci.yml's archive check extracts it from
     there too.
 
-    The files that travel with each binary are declared per binary in
-    $ArchiveFiles below, and a binary missing from that table is refused
-    rather than archived bare:
-      * okf        -- the binary alone (the archive this script always made).
-      * okf-render -- NOTICE, LICENSE, LICENSE.GPL-3.0, the three SIL OFL
-                      texts of the fonts OKF4net.Viewer embeds, and the MIT
-                      licence text of the marked it embeds, under licenses/.
-                      The OFL (section 2) requires each font's copyright
-                      notice and licence to accompany it when it is
-                      redistributed bundled with software, and the MIT
-                      licence requires its permission notice in all copies of
-                      the software; the embedded copies inside the binary are
-                      not readable by the person who downloads it, so they
-                      ship beside it too.
+    Both binaries ship NOTICE, LICENSE, LICENSE.GPL-3.0 and, under licenses/,
+    the MIT licence and third-party notices for the linked .NET runtime.
+    okf-render adds the three SIL OFL texts of the fonts OKF4net.Viewer embeds
+    and the MIT licence of its embedded copy of marked, also under licenses/.
+    The files that travel with each binary are declared in $ArchiveFiles below.
 
     Windows RIDs are zipped with Compress-Archive; every other RID is
     tar.gz'd, because tar preserves the Unix executable bit and
@@ -56,6 +47,10 @@
 .PARAMETER OutDir
     Where the archive and its .sha256 sidecar are written.
 
+.PARAMETER ResolvedRuntimePackVersion
+    The runtime pack versions resolved by publish. Stand-in archives may omit
+    this parameter.
+
 .OUTPUTS
     The archive's SHA-256, upper-case hex.
 #>
@@ -67,19 +62,36 @@ param(
     [ValidateSet('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64')]
     [string]$Rid,
     [Parameter(Mandatory)][string]$Version,
-    [Parameter(Mandatory)][string]$OutDir
+    [Parameter(Mandatory)][string]$OutDir,
+    [string[]]$ResolvedRuntimePackVersion
 )
 $ErrorActionPreference = 'Stop'
 
-# Per binary: archive path => source path relative to the repo root.
 $fontsDir = 'src/OKF4net.Viewer/Assets/fonts'
 $licensesDir = 'src/OKF4net.Viewer/Assets/licenses'
+# The release uses a floating 10.0.x SDK. Whenever publish resolves a different
+# runtime pack, refresh both texts in packaging/licenses from that pack and
+# update this version to match (see packaging/README.md).
+$RuntimePackVersion = '10.0.16'
+foreach ($resolved in $ResolvedRuntimePackVersion) {
+    if ($resolved -ne $RuntimePackVersion) {
+        throw "Publish resolved runtime pack $resolved, but the archived runtime texts are for $RuntimePackVersion. Refresh both texts from the resolved pack and update the version constant as described in packaging/README.md."
+    }
+}
+$runtimeLicense = "dotnet-runtime-$RuntimePackVersion-LICENSE.txt"
+$runtimeNotices = "dotnet-runtime-$RuntimePackVersion-THIRD-PARTY-NOTICES.txt"
+
+# Archive path => source path relative to the repo root.
+$commonFiles = [ordered]@{
+    'NOTICE'                    = 'NOTICE'
+    'LICENSE'                   = 'LICENSE'
+    'LICENSE.GPL-3.0'            = 'LICENSE.GPL-3.0'
+    "licenses/$runtimeLicense" = "packaging/licenses/$runtimeLicense"
+    "licenses/$runtimeNotices" = "packaging/licenses/$runtimeNotices"
+}
 $ArchiveFiles = @{
-    'okf'        = [ordered]@{}
-    'okf-render' = [ordered]@{
-        'NOTICE'                      = 'NOTICE'
-        'LICENSE'                     = 'LICENSE'
-        'LICENSE.GPL-3.0'             = 'LICENSE.GPL-3.0'
+    'okf'        = $commonFiles
+    'okf-render' = $commonFiles + [ordered]@{
         'licenses/OFL-Inter.txt'      = "$fontsDir/OFL-Inter.txt"
         'licenses/OFL-InterTight.txt' = "$fontsDir/OFL-InterTight.txt"
         'licenses/OFL-SpaceMono.txt'  = "$fontsDir/OFL-SpaceMono.txt"

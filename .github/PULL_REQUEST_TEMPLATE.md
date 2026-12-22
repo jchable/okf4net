@@ -4,8 +4,10 @@
 
 ## Spec impact
 
-<!-- Does this touch behaviour covered by the OKF v0.2 spec? Cite the section
-(§) and explain how conformance is preserved. Write "none" otherwise. -->
+<!-- Does this touch behaviour covered by the OKF v0.3 spec (docs/spec/SPEC.md,
+the vendored copy)? Cite the section with its version ("v0.3 §4") and explain
+how the change follows that section. Link any documented divergence.
+Write "none" when the change has no spec impact. -->
 
 ## Checklist
 

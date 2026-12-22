@@ -1,7 +1,7 @@
 # OKF4net.Agents
 
 [Microsoft Agent Framework](https://github.com/microsoft/agent-framework) function
-tools for [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf)
+tools for [Open Knowledge Format (OKF) v0.3](https://github.com/open-knowledge-format/open-knowledge-format)
 knowledge bundles. This package exposes the operations of the
 [OKF4net](https://www.nuget.org/packages/OKF4net) library — reading, browsing,
 searching, writing, indexing and validating OKF bundles — as `AIFunction` tools
@@ -72,8 +72,8 @@ serialize their writes and rely on the Agent Framework's tool-approval
 mechanism for gating. Their validation levels differ, though: only
 `okf_write_concept` checks a document against the stricter producer-grade
 OKF rules (non-empty `type`, `title`, `description`) before touching disk;
-`okf_verify` deliberately enforces only §11 conformance (a non-empty `type`)
-instead — recording a review is not producing content, and refusing a
+`okf_verify` requires a non-empty `type` for concept eligibility (§3.2)
+because recording a review is not producing content, and refusing a
 reviewer because a concept is missing a `description` would make precisely
 the concepts an audit surfaces unstampable. What `okf_verify` writes is a
 `{by, at}` review stamp (§5.2) — a dated declaration, not a proof; see the

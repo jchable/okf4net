@@ -80,6 +80,47 @@ public class FinalReviewFixTests
     }
 
     [Fact]
+    public async Task A_provider_cancelled_verification_write_reports_what_landed_and_what_was_skipped()
+    {
+        var inner = new InMemoryBundleProvider(canWrite: true).Add("p/a.md", Doc).Add("p/b.md", Doc).Add("p/c.md", Doc);
+        var held = new NthWriteHeld(inner, nth: 2);
+        var notified = 0;
+        var writer = new BundleConceptWriter(held, onWriteCommitted: () => notified++);
+        using var cts = new CancellationTokenSource();
+
+        var batch = writer.RecordVerificationsAsync(["p/a", "p/b", "p/c"], "human:ada", null, cts.Token).AsTask();
+        await held.Started.Task;
+        held.Release.SetException(new OperationCanceledException("private provider timeout at /private/object"));
+        var outcome = await batch;
+
+        Assert.False(cts.IsCancellationRequested);
+        Assert.False(outcome.Recorded);
+        Assert.Equal(["p/a"], outcome.Records.Select(r => r.ConceptId));
+        Assert.Equal([BundleKey.Parse("p/a.md")], outcome.Report.Written);
+        Assert.Collection(outcome.Report.Failed,
+            failed =>
+            {
+                Assert.Equal(BundleKey.Parse("p/b.md"), failed.Key);
+                Assert.Contains("OperationCanceledException", failed.Reason, StringComparison.Ordinal);
+                Assert.DoesNotContain("private", failed.Reason, StringComparison.Ordinal);
+            },
+            skipped =>
+            {
+                Assert.Equal(BundleKey.Parse("p/c.md"), skipped.Key);
+                Assert.Equal("not attempted (cancelled)", skipped.Reason);
+            });
+        Assert.Contains("already written: p/a", outcome.Message, StringComparison.Ordinal);
+        Assert.Contains("1 verification(s) not attempted (cancelled)", outcome.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("private", outcome.Message, StringComparison.Ordinal);
+        Assert.Equal(1, notified);
+        using var written = inner.Read(BundleKey.Parse("p/a.md"));
+        using var reader = new StreamReader(written.Content);
+        Assert.Contains("verified:", await reader.ReadToEndAsync(cts.Token), StringComparison.Ordinal);
+        Assert.DoesNotContain(inner.Calls, call => call.StartsWith("write p/b.md", StringComparison.Ordinal)
+            || call.StartsWith("write p/c.md", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task A_cancellation_during_an_index_write_after_the_first_index_still_returns_the_report()
     {
         var inner = new InMemoryBundleProvider(canWrite: true).Add("a/x.md", Doc).Add("b/y.md", Doc).Add("c/z.md", Doc);

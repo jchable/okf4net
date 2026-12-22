@@ -83,4 +83,10 @@ public sealed class KnowledgeCatalogOptions
     /// <see cref="CatalogDiagnosticCode.ProviderUnavailable"/>.
     /// </summary>
     public Func<KnowledgeCatalogSource, long?>? MemoryCeilingFor { get; init; }
+
+    /// <summary>
+    /// Overrides the body storage of a knowledge source. A null callback or result keeps
+    /// <see cref="LoadOptions"/>' body options. Invalid settings are reported when the catalog loads.
+    /// </summary>
+    public Func<KnowledgeCatalogSource, BundleBodyOptions?>? BodyOptionsFor { get; init; }
 }

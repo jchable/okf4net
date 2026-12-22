@@ -46,8 +46,8 @@ public class ContainmentTests
     {
         // §5.2, and it is churn control, not cosmetics: if overview listed all 480 concepts, adding one
         // type would rewrite overview. With one level, adding a type touches its namespace alone.
-        Assert.Contains("(/code/csharp/n)", Single(Generate(), "packages/lib").Document.Body, StringComparison.Ordinal);
-        Assert.Contains("(/code/csharp/n/scanner)", Single(Generate(), "code/csharp/n").Document.Body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/n.md)", Single(Generate(), "packages/lib").Document.Body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/n/scanner.md)", Single(Generate(), "code/csharp/n").Document.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("/code/csharp/n/scanner/scan", Single(Generate(), "code/csharp/n").Document.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("/code/csharp/n/scanner", Single(Generate(), "packages/lib").Document.Body, StringComparison.Ordinal);
     }
@@ -59,7 +59,7 @@ public class ContainmentTests
         // across directories. The fixture's only C# file is `linked/Scanner.cs`, which is not under the
         // project's directory at all: directory containment attributes nothing here, and only the
         // `Compile` item set the composition root read out of MSBuild can produce this link.
-        Assert.Contains("(/code/csharp/n)", Single(Generate(), "packages/lib").Document.Body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/n.md)", Single(Generate(), "packages/lib").Document.Body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -67,10 +67,10 @@ public class ContainmentTests
     {
         var concepts = Generate(sharedFile: true);
 
-        var linkCount = concepts.Count(c => c.Document.Body.Contains("(/code/csharp/shared)", StringComparison.Ordinal));
+       var linkCount = concepts.Count(c => c.Document.Body.Contains("(/code/csharp/shared.md)", StringComparison.Ordinal));
 
         Assert.Equal(1, linkCount);
-        Assert.Contains("(/code/csharp/shared)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/shared.md)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -83,7 +83,7 @@ public class ContainmentTests
 
         Assert.Contains("## Also compiled by", body, StringComparison.Ordinal);
         Assert.Contains("`lib2`", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("(/packages/lib2)", body, StringComparison.Ordinal);
+       Assert.DoesNotContain("(/packages/lib2.md)", body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -95,7 +95,7 @@ public class ContainmentTests
         var notes = new List<string>();
         var concepts = new ConceptGenerator().Generate(Snapshot(), Graph(), Options() with { SourceOwnership = null, Note = notes.Add });
 
-        Assert.DoesNotContain("(/code/csharp/n)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
+       Assert.DoesNotContain("(/code/csharp/n.md)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
         Assert.Contains(concepts, c => c.Id.ToString() == "code/csharp/n");
         Assert.Contains(notes, note => note.Contains("Compile", StringComparison.Ordinal) && note.Contains("directory", StringComparison.Ordinal));
     }
@@ -111,7 +111,7 @@ public class ContainmentTests
 
         var concepts = new ConceptGenerator().Generate(Snapshot(), Graph(), Options() with { SourceOwnership = ownership, Note = notes.Add });
 
-        Assert.DoesNotContain("(/code/csharp/n)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
+       Assert.DoesNotContain("(/code/csharp/n.md)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
         Assert.Contains(notes, note => note.Contains("not attributed to a package", StringComparison.Ordinal));
     }
 
@@ -130,7 +130,7 @@ public class ContainmentTests
 
         var concepts = new ConceptGenerator().Generate(Snapshot(), Graph(), Options() with { SourceOwnership = ownership });
 
-        Assert.Contains("(/code/csharp/n)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/n.md)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("## Also compiled by", Single(concepts, "code/csharp/n").Document.Body, StringComparison.Ordinal);
     }
 
@@ -165,8 +165,8 @@ public class ContainmentTests
     {
         var body = Single(Generate(), "overview").Document.Body;
 
-        Assert.Contains("(/packages/lib)", body, StringComparison.Ordinal);
-        Assert.Contains("(/docs/readme)", body, StringComparison.Ordinal);
+       Assert.Contains("(/packages/lib.md)", body, StringComparison.Ordinal);
+       Assert.Contains("(/docs/readme.md)", body, StringComparison.Ordinal);
         Assert.DoesNotContain("/code/", body, StringComparison.Ordinal);
     }
 
@@ -181,7 +181,7 @@ public class ContainmentTests
         Assert.Contains("## Contains", type, StringComparison.Ordinal);
         Assert.DoesNotContain("## Calls", type, StringComparison.Ordinal);
         Assert.DoesNotContain("## Contains", member, StringComparison.Ordinal);
-        Assert.Contains("[Other.Callee](/code/csharp/n/other/callee)", member, StringComparison.Ordinal);
+        Assert.Contains("[Other.Callee](/code/csharp/n/other/callee.md)", member, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -222,10 +222,10 @@ public class ContainmentTests
 
         var concepts = new ConceptGenerator().Generate(Snapshot(), graph, Options());
 
-        Assert.Contains("(/code/csharp/n)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
-        Assert.DoesNotContain("(/code/csharp/n/sub)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
-        Assert.Contains("(/code/csharp/n/sub)", Single(concepts, "code/csharp/n").Document.Body, StringComparison.Ordinal);
-        Assert.Contains("(/code/csharp/n/sub/deep)", Single(concepts, "code/csharp/n/sub").Document.Body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/n.md)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
+       Assert.DoesNotContain("(/code/csharp/n/sub.md)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/n/sub.md)", Single(concepts, "code/csharp/n").Document.Body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/n/sub/deep.md)", Single(concepts, "code/csharp/n/sub").Document.Body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -250,7 +250,7 @@ public class ContainmentTests
 
         // And the package links to the container it actually declares into -- no concept is skipped on
         // the way, because the levels that would have been skipped are not concepts.
-        Assert.Contains("(/code/csharp/n/sub/deeper)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/n/sub/deeper.md)", Single(concepts, "packages/lib").Document.Body, StringComparison.Ordinal);
         Assert.DoesNotContain(concepts, c => c.Id.ToString() == "code/csharp/n");
         Assert.DoesNotContain(concepts, c => c.Id.ToString() == "code/csharp/n/sub");
     }
@@ -273,8 +273,8 @@ public class ContainmentTests
         AssertEveryContainerIsReachable(concepts);
 
         Assert.Contains(concepts, c => c.Id.ToString() == "code/csharp/n/sub");
-        Assert.Contains("(/code/csharp/n/sub)", Single(concepts, "code/csharp/n").Document.Body, StringComparison.Ordinal);
-        Assert.Contains("(/code/csharp/n/sub/deeper)", Single(concepts, "code/csharp/n/sub").Document.Body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/n/sub.md)", Single(concepts, "code/csharp/n").Document.Body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/n/sub/deeper.md)", Single(concepts, "code/csharp/n/sub").Document.Body, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -397,7 +397,7 @@ public class ContainmentTests
             Assert.Contains(
                 concepts,
                 other => other.Id.ToString() != container
-                    && other.Document.Body.Contains($"](/{container})", StringComparison.Ordinal));
+                   && other.Document.Body.Contains($"](/{container}.md)", StringComparison.Ordinal));
         }
     }
 
@@ -430,7 +430,7 @@ public class ContainmentTests
             Assert.Contains(
                 concepts,
                 other => other.Id.ToString() != leaf
-                    && other.Document.Body.Contains($"](/{leaf})", StringComparison.Ordinal));
+                   && other.Document.Body.Contains($"](/{leaf}.md)", StringComparison.Ordinal));
         }
     }
 
@@ -451,8 +451,8 @@ public class ContainmentTests
         var concepts = new ConceptGenerator().Generate(Snapshot(), graph, Options());
         var body = Single(concepts, "packages/lib").Document.Body;
 
-        Assert.Contains("(/code/csharp/loose)", body, StringComparison.Ordinal);
-        Assert.Contains("(/code/csharp/loose-2)", body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/loose.md)", body, StringComparison.Ordinal);
+       Assert.Contains("(/code/csharp/loose-2.md)", body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -469,7 +469,7 @@ public class ContainmentTests
 
         var body = Single(new ConceptGenerator().Generate(snapshot, Graph(), Options()), "packages/lib").Document.Body;
 
-        Assert.Contains(LinkScanner.ExtractLinks(body), link => link.Target == "/code/csharp/n");
+        Assert.Contains(LinkScanner.ExtractLinks(body), link => link.Target == "/code/csharp/n.md");
     }
 
     [Fact]
@@ -487,14 +487,14 @@ public class ContainmentTests
         var concept = Single(new ConceptGenerator().Generate(Snapshot(), Graph(), options), "packages/lib");
 
         Assert.Equal("```\nan unclosed fence.", concept.Document.Frontmatter.Description);
-        Assert.Contains(LinkScanner.ExtractLinks(concept.Document.Body), link => link.Target == "/code/csharp/n");
+        Assert.Contains(LinkScanner.ExtractLinks(concept.Document.Body), link => link.Target == "/code/csharp/n.md");
     }
 
     /// <summary>Frontmatter as a human would leave it behind: a description of their own, marked <c>manual</c>.</summary>
     private static Frontmatter Preserved(string description) =>
         OkfDocumentBuilder.ForType("Package")
             .Description(description)
-            .Extension(DescriptionResolver.DescriptionSourceKey, new OKF4net.Yaml.YamlString(DescriptionResolver.ManualLabel))
+            .Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new OKF4net.Yaml.YamlString(DescriptionResolver.ManualLabel))
             .Body("body\n")
             .Build()
             .Frontmatter;
@@ -509,7 +509,7 @@ public class ContainmentTests
             ExistingFrontmatter = id => id.ToString() == "code/csharp/n"
                 ? OkfDocumentBuilder.ForType("C# Container")
                     .Description("Hand written.")
-                    .Extension(DescriptionResolver.DescriptionSourceKey, new OKF4net.Yaml.YamlString("manual"))
+                    .Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new OKF4net.Yaml.YamlString("manual"))
                     .Body("body\n")
                     .Build()
                     .Frontmatter
@@ -519,7 +519,7 @@ public class ContainmentTests
         var fm = Single(new ConceptGenerator().Generate(Snapshot(), Graph(), options), "code/csharp/n").Document.Frontmatter;
 
         Assert.Equal("Hand written.", fm.Description);
-        Assert.Equal("manual", fm.Get("description_source")?.AsDisplayString());
+        Assert.Equal("manual", fm.Get("x-okfgen-description-source")?.AsDisplayString());
     }
 
     [Fact]

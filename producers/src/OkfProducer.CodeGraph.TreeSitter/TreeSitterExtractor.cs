@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Globalization;
 using System.Text;
+using OkfProducer.CodeGraph.TreeSitter.Profiles;
 using OkfProducer.Core.CodeGraph;
 using OkfProducer.Core.Generation;
 using TreeSitter;
@@ -8,23 +9,11 @@ using TreeSitter;
 namespace OkfProducer.CodeGraph.TreeSitter;
 
 /// <summary>
-/// The single <see cref="ILanguageExtractor"/> implementation, driven entirely by a
-/// <see cref="LanguageProfile"/>: it loads the profile's grammar, runs its declaration and call
-/// queries, and turns every match into a <see cref="SymbolFact"/> or <see cref="CallSite"/>.
-/// Adding a language to the producer means adding a profile (grammar name, two query strings, a
-/// doc-comment prefix) -- not a new extractor class (§2's "one seam, one implementation" design).
+/// The shared <see cref="ILanguageExtractor"/> loads a <see cref="LanguageProfile"/>'s grammar,
+/// runs its declaration and call queries, and projects the matches as <see cref="SymbolFact"/>s
+/// and <see cref="CallSite"/>s.
 /// </summary>
-/// <remarks>
-/// Not every piece of this class is language-neutral yet: attaching a doc comment (walking
-/// <see cref="Node.PreviousSibling"/> for a leading run of <c>comment</c>-typed nodes) and reading a
-/// segment's text from a <c>name</c> field are conventions shared by nearly every tree-sitter grammar,
-/// but C#'s file-scoped namespace form (<c>namespace N;</c>, a sibling of the declarations it covers
-/// rather than their syntactic parent), the caller-resolution walk's fixed lists of "type" and
-/// "member" node-type names, and the container walk's allow-list of node types that contribute a
-/// segment are C#-specific. <see cref="LanguageProfile"/>'s six fields (as shipped)
-/// have no hook for a second language to override these; a Java/TypeScript/JavaScript profile would
-/// need this class extended, not just a new <see cref="LanguageProfile"/> value.
-/// </remarks>
+/// <remarks>C# file-scoped namespaces and TypeScript module paths supply language-specific container roots.</remarks>
 public sealed class TreeSitterExtractor : ILanguageExtractor, IDisposable
 {
     private readonly IFileSystemReader _reader;
@@ -257,9 +246,10 @@ public sealed class TreeSitterExtractor : ILanguageExtractor, IDisposable
         // becomes an unstoppable hang; do not re-document it then, close it.
         using var tree = engine.Parser.Parse(source)!;
 
-        var namespaceContext = ReadNamespaceContext(tree.RootNode);
+        var typeScript = profile.Language == TypeScriptProfile.Language;
+        var namespaceContext = typeScript ? default : ReadNamespaceContext(tree.RootNode);
         var symbols = ExtractSymbols(source, tree, engine.DeclarationQuery, profile, relativePath, namespaceContext);
-        var sites = ExtractCallSites(source, tree, engine.CallQuery, relativePath, namespaceContext);
+        var sites = ExtractCallSites(source, tree, engine.CallQuery, profile, relativePath, namespaceContext);
 
         // §2.3: code that fails to parse is not an error -- tree-sitter recovers around an ERROR
         // node and keeps every declaration outside the malformed region, so the file still counts as
@@ -796,10 +786,15 @@ public sealed class TreeSitterExtractor : ILanguageExtractor, IDisposable
         string source, Tree tree, Query declarationQuery, LanguageProfile profile, string relativePath, NamespaceContext namespaceContext)
     {
         var symbols = new List<SymbolFact>();
+        var typeScript = profile.Language == TypeScriptProfile.Language;
 
         foreach (var match in declarationQuery.Execute(tree.RootNode).Matches)
         {
             var decl = match.Captures.First(c => c.Name == "decl").Node;
+            if (typeScript && decl.Type == "method_definition" && decl.Parent?.Type != "class_body")
+            {
+                continue;
+            }
 
             // Everything from the lost namespace's line onwards is covered by it, so its container is
             // unknown -- not empty -- and §2.3's rule is that a wrong identity is worse than a
@@ -811,19 +806,22 @@ public sealed class TreeSitterExtractor : ILanguageExtractor, IDisposable
                 continue;
             }
 
-            var kind = IsTypeDeclaration(decl.Type) ? SymbolKind.Type : SymbolKind.Member;
-            var name = QualifyName(match.Captures.First(c => c.Name == "name").Node.Text, decl, kind);
-
-            var container = ComputeContainerPath(decl, namespaceContext.NameCovering(decl.StartIndex));
-            var modifiersText = ComputeModifiersText(decl, kind);
-            var visibility = profile.VisibilityOf(modifiersText, kind);
+            var isType = typeScript ? TypeScriptProfile.TypeNodes.Contains(decl.Type) : IsTypeDeclaration(decl.Type);
+            var kind = isType ? SymbolKind.Type : SymbolKind.Member;
+            var bareName = match.Captures.First(c => c.Name == "name").Node.Text;
+            var name = typeScript ? bareName : QualifyName(bareName, decl, kind);
+            var containerRoot = typeScript ? TypeScriptContainer(relativePath) : namespaceContext.NameCovering(decl.StartIndex);
+            var container = ComputeContainerPath(decl, containerRoot, typeScript);
+            var visibility = typeScript
+                ? TypeScriptVisibility(decl)
+                : profile.VisibilityOf(ComputeModifiersText(decl, kind), kind);
             var docComment = ExtractDocComment(decl, profile.DocCommentPrefix);
 
             // Computed once and used twice: the node the header stops at is exactly what
             // ComputeSignature cuts the signature text at, and exactly what SymbolFact.HeaderEndLine
             // reports. Two independent walks could disagree, and a disagreement would show up as a
             // permalink whose line span does not match the signature printed next to it.
-            var bodyStart = HeaderEndNode(decl);
+            var bodyStart = typeScript ? decl.GetChildForField(BodyFieldName) : HeaderEndNode(decl);
             var signature = ComputeSignature(decl, bodyStart);
 
             symbols.Add(new SymbolFact(
@@ -845,7 +843,7 @@ public sealed class TreeSitterExtractor : ILanguageExtractor, IDisposable
                 // stops short of the declaration it names. Where there is no body at all
                 // (`public record Foo(int X);`), the declaration's own last line is its header's.
                 HeaderEndLine = (bodyStart?.StartPosition.Row ?? decl.EndPosition.Row) + 1,
-                ContainerNamespace = ComputeContainerNamespace(decl, namespaceContext.NameCovering(decl.StartIndex)),
+                ContainerNamespace = typeScript ? containerRoot : ComputeContainerNamespace(decl, containerRoot),
             });
         }
 
@@ -862,14 +860,22 @@ public sealed class TreeSitterExtractor : ILanguageExtractor, IDisposable
     /// type name like <c>"T"</c> collides the moment two namespaces each hold a type named <c>T</c>,
     /// which is ordinary in a real repository.
     /// </summary>
-    private static List<CallSite> ExtractCallSites(string source, Tree tree, Query callQuery, string relativePath, NamespaceContext namespaceContext)
+    private static List<CallSite> ExtractCallSites(string source, Tree tree, Query callQuery, LanguageProfile profile, string relativePath, NamespaceContext namespaceContext)
     {
         var sites = new List<CallSite>();
+        var typeScript = profile.Language == TypeScriptProfile.Language;
 
         foreach (var capture in callQuery.Execute(tree.RootNode).Captures)
         {
             var callee = capture.Node;
-            var callerMember = FindNearestAncestor(callee, CallerMemberAncestorNodeTypes);
+            var callerMember = FindNearestAncestor(callee, typeScript ? TypeScriptProfile.CallerNodes : CallerMemberAncestorNodeTypes);
+            var thisMember = capture.Name == "this_member";
+            if (typeScript && (callerMember?.Type is not ("function_declaration" or "method_definition")
+                || (callerMember.Type == "method_definition" && callerMember.Parent?.Type != "class_body")
+                || (thisMember && callerMember.Type != "method_definition")))
+            {
+                continue;
+            }
 
             // Suppressed on the same rule, and keyed off the CALLER's own offset rather than the
             // call's: CallerContainer is the field a lost namespace makes wrong, and it is the
@@ -881,8 +887,9 @@ public sealed class TreeSitterExtractor : ILanguageExtractor, IDisposable
                 continue;
             }
 
+            var containerRoot = typeScript ? TypeScriptContainer(relativePath) : namespaceContext.NameCovering(callerStart);
             var callerContainer = callerMember is not null
-                ? ComputeContainerPath(callerMember, namespaceContext.NameCovering(callerStart))
+                ? ComputeContainerPath(callerMember, containerRoot, typeScript)
                 : string.Empty;
 
             // A field/event-field declaration has no name field of its own (its declarators do), so
@@ -898,7 +905,11 @@ public sealed class TreeSitterExtractor : ILanguageExtractor, IDisposable
                 callerName,
                 callee.Text,
                 relativePath,
-                Utf8Offsets.ToUtf8(source, callee.StartIndex)));
+                Utf8Offsets.ToUtf8(source, callee.StartIndex))
+            {
+                Language = profile.Language,
+                RequiredTargetContainer = thisMember ? callerContainer : null,
+            });
         }
 
         return sites;
@@ -1044,13 +1055,15 @@ public sealed class TreeSitterExtractor : ILanguageExtractor, IDisposable
     /// is the only thing standing between a reparented one and a doubled segment.
     /// </para>
     /// </summary>
-    private static string ComputeContainerPath(Node decl, string? fileScopedNamespaceName)
+    /// <remarks>TypeScript prepends the module path and separates nested names with <c>/</c>.</remarks>
+    private static string ComputeContainerPath(Node decl, string? containerRoot, bool typeScript)
     {
         var segments = new List<string>();
+        var containerNodes = typeScript ? TypeScriptProfile.ContainerNodes : ContainerSegmentNodeTypes;
         var current = decl.Parent;
         while (current is not null)
         {
-            var nameField = Array.IndexOf(ContainerSegmentNodeTypes, current.Type) >= 0
+            var nameField = Array.IndexOf(containerNodes, current.Type) >= 0
                 ? current.GetChildForField(NameFieldName)
                 : null;
             if (nameField is not null)
@@ -1060,7 +1073,7 @@ public sealed class TreeSitterExtractor : ILanguageExtractor, IDisposable
                 // the enriched golden fixture before this line existed: `Holder`, `Holder<T>` and
                 // `Holder<T, U>` became three type concepts, and all of their members landed under the
                 // first one, because a member's container read the ancestor's bare `name` field.
-                segments.Insert(0, QualifyName(
+                segments.Insert(0, typeScript ? nameField.Text : QualifyName(
                     nameField.Text,
                     current,
                     IsTypeDeclaration(current.Type) ? SymbolKind.Type : SymbolKind.Member));
@@ -1069,12 +1082,29 @@ public sealed class TreeSitterExtractor : ILanguageExtractor, IDisposable
             current = current.Parent;
         }
 
-        if (fileScopedNamespaceName is not null)
+        if (containerRoot is not null)
         {
-            segments.Insert(0, fileScopedNamespaceName);
+            segments.Insert(0, containerRoot);
         }
 
-        return string.Join(".", segments);
+        return string.Join(typeScript ? "/" : ".", segments);
+    }
+
+    private static string TypeScriptContainer(string relativePath) => relativePath[..^Path.GetExtension(relativePath).Length];
+
+    private static SymbolVisibility TypeScriptVisibility(Node decl)
+    {
+        if (decl.Type == "method_definition")
+        {
+            return decl.Children.FirstOrDefault(c => c.Type == "accessibility_modifier")?.Text switch
+            {
+                "private" => SymbolVisibility.Private,
+                "protected" => SymbolVisibility.Internal,
+                _ => SymbolVisibility.Public,
+            };
+        }
+
+        return decl.Parent?.Type == "export_statement" ? SymbolVisibility.Public : SymbolVisibility.Internal;
     }
 
     /// <summary>

@@ -31,7 +31,7 @@ public sealed class OkfContextProviderOptions
     /// <summary>
     /// The bundle subdirectory that holds memory concepts, as a single
     /// <see cref="ConceptId"/> segment (no <c>/</c>; see
-    /// <see cref="ConceptId.ValidateSegment"/>). Defaults to <c>"memory"</c>.
+    /// <c>[A-Za-z0-9_][A-Za-z0-9_.-]*</c>). Defaults to <c>"memory"</c>.
     /// Validated by <see cref="OkfContextProvider"/>'s constructor.
     /// </summary>
     [Obsolete("MemoryDirectory (single-bundle capture) is deprecated in favour of role:memory catalog sources and the scoped IMemoryStore. Used only by the V1 OkfBundleTools-based provider constructor.")]

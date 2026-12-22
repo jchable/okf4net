@@ -1,150 +1,58 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 namespace OKF4net.Internal;
 
-/// <summary>
-/// Extracts the §10.3 inline sanctioned computation from a concept's body:
-/// the first fenced code block (opened by <c>```</c> or <c>~~~</c>, at
-/// least 3 characters) that immediately follows an ATX H1 heading whose
-/// trimmed text is exactly <c># Computation</c>.
-/// </summary>
+/// <summary>Locates inline sanctioned code by its Markdown section (OKF v0.3 §10.3).</summary>
 internal static class ComputationExtractor
 {
-    private const string Heading = "# Computation";
+    internal static string? ExtractInline(ReadOnlySpan<char> body) => ExtractInline(body, out _);
 
-    /// <summary>
-    /// Returns the text of the first fenced block found under a
-    /// <c># Computation</c> heading, fences excluded, or <c>null</c> if no
-    /// such heading exists or no fence is found before other non-blank
-    /// content. Indented code blocks (no fence markers) are never
-    /// extracted. An opening fence that is never closed returns the
-    /// accumulated body text through end-of-input rather than <c>null</c>,
-    /// matching CommonMark's own treatment of an unterminated fenced code
-    /// block. The heading search itself is fence-aware: per CommonMark, a
-    /// fenced code block is a container, so a heading-like line inside an
-    /// earlier, unrelated fenced block is inert content, not a real
-    /// heading, and is skipped rather than matched.
-    /// </summary>
-    internal static string? ExtractInline(string body)
+    internal static string? ExtractInline(ReadOnlySpan<char> body, out bool containerLimitReached)
     {
-        var lines = LfLines.Split(body);
-
-        var headingIdx = -1;
-        var insideForeignFence = false;
-        var foreignFenceChar = '`';
-        var foreignFenceOpenLen = 0;
-        for (var i = 0; i < lines.Count; i++)
+        var outline = LinkScanner.ExtractOutline(body);
+        containerLimitReached = outline.ContainerLimitReached;
+        if (containerLimitReached)
         {
-            if (insideForeignFence)
-            {
-                if (IsFenceCloseLine(lines[i], foreignFenceChar, foreignFenceOpenLen))
-                {
-                    insideForeignFence = false;
-                }
+            return null;
+        }
 
+        OutlineHeading? section = null;
+        var end = int.MaxValue;
+        foreach (var heading in outline.Headings)
+        {
+            if (heading.ContainerDepth != 0)
+            {
                 continue;
             }
 
-            if (TryMatchFenceOpen(lines[i], out var openChar, out var runLen))
+            if (section is null)
             {
-                insideForeignFence = true;
-                foreignFenceChar = openChar;
-                foreignFenceOpenLen = runLen;
-            }
-            else
-            {
-                if (lines[i].Trim() == Heading)
+                if (heading.IsAtx && heading.VisibleText == "Computation")
                 {
-                    headingIdx = i;
-                    break;
+                    section = heading;
                 }
-
-                continue;
             }
-        }
-
-        if (headingIdx < 0)
-        {
-            return null;
-        }
-
-        var i2 = headingIdx + 1;
-        while (i2 < lines.Count && lines[i2].Trim().Length == 0)
-        {
-            i2++;
-        }
-
-        if (i2 >= lines.Count)
-        {
-            return null;
-        }
-
-        if (!TryMatchFenceOpen(lines[i2], out var fenceChar, out var openLen))
-        {
-            return null;
-        }
-
-        var bodyLines = new List<string>();
-        for (var j = i2 + 1; j < lines.Count; j++)
-        {
-            if (IsFenceCloseLine(lines[j], fenceChar, openLen))
+            else if (heading.Level <= section.Level)
             {
-                return string.Join("\n", bodyLines);
+                end = heading.Line;
+                break;
             }
-
-            bodyLines.Add(lines[j]);
         }
 
-        return string.Join("\n", bodyLines);
-    }
-
-    /// <summary>
-    /// If <paramref name="line"/> (after trimming leading whitespace) opens a
-    /// fenced code block (a run of &gt;=3 <c>`</c> or <c>~</c> characters),
-    /// returns <c>true</c> with the fence character and the opening run's
-    /// length; otherwise returns <c>false</c>.
-    /// </summary>
-    private static bool TryMatchFenceOpen(string line, out char fenceChar, out int openLen)
-    {
-        var trimmedStart = line.TrimStart();
-        if (trimmedStart.StartsWith("```", StringComparison.Ordinal))
+        if (section is null)
         {
-            fenceChar = '`';
-        }
-        else if (trimmedStart.StartsWith("~~~", StringComparison.Ordinal))
-        {
-            fenceChar = '~';
-        }
-        else
-        {
-            fenceChar = default;
-            openLen = 0;
-            return false;
+            return null;
         }
 
-        openLen = 0;
-        while (openLen < trimmedStart.Length && trimmedStart[openLen] == fenceChar)
+        foreach (var fence in outline.Fences)
         {
-            openLen++;
+            if (fence.Line > section.Line && fence.Line < end)
+            {
+                // Keep the API's joined-lines convention. CommonMark terminates every
+                // code line with LF, including the last line of an unclosed fence.
+                return fence.Content.EndsWith('\n') ? fence.Content[..^1] : fence.Content;
+            }
         }
 
-        return true;
-    }
-
-    /// <summary>
-    /// <c>true</c> if <paramref name="line"/>, once trimmed, is ENTIRELY a run
-    /// of <paramref name="fenceChar"/> of length &gt;= <paramref name="minLen"/>
-    /// (and &gt;=3) -- a valid CommonMark closing fence for an opening of that
-    /// character and length.
-    /// </summary>
-    private static bool IsFenceCloseLine(string line, char fenceChar, int minLen)
-    {
-        var candidate = line.Trim();
-        var closeLen = 0;
-        while (closeLen < candidate.Length && candidate[closeLen] == fenceChar)
-        {
-            closeLen++;
-        }
-
-        return closeLen == candidate.Length && closeLen >= minLen && closeLen >= 3;
+        return null;
     }
 }

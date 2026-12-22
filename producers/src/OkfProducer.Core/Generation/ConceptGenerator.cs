@@ -37,6 +37,11 @@ namespace OkfProducer.Core.Generation;
 /// </summary>
 public sealed class ConceptGenerator : IConceptGenerator
 {
+    internal const string RevisionKey = "x-okfgen-revision";
+    internal const string LegacyRevisionKey = "revision";
+    internal const string EnginesKey = "x-okfgen-engines";
+    internal const string LegacyEnginesKey = "engines";
+
     /// <summary>
     /// The §7 actor this producer writes into <c>generated.by</c>. Derived from the assembly version
     /// rather than hard-coded so it cannot drift from the version the tool actually ships as; the
@@ -44,8 +49,8 @@ public sealed class ConceptGenerator : IConceptGenerator
     /// churn every concept on every build.
     ///
     /// <para><b>Not every concept carries it</b>, and the summary used to say otherwise. It is written
-    /// by <see cref="BuildOverview"/> (with <c>at</c>) and by the <c>code/</c> family --
-    /// <see cref="BuildCodeConcept"/> and <see cref="BuildContainerConcept"/>, <c>by</c> alone.
+    /// by <see cref="BuildOverview"/> and by the <c>code/</c> family, with <c>at</c> when the
+    /// source commit time is known (OKF v0.3 §5.2).
     /// <c>packages/*</c> and <c>docs/*</c> carry no <c>generated</c> block at all: they are a projection
     /// of a manifest and a file listing, and the run that produced them is already named on
     /// <c>overview</c>.</para>
@@ -136,9 +141,12 @@ public sealed class ConceptGenerator : IConceptGenerator
             docs.Add((UniqueConceptId("docs", doc.Title, registry), doc));
         }
 
+        // Resolve the source commit once so overview and code concepts use the same §5.2 timestamp.
+        var revision = GitRevision.HeadSha(snapshot.RepoPath);
+        var generatedAt = revision is null ? null : GitRevision.CommitInstant(snapshot.RepoPath, revision);
         var code = codeGraph is null
             ? CodeFamily.Empty
-            : BuildCodeConcepts(codeGraph, registry, options, packages);
+            : BuildCodeConcepts(codeGraph, registry, options, packages, snapshot.RepoPath, generatedAt);
 
         var results = new List<GeneratedConcept>(1 + packages.Count + docs.Count + code.Concepts.Count);
 
@@ -150,12 +158,6 @@ public sealed class ConceptGenerator : IConceptGenerator
             .Concat(docs.Select(d => new Child(d.Id, d.Doc.Title)))
             .ToList();
 
-        // §6.1: resolved once per run, not once per concept -- and only `overview` ever sees either
-        // value (see BuildOverview). `generatedAt` is the HEAD commit's own instant, so a
-        // source-identical run reproduces the same bytes; `revision` is the exact sha, distinct from
-        // GenerateOptions.Rev's branch name (a later task builds permalinks from that one).
-        var generatedAt = GitRevision.HeadCommitInstant(snapshot.RepoPath);
-        var revision = GitRevision.HeadSha(snapshot.RepoPath);
         results.Add(new GeneratedConcept(
             overviewId,
             BuildOverview(snapshot, overviewChildren, generatedAt, revision, options.ExistingFrontmatter?.Invoke(overviewId), options.EngineVersions)));
@@ -254,7 +256,7 @@ public sealed class ConceptGenerator : IConceptGenerator
     private static OkfDocument BuildOverview(
         RepositorySnapshot snapshot,
         IReadOnlyList<Child> children,
-        string generatedAt,
+        string? generatedAt,
         string? revision,
         Frontmatter? existing,
         IReadOnlyList<string> engineVersions)
@@ -280,7 +282,7 @@ public sealed class ConceptGenerator : IConceptGenerator
         // warn about.
         if (revision is { Length: > 0 })
         {
-            body.Append("\nThe `revision` above names the committed HEAD, not the working tree: if the repository had "
+            body.Append("\nThe `").Append(RevisionKey).Append("` above names the committed HEAD, not the working tree: if the repository had "
                 + "uncommitted changes when this bundle was generated, that commit is not what it was generated from.\n");
         }
 
@@ -295,11 +297,6 @@ public sealed class ConceptGenerator : IConceptGenerator
 
         builder = WithPreservedSource(builder, preserved);
 
-        // §6.1: `overview` is the one concept that carries `at` -- code and container concepts keep
-        // `by` alone (see BuildCodeConcept/BuildContainerConcept), because all ~480 of them are
-        // generated in one pass, and a per-concept timestamp would store the same fact hundreds of
-        // times over, rewriting every file's `generated.at` on every regeneration regardless of what in
-        // the code actually changed.
         // §6.2: the extraction engines are named here and nowhere else in the bundle. Determinism holds
         // at a FIXED extractor version, not absolutely -- a grammar or Roslyn bump can move symbols,
         // spans and descriptions over unchanged source -- so a golden that moved is uninterpretable
@@ -319,12 +316,10 @@ public sealed class ConceptGenerator : IConceptGenerator
         // `engines` keeps §6.2's property without touching the actor: OKF frontmatter preserves
         // producer keys it does not know across a round-trip (`Frontmatter` wraps an order-preserving
         // `YamlMapping` rather than a fixed DTO), so the provenance survives and `by` stays an actor.
-        var generated = new YamlMapping();
-        generated.Insert("by", new YamlString(ProducerActor));
-        generated.Insert("at", new YamlString(generatedAt));
+        var generated = GenerationStamp(generatedAt);
         if (engineVersions.Count > 0)
         {
-            generated.Insert("engines", new YamlSequence([.. engineVersions.Select(v => new YamlString(v))]));
+            generated.Insert(EnginesKey, new YamlSequence([.. engineVersions.Select(v => new YamlString(v))]));
         }
 
         builder = builder.Extension("generated", generated);
@@ -336,7 +331,7 @@ public sealed class ConceptGenerator : IConceptGenerator
         // nothing.
         if (revision is { Length: > 0 })
         {
-            builder = builder.Extension("revision", new YamlString(revision));
+            builder = builder.Extension(RevisionKey, new YamlString(revision));
         }
 
         return builder.Build();
@@ -350,6 +345,12 @@ public sealed class ConceptGenerator : IConceptGenerator
         var body = new StringBuilder();
         body.Append("# ").Append(LiftedBodyText(package.Name)).Append("\n\n")
             .Append(LiftedBodyParagraph(description, preserved)).Append('\n');
+        // OKF v0.3 §4.2 allows package metadata in the Markdown body.
+        if (package.Version is { } version)
+        {
+            body.Append("\nVersion: ").Append(CodeSpan(version)).Append('\n');
+        }
+
         AppendContains(body, children);
 
         var builder = OkfDocumentBuilder
@@ -439,7 +440,7 @@ public sealed class ConceptGenerator : IConceptGenerator
     private static OkfDocumentBuilder WithPreservedSource(OkfDocumentBuilder builder, string? preservedSource) =>
         preservedSource is null
             ? builder
-            : builder.Extension(DescriptionResolver.DescriptionSourceKey, new YamlString(preservedSource));
+            : builder.Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new YamlString(preservedSource));
 
     /// <summary>
     /// The description source for a family whose text is a projection of repository metadata: it always
@@ -525,7 +526,9 @@ public sealed class ConceptGenerator : IConceptGenerator
         CodeGraphModel graph,
         ConceptIdRegistry registry,
         GenerateOptions options,
-        IReadOnlyList<(ConceptId Id, PackageManifest Manifest)> packages)
+        IReadOnlyList<(ConceptId Id, PackageManifest Manifest)> packages,
+        string repoPath,
+        string? generatedAt)
     {
         var profiles = new Dictionary<string, LanguageProfile>(StringComparer.Ordinal);
 
@@ -573,34 +576,7 @@ public sealed class ConceptGenerator : IConceptGenerator
             .ToList();
 
         DisambiguateSharedRawPaths(groups);
-        DisambiguateNamespacesAgainstTypes(groups, language => ProfileFor(language, options, profiles));
-
-        // A call site names its caller as (container, name) and its target as (container, name) -- and
-        // CallSite carries no language at all. Both joins below are therefore language-agnostic, which is
-        // unambiguous today only because v1 ships exactly one profile. It stops being true the moment a
-        // second one lands: two languages declaring the same container and name would attribute the same
-        // call to BOTH concepts, and nothing anywhere would say so. A wrong edge in a knowledge bundle is
-        // worse than a missing one -- an agent reading it gets a confidently false answer -- so the
-        // assumption fails loudly here rather than sitting in a comment for someone to not read. This
-        // throw is the specification of what to fix: give both joins a language component, which means
-        // CallSite gaining a Language field, since the resolvers are what would have to supply it.
-        var languages = groups
-            .Select(g => g.Key.Language)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(l => l, StringComparer.Ordinal)
-            .ToList();
-
-        if (languages.Count > 1)
-        {
-            throw new InvalidOperationException(
-                "ConceptGenerator: this code graph carries symbols in more than one language ("
-                + string.Join(", ", languages)
-                + "), but call edges are joined to their caller and to their target on (container, name) alone"
-                + " -- CallSite carries no language -- so two languages declaring the same container and name"
-                + " would attribute the same call to both concepts. Give both joins in"
-                + " ConceptGenerator.BuildCodeConcepts a language component (CallSite needs a Language field)"
-                + " before generating a multi-language bundle.");
-        }
+        DisambiguateContainersAgainstSymbols(groups, language => ProfileFor(language, options, profiles));
 
         // §5.1: a namespace needs a concept of its own, because a link to its DIRECTORY cannot exist --
         // `index.md` is a reserved file, not a concept, so `/code/csharp/okf4net/index` would be a
@@ -677,8 +653,7 @@ public sealed class ConceptGenerator : IConceptGenerator
         // real declaration outranks a synthesized container when both want the same id, and the loser
         // takes the numeric suffix.
         var ids = new Dictionary<SymbolKey, ConceptId>();
-        var idsByName = new Dictionary<(string Container, string Name), ConceptId>();
-        var primaryByName = new Dictionary<(string Container, string Name), SymbolFact>();
+        var primaryByName = new Dictionary<SymbolKey, SymbolFact>();
         var registeredByRawPath = new Dictionary<string, ConceptId>(StringComparer.Ordinal);
         var containerIds = new Dictionary<string, ConceptId>(StringComparer.Ordinal);
         var titlesByRawPath = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -704,11 +679,7 @@ public sealed class ConceptGenerator : IConceptGenerator
                 registeredByRawPath.TryAdd(RawKey(rawSegments), id);
                 titlesByRawPath.TryAdd(RawKey(rawSegments), QualifiedTitle(declarations[0], profile));
 
-                // Link targets, keyed the way an edge names them: (container, name), no language. The guard
-                // above is what makes that key unambiguous rather than merely lucky; TryAdd's first-wins is
-                // then only a same-language duplicate guard, which the group key already rules out.
-                idsByName.TryAdd((key.Container, key.Name), id);
-                primaryByName.TryAdd((key.Container, key.Name), declarations[0]);
+                primaryByName.Add(key, declarations[0]);
             }
 
             foreach (var segments in containers.Where(c => c.Length == depth))
@@ -723,7 +694,8 @@ public sealed class ConceptGenerator : IConceptGenerator
 
         // Calls are hung off the CALLER's concept (§4.5 rules out the reverse direction), so index the
         // edges by caller once rather than rescanning the edge list per concept.
-        var callsByCaller = new Dictionary<(string Container, string Name), List<ResolvedEdge>>();
+        var callsByCaller = new Dictionary<SymbolKey, List<ResolvedEdge>>();
+        var legacyLanguage = CallSite.SingleLanguage(groups.Select(g => g.Key.Language));
         foreach (var edge in graph.Edges
             .OrderBy(e => e.Site.CallerContainer, StringComparer.Ordinal)
             .ThenBy(e => e.Site.CallerName, StringComparer.Ordinal)
@@ -731,7 +703,12 @@ public sealed class ConceptGenerator : IConceptGenerator
             .ThenBy(e => e.Site.RelativePath, StringComparer.Ordinal)
             .ThenBy(e => e.Site.Offset))
         {
-            var callerKey = (edge.Site.CallerContainer, edge.Site.CallerName);
+            if ((edge.Site.Language ?? legacyLanguage) is not { } language)
+            {
+                continue;
+            }
+
+            var callerKey = new SymbolKey(language, edge.Site.CallerContainer, edge.Site.CallerName);
             if (!callsByCaller.TryGetValue(callerKey, out var list))
             {
                 list = [];
@@ -779,7 +756,7 @@ public sealed class ConceptGenerator : IConceptGenerator
             Attach(container);
         }
 
-        var attribution = AttributePackages(groups, containerIds, registeredByRawPath, titlesByRawPath, packages, options);
+        var attribution = AttributePackages(groups, containerIds, registeredByRawPath, titlesByRawPath, packages, repoPath, options);
 
         // Which repository files each node was derived from -- the ownership Task 11's manifest records
         // and its pruning joins on (§6.3 rule 3): an id whose owning file this run could not read is
@@ -810,11 +787,11 @@ public sealed class ConceptGenerator : IConceptGenerator
             {
                 var id = ids[key];
                 var profile = ProfileFor(key.Language, options, profiles);
-                callsByCaller.TryGetValue((key.Container, key.Name), out var edges);
+                callsByCaller.TryGetValue(key, out var edges);
                 var extras = ExtrasFor(RawKey(rawSegments), childrenByParent, attribution, options.SourceOwnership, declarations);
 
                 concepts.Add(new GeneratedConcept(id, BuildCodeConcept(
-                    id, declarations, profile, edges ?? [], idsByName, primaryByName, options, extras))
+                    id, declarations, profile, edges ?? [], ids, primaryByName, options, extras, generatedAt))
                 {
                     SourceFiles = FilesOf(filesByRawPath, RawKey(rawSegments)),
                 });
@@ -830,7 +807,7 @@ public sealed class ConceptGenerator : IConceptGenerator
 
                 concepts.Add(new GeneratedConcept(
                     containerIds[containerKey],
-                    BuildContainerConcept(containerIds[containerKey], segments, titlesByRawPath[containerKey], extras, options))
+                    BuildContainerConcept(containerIds[containerKey], segments, titlesByRawPath[containerKey], extras, options, generatedAt))
                 {
                     SourceFiles = FilesOf(filesByRawPath, containerKey),
                 });
@@ -879,14 +856,9 @@ public sealed class ConceptGenerator : IConceptGenerator
         IReadOnlyDictionary<string, List<string>> AlsoCompiledBy);
 
     /// <summary>
-    /// Attributes each code container to the package that compiles its sources (§5.1), from the
-    /// <c>Compile</c> item set the composition root supplied -- never from the directory tree.
-    ///
-    /// <para><b>With no map, nothing is attributed</b> and the run says so through
-    /// <see cref="GenerateOptions.Note"/>. That is the whole point of the seam: a missing link leaves
-    /// the spine incomplete, which is visible and costs a reader one hop; a link guessed from directory
-    /// layout is wrong whenever a project adds, removes or links sources across directories, and a
-    /// wrong edge in a knowledge bundle is a confidently false answer.</para>
+    /// Links packages to the containers that declare their sources (OKF v0.3 §6.1 and §6.4).
+    /// MSBuild attribution uses the supplied <c>Compile</c> items. For other source files,
+    /// the nearest enclosing manifest directory owns the file.
     ///
     /// <para>Three rules, all of them §5.1's. A file claimed by several projects belongs to the
     /// <see cref="StringComparer.Ordinal"/>-first <c>.csproj</c>, and the others are named in the
@@ -902,49 +874,82 @@ public sealed class ConceptGenerator : IConceptGenerator
         IReadOnlyDictionary<string, ConceptId> registeredByRawPath,
         IReadOnlyDictionary<string, string> titlesByRawPath,
         IReadOnlyList<(ConceptId Id, PackageManifest Manifest)> packages,
+        string repoPath,
         GenerateOptions options)
     {
         var children = new Dictionary<string, List<Child>>(StringComparer.Ordinal);
         var alsoCompiledBy = new Dictionary<string, List<string>>(StringComparer.Ordinal);
 
-        if (options.SourceOwnership is not { } ownership)
+        var ownership = options.SourceOwnership;
+        var hasCSharp = groups.Any(group => group.Key.Language == "csharp");
+        if (ownership is null && packages.Count > 0 && hasCSharp)
         {
-            if (packages.Count > 0 && groups.Count > 0)
-            {
-                options.Note?.Invoke(
-                    "no source-ownership map was supplied, so no package -> namespace containment link was emitted."
-                    + " A namespace's package is read from MSBuild's `Compile` item set, never from the directory"
-                    + " tree: a project can add, remove and link sources across directories, so a directory-derived"
-                    + " link would attribute a namespace to the wrong package.");
-            }
-
-            return new Attribution(children, alsoCompiledBy);
+            options.Note?.Invoke(
+                "no source-ownership map was supplied, so no MSBuild package containment links were emitted."
+                + " MSBuild can add, remove and link sources across directory boundaries, so these links require its `Compile` items.");
         }
 
         // Normalized by the map's own rule, not by this file's NormalizeSeparators: this is the join
         // key between a project and its package concept, and two normalization rules would make the
         // join miss silently rather than fail.
         var packagesByProject = new Dictionary<string, (ConceptId Id, string Name)>(StringComparer.Ordinal);
-        foreach (var (id, manifest) in packages)
+        foreach (var (id, manifest) in packages.Where(package => package.Manifest.Ecosystem == "nuget"))
         {
             packagesByProject.TryAdd(SourceOwnershipMap.Normalize(manifest.RelativePath), (id, manifest.Name));
         }
 
+        var manifestDirectories = packages
+            .Where(package => package.Manifest.Ecosystem != "nuget")
+            .Select(package => (Package: package, Path: Path.Combine(repoPath, package.Manifest.RelativePath)))
+            .Where(entry => BundlePaths.TryGetPathUnderRoot(repoPath, entry.Path, out var relative) && relative != ".")
+            .Select(entry => (entry.Package.Id, Directory: Path.GetDirectoryName(Path.GetFullPath(entry.Path))!))
+            .OrderByDescending(entry => entry.Directory.Length)
+            .ThenBy(entry => entry.Id.ToString(), StringComparer.Ordinal)
+            .ToArray();
+
         var targets = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
         var shared = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
-        var candidates = new HashSet<string>(StringComparer.Ordinal);
+        var msbuildCandidates = new HashSet<string>(StringComparer.Ordinal);
+        var manifestCandidates = new HashSet<string>(StringComparer.Ordinal);
         var attributed = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var group in groups)
         {
             var attachKey = AttachmentKey(group.RawSegments, containerIds);
-            candidates.Add(attachKey);
+            var useMsBuild = group.Key.Language == "csharp";
+            if (useMsBuild && ownership is null)
+            {
+                continue;
+            }
+
+            (useMsBuild ? msbuildCandidates : manifestCandidates).Add(attachKey);
 
             foreach (var path in group.Declarations
                 .Select(declaration => NormalizeSeparators(declaration.RelativePath))
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(path => path, StringComparer.Ordinal))
             {
+                if (!useMsBuild)
+                {
+                    if (manifestDirectories.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    var source = Path.Combine(repoPath, path);
+                    foreach (var (id, directory) in manifestDirectories)
+                    {
+                        if (BundlePaths.TryGetPathUnderRoot(directory, source, out _))
+                        {
+                            AddSorted(targets, id.ToString(), attachKey);
+                            attributed.Add(attachKey);
+                            break;
+                        }
+                    }
+
+                    continue;
+                }
+
                 // The Ordinal-first claimant, among the claimants that ARE a detected package. A project
                 // with no package concept -- a test project, a tool outside the solution -- is not
                 // something to attach to, and letting it win the tie would drop the link entirely even
@@ -953,7 +958,7 @@ public sealed class ConceptGenerator : IConceptGenerator
                 (ConceptId Id, string Name)? owner = null;
                 var others = new List<string>();
 
-                foreach (var project in ownership.ClaimantsOf(path))
+                foreach (var project in ownership!.ClaimantsOf(path))
                 {
                     if (!packagesByProject.TryGetValue(project, out var package))
                     {
@@ -1002,13 +1007,21 @@ public sealed class ConceptGenerator : IConceptGenerator
             alsoCompiledBy[key] = [.. names];
         }
 
-        var orphans = candidates.Count - attributed.Count;
+        var orphans = msbuildCandidates.Count(key => !attributed.Contains(key));
         if (orphans > 0)
         {
             options.Note?.Invoke(
                 $"{orphans.ToString(CultureInfo.InvariantCulture)} code container(s) were not attributed to a package:"
                 + " no detected package's `Compile` item set claims the sources that declare them, so they are"
                 + " reachable from their own parent but not from any package concept.");
+        }
+
+        var outsideManifests = manifestCandidates.Count(key => !attributed.Contains(key));
+        if (outsideManifests > 0)
+        {
+            options.Note?.Invoke(
+                $"{outsideManifests.ToString(CultureInfo.InvariantCulture)} code container(s) were not attributed to a package:"
+                + " their source files are outside all detected manifest package directories.");
         }
 
         return new Attribution(children, alsoCompiledBy);
@@ -1197,10 +1210,11 @@ public sealed class ConceptGenerator : IConceptGenerator
         IReadOnlyList<SymbolFact> declarations,
         LanguageProfile profile,
         IReadOnlyList<ResolvedEdge> edges,
-        IReadOnlyDictionary<(string Container, string Name), ConceptId> idsByName,
-        IReadOnlyDictionary<(string Container, string Name), SymbolFact> primaryByName,
+        IReadOnlyDictionary<SymbolKey, ConceptId> ids,
+        IReadOnlyDictionary<SymbolKey, SymbolFact> primaryByName,
         GenerateOptions options,
-        NodeExtras extras)
+        NodeExtras extras,
+        string? generatedAt)
     {
         var primary = declarations[0];
         var title = QualifiedTitle(primary, profile);
@@ -1211,7 +1225,7 @@ public sealed class ConceptGenerator : IConceptGenerator
             .Title(title)
             .Description(description)
             .Tags(ConceptTags(primary))
-            .Body(BuildCodeBody(title, BodyDescription(description, descriptionSource), declarations, edges, idsByName, primaryByName, profile, extras));
+            .Body(BuildCodeBody(title, BodyDescription(description, descriptionSource), declarations, edges, ids, primaryByName, profile, extras));
 
         // §4.3: a URL short-circuits the validator's path classifier, so it is the only shape of
         // `resource` a code concept can carry without earning a warning. No URL => no field.
@@ -1224,17 +1238,21 @@ public sealed class ConceptGenerator : IConceptGenerator
         // No family emits one any more: `packages/` and `docs/` used to write a single entry whose
         // `resource` was the same string as the field above it, which is this rule's own case and cost
         // a second warning per concept for one fact.
-        builder = builder.Extension(DescriptionResolver.DescriptionSourceKey, new YamlString(descriptionSource));
+        builder = builder.Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new YamlString(descriptionSource));
 
-        // §4.4: `by` and never `at`. All ~470 concepts are generated in one pass, so a per-concept
-        // timestamp would store a single fact 470 times AND rewrite all 470 files on every
-        // regeneration -- the bundle's `git diff` would show 470 timestamps instead of what changed in
-        // the code. `at` (and `revision`) belong to `overview` alone.
+        return builder.Extension("generated", GenerationStamp(generatedAt)).Build();
+    }
+
+    private static YamlMapping GenerationStamp(string? generatedAt)
+    {
         var generated = new YamlMapping();
         generated.Insert("by", new YamlString(ProducerActor));
-        builder = builder.Extension("generated", generated);
+        if (generatedAt is not null)
+        {
+            generated.Insert("at", new YamlString(generatedAt));
+        }
 
-        return builder.Build();
+        return generated;
     }
 
     private static string BuildCodeBody(
@@ -1242,8 +1260,8 @@ public sealed class ConceptGenerator : IConceptGenerator
         string description,
         IReadOnlyList<SymbolFact> declarations,
         IReadOnlyList<ResolvedEdge> edges,
-        IReadOnlyDictionary<(string Container, string Name), ConceptId> idsByName,
-        IReadOnlyDictionary<(string Container, string Name), SymbolFact> primaryByName,
+        IReadOnlyDictionary<SymbolKey, ConceptId> ids,
+        IReadOnlyDictionary<SymbolKey, SymbolFact> primaryByName,
         LanguageProfile profile,
         NodeExtras extras)
     {
@@ -1269,6 +1287,7 @@ public sealed class ConceptGenerator : IConceptGenerator
         AppendContains(body, extras.Children);
         AppendAlsoCompiledBy(body, extras.AlsoCompiledBy);
 
+        // OKF v0.3 §6.1: link to the concept representing a resolved target.
         // Both Exact and ByName become links; only Unresolved stays text. Measured: 54-58% of call
         // sites have no declaration anywhere in the repository (they are BCL or NuGet), so linking
         // them would emit that many BrokenLink diagnostics and drown `okf validate`. In a code span
@@ -1281,15 +1300,14 @@ public sealed class ConceptGenerator : IConceptGenerator
             if (edge.Confidence != EdgeConfidence.Unresolved
                 && edge.TargetContainer is { } targetContainer
                 && edge.TargetName is { } targetName
-                && idsByName.TryGetValue((targetContainer, targetName), out var targetId))
+                && ids.TryGetValue(new SymbolKey(profile.Language, targetContainer, targetName), out var targetId))
             {
-                var targetTitle = primaryByName.TryGetValue((targetContainer, targetName), out var targetFact)
+                var targetTitle = primaryByName.TryGetValue(new SymbolKey(profile.Language, targetContainer, targetName), out var targetFact)
                     ? QualifiedTitle(targetFact, profile)
                     : targetName;
 
-                // Absolute (§6.1's recommended form): the generator never does relative-path
-                // arithmetic, and `okf graph` resolves the link from the id alone.
-                links.Add($"- [{LinkText(targetTitle)}](/{targetId})");
+                // Root-relative links keep the destination independent of the source concept's folder.
+                links.Add($"- [{LinkText(targetTitle)}]({ConceptHref(targetId)})");
             }
             else
             {
@@ -1332,7 +1350,8 @@ public sealed class ConceptGenerator : IConceptGenerator
         string[] segments,
         string title,
         NodeExtras extras,
-        GenerateOptions options)
+        GenerateOptions options,
+        string? generatedAt)
     {
         var language = segments[1];
         var (description, descriptionSource) =
@@ -1352,13 +1371,9 @@ public sealed class ConceptGenerator : IConceptGenerator
             .Description(description)
             .Tags(tags)
             .Body(body.ToString())
-            .Extension(DescriptionResolver.DescriptionSourceKey, new YamlString(descriptionSource));
+            .Extension(DescriptionResolver.NamespacedDescriptionSourceKey, new YamlString(descriptionSource));
 
-        // §4.4, exactly as for a symbol concept: `by` and never `at`.
-        var generated = new YamlMapping();
-        generated.Insert("by", new YamlString(ProducerActor));
-
-        return builder.Extension("generated", generated).Build();
+        return builder.Extension("generated", GenerationStamp(generatedAt)).Build();
     }
 
     /// <summary>
@@ -1404,7 +1419,7 @@ public sealed class ConceptGenerator : IConceptGenerator
 
     /// <summary>The one level of containment below this concept (§5.2), as absolute links (§6.1).</summary>
     private static void AppendContains(StringBuilder body, IReadOnlyList<Child> children) =>
-        AppendSection(body, "## Contains", [.. children.Select(child => $"- [{LinkText(child.Title)}](/{child.Id})")]);
+        AppendSection(body, "## Contains", [.. children.Select(child => $"- [{LinkText(child.Title)}]({ConceptHref(child.Id)})")]);
 
     /// <summary>
     /// The other packages whose <c>Compile</c> item set also claims this concept's sources (§5.1).
@@ -1556,7 +1571,7 @@ public sealed class ConceptGenerator : IConceptGenerator
 
         // SegmentName on EVERY segment, not just the leaf, and this is the whole defect the fallback
         // used to have. The branch above cleans its leaf; this one passed the raw segments straight to
-        // CodeConceptIds, so a namespace that DisambiguateNamespacesAgainstTypes had marked was
+        // CodeConceptIds, so a namespace that DisambiguateContainersAgainstSymbols had marked was
         // slugified WITH its marker and shipped as `code/csharp/foo-ns` -- id and title disagreeing
         // (`title: Foo`), the marker recorded in the manifest, and every id in that subtree carrying it
         // permanently, which §3.1 treats as unrecoverable.
@@ -1660,8 +1675,8 @@ public sealed class ConceptGenerator : IConceptGenerator
     private const string NamespaceMarker = "ns";
 
     /// <summary>
-    /// Separates a namespace from a type that occupies the same raw path, so the namespace's contents
-    /// stop being emitted as though they were nested inside the type.
+    /// Separates a namespace or module from a declaration at the same raw path so each gets
+    /// its own concept (OKF v0.3 §3.2 and §6.1).
     ///
     /// <para><b>The shape.</b> A class <c>Bar</c> in namespace <c>Foo</c>, and a class <c>Baz</c> in
     /// namespace <c>Foo.Bar</c>. Both reduce to the raw path <c>[code, csharp, Foo, Bar]</c> for their
@@ -1681,34 +1696,22 @@ public sealed class ConceptGenerator : IConceptGenerator
     /// parents differ. That is precisely what the depth decides and the string cannot.</para>
     ///
     /// <para><b>What it does not do.</b> A group whose <see cref="SymbolFact.ContainerNamespace"/> is
-    /// <see langword="null"/> -- every fixture in this solution, and any future extractor that does not
-    /// record one -- is left exactly as it was, so this pass is inert rather than guessing. And a
-    /// group never discriminates its own full path, only the namespace prefixes ABOVE it: the type
-    /// keeps the undecorated path it already had, so no existing type's id moves.</para>
+    /// <see langword="null"/> retains its raw path. Only namespace or module prefixes above a symbol
+    /// receive a marker. The competing declaration keeps its leaf segment.</para>
     /// </summary>
-    private static void DisambiguateNamespacesAgainstTypes(
+    private static void DisambiguateContainersAgainstSymbols(
         List<(SymbolKey Key, IReadOnlyList<SymbolFact> Declarations, string[] RawSegments)> groups,
         Func<string, LanguageProfile> profileFor)
     {
-        var typePaths = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var group in groups)
-        {
-            if (group.Declarations[0].Kind == SymbolKind.Type)
-            {
-                typePaths.Add(RawKey(group.RawSegments));
-            }
-        }
-
-        if (typePaths.Count == 0)
-        {
-            return;
-        }
-
+        // Groups are sorted by depth, so each competing declaration has its final path before
+        // any descendant checks that prefix.
+        var symbolPaths = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < groups.Count; i++)
         {
             var (key, declarations, segments) = groups[i];
             if (declarations[0].ContainerNamespace is not { } containerNamespace)
             {
+                symbolPaths.Add(RawKey(segments));
                 continue;
             }
 
@@ -1719,10 +1722,7 @@ public sealed class ConceptGenerator : IConceptGenerator
             string[]? rewritten = null;
             for (var depth = MinimumContainerDepth; depth <= deepest; depth++)
             {
-                // Against the REWRITTEN prefix once a shallower level has been marked: a marked prefix
-                // no longer matches any type path, which is the point -- one mark separates the whole
-                // branch below it rather than every level repeating the same separation.
-                if (!typePaths.Contains(RawKey((rewritten ?? segments)[..depth])))
+                if (!symbolPaths.Contains(RawKey((rewritten ?? segments)[..depth])))
                 {
                     continue;
                 }
@@ -1735,6 +1735,8 @@ public sealed class ConceptGenerator : IConceptGenerator
             {
                 groups[i] = (key, declarations, rewritten);
             }
+
+            symbolPaths.Add(RawKey(rewritten ?? segments));
         }
     }
 
@@ -1868,6 +1870,7 @@ public sealed class ConceptGenerator : IConceptGenerator
     private static string LanguageDisplayName(string language) => language switch
     {
         "csharp" => "C#",
+        "typescript" => "TypeScript",
         "" => "Code",
         // Invariant, never culture-aware: a Turkish-locale build must not title a "typescript" symbol
         // "Typescript" with a dotless capital I lurking anywhere in the pipeline (§6.2).
@@ -1925,7 +1928,10 @@ public sealed class ConceptGenerator : IConceptGenerator
     /// it is about. Tied on cost and ahead on content, so the path stays.</para>
     /// </summary>
     private static string FileResource(string relativePath, GenerateOptions options) =>
-        BlobUrl(relativePath, options) ?? relativePath;
+        BlobUrl(relativePath, options) ?? EscapePath(relativePath);
+
+    // OKF v0.3 §6–§6.1: link to the document key as a URI reference.
+    private static string ConceptHref(ConceptId id) => "/" + EscapePath(id.ToKey().ToString());
 
     /// <summary>
     /// The forge blob URL for one repository-relative path, with no line span, or

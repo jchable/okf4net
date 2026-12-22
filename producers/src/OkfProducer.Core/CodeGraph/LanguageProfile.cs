@@ -4,9 +4,7 @@ namespace OkfProducer.Core.CodeGraph;
 /// <summary>
 /// The per-language configuration an <see cref="ILanguageExtractor"/> extracts with: which grammar
 /// to parse with, which queries pick out declarations and calls, how to recognize a doc comment,
-/// and which file extensions this profile applies to. Only Task 3 constructs a real instance (e.g.
-/// a C# profile); Task 1 defines the shape and the two language-aware behaviours every later task
-/// calls through it.
+/// and which file extensions this profile applies to.
 /// </summary>
 public sealed record LanguageProfile(
     string Language,
@@ -25,9 +23,8 @@ public sealed record LanguageProfile(
     /// Pinned for C# (<see cref="Language"/> <c>"csharp"</c>) by <c>LanguageProfileTests</c> and, via
     /// <c>CodeConceptIds.For</c>, by <c>CodeConceptIdsTests</c> -- a C# container is always a dotted
     /// namespace/type chain (e.g. <c>N.Outer.Inner</c>), produced by <c>TreeSitterExtractor</c> for
-    /// every <see cref="SymbolFact"/> and <c>CallSite</c> it emits. The <c>/</c> branch for
-    /// TypeScript/JavaScript-style module paths remains unexercised until a profile for those
-    /// languages is built.
+    /// every <see cref="SymbolFact"/> and <c>CallSite</c> it emits. TypeScript uses <c>/</c>
+    /// for module paths and nested declarations.
     ///
     /// <para><b>This method must remain a pure function of <see cref="Language"/>.</b> It reads no other
     /// field of this record today, and something depends on that: when <c>ConceptGenerator</c> is handed
@@ -48,9 +45,10 @@ public sealed record LanguageProfile(
             return [];
         }
 
-        var separator = Language is "csharp" or "java" ? '.' : '/';
-        return container.Split(separator, StringSplitOptions.RemoveEmptyEntries);
+        return container.Split(ContainerSeparator(Language), StringSplitOptions.RemoveEmptyEntries);
     }
+
+    internal static char ContainerSeparator(string language) => language is "csharp" or "java" ? '.' : '/';
 
     /// <summary>
     /// Collapses a language's raw modifier text (e.g. <c>"public static"</c>, <c>"export"</c>) to

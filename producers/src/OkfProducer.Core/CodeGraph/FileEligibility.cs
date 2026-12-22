@@ -15,10 +15,23 @@ namespace OkfProducer.Core.CodeGraph;
 /// </summary>
 public static class FileEligibility
 {
+    /// <summary>
+    /// Which rule <see cref="IsInScope(SymbolFact, IReadOnlyDictionary{ValueTuple{string, string}, SymbolFact}, ScopeOptions)"/>
+    /// applies, recorded in the generation manifest beside the flags (#168). The same flags cover a
+    /// different set under another rule, so a run never prunes against a manifest carrying another
+    /// number. <b>Bump it whenever a change here can take a symbol OUT of scope under unchanged
+    /// flags</b>; <c>ScopeTests.The_scope_rule_number_moves_with_the_decisions_it_names</c> pins the
+    /// number with the decisions. <c>2</c> is the effective-visibility rule; the declared-modifier
+    /// rule before it was never recorded. File-level exclusion needs no number: a file a run does not
+    /// visit and finds on disk already keeps its concepts.
+    /// </summary>
+    public const int ScopeRule = 2;
+
     private const string TestSdkPackageId = "Microsoft.NET.Test.Sdk";
 
     private static readonly string[] ExcludedDirectorySegments = ["bin", "obj", "node_modules", ".git"];
-    private static readonly string[] TestDirectorySegments = ["test", "tests", "spec"];
+    private static readonly string[] TestDirectorySegments = ["test", "tests", "spec", "__tests__", "__mocks__"];
+    private static readonly string[] TypeScriptTestSuffixes = [".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"];
 
     /// <summary>
     /// Whether <paramref name="relativePath"/> should be walked by <see cref="CodeGraphBuilder.Build"/>
@@ -28,7 +41,8 @@ public static class FileEligibility
     /// is set, a file owned by a project whose <c>.csproj</c> references a test SDK (e.g.
     /// <c>Microsoft.NET.Test.Sdk</c>, read from the project data <paramref name="snapshot"/> already
     /// discovered) is rejected, and so is a file under a conventionally-named <c>test</c>/
-    /// <c>tests</c>/<c>spec</c> directory, even one with no owning project at all. A file this method
+    /// <c>tests</c>/<c>spec</c>/<c>__tests__</c>/<c>__mocks__</c> directory or a colocated TypeScript
+    /// test file. TypeScript declaration files are excluded in either scope. A file this method
     /// rejects is out of scope for this run entirely: it produces no <see cref="FileStatus"/> entry
     /// and never affects <see cref="RunStatus.TraversalComplete"/> or <see cref="RunStatus.IsComplete"/>
     /// -- the same treatment <see cref="CodeGraphBuilder.Build"/> already gives a file matching no
@@ -37,6 +51,10 @@ public static class FileEligibility
     public static bool IsEligible(string relativePath, RepositorySnapshot snapshot, ScopeOptions scope, IFileSystemReader? reader = null)
     {
         var directorySegments = DirectorySegments(relativePath);
+        if (relativePath.EndsWith(".d.ts", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
 
         foreach (var segment in directorySegments)
         {
@@ -59,7 +77,8 @@ public static class FileEligibility
             }
         }
 
-        return !IsOwnedByTestProject(relativePath, snapshot, reader ?? SystemFileReader.Instance);
+        return !TypeScriptTestSuffixes.Any(suffix => relativePath.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            && !IsOwnedByTestProject(relativePath, snapshot, reader ?? SystemFileReader.Instance);
     }
 
     /// <summary>
@@ -123,7 +142,14 @@ public static class FileEligibility
     {
         ArgumentNullException.ThrowIfNull(fact);
         ArgumentNullException.ThrowIfNull(declared);
+        return IsInScope(fact, (container, name) => declared.GetValueOrDefault((container, name)), scope);
+    }
 
+    internal static bool IsInScope(SymbolFact fact, IReadOnlyDictionary<(string Language, string Container, string Name), SymbolFact> declared, ScopeOptions scope) =>
+        IsInScope(fact, (container, name) => declared.GetValueOrDefault((fact.Language, container, name)), scope);
+
+    private static bool IsInScope(SymbolFact fact, Func<string, string, SymbolFact?> enclosingType, ScopeOptions scope)
+    {
         var effective = fact.Visibility;
         var container = fact.Container;
         var namespaceLength = fact.ContainerNamespace?.Length;
@@ -140,11 +166,11 @@ public static class FileEligibility
                 break;
             }
 
-            var lastDot = container.LastIndexOf('.');
-            var parentContainer = lastDot < 0 ? string.Empty : container[..lastDot];
-            var name = lastDot < 0 ? container : container[(lastDot + 1)..];
+            var separator = container.LastIndexOf(LanguageProfile.ContainerSeparator(fact.Language));
+            var parentContainer = separator < 0 ? string.Empty : container[..separator];
+            var name = container[(separator + 1)..];
 
-            if (declared.TryGetValue((parentContainer, name), out var enclosing) && enclosing.Kind == SymbolKind.Type)
+            if (enclosingType(parentContainer, name) is { Kind: SymbolKind.Type } enclosing)
             {
                 effective = Least(effective, enclosing.Visibility);
             }

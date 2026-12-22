@@ -12,7 +12,11 @@ namespace OKF4net.Catalog;
 public sealed record MemoryEntry(string ConceptName, string FrontmatterYamlIfCreating, string SectionMarkdown);
 
 /// <summary>The result of a scoped memory read: matching passages plus errors-as-data diagnostics.</summary>
-public sealed record MemoryReadResult(IReadOnlyList<KnowledgePassage> Passages, IReadOnlyList<KnowledgeDiagnostic> Diagnostics);
+public sealed record MemoryReadResult(IReadOnlyList<KnowledgePassage> Passages, IReadOnlyList<KnowledgeDiagnostic> Diagnostics)
+{
+    /// <summary>Typed body coverage for each evictable tier searched, in tier read order.</summary>
+    public IReadOnlyList<ConceptSearchCoverage> BodyCoverage { get; init; } = [];
+}
 
 /// <summary>The result of a scoped memory write: whether it was written, and the error text if not.</summary>
 public sealed record MemoryWriteResult(bool Written, string? Error);

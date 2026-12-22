@@ -324,6 +324,23 @@ public sealed class FileKnowledgeCatalog : IKnowledgeCatalog, IDisposable
                 continue;
             }
 
+            try
+            {
+                _options.LoadOptions.ValidateBodyOptions(validateCeiling: false);
+                if (_options.BodyOptionsFor?.Invoke(source) is { } bodyOptions)
+                {
+                    loadOptions = loadOptions with { BodyOptions = bodyOptions };
+                }
+
+                loadOptions.ValidateBodyOptions();
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                problems.Add(new CatalogDiagnostic(CatalogDiagnosticCode.InvalidBodyOptions,
+                    $"Source '{source.Id}' has invalid body storage options ({e.GetType().Name})."));
+                continue;
+            }
+
             var configuration = new HandleConfiguration(
                 source.ProviderType,
                 source.IsFileSystem ? resolvedDirectories[source.Id] : null,
@@ -386,7 +403,7 @@ public sealed class FileKnowledgeCatalog : IKnowledgeCatalog, IDisposable
             return false;
         }
 
-        handles = new System.Collections.ObjectModel.ReadOnlyDictionary<string, BundleHandle>(built);
+        handles = new SnapshotDictionary<string, BundleHandle>(built);
         configurations = keys;
         diagnostics = [];
         return true;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using OKF4net.Internal;
+using OKF4net.Providers;
 
 namespace OKF4net;
 
@@ -15,6 +16,45 @@ public sealed record ScoredConcept(Concept Concept, int Score);
 /// </summary>
 public static class ConceptSearch
 {
+    private const int EvictableExcerptLimit = 512;
+    private static readonly ConceptSearchCoverage ResidentCoverage = new(false, 0, []);
+    private static readonly ConceptSearchCoverage EvictableCoverage = new(true, 0, []);
+
+    /// <summary>Searches a loaded bundle and optionally returns a matching body line per hit.</summary>
+    /// <remarks>
+    /// Exact search costs one read per cold eligible body, with up to
+    /// <see cref="BundleLimits.MaxConcurrentRequests"/> bodies read in parallel on an evictable image.
+    /// Fast search uses a single view of the cache and scores cold concepts using their metadata.
+    /// </remarks>
+    /// <param name="bundle">The loaded image to search.</param>
+    /// <param name="query">Whitespace-separated, case-insensitive substring terms.</param>
+    /// <param name="tag">An optional exact, case-insensitive tag filter.</param>
+    /// <param name="includeExcerpts">Whether to include excerpts from matching bodies.</param>
+    /// <param name="ct">Cancellation for the search.</param>
+    /// <returns>The ordered hits and their body coverage.</returns>
+    public static ValueTask<ConceptSearchResult> SearchAsync(
+        Bundle bundle, string query, string? tag = null, bool includeExcerpts = false, CancellationToken ct = default) =>
+        SearchAsyncCore(bundle, query, tag, includeExcerpts, ct);
+
+    // The optional callback lets tests pause a FAST search immediately before decoding.
+    internal static ValueTask<ConceptSearchResult> SearchAsyncCore(
+        Bundle bundle, string query, string? tag, bool includeExcerpts, CancellationToken ct, Action? beforeFastDecode = null)
+    {
+        ArgumentNullException.ThrowIfNull(bundle);
+        ct.ThrowIfCancellationRequested();
+        if (bundle.UsesEvictableBodies)
+        {
+            return bundle.Options.BodyOptions!.Search == BundleBodySearchMode.Fast
+                ? ValueTask.FromResult(SearchFast(bundle, query, tag, includeExcerpts, ct, beforeFastDecode))
+                : SearchEvictableAsync(bundle, query, tag, includeExcerpts, ct);
+        }
+
+        var hits = SearchCore(bundle.Concepts, query, tag, includeExcerpts, ct,
+            static (match, excerpt) => new ConceptSearchHit(match, excerpt));
+        ct.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(new ConceptSearchResult(hits, ResidentCoverage));
+    }
+
     /// <summary>
     /// Scores <paramref name="concepts"/> against <paramref name="query"/>,
     /// optionally pre-filtered to those carrying <paramref name="tag"/>
@@ -31,27 +71,180 @@ public static class ConceptSearch
     /// <param name="concepts">The candidate concepts to score.</param>
     /// <param name="query">The search query (whitespace-separated, case-insensitive substring terms).</param>
     /// <param name="tag">Optional tag filter: only concepts carrying this tag (OrdinalIgnoreCase).</param>
+    /// <exception cref="InvalidOperationException">The candidates belong to an evictable bundle. Use <see cref="SearchAsync"/>.</exception>
     public static IReadOnlyList<ScoredConcept> Search(IEnumerable<Concept> concepts, string query, string? tag = null)
     {
-        var terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (concepts is Bundle.EvictableConceptList)
+        {
+            throw EvictableSearchRefusal();
+        }
+
+        return SearchCore(concepts, query, tag, includeExcerpts: false, CancellationToken.None, static (match, _) => match);
+    }
+
+    private static InvalidOperationException EvictableSearchRefusal() =>
+        new("The concept body is not resident. Use SearchAsync.");
+
+    private static ConceptSearchResult SearchFast(
+        Bundle bundle, string query, string? tag, bool includeExcerpts, CancellationToken ct, Action? beforeDecode)
+    {
+        var terms = SplitTerms(query);
+        if (terms.Length == 0)
+        {
+            return new ConceptSearchResult([], EvictableCoverage);
+        }
+
+        var candidates = Candidates(bundle.Concepts, tag).ToArray();
+        var residency = bundle.CaptureBodyResidency(candidates);
+        var matches = new List<(ScoredConcept Match, string? Excerpt)>();
+        var issues = new List<ConceptBodySearchIssue>();
+        var omissions = 0;
+        for (var i = 0; i < candidates.Length; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var concept = candidates[i];
+            var (bytes, changed) = residency[i];
+            if (changed)
+            {
+                issues.Add(new(concept.Id, ConceptBodySearchIssueKind.RefreshNeeded));
+            }
+
+            if (bytes is null)
+            {
+                omissions++;
+                AddMatch(matches, concept, terms, default, includeExcerpts: false);
+            }
+            else
+            {
+                beforeDecode?.Invoke();
+                using var body = new OkfDocument.BodyBuffer(bytes);
+                AddMatch(matches, concept, terms, body.Text, includeExcerpts, EvictableExcerptLimit);
+            }
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return new ConceptSearchResult(
+            OrderMatches(matches, static (match, excerpt) => new ConceptSearchHit(match, excerpt)),
+            omissions == 0 ? EvictableCoverage : new ConceptSearchCoverage(true, omissions, issues.AsReadOnly()));
+    }
+
+    private static async ValueTask<ConceptSearchResult> SearchEvictableAsync(
+        Bundle bundle, string query, string? tag, bool includeExcerpts, CancellationToken ct)
+    {
+        var terms = SplitTerms(query);
+        if (terms.Length == 0)
+        {
+            return new ConceptSearchResult([], EvictableCoverage);
+        }
+
+        var matches = new List<(ScoredConcept Match, string? Excerpt)>();
+        var pending = new Queue<(Concept Concept, Task<string> Body)>();
+        var window = bundle.Options.Limits.MaxConcurrentRequests;
+        using var candidates = Candidates(bundle.Concepts, tag).GetEnumerator();
+        using var waiters = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            var hasCandidate = candidates.MoveNext();
+            while (hasCandidate || pending.Count > 0)
+            {
+                while (hasCandidate && pending.Count < window && !ct.IsCancellationRequested)
+                {
+                    var next = candidates.Current;
+                    pending.Enqueue((next, ReadBodyAsync(next, waiters.Token)));
+                    hasCandidate = candidates.MoveNext();
+                }
+
+                ct.ThrowIfCancellationRequested();
+                var (concept, read) = pending.Dequeue();
+                string body;
+                try
+                {
+                    body = await read.ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var kind = e is BundleVersionMismatchException
+                        ? ConceptBodySearchIssueKind.RefreshNeeded
+                        : ConceptBodySearchIssueKind.Unavailable;
+                    return new ConceptSearchResult([], new ConceptSearchCoverage(true, 0, [new(concept.Id, kind)]));
+                }
+
+                AddMatch(matches, concept, terms, body, includeExcerpts, EvictableExcerptLimit);
+            }
+        }
+        finally
+        {
+            if (pending.Count > 0)
+            {
+                // Drain our cancelled waiters so only already-started shared flights can outlive the search.
+                waiters.Cancel();
+                foreach (var (_, read) in pending)
+                {
+                    await ((Task)read).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
+            }
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return new ConceptSearchResult(
+            OrderMatches(matches, static (match, excerpt) => new ConceptSearchHit(match, excerpt)),
+            EvictableCoverage);
+
+        static async Task<string> ReadBodyAsync(Concept concept, CancellationToken token) =>
+            await concept.Document.GetBodyAsync(token).ConfigureAwait(false);
+    }
+
+    private static IReadOnlyList<T> SearchCore<T>(
+        IEnumerable<Concept> concepts, string query, string? tag, bool includeExcerpts, CancellationToken ct,
+        Func<ScoredConcept, string?, T> project)
+    {
+        var terms = SplitTerms(query);
         if (terms.Length == 0)
         {
             return [];
         }
 
-        var effectiveTag = string.IsNullOrWhiteSpace(tag) ? null : tag;
+        var matches = new List<(ScoredConcept Match, string? Excerpt)>();
+        foreach (var concept in Candidates(concepts, tag))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (concept.Document.HasEvictableBody)
+            {
+                throw EvictableSearchRefusal();
+            }
 
-        var candidates = effectiveTag is null
-            ? concepts
-            : concepts.Where(c => c.Document.Frontmatter.Tags.Any(t => string.Equals(t, effectiveTag, StringComparison.OrdinalIgnoreCase)));
+            using var body = concept.Document.ReadBody();
+            AddMatch(matches, concept, terms, body.Text, includeExcerpts);
+        }
 
-        return candidates
-            .Select(c => new ScoredConcept(c, ScoreConcept(c, terms)))
-            .Where(x => x.Score > 0)
-            .OrderByDescending(x => x.Score)
-            .ThenBy(x => x.Concept.Id)
-            .ToList();
+        return OrderMatches(matches, project);
     }
+
+    private static string[] SplitTerms(string query) => query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+
+    private static IEnumerable<Concept> Candidates(IEnumerable<Concept> concepts, string? tag) =>
+        string.IsNullOrWhiteSpace(tag)
+            ? concepts
+            : concepts.Where(c => c.Document.StoredFrontmatter.Tags.Any(t => string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)));
+
+    private static void AddMatch(List<(ScoredConcept Match, string? Excerpt)> matches,
+        Concept concept, string[] terms, ReadOnlySpan<char> body, bool includeExcerpts, int excerptLimit = int.MaxValue)
+    {
+        var score = ScoreConcept(concept, terms, body);
+        if (score > 0)
+        {
+            matches.Add((new ScoredConcept(concept, score), includeExcerpts ? Excerpt(body, terms, excerptLimit) : null));
+        }
+    }
+
+    private static IReadOnlyList<T> OrderMatches<T>(
+        List<(ScoredConcept Match, string? Excerpt)> matches, Func<ScoredConcept, string?, T> project) =>
+        matches
+            .OrderByDescending(x => x.Match.Score)
+            .ThenBy(x => x.Match.Concept.Id)
+            .Select(x => project(x.Match, x.Excerpt))
+            .ToList();
 
     /// <summary>
     /// The single shared excerpt: the first non-blank, trimmed body line
@@ -66,28 +259,48 @@ public static class ConceptSearch
     /// </summary>
     /// <param name="body">The concept body to search for an excerpt line.</param>
     /// <param name="query">The search query (whitespace-separated, case-insensitive substring terms).</param>
+    /// <exception cref="ArgumentNullException"><paramref name="body"/> is null.</exception>
     public static string? Excerpt(string body, string query)
     {
-        var terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        ArgumentNullException.ThrowIfNull(body);
+        return Excerpt(body.AsSpan(), SplitTerms(query));
+    }
+
+    private static string? Excerpt(ReadOnlySpan<char> body, string[] terms, int limit = int.MaxValue)
+    {
         if (terms.Length == 0)
         {
             return null;
         }
 
-        foreach (var rawLine in LfLines.Split(body))
+        foreach (var rawLine in LfLines.SplitSpans(body))
         {
             // Folded before anything else (#122): LfLines splits on LF only, so a lone CR,
             // NEL, VT, FF, U+2028 or U+2029 inside a body line used to survive into the
             // returned excerpt, which every consumer prints on one line of its own.
-            var line = ModelText.Fold(rawLine).Trim();
+            var line = ModelText.Fold(body[rawLine.Start..rawLine.ContentEnd].ToString()).Trim();
             if (line.Length == 0)
             {
                 continue;
             }
 
-            if (terms.Any(term => line.Contains(term, StringComparison.OrdinalIgnoreCase)))
+            foreach (var term in terms)
             {
-                return line;
+                if (line.Contains(term, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (line.Length <= limit)
+                    {
+                        return line;
+                    }
+
+                    var end = limit - 1;
+                    if (char.IsHighSurrogate(line[end - 1]) && char.IsLowSurrogate(line[end]))
+                    {
+                        end--;
+                    }
+
+                    return line[..end] + "…";
+                }
             }
         }
 
@@ -100,12 +313,11 @@ public static class ConceptSearch
     /// (<see cref="StringComparison.OrdinalIgnoreCase"/> substring match):
     /// title x3, tags/description x2, body x1.
     /// </summary>
-    private static int ScoreConcept(Concept concept, IReadOnlyList<string> terms)
+    private static int ScoreConcept(Concept concept, string[] terms, ReadOnlySpan<char> body)
     {
-        var frontmatter = concept.Document.Frontmatter;
+        var frontmatter = concept.Document.StoredFrontmatter;
         var title = frontmatter.Title ?? string.Empty;
         var tagsAndDescription = string.Join(' ', frontmatter.Tags) + ' ' + (frontmatter.Description ?? string.Empty);
-        var body = concept.Document.Body;
 
         var score = 0;
         foreach (var term in terms)

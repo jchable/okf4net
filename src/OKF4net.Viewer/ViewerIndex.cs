@@ -6,7 +6,7 @@ namespace OKF4net.Viewer;
 /// <param name="Title">The display title: the frontmatter <c>title</c>, else the id.</param>
 /// <param name="Type">The frontmatter <c>type</c>, or empty when absent.</param>
 /// <param name="Tags">The frontmatter <c>tags</c>, in document order.</param>
-/// <param name="Path">The page path relative to the site root, e.g. <c>tables/users.html</c>.</param>
+/// <param name="Path">The unescaped page file path relative to the site root, e.g. <c>tables/users.html</c>.</param>
 /// <param name="Trust">The §5.3 trust tier, under its <see cref="AuditVocabulary"/> name.</param>
 /// <param name="StaleAfterMs">
 /// The §5.5 deadline in milliseconds since the Unix epoch, rounded UP to a
@@ -27,6 +27,9 @@ public sealed record IndexConcept(
     long? StaleAfterMs,
     string? StaleAfterDate)
 {
+    /// <summary>Whether the audit found an unreadable deadline, including a non-scalar (OKF v0.3 §5.5, §11.2).</summary>
+    public bool StaleAfterMalformed { get; init; }
+
     /// <summary>Position of this concept's type in <see cref="ViewerIndex.Types"/> (spec §12.1).</summary>
     /// <remarks>
     /// A hand-built index must fill this and <see cref="ViewerIndex.Types"/>
@@ -48,7 +51,7 @@ public sealed record IndexConcept(
 /// <param name="Slot">0 to 4 for the five most frequent non-empty types, in order; 5 for every other type and for the empty one.</param>
 public sealed record IndexType(string Name, int Count, int Slot);
 
-/// <summary>A link target that is not a concept of the bundle (a §6.1 broken link). Never navigable.</summary>
+/// <summary>A missing or unparseable link target (a §6.1 broken link), excluding existing non-concept files. Never navigable.</summary>
 /// <param name="Id">The absent target's id.</param>
 public sealed record IndexGhost(ConceptId Id);
 

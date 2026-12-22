@@ -5,26 +5,27 @@ import { PageDoc, Chapter, MapTable, Next } from '../components/doc'
 
 // Whitespace-significant code samples (blank lines are part of the displayed
 // code) mixing inline syntax-highlighting spans with literal text — kept as
-// verbatim HTML strings per the technique established in Home.tsx. Sourced
-// verbatim from website/cli.html:63-82.
+// verbatim HTML strings per the technique established in Home.tsx.
 const sessionHtml = `$ okf validate ./bundles/ga4
 
-42 concept(s); 0 error(s), 0 warning(s), 0 info.
-<span class="ok">✓ conformant with OKF v0.2</span>
+9 concept(s); 0 error(s), 0 warning(s), 0 info.
+<span class="ok">✓ conformant with OKF v0.3</span>
 
 $ okf info ./bundles/ga4
 bundle:     ./bundles/ga4
-okf_version: 0.2
-concepts:   42
-index.md:   6
-log.md:     1
+okf_version: 0.3
+title: GA4 Google Merchandise Store (BigQuery public data)
+description: The obfuscated GA4 e-commerce export of the Google Merchandise Store in BigQuery, with audience metrics. Use it for questions about GA4 event data.
+concepts:   9
+index.md:   5
+log.md:     0
 
 types:
-    22  Table
-    12  Metric
-     8  Dataset
+     1  BigQuery Dataset
+     1  BigQuery Table
+     7  Reference
 
-links:      117 internal (3 broken)
+links:      9 internal (0 broken)
 
 $ okf graph ./bundles/ga4 --dot | dot -Tsvg &gt; graph.svg`
 
@@ -54,7 +55,7 @@ export default function Cli() {
   return (
     <Layout
       title="The okf CLI — OKF4net"
-      description="The okf command-line tool: validate, audit, verify, info, index, graph, parse and fmt — a self-contained Native AOT binary that drops straight into CI."
+      description="The okf command-line tool for validating, auditing and exporting knowledge bundles."
       current="cli"
     >
       <PageDoc
@@ -66,7 +67,7 @@ export default function Cli() {
         type="Reference"
         title={
           <>
-            Eight commands, <em>one binary.</em>
+            Nine commands, <em>one binary.</em>
           </>
         }
         lede={
@@ -83,7 +84,7 @@ export default function Cli() {
           <MapTable
             head={['Command', 'Does']}
             rows={[
-              ['okf validate <bundle>', 'Check a bundle against OKF v0.2 conformance (§11); exits non-zero on failure'],
+              ['okf validate <bundle>', 'Check a bundle against OKF v0.3 conformance (§11). Exits non-zero on failure.'],
               [
                 'okf audit <bundle>',
                 <>
@@ -106,6 +107,7 @@ export default function Cli() {
                   Print the cross-link graph; <code>--dot</code> emits Graphviz DOT
                 </>,
               ],
+              ['okf passages <bundle>', 'Export JSONL passages for embedding pipelines'],
               ['okf parse <file>', 'Parse one concept document and print its structure'],
               [
                 'okf fmt <file>',

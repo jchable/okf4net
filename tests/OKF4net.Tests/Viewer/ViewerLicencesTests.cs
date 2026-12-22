@@ -12,8 +12,8 @@ namespace OKF4net.Tests.Viewer;
 /// <remarks>
 /// The packaging assertions below read <c>packaging/New-ReleaseArchive.ps1</c>
 /// and <c>.github/workflows/ci.yml</c> as TEXT: they are smoke checks that the
-/// manifest names the file, not proof an archive holds it. The proof is CI's
-/// "Archives exist, hold exactly their declared files" step.
+/// manifest and native site smoke test name the file. The executable archive
+/// check is <c>tests/packaging/Test-ReleaseArchives.ps1</c>.
 /// </remarks>
 public class ViewerLicencesTests
 {
@@ -49,7 +49,7 @@ public class ViewerLicencesTests
     }
 
     [Fact]
-    public void The_okf_render_archive_manifest_and_the_ci_check_both_name_it_and_its_source_exists()
+    public void The_archive_manifest_and_native_site_smoke_check_name_the_marked_licence()
     {
         // Smoke check (see the class remarks): the manifest text names the file.
         var archive = File.ReadAllText(Repo("packaging", "New-ReleaseArchive.ps1"));
@@ -59,8 +59,7 @@ public class ViewerLicencesTests
         Assert.True(File.Exists(Repo("src", "OKF4net.Viewer", "Assets", "licenses", "marked-LICENSE.md")));
 
         var ci = File.ReadAllText(Repo(".github", "workflows", "ci.yml"));
-        Assert.Contains("'licenses/marked-LICENSE.md'", ci, StringComparison.Ordinal);
-        // ...and the AOT smoke step lists it among the assets the native binary must write.
+        // The AOT smoke step lists it among the assets the native binary must write.
         Assert.Contains("\"licenses/marked-LICENSE.md\",", ci, StringComparison.Ordinal);
     }
 

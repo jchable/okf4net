@@ -33,13 +33,20 @@ public interface IKnowledgeSource
 /// The matching passages, in the source's own relevance order (for
 /// <see cref="OkfBundleKnowledgeSource"/>: the core scorer's
 /// descending-score, then ascending concept-id order). Empty when the
-/// source found nothing, or when <paramref name="Diagnostic"/> reports a
-/// failure.
+/// source found nothing or could not return ranked passages.
 /// </param>
 /// <param name="Diagnostic">
-/// Non-<see langword="null"/> only when the source itself could not be
-/// searched at all (e.g. <see cref="KnowledgeDiagnosticCode.SourceUnavailable"/>);
-/// <see langword="null"/> for a normal search, including one that matched
-/// nothing.
+/// Non-<see langword="null"/> only when the source could not be searched or its
+/// body coverage was incomplete. A complete search may match nothing and still
+/// have a <see langword="null"/> diagnostic.
 /// </param>
-public sealed record KnowledgeSearchResult(IReadOnlyList<KnowledgePassage> Passages, KnowledgeDiagnostic? Diagnostic);
+public sealed record KnowledgeSearchResult(IReadOnlyList<KnowledgePassage> Passages, KnowledgeDiagnostic? Diagnostic)
+{
+    /// <summary>
+    /// The typed body coverage of an executed search. Non-<see langword="null"/> for
+    /// every executed search, including a complete one with zero matches; its
+    /// <see cref="ConceptSearchCoverage.UsesEvictableBodies"/> says whether the image
+    /// keeps its bodies evictable.
+    /// </summary>
+    public ConceptSearchCoverage? BodyCoverage { get; init; }
+}

@@ -39,6 +39,8 @@ public sealed class InMemoryBundleProvider : SyncTestProvider
 
     public bool ObeyLimits { get; init; } = true;
 
+    internal bool IncludeListingVersions { get; init; }
+
     /// <summary>Whether <see cref="Write"/> and <see cref="Delete"/> are allowed (the constructor's <c>canWrite</c>).</summary>
     public bool CanWrite { get; }
 
@@ -219,10 +221,11 @@ public sealed class InMemoryBundleProvider : SyncTestProvider
                 throw new BundleLimitExceededException(BundleBound.Entries, limits.MaxEntries);
             }
 
-            yield return new BundleListing(name, bytes.Length, null);
+            var entry = new BundleListing(name, bytes.Length, IncludeListingVersions ? VersionOf(bytes) : null);
+            yield return entry;
             if (twice.Contains(name, StringComparer.Ordinal))
             {
-                yield return new BundleListing(name, bytes.Length, null);
+                yield return entry;
             }
         }
     }

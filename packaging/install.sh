@@ -26,11 +26,10 @@
 # (created if it does not exist yet). This script never invokes sudo -- if
 # neither location is writable, pass --dir yourself.
 #
-# okf-render's archive also carries its licence files (NOTICE, LICENSE,
-# LICENSE.GPL-3.0 and licenses/: the OFL texts of the embedded fonts and the
-# MIT notice of the embedded marked), which must accompany the redistributed
-# binary. They are installed in <prefix>/share/doc/okf-render when the
-# destination is <prefix>/bin, otherwise in <dir>/okf-render-licenses.
+# Both archives carry NOTICE, LICENSE, LICENSE.GPL-3.0 and the .NET runtime's
+# MIT licence and notices under licenses/. okf-render adds the font OFL texts
+# and marked's MIT licence. These files are installed in <prefix>/share/doc/<bin>
+# when the destination is <prefix>/bin, otherwise in <dir>/<bin>-licenses.
 #
 # Supported platforms: Linux and macOS, on x86_64/amd64 or aarch64/arm64.
 # Windows is not supported by this script -- see the winget instructions in
@@ -245,13 +244,8 @@ if [ -z "$DEST_DIR" ]; then
 fi
 TARGET="$DEST_DIR/$BIN"
 
-# Where the licence files that travel with a binary are installed (the
-# okf-render archive carries NOTICE, LICENSE, LICENSE.GPL-3.0 and licenses/ --
-# the fonts' OFL texts and marked's MIT notice -- all of which must accompany
-# the redistributed binary; the okf archive carries none). Next to a bin/
-# directory that is <prefix>/share/doc/<bin> (/usr/local/share/doc/okf-render,
-# ~/.local/share/doc/okf-render); for any other --dir it is <dir>/<bin>-licenses,
-# so nothing is ever written outside the directory the user chose.
+# Install the licence files beside the bin/ directory under
+# <prefix>/share/doc/<bin>, or inside any other --dir under <dir>/<bin>-licenses.
 case "$(basename "$DEST_DIR")" in
   bin) DOC_DIR="$(dirname "$DEST_DIR")/share/doc/$BIN" ;;
   *) DOC_DIR="$DEST_DIR/$BIN-licenses" ;;
@@ -262,9 +256,7 @@ if [ "$DRY_RUN" = 1 ]; then
   info "  archive:      $ARCHIVE_URL"
   info "  checksum:     $SHA_URL"
   info "  destination:  $TARGET"
-  if [ "$BIN" = okf-render ]; then
-    info "  licences:     $DOC_DIR"
-  fi
+  info "  licences:     $DOC_DIR"
   exit 0
 fi
 

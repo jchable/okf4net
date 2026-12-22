@@ -1,10 +1,10 @@
 # OKF4net Roadmap
 
-OKF4net implements the [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)
+OKF4net implements the [Open Knowledge Format (OKF) v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
 on the .NET base class library with zero third-party runtime dependencies.
 This file keeps the context behind shipped work and settled decisions. Planned
 work — features, bugs, design lots and open questions — is tracked as GitHub
-issues, grouped by milestone: [`v0.7.0`](https://github.com/jchable/okf4net/milestone/1)
+issues, grouped by milestone: [`v0.9.0`](https://github.com/jchable/okf4net/milestone/4)
 for the next release and [`v-next`](https://github.com/jchable/okf4net/milestone/2)
 for everything not yet scheduled. Issues labelled
 [`good first issue`](https://github.com/jchable/okf4net/labels/good%20first%20issue)
@@ -99,7 +99,17 @@ are the concrete entry points.
     marked) is the actual guard, and CI runs it as the `viewer sanitizer (JS)`
     job. Re-vendoring `marked.min.js` is the change most likely to regress the
     defense, and that job is what catches it.
-- **S3 bundle provider shipped** — `OKF4net.Providers.S3`
+- **Bundle provider seam shipped (0.8.0)** — a bundle is read from, and
+  written to, a key space of byte objects behind `IBundleProvider`
+  ([#139](https://github.com/jchable/okf4net/issues/139)), with an asynchronous
+  contract ([#152](https://github.com/jchable/okf4net/issues/152)), the
+  filesystem as the writable reference implementation
+  ([#140](https://github.com/jchable/okf4net/issues/140)) and a bundle shipped
+  inside an assembly, `OKF4net.Providers.EmbeddedResources`
+  ([#141](https://github.com/jchable/okf4net/issues/141)). Both new packages
+  went out on nuget.org with 0.8.0 through Trusted Publishing; the S3 provider
+  below is the third backend.
+- **S3 bundle provider shipped (0.8.0)** — `OKF4net.Providers.S3`
   ([#142](https://github.com/jchable/okf4net/issues/142), see its
   [design spec](docs/superpowers/specs/2026-11-16-s3-bundle-provider-design.md)):
   a bundle in Amazon S3 or an S3-compatible store, read-only and truly
@@ -129,7 +139,10 @@ are the concrete entry points.
     Docker, Docker in WSL) and, for Native AOT, on Windows. MinIO, real AWS S3
     and the Linux/macOS legs of the CI job had not run when this shipped
     ([#292](https://github.com/jchable/okf4net/issues/292),
-    [#293](https://github.com/jchable/okf4net/issues/293)). The limits the final
+    [#293](https://github.com/jchable/okf4net/issues/293)). Since then the whole
+    suite has run against MinIO (40 tests, 0 skipped, 2026-11-30). Amazon S3 is
+    not measured, and no run is planned: none is available to test against. The
+    limits the final
     review found are tickets; the maintainer's decisions of 2026-11-19 are
     implemented and recorded in the spec's Annexe C (an empty truncated listing
     page is followed within a page budget, the guard drops the ambient headers
@@ -137,38 +150,31 @@ are the concrete entry points.
     single-part ETag is an `InvalidResponse`), with residuals in
     [#283](https://github.com/jchable/okf4net/issues/283),
     [#285](https://github.com/jchable/okf4net/issues/285) and
-    [#286](https://github.com/jchable/okf4net/issues/286). Still open: a
-    `ServiceUrl` source always signs for `us-east-1`
-    ([#284](https://github.com/jchable/okf4net/issues/284)), anonymous access is
-    unsupported ([#291](https://github.com/jchable/okf4net/issues/291)).
+    [#286](https://github.com/jchable/okf4net/issues/286). Two limits it shipped
+    with, a `ServiceUrl` source always signing for `us-east-1`
+    ([#284](https://github.com/jchable/okf4net/issues/284)) and no anonymous
+    access ([#291](https://github.com/jchable/okf4net/issues/291)), are closed.
 
 ## Later
 
 - Ecosystem integrations driven by user demand.
-- Tracking upstream OKF spec evolution beyond v0.2.
-- **Bundle providers beyond the filesystem.** The seam (`IBundleProvider`,
-  [#139](https://github.com/jchable/okf4net/issues/139)), its asynchronous contract
-  ([#152](https://github.com/jchable/okf4net/issues/152)) and the filesystem
-  reference implementation ([#140](https://github.com/jchable/okf4net/issues/140))
-  are on `dev`, and so are the embedded-resource provider
-  (`OKF4net.Providers.EmbeddedResources`,
-  [#141](https://github.com/jchable/okf4net/issues/141)) and the S3 provider
-  ([#142](https://github.com/jchable/okf4net/issues/142), described above); what
-  follows is tracked as issues: a built-in catalog factory for the embedded one
-  (`"provider": "embedded"` in `catalog.json`,
-  [#236](https://github.com/jchable/okf4net/issues/236)) and for the S3 one
-  ([#239](https://github.com/jchable/okf4net/issues/239)), `okf-mcp` over S3
-  ([#238](https://github.com/jchable/okf4net/issues/238)), the S3 follow-ups
+- Tracking upstream OKF spec evolution beyond v0.3.
+- **Bundle providers beyond the filesystem — follow-ups.** The seam, its
+  asynchronous contract and the filesystem, embedded-resource and S3 providers
+  shipped in 0.8.0 (see "Shipped, with notes"); the S3 follow-ups
   [#283](https://github.com/jchable/okf4net/issues/283) to
-  [#293](https://github.com/jchable/okf4net/issues/293), and a per-user OS lock
-  closing the cross-process window of the filesystem provider's conditional
-  writes, deferred ([#178](https://github.com/jchable/okf4net/issues/178)).
+  [#292](https://github.com/jchable/okf4net/issues/292) are closed. Still tracked:
+  a per-user OS lock closing the cross-process window of the filesystem
+  provider's conditional writes, deferred
+  ([#178](https://github.com/jchable/okf4net/issues/178)).
 
 ## `producers/OkfProducer`
 
-- **`producers/OkfProducer` shipped** (repo scanner → OKF v0.2 bundle generator, `generate`/
-  `validate` commands, npm/NuGet/README detection, and a C# code-graph stage: one concept per
-  namespace, type and member, with resolved `## Calls` links — see
+- **`producers/OkfProducer` shipped** (repo scanner → OKF v0.3 bundle generator, `generate`/
+  `validate` commands, README and npm/NuGet/Python/Go/Rust package detection, and
+  code graphs for C# and TypeScript (#169). TypeScript call links match unique
+  declaration names across the repository, including for `this.method()`. They
+  can match shadowed names and render like exact links. See
   [its design spec](docs/superpowers/specs/2026-07-31-okf-producer-design.md), the
   [core plan](docs/superpowers/plans/2026-07-31-okf-producer-core.md) and the
   [code-graph design](docs/superpowers/specs/2026-08-31-okf-producer-code-graph-design.md)).
@@ -177,13 +183,27 @@ are the concrete entry points.
     **not** go into CI: it stays outside `OKF4net.sln`/`ci.yml`. Two consequences, both accepted.
     The guarantee is local and it is one command, stated at the top of
     [`producers/README.md`](producers/README.md): `dotnet test producers/OkfProducer.sln`, run
-    before touching the producer and after any public `OKF4net` API change. And the per-RID
-    packaging smoke test cannot be a guarantee without CI, so it is a **documented manual step at
-    release time**, described as such rather than implied to be covered.
+    before touching the producer and after any public `OKF4net` API change. Installing each
+    RID package remains a manual release step.
   - **Documented.** [`producers/README.md`](producers/README.md) carries the flag surface, the
     verification command, the packaging step and the project layout.
+  - **Measured and dropped: parallel `dotnet msbuild` queries (#172).** The 2026-09-15
+    experiment reduced wall time by 37–40% but silently lost projects on a cold tree to
+    MSB3491 collisions in a shared referenced project's `obj/`. Re-measured after E13 on
+    2026-12-21 with 24 restored projects. Degree 8 cut cold query time from 21.462 s to
+    3.490 s, and the query results matched the sequential results byte for byte. Every cold
+    run created 72 directories under the scanned tree at every degree, including
+    degree 1. Repository-authored MSBuild logic can write outside scratch from
+    several processes. Queries remain sequential because safe containment could
+    not be shown, and the measured gain did not justify an opt-in on those terms.
+    See [the commands and measurements](producers/README.md#parallel-msbuild-query-measurement-172).
 
   Fixed:
+  - **Per-RID tool packages carried unused grammars (#170).** The SDK now uses the
+    same filtered tree-sitter asset list for the published files and `deps.json`.
+    The installed win-x64 payload is 28.9 MB with TypeScript (#169), down from
+    93.5 MB before pruning. The local producer
+    suite packs a RID package and checks both lists against the registered profiles.
   - **`LiftedMarkdown`'s escaping rules are a copy of a scanner that has since been rewritten.**
     Fixed (#111): `LiftedMarkdown` still *prefers* its own rendering of lifted text, but it now
     asks `LinkScanner.ExtractLinks` on what it is about to emit and falls back to an encoded form
@@ -231,7 +251,7 @@ are the concrete entry points.
 ## Out of scope
 
 - Third-party runtime dependencies in the library or CLI (BCL-only is a hard rule).
-- Divergence from the OKF v0.2 spec without a documented, cited reason.
+- Divergence from the OKF v0.3 spec without a documented, cited reason.
 
 ## How to influence the roadmap
 

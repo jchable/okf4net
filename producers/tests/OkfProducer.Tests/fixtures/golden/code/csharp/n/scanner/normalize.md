@@ -7,7 +7,7 @@ tags:
   - csharp
   - member
   - public
-description_source: doc-comment
+x-okfgen-description-source: doc-comment
 generated:
   by: okfgen/0.1.0
 ---

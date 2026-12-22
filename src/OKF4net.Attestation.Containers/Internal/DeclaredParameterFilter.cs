@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-using OKF4net.Attestation;
+using OKF4net.Attestation.Internal;
+using OKF4net.Internal;
 
 namespace OKF4net.Attestation.Containers.Internal;
 
 /// <summary>
-/// Filters a run's supplied parameter values down to the ones a concept's
-/// contract actually declares, so that a value the caller supplied but the
-/// concept never asked for can never reach an executed script or query.
-/// <see cref="AttestationOrchestrator.RunAsync"/> only checks that *required*
-/// parameters are present — it hands the binder the caller's full,
-/// unfiltered dictionary (§10.3 says extras are ignored; nothing in the
-/// orchestrator enforces that today), so this allowlist is this host's own
-/// responsibility.
+/// Checks the types of supplied values for the parameters declared in the
+/// contract (v0.3 §10.2). Direct binder calls use the same name filter as
+/// the orchestrator (v0.3 §10.3).
 /// </summary>
 internal static class DeclaredParameterFilter
 {
@@ -25,12 +21,12 @@ internal static class DeclaredParameterFilter
         IReadOnlyDictionary<string, object?> values,
         IReadOnlyList<ComputationParameter> declared)
     {
-        var result = new Dictionary<string, object?>();
+        var result = DeclaredParameterValues.Filter(values, declared);
         foreach (var parameter in declared)
         {
-            if (values.TryGetValue(parameter.Name, out var value))
+            if (result.TryGetValue(parameter.Name, out var value))
             {
-                result[parameter.Name] = CheckType(value, parameter.Type);
+                CheckType(value, parameter.Type);
             }
         }
 
@@ -43,11 +39,11 @@ internal static class DeclaredParameterFilter
     /// accepted as-is (§3's permissive-loading philosophy: judgment on
     /// unknown shapes is deferred, not a hard failure here).
     /// </summary>
-    private static object? CheckType(object? value, string? declaredType)
+    private static void CheckType(object? value, string? declaredType)
     {
         if (value is null || declaredType is null)
         {
-            return value;
+            return;
         }
 
         var ok = declaredType switch
@@ -56,15 +52,19 @@ internal static class DeclaredParameterFilter
             "number" => value is int or long or float or double or decimal,
             "boolean" => value is bool,
             "string" => value is string,
-            "date" => value is DateOnly or DateTime or DateTimeOffset or string,
+            "date" => value is DateOnly or DateTime or DateTimeOffset
+                || value is string { Length: 10 } date && OkfTimestamp.IsConformant(date),
+            "timestamp" => value is DateTime or DateTimeOffset
+                || value is string { Length: > 10 } timestamp && OkfTimestamp.IsConformant(timestamp),
             _ => true,
         };
 
         if (!ok)
         {
-            throw new AttestationDiagnosticException($"parameter value for declared type '{declaredType}' has an incompatible CLR type: {value.GetType().Name}");
+            var detail = value is string && declaredType is "date" or "timestamp"
+                ? "has an invalid RFC 3339 format for that type"
+                : $"has an incompatible CLR type: {value.GetType().Name}";
+            throw new AttestationDiagnosticException($"parameter value for declared type '{declaredType}' {detail}");
         }
-
-        return value;
     }
 }

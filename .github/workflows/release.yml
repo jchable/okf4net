@@ -77,6 +77,18 @@ jobs:
           -p:Version=$VERSION
           -p:ContinuousIntegrationBuild=true
 
+      - name: Pack (Catalog.EmbeddedResources)
+        run: >
+          dotnet pack src/OKF4net.Catalog.EmbeddedResources/OKF4net.Catalog.EmbeddedResources.csproj -c Release -o artifacts
+          -p:Version=$VERSION
+          -p:ContinuousIntegrationBuild=true
+
+      - name: Pack (Catalog.S3)
+        run: >
+          dotnet pack src/OKF4net.Catalog.S3/OKF4net.Catalog.S3.csproj -c Release -o artifacts
+          -p:Version=$VERSION
+          -p:ContinuousIntegrationBuild=true
+
       - name: Pack (Attestation)
         run: >
           dotnet pack src/OKF4net.Attestation/OKF4net.Attestation.csproj -c Release -o artifacts
@@ -110,8 +122,19 @@ jobs:
       - name: Every packed package is in artifacts/
         run: |
           for id in OKF4net OKF4net.Agents OKF4net.Catalog OKF4net.Providers.EmbeddedResources OKF4net.Providers.S3 \
+                    OKF4net.Catalog.EmbeddedResources OKF4net.Catalog.S3 \
                     OKF4net.Attestation OKF4net.Catalog.Hosting OKF4net.Mcp OKF4net.Cli; do
             test -f "artifacts/$id.$VERSION.nupkg" || { echo "::error::artifacts/ holds no $id.$VERSION.nupkg"; exit 1; }
+          done
+
+      # okf-mcp is a dotnet tool: its package redistributes its dependencies, so it must hold their notices (#312).
+      # OkfMcpThirdPartyNoticesTests checks the list; this checks that the files reached the package.
+      - name: okf-mcp carries its third-party notices
+        run: |
+          package="artifacts/OKF4net.Mcp.$VERSION.nupkg"
+          entries="$(unzip -Z1 "$package")"
+          for file in NOTICE THIRD-PARTY-NOTICES.md $(cd src/OKF4net.Mcp && ls third-party-licenses/*); do
+            grep -qxF "$file" <<< "$entries" || { echo "::error::$package holds no $file"; exit 1; }
           done
 
       # Trusted Publishing: exchanges this job's OIDC token for a short-lived

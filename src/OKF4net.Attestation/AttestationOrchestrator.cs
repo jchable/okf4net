@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using OKF4net.Attestation.Internal;
 using OKF4net.Providers;
 
 namespace OKF4net.Attestation;
@@ -142,22 +143,23 @@ public sealed class AttestationOrchestrator
 
         // Step 1: load the concept; it must exist and be an Attested Computation.
         var concept = bundle.Get(conceptId);
-        if (concept is null || !concept.Document.Frontmatter.IsAttestedComputation)
+        var frontmatter = concept?.Document.Frontmatter;
+        if (concept is null || frontmatter is not { IsAttestedComputation: true })
         {
             return Fail($"concept '{conceptId}' was not found or is not an attested computation");
         }
 
         // Step 2: capture the sanctioned code — the computation (inline fence, or the file read
         // through the provider) and the attester's source, pinned to the image (spec §5.4).
-        var captured = await CaptureAsync(bundle, concept, null, cancellationToken).ConfigureAwait(false);
+        var captured = await CaptureCoreAsync(bundle, concept, null, cancellationToken, frontmatter).ConfigureAwait(false);
         return captured.Capture is null
             ? captured.Failure!
-            : await RunCapturedAsync(bundle, conceptId, parameterValues, captured.Capture, policy, cancellationToken).ConfigureAwait(false);
+            : await RunCapturedCoreAsync(bundle, conceptId, parameterValues, captured.Capture, policy, cancellationToken, frontmatter).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Captures, once and before any runtime is called, everything a run executes (spec §5.4):
-    /// the sanctioned computation — the inline <c># Computation</c> fence, or the
+    /// the sanctioned computation — the fence in the inline <c>Computation</c> section, or the
     /// <c>computation:</c> file read through the provider (the key the load surveyed,
     /// <see cref="Bundle.ReadResourceText(BundleKey, BundleObjectVersion?, out BundleObjectVersion)"/>),
     /// pinned to the version the image was loaded with (<see cref="Bundle.ExecutableResources"/>)
@@ -183,9 +185,15 @@ public sealed class AttestationOrchestrator
     /// it so that the next attempt starts from a fresh survey (spec §5.1); an undeclared or URL
     /// attester is not such a failure, since only a change of the concept can alter it.</para>
     /// </summary>
+    /// <remarks>
+    /// Whether a synchronous capture completes on an evictable image depends on the body cache,
+    /// any in-flight body read, and the provider. Hosts using evictable bodies should call
+    /// <see cref="CaptureAsync"/>.
+    /// </remarks>
     /// <param name="bundle">The image the concept was loaded from.</param>
     /// <param name="concept">The attested-computation concept, from that image.</param>
     /// <param name="expectedComputationFileVersion">The version of the <c>computation</c> file the caller observed, which must equal the version the image pinned; <see langword="null"/> uses the image's version alone.</param>
+    /// <exception cref="InvalidOperationException">The synchronous bridge found the capture still pending. Use <see cref="CaptureAsync"/>.</exception>
     public static AttestationCaptureResult Capture(Bundle bundle, Concept concept, BundleObjectVersion? expectedComputationFileVersion = null)
     {
         // The synchronous spelling (#152): the capture through the non-blocking bridge. It never
@@ -211,7 +219,11 @@ public sealed class AttestationOrchestrator
     /// <param name="concept">The concept, which must be the one this image holds.</param>
     /// <param name="expectedComputationFileVersion">The version of the computation file the caller was shown, or <see langword="null"/>.</param>
     /// <param name="ct">Cancels the reads: the call ends with an <see cref="OperationCanceledException"/>.</param>
-    public static async ValueTask<AttestationCaptureResult> CaptureAsync(Bundle bundle, Concept concept, BundleObjectVersion? expectedComputationFileVersion = null, CancellationToken ct = default)
+    public static ValueTask<AttestationCaptureResult> CaptureAsync(Bundle bundle, Concept concept, BundleObjectVersion? expectedComputationFileVersion = null, CancellationToken ct = default) =>
+        CaptureCoreAsync(bundle, concept, expectedComputationFileVersion, ct, null);
+
+    private static async ValueTask<AttestationCaptureResult> CaptureCoreAsync(
+        Bundle bundle, Concept concept, BundleObjectVersion? expectedComputationFileVersion, CancellationToken ct, Frontmatter? frontmatter)
     {
         ArgumentNullException.ThrowIfNull(bundle);
         ArgumentNullException.ThrowIfNull(concept);
@@ -224,8 +236,26 @@ public sealed class AttestationOrchestrator
             return Refused($"concept '{concept.Id}' is not part of the bundle image it was given with", imageOutdated: false);
         }
 
+        if (MalformedContractReason((frontmatter ?? concept.Document.Frontmatter).ComputationContract) is { } reason)
+        {
+            return Refused(reason, imageOutdated: false);
+        }
+
         SanctionedComputation resolved;
-        var computation = concept.Document.Computation();
+        SanctionedComputation computation;
+        try
+        {
+            computation = await concept.Document.ComputationAsync(ct).ConfigureAwait(false);
+        }
+        catch (BundleVersionMismatchException)
+        {
+            return Refused("the concept body changed since the bundle was loaded", imageOutdated: true);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            ct.ThrowIfCancellationRequested();
+            return Refused($"the concept body could not be read ({e.GetType().Name})", imageOutdated: false);
+        }
         switch (computation.Source)
         {
             case ComputationSource.Inline when !string.IsNullOrEmpty(computation.InlineCode):
@@ -288,7 +318,7 @@ public sealed class AttestationOrchestrator
                 break;
 
             default:
-                return Refused("attested computation has no computation (neither an inline `# Computation` fence nor a `computation:` path)", imageOutdated: false);
+                return Refused("attested computation has no computation (neither an inline Computation section nor a `computation:` path)", imageOutdated: false);
         }
 
         // A positive check: anything that is not a fully pinned resource refuses, so that a
@@ -331,6 +361,16 @@ public sealed class AttestationOrchestrator
         return new AttestationCaptureResult(new AttestationCapture(concept.Id, bundle, resolved, attesterSourceText), null, false);
     }
 
+    // v0.3 §10.2, §10.3 and §11.2: an unreadable declaration cannot select
+    // different code or silently reduce the required inputs or evidence.
+    private static string? MalformedContractReason(AttestedComputationContract contract) => contract switch
+    {
+        { HasIgnoredParameters: true } => "computation has ignored parameter entries; repair their name and type before running",
+        { HasMalformedComputation: true } => "malformed 'computation' declaration; supply a file path before running",
+        { Executor.HasIgnoredReceiptItems: true } => "executor.receipt has ignored entries; supply receipt field names before running",
+        _ => null,
+    };
+
     private static AttestationCaptureResult Refused(string reason, bool imageOutdated) => new(null, Fail(reason), imageOutdated);
 
     /// <summary>
@@ -346,13 +386,23 @@ public sealed class AttestationOrchestrator
     /// <param name="capture">What the run executes.</param>
     /// <param name="policy">The staleness gating policy for this run; defaults to the constructor's <c>defaultPolicy</c>.</param>
     /// <param name="cancellationToken">A token to cancel binding/execution/attestation.</param>
-    public async ValueTask<AttestationOutcome> RunCapturedAsync(
+    public ValueTask<AttestationOutcome> RunCapturedAsync(
         Bundle bundle,
         ConceptId conceptId,
         IReadOnlyDictionary<string, object?> parameterValues,
         AttestationCapture capture,
         StalePolicy? policy = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RunCapturedCoreAsync(bundle, conceptId, parameterValues, capture, policy, cancellationToken, null);
+
+    private async ValueTask<AttestationOutcome> RunCapturedCoreAsync(
+        Bundle bundle,
+        ConceptId conceptId,
+        IReadOnlyDictionary<string, object?> parameterValues,
+        AttestationCapture capture,
+        StalePolicy? policy,
+        CancellationToken cancellationToken,
+        Frontmatter? frontmatter)
     {
         ArgumentNullException.ThrowIfNull(bundle);
         ArgumentNullException.ThrowIfNull(capture);
@@ -375,14 +425,18 @@ public sealed class AttestationOrchestrator
             return Fail($"the capture of concept '{conceptId}' was taken on another image of the bundle than the one it is run on, and is not run");
         }
 
-        var concept = bundle.Get(conceptId);
-        if (concept is null || !concept.Document.Frontmatter.IsAttestedComputation)
+        frontmatter ??= bundle.Get(conceptId)?.Document.Frontmatter;
+        if (frontmatter is not { IsAttestedComputation: true })
         {
             return Fail($"concept '{conceptId}' was not found or is not an attested computation");
         }
 
-        var frontmatter = concept.Document.Frontmatter;
         var contract = frontmatter.ComputationContract;
+        if (MalformedContractReason(contract) is { } reason)
+        {
+            return Fail(reason);
+        }
+
         var resolved = capture.Computation;
         var attesterSourceText = capture.AttesterSourceText;
 
@@ -422,8 +476,9 @@ public sealed class AttestationOrchestrator
         }
 
         // Step 4: every required parameter must be supplied; extra values are ignored (§10.3).
+        var declaredValues = DeclaredParameterValues.Filter(parameterValues, contract.Parameters);
         var missingParameters = contract.Parameters
-            .Where(p => p.Required && !parameterValues.ContainsKey(p.Name))
+            .Where(p => p.Required && !declaredValues.ContainsKey(p.Name))
             .Select(p => $"missing required parameter '{p.Name}'")
             .ToArray();
         if (missingParameters.Length > 0)
@@ -452,7 +507,7 @@ public sealed class AttestationOrchestrator
         // wrong visible as a displayable success.
         var (bindOk, bound, bindReason, bindError) = await RunStageAsync(
             "binder",
-            ct => runtime.Binder.BindAsync(contract, resolved, parameterValues, ct),
+            ct => runtime.Binder.BindAsync(contract, resolved, declaredValues, ct),
             cancellationToken).ConfigureAwait(false);
         if (!bindOk)
         {
@@ -501,7 +556,9 @@ public sealed class AttestationOrchestrator
         var (stale, staleAdmitted) = EvaluateStaleness(frontmatter.Lifecycle, effectivePolicy);
         if (!staleAdmitted)
         {
-            reasons.Add("concept is stale and the gating policy does not admit it");
+            reasons.Add(stale == StaleState.Unknown
+                ? $"concept has {AuditVocabulary.Freshness(frontmatter.Lifecycle, false)} and the gating policy does not admit it"
+                : "concept is stale and the gating policy does not admit it");
         }
 
         var displayable = receiptShapeOk && verdict is { Passed: true } && staleAdmitted;
@@ -775,24 +832,13 @@ public sealed class AttestationOrchestrator
         return (ComputeStale(lifecycle, now), policy.Admits(lifecycle, now));
     }
 
-    private static StaleState ComputeStale(Lifecycle lifecycle, DateTimeOffset now)
-    {
-        // A stale_after that is absent *or unparseable* is Unknown, never
-        // Fresh: IsStale alone returns false for both, so Fresh would assert a
-        // freshness nothing established. This is reporting, not gating -- the
-        // gate admits the concept either way (StalePolicy.Admits returns true
-        // when StaleAfter is null, under every mode, which
-        // StalePolicyTests.A_malformed_stale_after_is_admitted_by_every_mode
-        // pins as deliberate: the validator owns that diagnostic, and a policy
-        // must not silently drop a concept over an unreadable stamp). What
-        // Unknown buys is that a caller inspecting Outcome.Stale can tell "we
-        // checked, it is current" from "we could not check", instead of being
-        // told the second is the first.
-        if (lifecycle.StaleAfter is null)
+    // Keep the existing public outcome enum: no deadline and an unreadable deadline
+    // both report Unknown, but only the latter is refused by Strict/Tolerate (§5.5).
+    private static StaleState ComputeStale(Lifecycle lifecycle, DateTimeOffset now) =>
+        lifecycle.FreshnessAt(now) switch
         {
-            return StaleState.Unknown;
-        }
-
-        return lifecycle.IsStale(now) ? StaleState.Stale : StaleState.Fresh;
-    }
+            Freshness.Fresh => StaleState.Fresh,
+            Freshness.Stale => StaleState.Stale,
+            _ => StaleState.Unknown,
+        };
 }

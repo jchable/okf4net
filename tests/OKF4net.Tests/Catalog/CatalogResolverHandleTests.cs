@@ -224,7 +224,7 @@ public class CatalogResolverHandleTests
     }
 
     [Fact]
-    public void The_numeric_values_of_the_shipped_diagnostic_codes_are_unchanged_and_SourceStale_is_appended()
+    public void The_numeric_values_of_the_shipped_diagnostic_codes_are_unchanged_and_body_coverage_codes_are_appended()
     {
         // The enum has shipped: a member is only ever appended (values of 9d08c87~1).
         Assert.Equal(0, (int)KnowledgeDiagnosticCode.NoEnabledSources);
@@ -232,7 +232,10 @@ public class CatalogResolverHandleTests
         Assert.Equal(2, (int)KnowledgeDiagnosticCode.NoMatches);
         Assert.Equal(3, (int)KnowledgeDiagnosticCode.DuplicateDirectory);
         Assert.Equal(4, (int)KnowledgeDiagnosticCode.SourceStale);
-        Assert.Equal(5, Enum.GetValues<KnowledgeDiagnosticCode>().Length);
+        Assert.Equal(5, (int)KnowledgeDiagnosticCode.BodySearchCoverage);
+        Assert.Equal(6, (int)KnowledgeDiagnosticCode.BodySearchRefreshNeeded);
+        Assert.Equal(7, (int)KnowledgeDiagnosticCode.BodySearchUnavailable);
+        Assert.Equal(8, Enum.GetValues<KnowledgeDiagnosticCode>().Length);
     }
 
     [Theory]

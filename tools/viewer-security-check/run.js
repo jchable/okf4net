@@ -35,8 +35,9 @@ const viewerSource = fs.readFileSync(path.join(ASSETS, "viewer.js"), "utf8");
  * @param {(window: object) => void} [instrument] Called with the jsdom window
  *   after marked.min.js is loaded and before viewer.js runs, so a case can
  *   wrap DOM APIs (see the unwrap-cost cases at the end of this file).
+ * @param {object} [images] The generation-time image-rewiring table.
  */
-function renderBody(markdown, links, instrument) {
+function renderBody(markdown, links, instrument, images) {
   const dom = new JSDOM(
     `<!doctype html><html><body>
       <div id="okf-body"></div>
@@ -49,6 +50,7 @@ function renderBody(markdown, links, instrument) {
   window.document.getElementById("okf-payload").textContent = JSON.stringify({
     body: markdown,
     links: links || {},
+    images,
   });
 
   // Evaluated in write order, exactly as the generated page's
@@ -199,6 +201,17 @@ check("a raw <form>/formaction is not rendered", () => {
   assert(!body.innerHTML.toLowerCase().includes("formaction"), "formaction text leaked into output");
 });
 
+check("an existing non-concept is labelled without broken styling or navigation", () => {
+  const body = renderBody("[read](README.md#café)", {
+    "README.md#café": { href: "README.html#café", exists: false, nonConcept: true }
+  });
+  const a = body.querySelector("a");
+  assert(a.textContent === "read", "the link text was lost");
+  assert(!a.hasAttribute("href"), "a non-concept must not navigate to an ungenerated page");
+  assert(!a.classList.contains("broken"), "a valid non-concept link was styled as broken");
+  assert(a.getAttribute("title") === "not a concept: README.md#caf%C3%A9", "missing non-concept label");
+});
+
 check("a raw <object data=javascript:...> is not rendered", () => {
   const body = renderBody('<object data="javascript:alert(1)"></object>');
   assert(body.querySelectorAll("object").length === 0, "an <object> element reached the page");
@@ -304,10 +317,10 @@ check("fenced code containing < and & renders as inert text", () => {
   assert(code.querySelectorAll("div").length === 0, "code block content was parsed as live markup");
 });
 
-check("a relative link is left intact", () => {
+check("an unrewired relative link is inactive", () => {
   const body = renderBody("[term](../glossary/term.md)");
   const a = body.querySelector("a");
-  assert(a && a.getAttribute("href") === "../glossary/term.md", "relative link href was altered or stripped");
+  assert(a && !a.hasAttribute("href"), "unrewired relative link retained its href");
 });
 
 check("a link with a fragment is rewired to the target page keeping the fragment (I1)", () => {
@@ -350,11 +363,11 @@ check("a link whose fragment has non-ASCII chars is still rewired via a decodeUR
   );
 });
 
-check("a plain image with alt text renders", () => {
+check("an unresolved image keeps its alt text and has no src", () => {
   const body = renderBody("![A nice diagram](diagram.png)");
   const img = body.querySelector("img");
   assert(img, "expected an <img> to survive");
-  assert(img.getAttribute("src") === "diagram.png", "image src was altered or stripped");
+  assert(!img.hasAttribute("src"), "an unresolved image should not fetch its authored path");
   assert(img.getAttribute("alt") === "A nice diagram", "image alt text was altered or stripped");
 });
 
@@ -2098,7 +2111,9 @@ const CHROME_ANCHORS = [
 ];
 
 // An optional leading root-state compound (attributes only, never a class).
-const ROOT_STATE = /^(?:html|:root)(?:\[data-okf-[\w-]+(?:=(?:"[^"]*"|[^\]]*))?\])+$/;
+// The unquoted value may not start with a quote, so the two value forms never match the same
+// text and the repetition cannot backtrack exponentially (CodeQL js/redos).
+const ROOT_STATE = /^(?:html|:root)(?:\[data-okf-[\w-]+(?:=(?:"[^"]*"|(?:[^\]"][^\]]*)?))?\])+$/;
 
 function isAnchored(partsIn) {
   let parts = partsIn;
@@ -2871,9 +2886,9 @@ checkAsync("the generated v2 index ranks the types, points each concept at its t
     total += t.count;
   });
   assert(total === idx.concepts.length, `type counts add up to ${total}, not ${idx.concepts.length}`);
-  // The fixture exercises the empty type and the shared "other" slot.
-  assert(types.some((t) => t.name === "" && t.slot === 5), "the fixture lost its untyped concept");
-  assert(types.filter((t) => t.slot === 5).length >= 3, "the fixture no longer puts several types in the other slot");
+  // OKF v0.3 §3.2: the untyped file is not a concept; typed overflow still shares "other".
+  assert(!types.some((t) => t.name === ""), "an untyped file entered the concept index");
+  assert(types.filter((t) => t.slot === 5).length >= 2, "the fixture no longer puts several types in the other slot");
   for (const c of idx.concepts) {
     assert(types[c.typeIndex] && types[c.typeIndex].name === c.type, `${c.id}: typeIndex ${c.typeIndex} does not name "${c.type}"`);
     assert(typeof c.description === "string" && Array.from(c.description).length <= 200, `${c.id}: description of ${Array.from(c.description).length} code points`);
@@ -2911,6 +2926,8 @@ const SHAPE_ICONS = {
     human: "circle class=okf-trust-human cx=5 cy=5 r=4",
     machine: "circle class=okf-trust-machine cx=5 cy=5 r=3 stroke-width=2",
     stale: "path class=okf-stale-mark d=M0.5 0 L9.5 0 L5 5 L9.5 10 L0.5 10 L5 5 Z",
+    // Lot 5 design §4: an unreadable deadline gets its own flag (10-unit exclamation mark).
+    malformed: "path class=okf-malformed-mark d=M4 0 L6 0 L6 6 L4 6 Z M4 8 L6 8 L6 10 L4 10 Z",
   },
 };
 
@@ -2951,7 +2968,7 @@ const SVG_ATTRIBUTES = new Set(["viewBox", "width", "height", "class", "aria-hid
   "cx", "cy", "r", "x", "y", "x1", "y1", "x2", "y2", "d", "stroke-width", "stroke-dasharray", "text-anchor", "dominant-baseline",
   "marker-end", "refX", "refY", "markerWidth", "markerHeight", "orient", "transform"]);
 const SHAPE_CLASSES = new Set(["okf-glyph", "okf-shape-0", "okf-shape-1", "okf-shape-2", "okf-shape-3", "okf-shape-4", "okf-shape-5",
-  "okf-trust-human", "okf-trust-machine", "okf-stale-mark", "okf-ghost-mark", "okf-node", "okf-node-ring", "okf-node-focus",
+  "okf-trust-human", "okf-trust-machine", "okf-stale-mark", "okf-malformed-mark", "okf-ghost-mark", "okf-node", "okf-node-ring", "okf-node-focus",
   "okf-legend", "okf-legend-count", "okf-legend-mono", "okf-glyph-blank"]);
 
 function shapeSig(el) {
@@ -3002,7 +3019,7 @@ check("OkfShapes: every shape of every context has exactly the attributes of spe
     }
   }
   const cells = Object.entries(OkfShapes.SIZES).map(([context, row]) => `${context}:${Object.keys(row).join(",")}`).join(" ");
-  assert(cells === "icon:circle,square,diamond,triangle,ring,other,ghost chip:circle,square,diamond,triangle,ring,other flag:human,machine,stale local:circle,square,diamond,triangle,ring,other,ghost localCenter:circle,square,diamond,triangle,ring,other graph:circle,square,diamond,triangle,ring,other,ghost",
+  assert(cells === "icon:circle,square,diamond,triangle,ring,other,ghost chip:circle,square,diamond,triangle,ring,other flag:human,machine,stale,malformed local:circle,square,diamond,triangle,ring,other,ghost localCenter:circle,square,diamond,triangle,ring,other graph:circle,square,diamond,triangle,ring,other,ghost",
     `the SIZES table has other cells: ${cells}`);
   assert(JSON.stringify(Array.from(OkfShapes.KINDS)) === JSON.stringify(["circle", "square", "diamond", "triangle", "ring", "other"]) && OkfShapes.OTHER_SLOT === 5,
     `KINDS ${JSON.stringify(Array.from(OkfShapes.KINDS))}, OTHER_SLOT ${OkfShapes.OTHER_SLOT}`);
@@ -3781,9 +3798,9 @@ checkAsync("explorer: Filters counts pressed chips and a non-empty filter, names
 checkAsync("explorer: the legend lists human-reviewed, machine-confirmed and stale", async () => {
   const window = await openPage("index.html");
   const items = Array.from(window.document.querySelectorAll("#okf-explorer .okf-explorer-foot > ul.okf-legend > li"));
-  assert(JSON.stringify(items.map((li) => li.textContent)) === JSON.stringify(["human-reviewed", "machine-confirmed", "stale (now " + String.fromCharCode(0x2265) + " stale_after)"]),
+  assert(JSON.stringify(items.map((li) => li.textContent)) === JSON.stringify(["human-reviewed", "machine-confirmed", "stale (now " + String.fromCharCode(0x2265) + " stale_after)", "malformed-stale-after"]),
     `legend: ${JSON.stringify(items.map((li) => li.textContent))}`);
-  assert(items[0].querySelector(".okf-trust-human") && items[1].querySelector(".okf-trust-machine") && items[2].querySelector(".okf-stale-mark"), "a legend entry lost its glyph");
+  assert(items[0].querySelector(".okf-trust-human") && items[1].querySelector(".okf-trust-machine") && items[2].querySelector(".okf-stale-mark") && items[3].querySelector(".okf-malformed-mark"), "a legend entry lost its glyph");
 });
 
 checkAsync("explorer: the real explorer keeps its anchored styles", async () => {
@@ -4815,7 +4832,7 @@ checkAsync("type chip glyph: a forced-colors rule gives the shapes CanvasText, a
 // checks with h.check (they run at once) and page cases with h.checkAsync
 // (they are queued and awaited with every other page case).
 const SLICE_HELPERS = Object.freeze({
-  check, assert, checkAsync, okfSite, okfShapes, siteResources, openPage, navigations,
+  check, assert, checkAsync, okfSite, okfShapes, siteResources, openPage, navigations, renderBody,
   key, type, unwrapMedia, isShown, paletteOptions, treeLink,
 });
 const CASES_DIR = path.join(__dirname, "cases");

@@ -2,6 +2,7 @@
 using System.Globalization;
 using System.Text;
 using OKF4net.Internal;
+using OKF4net.Providers;
 
 namespace OKF4net.Viewer;
 
@@ -27,14 +28,9 @@ public static class HtmlWriter
     /// <paramref name="site"/> carries a <see cref="ViewerPage.RelativeHtmlPath"/>
     /// that resolves outside <paramref name="outDir"/> (e.g. a
     /// <c>../</c>-escaping path on a hand-constructed <see cref="ViewerPage"/>);
-    /// or two pages carry ids whose <see cref="ViewerPage.RelativeHtmlPath"/>
-    /// differ only by case, or a page's path differs only by case from this
-    /// method's own generated <c>index.html</c> (§2's <see cref="ConceptId"/>
-    /// segments are case-sensitive, but two such colliding names would write
-    /// the same file on a case-insensitive output volume -- refused
-    /// unconditionally, even on a case-sensitive volume where both writes
-    /// would otherwise succeed, because a site that renders differently per
-    /// filesystem is not a site); or an explicit
+    /// or generated file paths collide with each other, required directories,
+    /// or the reserved image directory. Collisions are checked case-insensitively
+    /// on every volume before writing. An explicit
     /// <see cref="ViewerSite.GraphPagePath"/> is not one
     /// <c>[A-Za-z0-9._-]+.html</c> segment, or collides with a page, a page's
     /// folder or <c>index.html</c> (a computed one never does: spec §12.3).
@@ -49,7 +45,7 @@ public static class HtmlWriter
         // name and never walks the pages again. Once per Write, by construction.
         site = site with { GraphPagePath = graphPage };
         var lookups = new PageLookups(site);
-        GuardNoCaseCollisions(site, graphPage);
+        GuardOutputPaths(site, graphPage, outDir);
         GuardOutputDirectory(site.BundleRoot, outDir);
 
         var written = new List<string>();
@@ -70,85 +66,70 @@ public static class HtmlWriter
 
         WriteFile(outDir, root, verifiedDirs, graphPage, RenderGraph(site, graphPage), written);
 
+        var images = new ImageCopies(site.SourceBundle,
+            (path, bytes) => WriteBytes(outDir, root, verifiedDirs, path, bytes, written));
         foreach (var page in site.Pages)
         {
-            WriteFile(outDir, root, verifiedDirs, page.RelativeHtmlPath, RenderPage(site, graphPage, page, lookups), written);
+            WriteFile(outDir, root, verifiedDirs, page.RelativeHtmlPath, RenderPage(site, graphPage, page, lookups, images), written);
         }
 
         return written;
     }
 
-    /// <summary>
-    /// Rejects a site holding two pages whose <see cref="ViewerPage.RelativeHtmlPath"/>
-    /// differ only by case, or a page that collides with one of <see cref="Write"/>'s
-    /// own generated file names, before <see cref="Write"/> takes any other
-    /// action -- run first, ahead of <see cref="GuardOutputDirectory"/> and
-    /// <see cref="Directory.CreateDirectory(string)"/>, so a refused site
-    /// creates nothing on disk.
-    /// </summary>
-    /// <remarks>
-    /// Two ids that differ only by case are two concepts on a case-sensitive
-    /// bundle volume and ONE file on a case-insensitive output volume, where
-    /// the second write silently replaces the first and the index links both
-    /// entries to the survivor. Refused up front, whatever the volume: a site
-    /// that renders differently per filesystem is not a site.
-    ///
-    /// Seeded with <c>index.html</c> before any page is examined, because it
-    /// is exactly this same collision one level up: <c>Bundle</c>'s reserved-
-    /// filename check (<c>case IndexFilename:</c>) is an ordinal switch, so a
-    /// root-level <c>Index.md</c> or <c>INDEX.md</c> loads as an ordinary
-    /// concept named <c>Index</c> on a case-sensitive bundle volume, and its
-    /// page (<c>Index.html</c>) would overwrite -- or be overwritten by --
-    /// this method's own generated <c>index.html</c> on a case-insensitive
-    /// output volume. The asset files under <c>assets/</c> (the embedded
-    /// scripts, stylesheet, fonts and licence texts, and the generated
-    /// <c>okf-index.js</c>) are left out of the set: every generated page path
-    /// ends in <c>.html</c> and no asset path does (<c>HtmlWriterAssetsTests</c>
-    /// pins the second half), so no page FILE can collide with an asset file
-    /// under any string comparer -- adding entries
-    /// that can never fire would only pad the set without making it any more
-    /// honest. A page DIRECTORY can still be named like an asset (a concept
-    /// <c>assets/okf-site.js/x</c> needs a directory where the asset file
-    /// is): this guard does not catch that, and the write then fails with an
-    /// <see cref="IOException"/> rather than overwriting anything.
-    ///
-    /// The graph page's name (<paramref name="graphPage"/>, spec §12.3) is
-    /// seeded too, and a page whose first path segment is that name -- a
-    /// folder -- is refused as well. <see cref="SiteModel.FreeGraphPagePath"/>
-    /// never picks a name that trips either check, so only an explicit
-    /// <see cref="ViewerSite.GraphPagePath"/> set by a host can: a host error,
-    /// reported before anything is written.
-    /// </remarks>
-    private static void GuardNoCaseCollisions(ViewerSite site, string graphPage)
+    /// <summary>Checks every generated file and directory for collisions before writing.</summary>
+    private static void GuardOutputPaths(ViewerSite site, string graphPage, string outDir)
     {
-        var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        AddFile("index.html", "the generated index page");
+        AddFile(graphPage, "the graph page");
+        foreach (var asset in ViewerAssets.OutputFiles)
         {
-            ["index.html"] = "the generated index page",
-        };
-
-        if (!seen.TryAdd(graphPage, "the graph page"))
-        {
-            throw new ArgumentException(
-                $"the graph page '{graphPage}' would render to the same file as {seen[graphPage]}",
-                paramName: nameof(site));
+            AddFile(asset, $"asset '{asset}'");
         }
 
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outDir));
         foreach (var page in site.Pages)
         {
-            var description = $"concept '{page.Id}'";
-            if (!seen.TryAdd(page.RelativeHtmlPath, description))
+            // Hosts may supply their own page paths. Compare the same lexical
+            // destination the writer will use, including platform separators.
+            var full = Path.GetFullPath(Path.Combine(root, page.RelativeHtmlPath));
+            if (!ReparsePoints.IsWithin(root, full, StringComparison.Ordinal) || full == root)
             {
-                throw new ArgumentException(
-                    $"{seen[page.RelativeHtmlPath]} and {description} would render to the same file on a case-insensitive volume ('{page.RelativeHtmlPath}')",
-                    paramName: nameof(site));
+                throw new ArgumentException($"concept '{page.Id}' would render outside the output directory", nameof(site));
             }
 
-            var slash = page.RelativeHtmlPath.IndexOf('/');
-            if (slash > 0 && string.Equals(page.RelativeHtmlPath[..slash], graphPage, StringComparison.OrdinalIgnoreCase))
+            var path = Path.GetRelativePath(root, full).Replace(Path.DirectorySeparatorChar, '/');
+            var slash = path.IndexOf('/');
+            var first = slash < 0 ? path : path[..slash];
+            if (first.Equals(SiteModel.ImageDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException($"concept '{page.Id}' would occupy the reserved image directory ('{path}')", nameof(site));
+            }
+
+            AddFile(path, $"concept '{page.Id}'");
+        }
+
+        foreach (var (path, description) in files)
+        {
+            for (var slash = path.LastIndexOf('/'); slash > 0; slash = path.LastIndexOf('/', slash - 1))
+            {
+                var prefix = path[..slash];
+                if (files.TryGetValue(prefix, out var other))
+                {
+                    throw new ArgumentException(
+                        $"{description} needs a directory at '{prefix}', where {other} would render a file on a case-insensitive volume",
+                        nameof(site));
+                }
+            }
+        }
+
+        void AddFile(string path, string description)
+        {
+            if (!files.TryAdd(path, description))
             {
                 throw new ArgumentException(
-                    $"{description} lives in a folder named like the graph page ('{graphPage}')",
-                    paramName: nameof(site));
+                    $"{files[path]} and {description} would render to the same file on a case-insensitive volume ('{path}')",
+                    nameof(site));
             }
         }
     }
@@ -244,10 +225,10 @@ public static class HtmlWriter
     {
         foreach (var path in ViewerAssets.Paths)
         {
-            WriteBytes(outDir, root, verifiedDirs, "assets/" + path, ViewerAssets.Bytes(path), written);
+            WriteBytes(outDir, root, verifiedDirs, ViewerAssets.OutputPrefix + path, ViewerAssets.Bytes(path), written);
         }
 
-        WriteFile(outDir, root, verifiedDirs, "assets/okf-index.js", IndexScript.Render(site.Index), written);
+        WriteFile(outDir, root, verifiedDirs, ViewerAssets.IndexScriptPath, IndexScript.Render(site.Index), written);
     }
 
     private static void WriteFile(string outDir, string root, HashSet<string> verifiedDirs, string relativePath, string content, List<string> written)
@@ -386,11 +367,12 @@ public static class HtmlWriter
         return string.Concat(Enumerable.Repeat("../", depth));
     }
 
-    private static string RenderPage(ViewerSite site, string graphPage, ViewerPage page, PageLookups lookups)
+    private static string RenderPage(ViewerSite site, string graphPage, ViewerPage page, PageLookups lookups, ImageCopies images)
     {
         var prefix = RootPrefix(page.RelativeHtmlPath);
         var main = RenderPageHead(site, page, prefix, lookups) + "<div id=\"okf-body\"></div>\n";
-        return RenderShell(site, graphPage, ViewKind.Page, page.Title, prefix, page.Id.ToString(), main, RenderBacklinks(page.Backlinks), Payload(page));
+        return RenderShell(site, graphPage, ViewKind.Page, page.Title, prefix, page.Id.ToString(), main, RenderBacklinks(page.Backlinks),
+            Payload(page, images, prefix));
     }
 
     /// <summary>Lookups every concept page shares, built once per <see cref="Write"/>.</summary>
@@ -447,7 +429,7 @@ public static class HtmlWriter
             sb.Append("<li>").Append(Separator);
             if (lookups.PathById.TryGetValue(folder, out var path))
             {
-                sb.Append("<a href=\"").Append(HtmlEscape(prefix + path)).Append("\">").Append(HtmlEscape(segments[i])).Append("</a>");
+                sb.Append("<a href=\"").Append(HtmlEscape(prefix + OkfPathResolver.EncodePath(path))).Append("\">").Append(HtmlEscape(segments[i])).Append("</a>");
             }
             else
             {
@@ -488,7 +470,12 @@ public static class HtmlWriter
         }
 
         sb.Append(HtmlEscape(TrustText(head))).Append("</span>\n");
-        if (head.StaleAfterDate is { } date)
+        if (head.StaleAfterMalformedText is { } malformed)
+        {
+            sb.Append("<span class=\"okf-chip okf-chip-stale\"><span class=\"okf-chip-glyph\" data-okf-malformed></span><span class=\"okf-chip-text\">")
+              .Append(HtmlEscape(malformed)).Append("</span></span>\n");
+        }
+        else if (head.StaleAfterDate is { } date)
         {
             sb.Append("<span class=\"okf-chip okf-chip-stale\"><span class=\"okf-chip-glyph\" data-okf-stale></span><span class=\"okf-chip-text\">stale after ")
               .Append(HtmlEscape(date)).Append("</span></span>\n");
@@ -541,9 +528,10 @@ public static class HtmlWriter
 
         main.Append("<div id=\"okf-body\"></div>\n");
 
-        // The index's links already point at generated .html paths, so its
-        // rewiring table is deliberately empty.
-        var payload = BuildPayload(site.IndexMarkdown, "{}");
+        // Authorize the generated page destinations in the Markdown index.
+        var indexLinks = site.Pages.Select(page => OkfPathResolver.EncodePath(page.RelativeHtmlPath))
+            .Select(href => new ViewerLink(href, href, Exists: true));
+        var payload = BuildPayload(site.IndexMarkdown, LinkPayload(indexLinks));
         return RenderShell(site, graphPage, ViewKind.Index, "Bundle index", string.Empty, conceptId: null, main.ToString(), aside: string.Empty, payload);
     }
 
@@ -804,27 +792,33 @@ public static class HtmlWriter
         return sb.Append("</ul>\n</section>\n").ToString();
     }
 
-    private static string Payload(ViewerPage page)
+    private static string Payload(ViewerPage page, ImageCopies images, string prefix)
+    {
+        return BuildPayload(page.DisplayBody ?? page.Body, LinkPayload(page.Links), images.Payload(page, prefix));
+    }
+
+    private static string LinkPayload(IEnumerable<ViewerLink> entries)
     {
         var links = new StringBuilder("{");
-        for (var i = 0; i < page.Links.Count; i++)
+        foreach (var link in entries)
         {
-            var link = page.Links[i];
-            if (i > 0)
+            if (links.Length > 1)
             {
                 links.Append(',');
             }
 
             links.Append(HtmlSafeJson.Quote(link.RawTarget))
                  .Append(":{\"href\":").Append(HtmlSafeJson.Quote(link.Href))
-                 .Append(",\"exists\":").Append(link.Exists ? "true" : "false")
-                 .Append('}');
+                 .Append(",\"exists\":").Append(link.Exists ? "true" : "false");
+            if (link.TargetIsNonConceptFile)
+            {
+                links.Append(",\"nonConcept\":true");
+            }
+
+            links.Append('}');
         }
 
-        links.Append('}');
-        // The display body: the leading H1 that repeats the title is already
-        // in the page head (spec §11.3, C4); viewer.js renders what it gets.
-        return BuildPayload(page.DisplayBody ?? page.Body, links.ToString());
+        return links.Append('}').ToString();
     }
 
     /// <summary>
@@ -835,8 +829,145 @@ public static class HtmlWriter
     /// </summary>
     /// <param name="body">The raw markdown, quoted here (callers pass it unescaped).</param>
     /// <param name="linksJson">The already-built links object, including its braces.</param>
-    private static string BuildPayload(string body, string linksJson)
-        => $"{{\"body\":{HtmlSafeJson.Quote(body)},\"links\":{linksJson}}}";
+    /// <param name="imagesJson">The image-rewiring JSON object, when there are image destinations.</param>
+    private static string BuildPayload(string body, string linksJson, string? imagesJson = null)
+    {
+        var images = imagesJson is null ? string.Empty : ",\"images\":" + imagesJson;
+        return $"{{\"body\":{HtmlSafeJson.Quote(body)},\"links\":{linksJson}{images}}}";
+    }
+
+    /// <summary>Copies each referenced image once per write, within the OKF v0.3 §3.2 bundle boundary.</summary>
+    private sealed class ImageCopies(Bundle? bundle, Action<string, byte[]> write)
+    {
+        private readonly Dictionary<BundleKey, (string? Path, string? Note)> _copied = [];
+        private const string AsyncImageNote = "Image is unavailable from an asynchronous provider.";
+        private int _remaining = SiteModel.MaxCopiedAssetBytes;
+
+        internal string? Payload(ViewerPage page, string prefix)
+        {
+            if (page.ImageTargets.Count == 0)
+            {
+                return null;
+            }
+
+            var json = new StringBuilder("{");
+            foreach (var (raw, target) in page.ImageTargets)
+            {
+                var src = (string?)null;
+                string? note = null;
+                if (target is { Kind: PathResolutionKind.Key, Key: { } key } && bundle is not null)
+                {
+                    var copy = Copy(key, bundle);
+                    src = copy.Path is { } path ? prefix + path : null;
+                    note = copy.Note;
+                }
+                else if (target.Kind == PathResolutionKind.External
+                         && (raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                             || raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
+                {
+                    src = raw;
+                }
+
+                if (json[^1] != '{')
+                {
+                    json.Append(',');
+                }
+
+                json.Append(HtmlSafeJson.Quote(raw)).Append(":{");
+                if (src is not null)
+                {
+                    json.Append("\"src\":").Append(HtmlSafeJson.Quote(src));
+                }
+                else if (note is not null)
+                {
+                    json.Append("\"note\":").Append(HtmlSafeJson.Quote(note));
+                }
+
+                json.Append('}');
+            }
+
+            return json.Append('}').ToString();
+        }
+
+        private (string? Path, string? Note) Copy(BundleKey key, Bundle source)
+        {
+            if (_copied.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+
+            var provider = source.Provider;
+            if (!provider.Capabilities.CompletesSynchronously)
+            {
+                return _copied[key] = (null, AsyncImageNote);
+            }
+
+            byte[] bytes;
+            try
+            {
+                var max = (int)Math.Min(Math.Min(_remaining, SiteModel.MaxCopiedAssetFileBytes), source.Options.Limits.MaxObjectBytes);
+                bytes = provider is FileSystemBundleProvider fs
+                    ? ReadFileSystemImage(fs, key, max)
+                    : SyncBridge.RunCancellable(ct => ReadImageAsync(provider, key, max, ct));
+            }
+            catch (BundleObjectTooLargeException)
+            {
+                return _copied[key] = (null, "Image exceeds the copied asset budget.");
+            }
+            catch (InvalidOperationException e) when (e.Message == SyncBridge.IncompleteMessage)
+            {
+                return _copied[key] = (null, AsyncImageNote);
+            }
+            catch (Exception e) when (e is BundleProviderException or IOException or UnauthorizedAccessException)
+            {
+                return _copied[key] = (null, null);
+            }
+
+            // '~' reserves a root directory outside the names produced by SiteModel.PageSegments.
+            // Keep raster suffixes for file:// MIME lookup and use an inert suffix for other bytes.
+            var leaf = key.Segments[^1];
+            var dot = leaf.LastIndexOf('.');
+            var extension = dot >= 0 ? leaf[dot..].ToLowerInvariant() : string.Empty;
+            var suffix = extension is ".apng" or ".avif" or ".bmp" or ".gif" or ".ico" or ".jpeg" or ".jpg" or ".png" or ".webp"
+                ? extension : ".img";
+            var path = SiteModel.ImageDirectory + "/" + (_copied.Count + 1).ToString(CultureInfo.InvariantCulture) + suffix;
+            write(path, bytes);
+            _remaining -= bytes.Length;
+            return _copied[key] = (path, null);
+        }
+
+        private static byte[] ReadFileSystemImage(FileSystemBundleProvider provider, BundleKey key, int max)
+        {
+            using var obj = provider.ReadCore(key, expected: null, max);
+            return ((MemoryStream)obj.Content).ToArray();
+        }
+
+        private static async ValueTask<byte[]> ReadImageAsync(IBundleProvider provider, BundleKey key, int max, CancellationToken ct)
+        {
+            var obj = await provider.ReadAsync(key, expected: null, ct).ConfigureAwait(false);
+            await using var scope = obj.ConfigureAwait(false);
+            if (obj.Length is { } length && length > max)
+            {
+                throw new BundleObjectTooLargeException(key, length, max);
+            }
+
+            using var output = new MemoryStream();
+            var chunk = new byte[81920];
+            int read;
+            while ((read = await obj.Content.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, max - (int)output.Length + 1)), ct)
+                       .ConfigureAwait(false)) > 0)
+            {
+                if (output.Length + read > max)
+                {
+                    throw new BundleObjectTooLargeException(key, output.Length + read, max);
+                }
+
+                output.Write(chunk, 0, read);
+            }
+
+            return output.ToArray();
+        }
+    }
 
     /// <summary>The scripts at the end of the graph page's body, in this order (spec §12.5, §12.6).</summary>
     private static readonly string[] GraphScripts =

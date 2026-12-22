@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // the obsolete synchronous tool methods are the subject (#152): kept one version, bridged over a provider that completes synchronously
+using Microsoft.Extensions.AI;
 using OKF4net.Agents;
 using OKF4net.Attestation;
 
@@ -15,6 +16,73 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfWriteToolsTests
 {
+    [Fact]
+    public async Task An_old_human_review_is_not_current_after_okf_write_concept()
+    {
+        using var tmp = new TempDir();
+        var yaml = ValidFrontmatter + "generated: {at: 2020-01-01}\nverified: [{by: human:ada, at: 2021-01-01}]\n";
+        tmp.Write("note.md", $"---\n{yaml}---\nBefore.\n");
+        var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc) };
+        var functions = tools.GetTools(OkfToolMode.ReadWrite).OfType<AIFunction>().ToDictionary(f => f.Name);
+        await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "note" });
+        var result = await functions["okf_write_concept"].InvokeAsync(new AIFunctionArguments
+        {
+            ["conceptId"] = "note",
+            ["frontmatterYaml"] = yaml,
+            ["body"] = "After.",
+        });
+        Assert.StartsWith("Written", result!.ToString());
+        var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "note.md"))).Frontmatter;
+        Assert.Equal("2026-12-16T10:00:00Z", fm.GeneratedAt);
+        Assert.Null(fm.Generated?.By);
+        Assert.Single(fm.Verified);
+        Assert.Empty(fm.CurrentVerified);
+        Assert.Equal(TrustTier.Unverified, fm.TrustTier);
+        Assert.DoesNotContain("as is", functions["okf_write_concept"].JsonSchema.ToString(), StringComparison.Ordinal);
+        Assert.Contains("generated.at", functions["okf_write_concept"].Description, StringComparison.Ordinal);
+        Assert.Contains("Resend every frontmatter key shown by okf_read_concept, including extension keys (x-...), because omitted keys are removed.",
+            functions["okf_write_concept"].Description, StringComparison.Ordinal);
+    }
+
+    // v0.3 §11.2 rule 1, through the actual model-facing write tool.
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("\"\"", true)]
+    [InlineData("~", true)]
+    [InlineData("[]", true)]
+    [InlineData("{}", false)]
+    [InlineData("{by: 'human:ada', at: '2026-01-01'}", false)]
+    public async Task Write_tool_auto_stamp_generated_uses_the_shared_absence_rule(string? value, bool absent)
+    {
+        using var tmp = new TempDir();
+        var tools = new OkfBundleTools(tmp.Path)
+        {
+            UtcNow = () => new DateTime(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc),
+        };
+        var functions = tools.GetTools(OkfToolMode.ReadWrite).OfType<AIFunction>().ToDictionary(f => f.Name);
+        var yaml = ValidFrontmatter + (value is null ? "" : $"generated: {value}\n");
+        tmp.Write("note.md", $"---\n{yaml}---\nBefore.\n");
+        await functions["okf_read_concept"].InvokeAsync(new AIFunctionArguments { ["conceptId"] = "note" });
+        var result = await functions["okf_write_concept"].InvokeAsync(new AIFunctionArguments
+        {
+            ["conceptId"] = "note",
+            ["frontmatterYaml"] = yaml,
+            ["body"] = "Body.\n",
+        });
+        Assert.StartsWith("Written", result!.ToString());
+        var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "note.md"))).Frontmatter;
+        if (absent)
+        {
+            Assert.Equal(BundleConceptWriter.DefaultProducerActor, fm.Generated?.By?.Raw);
+            Assert.Equal("2026-12-11T00:00:00Z", fm.GeneratedAt);
+        }
+        else
+        {
+            Assert.Equal("2026-12-11T00:00:00Z", fm.GeneratedAt);
+            Assert.Equal(OKF4net.Yaml.YamlValue.Parse(value!).AsMapping()!.Get("by")?.AsDisplayString(), fm.Generated?.By?.Raw);
+        }
+    }
+
     private const string ValidFrontmatter =
         "type: BigQuery Table\n"
         + "title: Refunds\n"
@@ -176,20 +244,48 @@ public class OkfWriteToolsTests
 
         var result = tools.WriteConcept("tables/refunds", badYaml, "Body.\n");
 
-        Assert.Contains("line 2", result);
+        // Porting rule (ii): the YAML 1.2 reader finds the open flow sequence
+        // unterminated at the end of the text, line 3 (the old parser said line 2).
+        Assert.Contains("line 3", result);
+        Assert.Contains("a flow collection is not closed", result);
+        Assert.False(File.Exists(Path.Combine(tmp.Path, "tables", "refunds.md")));
+    }
+
+    /// <summary>
+    /// v0.3 §4: producers MUST NOT write duplicate keys. Frontmatter YAML handed to the
+    /// writer with two equal keys is refused by the reader, naming the key and both lines,
+    /// and nothing is written (row 4-5 of the 2026-11-30 gap report, whose evidence wrote
+    /// both <c>title</c> lines to disk).
+    /// </summary>
+    [Fact]
+    public void WriteConcept_frontmatter_with_a_duplicate_key_is_refused_and_writes_nothing()
+    {
+        using var tmp = new TempDir();
+        var tools = NewToolsOverFixtureCopy(tmp);
+        var duplicated = "type: BigQuery Table\ntitle: a\ntitle: b\ndescription: d\n";
+
+        var result = tools.WriteConcept("tables/refunds", duplicated, "Body.\n");
+
+        Assert.Contains("line 3: duplicate mapping key \"title\" (first at line 2)", result, StringComparison.Ordinal);
         Assert.False(File.Exists(Path.Combine(tmp.Path, "tables", "refunds.md")));
     }
 
     [Fact]
     public void WriteConcept_path_traversal_id_is_refused()
     {
+        // The bundle sits one level below the temp directory, so "../x" would land in a directory
+        // this test owns. Putting the bundle at the temp root made the target `%TEMP%\x.md`, a
+        // file a developer's machine can already hold, which failed the assertion for a reason
+        // unrelated to the refusal.
         using var tmp = new TempDir();
-        var tools = NewToolsOverFixtureCopy(tmp);
+        var bundleRoot = Path.Combine(tmp.Path, "bundle");
+        CopyDirectory(BundlePath, bundleRoot);
+        var tools = new OkfBundleTools(bundleRoot);
 
         var result = tools.WriteConcept("../x", ValidFrontmatter, "Body.\n");
 
         Assert.Contains("Error", result);
-        Assert.False(File.Exists(Path.Combine(tmp.Path, "..", "x.md")));
+        Assert.False(File.Exists(Path.Combine(tmp.Path, "x.md")));
     }
 
     // A junction/symlink placed INSIDE the bundle (e.g. bundleRoot/linked)
@@ -411,13 +507,11 @@ public class OkfWriteToolsTests
         var gen = doc.Frontmatter.Generated;
         Assert.NotNull(gen);
         Assert.Equal(BundleConceptWriter.DefaultProducerActor, gen!.Value.By!.Value.Raw);
-        Assert.StartsWith("okf4net/", gen.Value.By.Value.Raw, StringComparison.Ordinal);
-        Assert.NotEqual("okf4net/" + OkfSpec.Version, gen.Value.By.Value.Raw);
         Assert.Equal("2026-07-27T10:00:00Z", gen.Value.At);
     }
 
     [Fact]
-    public void WriteConcept_keeps_caller_supplied_generated()
+    public void WriteConcept_keeps_generated_by_and_refreshes_at()
     {
         using var tmp = new TempDir();
         var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 7, 27, 10, 0, 0, DateTimeKind.Utc) };
@@ -427,7 +521,7 @@ public class OkfWriteToolsTests
 
         var doc = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md")));
         Assert.Equal("human:ada", doc.Frontmatter.Generated!.Value.By!.Value.Raw);
-        Assert.Equal("2020-01-01T00:00:00Z", doc.Frontmatter.Generated.Value.At);
+        Assert.Equal("2026-07-27T10:00:00Z", doc.Frontmatter.Generated.Value.At);
     }
 
     // ---------------------------------------------------------------
@@ -483,6 +577,21 @@ public class OkfWriteToolsTests
         Assert.Equal("2026-07-22", changeLog.Days[0].Date);
         Assert.Equal("2026-05-28", changeLog.Days[1].Date);
         Assert.Equal("Directory Update Log", changeLog.Title);
+    }
+
+    [Fact]
+    public async Task AppendLogAsync_preserves_a_leading_block_that_cannot_be_read_as_frontmatter()
+    {
+        using var tmp = new TempDir();
+        const string Intro = "---\ntitle: Change log\ndescription: Note: something\n---\n\n# Log\n\n";
+        const string Older = "## 2026-07-21\n* First.\n";
+        var logPath = tmp.Write("log.md", Intro + Older);
+        var tools = new OkfBundleTools(tmp.Path) { UtcNow = () => new DateTime(2026, 7, 22, 0, 0, 0, DateTimeKind.Utc) };
+
+        var result = await tools.AppendLogAsync("Update", "Second.");
+
+        Assert.Equal("Appended a 'Update' entry under 2026-07-22 in log.md.", result);
+        Assert.Equal(Intro + "## 2026-07-22\n* **Update**: Second.\n\n" + Older, File.ReadAllText(logPath));
     }
 
     [Fact]
@@ -836,21 +945,14 @@ public class OkfWriteToolsTests
     }
 
     /// <summary>
-    /// <c>okf_append_log</c> reports a raw I/O failure as one line. Since lot B the log is
-    /// written by <c>BundleConceptWriter.AppendLog</c>, whose <c>Error: {message}</c> is
-    /// the exception's own text, and a .NET I/O message names the path: a bundle root whose
-    /// directory name carries a soft line terminator (NTFS and POSIX both accept them in a
-    /// name) would split the result in two lines, so the tool folds the writer's text, as
-    /// its own <c>RunTool</c> did before the delegation. Here <c>log.md</c> is held open
-    /// with <see cref="FileShare.None"/>, so the write fails with an I/O error that names
-    /// the root. The terminators are numeric
-    /// constants on purpose, like <see cref="LineSeparator"/>.
+    /// <c>okf_append_log</c> reports the log key and exception type when an exclusive lock
+    /// prevents reading. The simulated bundle root contains a soft line terminator.
     /// </summary>
     [SkippableTheory]
     [InlineData(0x2028)]
     [InlineData(0x2029)]
     [InlineData(0x0085)]
-    public void AppendLog_reports_an_io_failure_naming_a_path_with_a_soft_terminator_as_one_line(int separator)
+    public void AppendLog_omits_the_host_path_with_a_soft_terminator_from_io_errors(int separator)
     {
         using var tmp = new TempDir();
         var root = Path.Combine(tmp.Path, "a" + (char)separator + "b");
@@ -872,8 +974,7 @@ public class OkfWriteToolsTests
             result = new OkfBundleTools(root).AppendLog("Update", "entry");
         }
 
-        Assert.StartsWith("Error: ", result, StringComparison.Ordinal);
-        Assert.Contains("a b", result, StringComparison.Ordinal);
+        Assert.Equal("Error: 'log.md' could not be read (IOException)", result);
         Assert.Empty(result.Split(EveryLineTerminator).Skip(1));
     }
 
@@ -998,6 +1099,28 @@ public class OkfWriteToolsTests
         Assert.Equal(2, result.Split(EveryLineTerminator).Count(l => l.StartsWith("- ", StringComparison.Ordinal)));
     }
 
+    /// <summary>
+    /// Final review, I-1, through <c>okf_regenerate_indexes</c>: a root <c>index.md</c> whose first
+    /// line is <c>---</c> followed by a blank opens no frontmatter, and is skipped as an unreadable
+    /// root is (the tool runs the generator's silent-skip mode): the other indexes are written,
+    /// the root keeps its bytes, <c>okf_version</c> included.
+    /// </summary>
+    [Fact]
+    public async Task RegenerateIndexesAsync_leaves_a_root_index_whose_first_line_only_looks_like_a_fence_as_it_is()
+    {
+        using var tmp = new TempDir();
+        const string Root = "--- \nokf_version: \"0.2\"\n---\n\n# Knowledge\n";
+        var rootPath = tmp.Write("index.md", Root);
+        tmp.Write("a/x.md", "---\ntype: Note\ntitle: X\ndescription: x.\n---\n\nbody\n");
+        var tools = new OkfBundleTools(tmp.Path);
+
+        var result = await tools.RegenerateIndexesAsync();
+
+        Assert.Contains("Regenerated 1 index file(s):", result, StringComparison.Ordinal);
+        Assert.Contains("a/index.md", result, StringComparison.Ordinal);
+        Assert.Equal(Root, File.ReadAllText(rootPath));
+    }
+
     [Fact]
     public void RegenerateIndexes_invalidates_cache()
     {
@@ -1040,7 +1163,7 @@ public class OkfWriteToolsTests
 
         Assert.Equal(
             "Error: invalid concept id \"tables/x\\u{" + hex + "}Written tables/payroll (created).\". "
-            + "Concept ids are '/'-separated segments matching [A-Za-z0-9_][A-Za-z0-9_.-]*.",
+            + "Concept ids are '/'-separated bundle key segments without leading dots or line-unsafe characters.",
             result);
         Assert.DoesNotContain(
             result.Split(EveryLineTerminator),

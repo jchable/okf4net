@@ -7,7 +7,7 @@ tags:
   - csharp
   - type
   - public
-description_source: doc-comment
+x-okfgen-description-source: doc-comment
 generated:
   by: okfgen/0.1.0
 ---
@@ -22,4 +22,4 @@ Formats one report line.
 
 ## Contains
 
-- [Formatter.Format](/code/csharp/n/sub/formatter/format)
+- [Formatter.Format](/code/csharp/n/sub/formatter/format.md)

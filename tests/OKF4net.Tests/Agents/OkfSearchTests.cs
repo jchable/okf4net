@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // the obsolete synchronous tool methods are the subject (#152): kept one version, bridged over a provider that completes synchronously
 using OKF4net.Agents;
+using OKF4net.Providers;
+using OKF4net.Tests.Providers;
 
 namespace OKF4net.Tests.Agents;
 
@@ -13,6 +15,64 @@ namespace OKF4net.Tests.Agents;
 /// </summary>
 public class OkfSearchTests
 {
+    [Fact]
+    public async Task Fast_search_reports_all_omissions_and_keeps_hits_alongside_refresh()
+    {
+        var storage = new InMemoryBundleProvider();
+        for (var i = 0; i < 22; i++)
+        {
+            storage.Add($"note{i:D2}.md", "---\ntype: Note\ntitle: Refunds\n---\n\nrevenue");
+        }
+
+        using var handle = new BundleHandle(storage, EvictableConceptSearchTests.FastOptions(), BundleRefreshPolicy.Manual);
+        var image = await handle.GetCurrentAsync();
+        // Keep this generation available to exercise how the tool presents issues from it.
+        image.OnLoadedVersionMismatch(static () => { });
+        storage.Add("note00.md", "---\ntype: Note\n---\n\nchanged");
+        await Assert.ThrowsAsync<BundleVersionMismatchException>(async () => await image.Concepts[0].Document.GetBodyAsync());
+        var tools = new OkfBundleTools(handle);
+        storage.ClearCalls();
+
+        var empty = await tools.SearchAsync("rev");
+        Assert.Contains("Concepts scored without their body: 22.", empty);
+        Assert.Contains("No results for query 'rev'.", empty);
+        var limited = await tools.SearchAsync("refunds");
+        Assert.Contains("Concepts scored without their body: 22.", limited);
+        Assert.Contains("Concept body changed since the bundle was loaded. Refresh required.", limited);
+        Assert.Contains("note00", limited);
+        Assert.DoesNotContain("note20", limited);
+        Assert.DoesNotContain("Search unavailable.", limited);
+        Assert.Empty(storage.Calls);
+    }
+
+    [Fact]
+    public async Task Evictable_search_reports_coverage_for_zero_hits_and_withholds_partial_results()
+    {
+        var storage = new InMemoryBundleProvider().Add("a.md", "---\ntype: Note\n---\n\nneedle");
+        using var handle = new BundleHandle(storage, EvictableBodyTests.Options(), BundleRefreshPolicy.Manual);
+        var tools = new OkfBundleTools(handle);
+        var empty = await tools.SearchAsync("unknown");
+        Assert.Contains("Concepts scored without their body: 0.", empty);
+        Assert.Contains("No results for query 'unknown'.", empty);
+
+        storage.Add("a.md", "---\ntype: Note\n---\n\nchanged");
+        var failed = await tools.SearchAsync("needle");
+        Assert.Equal("Concepts scored without their body: 0.\nConcept body changed since the bundle was loaded. Refresh required.\n", failed);
+    }
+
+    [Theory]
+    [InlineData("archived", "next quarter", "unknown (archived)")]
+    [InlineData("Deprecated", "[2026-01-01]", "unknown (Deprecated)")]
+    [InlineData("[deprecated]", "{a: b}", "unknown")]
+    public async Task Search_marks_unknown_status_and_malformed_deadline(string status, string deadline, string label)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", $"---\ntype: Note\nstatus: {status}\nstale_after: {deadline}\n---\nneedle\n");
+        var text = await new OkfBundleTools(tmp.Path).SearchAsync("needle");
+        Assert.Contains($"[status {label}]", text);
+        Assert.Contains("[malformed-stale-after]", text);
+    }
+
     private static readonly string BundlePath = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "appendix_a");
 
     private static OkfBundleTools NewToolsOverFixtureCopy(TempDir tmp)

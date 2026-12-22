@@ -9,22 +9,21 @@ namespace OKF4net.Providers;
 /// case-sensitive volume holding <c>A/x.md</c>, creating <c>a/y.md</c> passes the key-by-key
 /// validation and <see cref="BundleWriteCondition.MustNotExist"/>, and the next load would
 /// discard both subtrees. So before the first byte of a creation the core asks the provider —
-/// never an image, which may be stale — whether the tree that would result is one the loader
-/// accepts under the same <see cref="BundleKeyValidator"/>:
+/// never an image, which may be stale — whether the tree that would result follows the
+/// producer rules and the storage constraints in <see cref="BundleKeyValidator"/>:
 /// <list type="bullet">
-/// <item><description>under <see cref="BundleKeyConstraints.CaseInsensitiveCollisions"/> or
-/// <see cref="BundleKeyConstraints.UnicodeFormCollisions"/>, no existing sibling of any segment
-/// of the new key differs from it but folds to the same name through
-/// <see cref="BundleKeyValidator.FoldSegment"/> — the loader's own fold, not a second one;</description></item>
+/// <item><description>The OKF v0.3 §6 producer rule against introducing case twins applies under
+/// either policy. The check uses <see cref="BundleKeyValidator.FoldSegment"/> and also folds
+/// Unicode forms under <see cref="BundleKeyConstraints.UnicodeFormCollisions"/>;</description></item>
 /// <item><description>under <see cref="BundleKeyConstraints.FileDirectoryConflict"/>, no proper
 /// prefix of the new key is an existing object, and no object exists under the new key taken
 /// as a prefix.</description></item>
 /// </list>
-/// A validator that sets none of these flags needs no check, and none is made.
-/// <para><b>What it reads.</b> When names fold, one listing of the whole bundle
-/// (<see cref="IBundleProvider.EnumerateAsync"/> with no prefix): the children of every parent prefix
-/// of the new key are in it, and so are the objects on and under its path. Otherwise one
-/// <see cref="IBundleProvider.ExistsAsync"/> per proper prefix and one listing under the key itself.
+/// <para><b>What it reads.</b> On a filesystem, only the siblings on the target path.
+/// For other providers, one listing of the whole bundle
+/// (<see cref="Bundle.EnumerateForBundle"/> with no prefix, pruning dot directories when supported,
+/// OKF v0.3 §3.2 rule 4): the children of every parent prefix
+/// of the new key are in it, and so are the objects on and under its path.
 /// Every listed entry counts against <see cref="BundleLimits.MaxEntries"/>, enforced here even
 /// when the provider ignores it (spec §6). A provider exception propagates; but a provider may
 /// answer "absent" for a listing it is denied (<see cref="IBundleProvider.ExistsAsync"/>), so this
@@ -55,45 +54,24 @@ internal static class BundleTreeCheck
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(limits);
-        var folds = validator.Effective.HasFlag(BundleKeyConstraints.CaseInsensitiveCollisions)
-            || validator.Effective.HasFlag(BundleKeyConstraints.UnicodeFormCollisions);
+        // The creation rule applies even when the provider can load both case spellings.
+        var creation = new BundleKeyValidator(
+            validator.Effective | BundleKeyConstraints.CaseInsensitiveCollisions, BundleKeyPolicy.Native);
         var fileDirectory = validator.Effective.HasFlag(BundleKeyConstraints.FileDirectoryConflict);
-        if (folds)
-        {
-            return await CheckAgainstListingAsync(provider, validator, key, limits, fileDirectory, ct).ConfigureAwait(false);
-        }
-
-        return fileDirectory ? await CheckPrefixesAsync(provider, key, limits, ct).ConfigureAwait(false) : null;
+        return await CheckAgainstListingAsync(provider, creation, key, limits, fileDirectory, ct).ConfigureAwait(false);
     }
 
-    /// <summary>Without folding: an exact object on a proper prefix, or an object under the key.</summary>
-    private static async ValueTask<string?> CheckPrefixesAsync(IBundleProvider provider, BundleKey key, BundleLimits limits, CancellationToken ct)
-    {
-        for (var depth = 1; depth < key.Segments.Count; depth++)
-        {
-            var prefix = BundleKey.FromSegments([.. key.Segments.Take(depth)]);
-            if (await provider.ExistsAsync(prefix, ct).ConfigureAwait(false))
-            {
-                return PrefixIsObject(key, prefix.ToString());
-            }
-        }
-
-        await foreach (var listing in provider.EnumerateAsync(key, limits, ct).WithCancellation(ct).ConfigureAwait(false))
-        {
-            return ObjectsUnder(key, listing.RawName); // the first one is enough
-        }
-
-        return null;
-    }
-
-    /// <summary>With folding: one listing of the bundle answers the three questions; the shallowest conflict is reported.</summary>
+    /// <summary>One listing answers the three questions; the shallowest conflict is reported.</summary>
     private static async ValueTask<string?> CheckAgainstListingAsync(IBundleProvider provider, BundleKeyValidator validator, BundleKey key, BundleLimits limits, bool fileDirectory, CancellationToken ct)
     {
         var segments = key.Segments;
         var folded = segments.Select(validator.FoldSegment).ToArray();
         (int Level, int Kind, string Name)? found = null;
         var count = 0;
-        await foreach (var listing in provider.EnumerateAsync(null, limits, ct).WithCancellation(ct).ConfigureAwait(false))
+        var neighbors = provider is FileSystemBundleProvider filesystem
+            ? SyncAsyncEnumerable.Create(() => filesystem.EnumerateCreationNeighbors(key, limits, ct), ct)
+            : Bundle.EnumerateForBundle(provider, null, limits, ct);
+        await foreach (var listing in neighbors.WithCancellation(ct).ConfigureAwait(false))
         {
             if (++count > limits.MaxEntries)
             {

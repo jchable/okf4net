@@ -1,6 +1,6 @@
 # OKF4net.Catalog
 
-A catalog of [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)
+A catalog of [Open Knowledge Format (OKF) v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
 knowledge bundles for .NET: a hot-reloadable `catalog.json` manifest naming
 one or more bundles as *sources*, and a resolver that searches every enabled
 source and returns results grouped by source.
@@ -274,6 +274,36 @@ A snapshot built by hand, or by `CatalogManifestParser.TryParse`, carries no
 handle: a resolver then resolves the source's path and loads at each request,
 as before.
 
+Set `BodyOptionsFor` to opt a knowledge source into evictable bodies. It
+composes with `MemoryCeilingFor` and the catalog's `LoadOptions`.
+Invalid body settings report `CatalogDiagnosticCode.InvalidBodyOptions`
+when the catalog reads the host configuration.
+
+```csharp
+using OKF4net.Catalog;
+using OKF4net.Providers;
+
+using var catalog = new FileKnowledgeCatalog(new KnowledgeCatalogOptions
+{
+    CatalogRoot = Path.GetFullPath("./knowledge"),
+    CatalogFilePath = Path.GetFullPath("./knowledge/catalog.json"),
+    MemoryCeilingFor = source => source.Id == "warehouse" ? 128L * 1024 * 1024 : null,
+    BodyOptionsFor = source => source.Id == "warehouse"
+        ? new BundleBodyOptions { Storage = BundleBodyStorageMode.Evictable, MaxCacheBytes = 32L * 1024 * 1024 }
+        : null,
+});
+```
+
+Evictable search is exact. N cold eligible concepts cost N provider reads on
+a complete search, up to `Limits.MaxConcurrentRequests` in parallel.
+`KnowledgeSearchResult.BodyCoverage` is populated for every search over an
+evictable image, including a complete search with no passages. Its `Diagnostic`
+is populated only when the source could not be searched or coverage is
+incomplete. A required read failure withholds that source's ranked hits.
+Resolvers expose typed coverage on `KnowledgeContext.BodyCoverage`, preserve
+the diagnostics alongside `SourceStale`, and omit `NoMatches` when body coverage
+was incomplete. Memory scopes keep their resident body storage.
+
 A reload that fails does not lose a source: its last good image is served and
 the search reports `KnowledgeDiagnosticCode.SourceStale` (the exception type
 of the cause, `BundleAccessRefusedException` or `DirectoryNotFoundException` for
@@ -307,11 +337,11 @@ exception type only). Credentials never travel through the manifest: the host
 gives them to the factory. A `role:"memory"` source must stay on the
 filesystem (`IllegalMemoryProvider`).
 
-A bundle embedded in an assembly
-([OKF4net.Providers.EmbeddedResources](https://www.nuget.org/packages/OKF4net.Providers.EmbeddedResources))
-has no built-in factory yet ([#236](https://github.com/jchable/okf4net/issues/236)):
-that package's README shows the few lines of one a host registers, the
-assembly passed by the host, never named by the manifest.
+Two factories ship as separate packages:
+[`OKF4net.Catalog.EmbeddedResources`](../OKF4net.Catalog.EmbeddedResources/README.md)
+for a bundle embedded in an assembly the host passes, never one the manifest
+names, and [`OKF4net.Catalog.S3`](../OKF4net.Catalog.S3/README.md) for a bundle
+in S3, over connections the host declares.
 
 ### Deleting a memory scope
 
@@ -360,8 +390,10 @@ under `memory-user/` and `memory-session/`. No other identifier changes.
 
 - Bundles under the catalog root unless the host registers a provider
   factory (see above); no provider factory but the filesystem ships with
-  this package (an embedded-resource one is #236), and memory sources named
-  in `catalog.json` are always on the filesystem.
+  this package — the embedded-resource and S3 ones are the separate packages
+  [`OKF4net.Catalog.EmbeddedResources`](../OKF4net.Catalog.EmbeddedResources/README.md)
+  and [`OKF4net.Catalog.S3`](../OKF4net.Catalog.S3/README.md) — and memory
+  sources named in `catalog.json` are always on the filesystem.
 - One shared catalog per `FileKnowledgeCatalog` instance.
 - No semantic/fuzzy deduplication — two concepts with similar content in
   genuinely different bundles are both returned. Only under the two merged

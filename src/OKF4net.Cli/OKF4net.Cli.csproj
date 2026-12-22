@@ -34,7 +34,7 @@
     <ToolCommandName>okf</ToolCommandName>
     <PackageId>OKF4net.Cli</PackageId>
     <Authors>Julien CHABLE</Authors>
-    <Description>okf, the OKF (Open Knowledge Format) v0.2 command-line validator, as a .NET tool: validate, audit, verify, index, graph and format knowledge bundles, and gate CI on them.</Description>
+    <Description>okf, the OKF (Open Knowledge Format) v0.3 command-line validator, as a .NET tool: validate, audit, verify, index, graph and format knowledge bundles, and gate CI on them.</Description>
     <Copyright>Copyright 2026 Julien CHABLE</Copyright>
     <PackageLicenseExpression>LGPL-3.0-or-later</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -77,6 +77,11 @@
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="\" />
     <None Include="..\..\NOTICE" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- For the checks no command line can reach, such as OkfCli.FormatChecked. -->
+    <InternalsVisibleTo Include="OKF4net.Tests" />
   </ItemGroup>
 
   <ItemGroup>

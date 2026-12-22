@@ -4,6 +4,8 @@ using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using OKF4net.Agents;
 using OKF4net.Catalog;
+using OKF4net.Providers;
+using OKF4net.Tests.Providers;
 
 namespace OKF4net.Tests.Agents;
 
@@ -29,6 +31,82 @@ namespace OKF4net.Tests.Agents;
 /// </remarks>
 public class OkfContextProviderTests
 {
+    private const string StaleNotice = "Note: the bundle is stale. This result may reflect the last copy that loaded.\n";
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1000)]
+    public async Task Fast_context_keeps_coverage_even_when_a_detail_cannot_be_injected(int budget)
+    {
+        var storage = new InMemoryBundleProvider()
+            .Add("a.md", "---\ntype: Note\ntitle: Needle\n---\n\nneedle");
+        using var handle = new BundleHandle(storage, EvictableConceptSearchTests.FastOptions(), BundleRefreshPolicy.Manual);
+        _ = await handle.GetCurrentAsync();
+        storage.FailReadOf("a.md", new IOException("private provider endpoint"));
+        var provider = new OkfContextProvider(new OkfBundleTools(handle), new OkfContextProviderOptions { TokenBudget = budget });
+        var result = await provider.ProvideForTest(BuildInvokingContext("needle"), CancellationToken.None);
+        var text = Assert.Single(result.Messages!).Text;
+        const string coverage = "Concepts scored without their body: 1.\n";
+        Assert.StartsWith(coverage, text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Search unavailable.", text);
+        Assert.DoesNotContain("private", text);
+        if (budget == 1)
+        {
+            Assert.Equal(coverage, text);
+        }
+        else
+        {
+            Assert.Contains("A required concept body could not be read. Please try again.", text);
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1000)]
+    public async Task Evictable_context_pins_the_index_and_bodies_and_prefers_status_to_content(int budget)
+    {
+        var storage = new InMemoryBundleProvider()
+            .Add("index.md", "# Old index")
+            .Add("a.md", "---\ntype: Note\n---\n\nneedle");
+        using var handle = new BundleHandle(storage, EvictableBodyTests.Options(), BundleRefreshPolicy.Manual);
+        _ = await handle.GetCurrentAsync();
+        storage.Add("index.md", "# New index");
+        storage.FailReadOf("a.md", new IOException("private\nprovider\vendpoint"));
+        var provider = new OkfContextProvider(new OkfBundleTools(handle), new OkfContextProviderOptions { TokenBudget = budget });
+        var result = await provider.ProvideForTest(BuildInvokingContext("needle"), CancellationToken.None);
+        var text = Assert.Single(result.Messages!).Text;
+        const string statuses = StaleNotice + "Concepts scored without their body: 0.\nA required concept body could not be read. Search unavailable.\nRoot index unavailable at the loaded version. Showing the bundle listing.\n";
+        Assert.StartsWith(statuses, text, StringComparison.Ordinal);
+        Assert.DoesNotContain("private", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("New index", text, StringComparison.Ordinal);
+        if (budget == 1)
+        {
+            Assert.Equal(statuses, text);
+        }
+        else
+        {
+            Assert.Contains("<okf-context", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(StaleMode.Use, true)]
+    [InlineData(StaleMode.Strict, false)]
+    [InlineData(StaleMode.Tolerate, false)]
+    public async Task Context_respects_the_unreadable_deadline_policy(StaleMode mode, bool admitted)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", "---\ntype: Note\nstatus: archived\nstale_after: next quarter\n---\nneedle\n");
+        var provider = new OkfContextProvider(new OkfBundleTools(tmp.Path), new OkfContextProviderOptions
+        {
+            StalePolicy = new StalePolicy(mode, 365),
+        });
+        var context = await provider.ProvideForTest(BuildInvokingContext("needle"), CancellationToken.None);
+        var text = string.Join("\n", context.Messages?.Select(m => m.Text) ?? []);
+        Assert.Equal(admitted, text.Contains("status: unknown (archived)", StringComparison.Ordinal));
+        Assert.Equal(admitted, text.Contains("malformed-stale-after", StringComparison.Ordinal));
+    }
+
     private static readonly string BundlePath = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "appendix_a");
 
     private static OkfBundleTools NewToolsOverFixtureCopy(TempDir tmp)
@@ -212,8 +290,8 @@ public class OkfContextProviderTests
     /// injected context was the only place that detail ever surfaced, so
     /// removing it there without a replacement channel would trade a leak for
     /// an undiagnosable failure. For a reload that fails after a successful load
-    /// the previous image stays served (spec §5.2, lot C): the model reads its
-    /// context as usual, <see cref="BundleHandle.IsStale"/> says so,
+    /// the previous image stays served (spec §5.2, lot C): the injected
+    /// context carries a notice while <see cref="BundleHandle.IsStale"/> is set,
     /// <see cref="BundleHandle.LastLoadError"/> carries the failure (path in its
     /// inner exception), and the host's <c>OnInternalError</c> receives that
     /// same exception, once per assembly while the failure lasts.
@@ -233,7 +311,7 @@ public class OkfContextProviderTests
         var result = await provider.ProvideForTest(BuildInvokingContext("orders"), CancellationToken.None);
 
         var text = Assert.Single(result.Messages!).Text;
-        Assert.StartsWith("<okf-context", text, StringComparison.Ordinal);
+        Assert.StartsWith(StaleNotice + "\n<okf-context", text, StringComparison.Ordinal);
         Assert.DoesNotContain(tmp.Path, text, StringComparison.Ordinal);
         Assert.True(tools.Handle.IsStale);
         // The library-authored message names no host path (spec §7); the raw cause does.
@@ -483,7 +561,7 @@ public class OkfContextProviderTests
         var result = await provider.ProvideForTest(BuildInvokingContext("orders"), CancellationToken.None);
 
         var text = Assert.Single(result.Messages!).Text;
-        Assert.StartsWith("<okf-context", text, StringComparison.Ordinal);
+        Assert.StartsWith(StaleNotice + "\n<okf-context", text, StringComparison.Ordinal);
         Assert.True(tools.Handle.IsStale);
     }
 

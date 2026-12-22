@@ -210,7 +210,7 @@ internal static class ReparsePoints
             attributes = own;
             return EntryState.Plain;
         }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException || IsAbsentVolumeOrShare(e))
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException || StorageFailure.IsAbsentVolumeOrShare(e))
         {
             return EntryState.Absent;
         }
@@ -219,25 +219,6 @@ internal static class ReparsePoints
             return EntryState.Uninspectable;
         }
     }
-
-    /// <summary>HRESULT of a Win32 <c>ERROR_NOT_READY</c> (21): the drive holds no volume.</summary>
-    private const int HResultNotReady = unchecked((int)0x80070015);
-
-    /// <summary>HRESULT of a Win32 <c>ERROR_BAD_NETPATH</c> (53): the network path (server) was not found.</summary>
-    private const int HResultBadNetPath = unchecked((int)0x80070035);
-
-    /// <summary>HRESULT of a Win32 <c>ERROR_BAD_NET_NAME</c> (67): the network name (share) was not found.</summary>
-    private const int HResultBadNetName = unchecked((int)0x80070043);
-
-    /// <summary>
-    /// <c>true</c> for the Windows I/O errors that mean "nothing is there" but
-    /// arrive as a plain <see cref="IOException"/> -- see
-    /// <see cref="IsReparsePointOrUninspectable"/>'s remarks. Matched on the
-    /// exact type, so no <see cref="IOException"/> subclass carrying one of
-    /// these codes for another reason is swept in.
-    /// </summary>
-    private static bool IsAbsentVolumeOrShare(Exception e) =>
-        e.GetType() == typeof(IOException) && e.HResult is HResultNotReady or HResultBadNetPath or HResultBadNetName;
 
     /// <summary>
     /// Resolves <paramref name="root"/> to a full path with any trailing
@@ -667,26 +648,34 @@ internal static class ReparsePoints
     /// <returns>The resolved key, or the lexical one if resolution failed.</returns>
     internal static string ResolveLockKey(string root)
     {
+        TryResolveLockKey(root, out var key);
+        return key;
+    }
+
+    /// <summary>Resolves the write-lock key, reporting whether the path walk established it.</summary>
+    internal static bool TryResolveLockKey(string root, out string key)
+    {
         var lexical = CanonicalizeRoot(root);
         // What every failure path returns: the lexical path in its normalized
         // namespace spelling, so \\?\C:\x and C:\x still share one lock when
         // resolution fails. Plain lexical only if normalizing is itself refused.
-        var fallback = lexical;
+        key = lexical;
         try
         {
             var current = NormalizeNamespaceForLockKey(lexical);
-            fallback = current;
+            key = current;
             for (var round = 0; round < MaxLockKeyRounds; round++)
             {
                 if (!TryResolveThroughReparsePoints(current, out var resolved))
                 {
-                    return fallback;
+                    return false;
                 }
 
                 var next = NormalizeNamespaceForLockKey(resolved);
                 if (string.Equals(next, current, StringComparison.Ordinal))
                 {
-                    return next;
+                    key = next;
+                    return true;
                 }
 
                 current = next;
@@ -697,7 +686,7 @@ internal static class ReparsePoints
             // A resolved target the BCL refuses as a path: fall back below.
         }
 
-        return fallback;
+        return false;
     }
 
     /// <summary>

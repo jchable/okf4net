@@ -2,6 +2,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using OKF4net.Internal;
+using OKF4net.Providers;
 
 namespace OKF4net;
 
@@ -34,7 +35,7 @@ public sealed class ConceptId : IEquatable<ConceptId>, IComparable<ConceptId>, I
     /// </summary>
     private ConceptId(List<string> segments)
     {
-        Segments = new ReadOnlyCollection<string>(segments);
+        Segments = new SnapshotList<string>(segments);
     }
 
     /// <summary>
@@ -156,10 +157,10 @@ public sealed class ConceptId : IEquatable<ConceptId>, IComparable<ConceptId>, I
     /// </summary>
     public string ToPath(string bundleRoot)
     {
-        var parts = new List<string> { bundleRoot };
-        parts.AddRange(Segments.Take(Segments.Count - 1));
-        parts.Add(Name + ".md");
-        return Path.Combine(parts.ToArray());
+        ArgumentNullException.ThrowIfNull(bundleRoot);
+        var path = string.Join(Path.DirectorySeparatorChar, Segments) + ".md";
+        // A provider-independent key can start with a drive-like segment on Windows.
+        return Path.IsPathRooted(path) ? Path.Join(bundleRoot, path) : Path.Combine(bundleRoot, path);
     }
 
     /// <summary>The key of this concept's document: its parents, then <c>Name.md</c> (spec §2).</summary>
@@ -187,44 +188,33 @@ public sealed class ConceptId : IEquatable<ConceptId>, IComparable<ConceptId>, I
     }
 
     /// <summary>
-    /// Validates a single path segment against the rule
-    /// <c>[A-Za-z0-9_][A-Za-z0-9_.\-]*</c>.
+    /// Validates a single bundle key segment, excluding dot names (OKF v0.3 §2, §3.2).
     /// </summary>
     /// <exception cref="ConceptIdException">The segment is empty or malformed.</exception>
     public static void ValidateSegment(string segment)
     {
-        if (segment.Length == 0 || !IsValidFirstChar(segment[0]))
+        if (segment.Contains('/') || BundleNames.HasDotSegment(segment) || !BundleKey.TryParse(segment, out _, out _))
         {
             throw new ConceptIdException($"Invalid concept id segment: {DebugQuote.Quote(segment)}");
-        }
-
-        for (var i = 1; i < segment.Length; i++)
-        {
-            if (!IsValidLaterChar(segment[i]))
-            {
-                throw new ConceptIdException($"Invalid concept id segment: {DebugQuote.Quote(segment)}");
-            }
         }
     }
 
     /// <summary>
-    /// Normalizes a free-form string into a segment that always passes <see cref="ValidateSegment"/>.
+    /// Normalizes a free-form string into an ASCII slug for producers.
     ///
     /// Algorithm, in order: (1) full-Unicode case-fold via
     /// <see cref="OKF4net.Internal.UnicodeCaseFold.ToLowercase"/> (not <c>string.ToLowerInvariant</c>,
-    /// which misses Final_Sigma and İ); (2) map each character to itself if it satisfies
-    /// <see cref="IsValidLaterChar"/>, otherwise to <c>'-'</c>; (3) collapse every run of 2+ <c>'-'</c>
+    /// which misses Final_Sigma and İ); (2) keep ASCII letters, digits, <c>_</c>, <c>.</c>
+    /// and <c>-</c>, and map other characters to <c>'-'</c>; (3) collapse every run of 2+ <c>'-'</c>
     /// (whether original or substituted) into one; (4) strip characters from the front while the
-    /// first character fails <see cref="IsValidFirstChar"/> (a leading <c>'-'</c> or <c>'.'</c>) —
-    /// nothing is trimmed from the end, since a trailing <c>'-'</c>/<c>'.'</c> is a valid
-    /// <see cref="IsValidLaterChar"/>. Operates on <see cref="char"/> (UTF-16 code units, not code
+    /// first character is <c>'-'</c> or <c>'.'</c>; (5) if the slug exceeds the segment limit,
+    /// truncate it to that limit and remove trailing <c>'-'</c> and <c>'.'</c> from the cut.
+    /// Operates on <see cref="char"/> (UTF-16 code units, not code
     /// points): a surrogate pair (e.g. an emoji) simply becomes two adjacent substitutions, merged by
     /// step 3 like any other run.
     ///
     /// Does not attempt transliteration: a non-ASCII letter (e.g. an accented or non-Latin character)
-    /// is replaced by <c>'-'</c>, not folded to an ASCII approximation — seeded from the ASCII-only
-    /// rule <see cref="ValidateSegment"/> already enforces (see the design spec and the upstream
-    /// issue tracking whether that restriction should ever be relaxed).
+    /// is mapped to <c>'-'</c>.
     /// </summary>
     /// <exception cref="ConceptIdException">The result, after normalization, is an empty string.</exception>
     public static string Slugify(string input)
@@ -236,7 +226,7 @@ public sealed class ConceptId : IEquatable<ConceptId>, IComparable<ConceptId>, I
         var mapped = new System.Text.StringBuilder(folded.Length);
         foreach (var c in folded)
         {
-            mapped.Append(IsValidLaterChar(c) ? c : '-');
+            mapped.Append(CatalogIdentifier.IsLaterCharacter(c) ? c : '-');
         }
 
         var collapsed = new System.Text.StringBuilder(mapped.Length);
@@ -255,7 +245,7 @@ public sealed class ConceptId : IEquatable<ConceptId>, IComparable<ConceptId>, I
 
         var candidate = collapsed.ToString();
         var start = 0;
-        while (start < candidate.Length && !IsValidFirstChar(candidate[start]))
+        while (start < candidate.Length && !CatalogIdentifier.IsFirstCharacter(candidate[start]))
         {
             start++;
         }
@@ -266,13 +256,10 @@ public sealed class ConceptId : IEquatable<ConceptId>, IComparable<ConceptId>, I
             throw new ConceptIdException($"Cannot derive a non-empty concept id segment from {DebugQuote.Quote(input)}.");
         }
 
-        return result;
+        return result.Length <= BundleKey.MaxUtf8Bytes
+            ? result
+            : result.AsSpan(0, BundleKey.MaxUtf8Bytes).TrimEnd(".-").ToString();
     }
-
-    private static bool IsValidFirstChar(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';
-
-    private static bool IsValidLaterChar(char c) =>
-        char.IsAsciiLetterOrDigit(c) || c == '_' || c == '.' || c == '-';
 
     /// <inheritdoc/>
     public override string ToString() => string.Join("/", Segments);

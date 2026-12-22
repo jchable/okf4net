@@ -98,12 +98,20 @@ export default function Mcp() {
                   concepts needing attention
                 </>,
               ],
-              ['okf_write_concept', 'Create or update a concept — producer validation first (§11)'],
+              [
+                'okf_write_concept',
+                <>
+                  Create or update a concept with producer validation (§11). Resend every frontmatter key shown by{' '}
+                  <code>okf_read_concept</code>, including <code>x-...</code> extension keys, because omitted keys are removed.
+                </>,
+              ],
               [
                 'okf_verify',
                 <>
                   Record a review (§5.2) — adds or replaces a <code>{'{by, at}'}</code> entry in a concept's{' '}
-                  <code>verified</code> list
+                  <code>verified</code> list. If the whole trimmed input matches an existing concept ID, verify that
+                  concept alone. Otherwise split on commas and newlines and trim each ID. Pass an ID containing a comma
+                  by itself.
                 </>,
               ],
               [
@@ -118,7 +126,7 @@ export default function Mcp() {
                   Rewrite every <code>index.md</code> (§8)
                 </>,
               ],
-              ['okf_validate_bundle', 'Conformance report (§11)'],
+              ['okf_validate_bundle', 'Validate the bundle against OKF v0.3 conformance (§11). Returns the diagnostics report.'],
               ['okf_changes_since', 'What changed since an ISO date, across every log'],
               [
                 'okf_get_computation',
@@ -219,6 +227,11 @@ export default function Mcp() {
             <code>.cursor/mcp.json</code> (one project):
           </p>
           <pre className="block" dangerouslySetInnerHTML={{ __html: cursorConfigHtml }} />
+          <p>
+            In <strong>VS Code</strong> (agent mode), the same server goes in a workspace <code>.mcp.json</code>{' '}
+            (a top-level <code>mcpServers</code> object with <code>"type": "stdio"</code>) or in the editor-managed{' '}
+            <code>.vscode/mcp.json</code> (a <code>servers</code> object); the server README has both snippets.
+          </p>
           <p>
             The essentials for any client are the same three: run <code>okf-mcp</code>, pass the bundle path as the
             first argument (or set <code>OKF_BUNDLE_ROOT</code>), and let it talk MCP over stdio.

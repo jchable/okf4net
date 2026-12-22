@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\CommitLockTestCache.cs" Link="Providers\CommitLockTestCache.cs" />
     <Using Include="Xunit" />
   </ItemGroup>
 
@@ -32,6 +33,8 @@
     <ProjectReference Include="..\..\src\OKF4net.Viewer\OKF4net.Viewer.csproj" />
     <ProjectReference Include="..\..\src\OKF4net.Providers.EmbeddedResources\OKF4net.Providers.EmbeddedResources.csproj" />
     <ProjectReference Include="..\..\src\OKF4net.Providers.S3\OKF4net.Providers.S3.csproj" />
+    <ProjectReference Include="..\..\src\OKF4net.Catalog.EmbeddedResources\OKF4net.Catalog.EmbeddedResources.csproj" />
+    <ProjectReference Include="..\..\src\OKF4net.Catalog.S3\OKF4net.Catalog.S3.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -48,6 +51,8 @@
       TestProcessTests.cs uses its "sleep" mode as a process tree that never ends by itself.
     -->
     <ProjectReference Include="..\S3HostileEnvProbe\S3HostileEnvProbe.csproj" ReferenceOutputAssembly="false" />
+    <!-- Built, never referenced, for Providers/FileSystemBundleProviderProcessTests.cs. -->
+    <ProjectReference Include="..\FileSystemCommitProbe\FileSystemCommitProbe.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <!--

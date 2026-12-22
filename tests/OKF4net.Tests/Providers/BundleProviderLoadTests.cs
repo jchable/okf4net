@@ -11,7 +11,7 @@ public class BundleProviderLoadTests
     // 79 UTF-8 bytes; the "big" fixtures below are 115 and 227 — the bound used with them is 100.
     private const string Orders = "---\ntype: Table\ntitle: Orders\ndescription: One row per order.\n---\n\nSee [customers](/tables/customers.md).\n";
     private const string Customers = "---\ntype: Table\ntitle: Customers\ndescription: One row per customer.\n---\n\nBody.\n";
-    private const string Broken = "---\ntype: Note\nk: *a\n---\nbody\n"; // a YAML alias: the subset rejects it → ParseErrors
+    private const string Broken = "---\ntype: Note\nk: *a\n---\nbody\n"; // an alias with no anchor: the reader rejects it → ParseErrors
 
     private static string Sha(string s) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
     private static readonly BundleLoadOptions StrictOptions = new() { KeyPolicy = BundleKeyPolicy.Strict };
@@ -177,24 +177,19 @@ public class BundleProviderLoadTests
     [Theory]
     [InlineData(BundleKeyPolicy.Native)]
     [InlineData(BundleKeyPolicy.Strict)]
-    public void A_double_slash_path_names_an_in_root_key_even_under_the_windows_constraints(BundleKeyPolicy policy)
+    public void A_double_slash_path_is_external_even_when_an_in_root_key_exists(BundleKeyPolicy policy)
     {
         var p = new InMemoryBundleProvider(BundleKeyConstraintSets.Windows)
-            .Add("c/rev.md", "---\ntype: Attested Computation\n---\n");
+            .Add("c/rev.md", "---\ntype: Attested Computation\n---\n")
+            .Add("server/share/x.sql", "inside");
         var bundle = Bundle.Load(p, new BundleLoadOptions { KeyPolicy = policy });
         var concept = bundle.Get(ConceptId.Parse("c/rev"))!;
+        p.ClearCalls();
 
-        // Missing, not Unsafe: the path is looked up as an object of the bundle (no key is handed out).
         Assert.True(bundle.TryResolveResourceKey(concept, "//server/share/x.sql", out var key, out var status));
-        Assert.Equal(ResourceResolutionStatus.Missing, status);
+        Assert.Equal(ResourceResolutionStatus.Url, status);
         Assert.Null(key);
-
-        // It is a plain object of the bundle: once present, it resolves.
-        p.Add("server/share/x.sql", "inside");
-        Assert.True(bundle.TryResolveResourceKey(concept, "//server/share/x.sql", out key, out status));
-        Assert.Equal(ResourceResolutionStatus.Resolved, status);
-        Assert.Equal(BundleKey.Parse("server/share/x.sql"), key);
-        Assert.Equal("inside", bundle.ReadResourceText(key!));
+        Assert.Empty(p.Calls);
     }
 
     [Fact]
@@ -626,28 +621,22 @@ public class BundleProviderLoadTests
         return bundle;
     }
 
-    /// <summary>
-    /// Where a colon is an ordinary name character (the Linux and macOS native sets), a value
-    /// whose first segment looks like a drive is a name like any other, as it was on
-    /// <c>dev</c>: <c>a:b.sql</c> and <c>C:x.sql</c> resolve when they exist, and
-    /// <c>C:/Windows/win.ini</c> is simply missing.
-    /// </summary>
     [Theory]
     [InlineData("Linux")]
     [InlineData("MacOS")]
-    public void Where_a_colon_is_a_name_character_a_drive_shaped_path_is_an_ordinary_name(string os)
+    public void A_colon_in_a_posix_path_must_be_disambiguated_from_a_uri_scheme(string os)
     {
         var native = os == "Linux" ? BundleKeyConstraintSets.Linux : BundleKeyConstraintSets.MacOS;
         var bundle = LoadWithDriveShapedNames(native, BundleLoadOptions.Default, out var concept);
 
-        foreach (var (raw, expected) in new[] { ("a:b.sql", "a:b.sql"), ("/a:b.sql", "a:b.sql"), ("C:x.sql", "C:x.sql"), ("/C:x.sql", "C:x.sql") })
+        foreach (var (raw, expected) in new[] { ("/a%3Ab.sql", "a:b.sql"), ("/a:b.sql", "a:b.sql"), ("../C:x.sql", "C:x.sql"), ("/C:x.sql", "C:x.sql") })
         {
             Assert.True(bundle.TryResolveResourceKey(concept, raw, out var key, out var status));
             Assert.Equal(ResourceResolutionStatus.Resolved, status);
             Assert.Equal(BundleKey.Parse(expected), key);
         }
 
-        foreach (var raw in new[] { "C:/Windows/win.ini", "/C:/Windows/win.ini", "e:q.sql", "C:/x/" })
+        foreach (var raw in new[] { "/C:/Windows/win.ini", "/e:q.sql", "./C:/x/" })
         {
             Assert.True(bundle.TryResolveResourceKey(concept, raw, out var key, out var status));
             Assert.Equal(ResourceResolutionStatus.Missing, status);
@@ -657,16 +646,11 @@ public class BundleProviderLoadTests
         Assert.Equal("select 1", bundle.ReadResourceText(BundleKey.Parse("a:b.sql")));
     }
 
-    /// <summary>
-    /// Where a colon cannot be a name character — the Windows native set, and <c>Strict</c>
-    /// on any set — the key policy refuses every drive-shaped value: <c>Unsafe</c>, whether or
-    /// not an object of that name exists, and a direct read is refused by the same guard.
-    /// </summary>
     [Theory]
     [InlineData("Windows", false)]
     [InlineData("Linux", true)]
     [InlineData("MacOS", true)]
-    public void Under_windows_constraints_or_strict_a_drive_shaped_path_is_unsafe(string os, bool strict)
+    public void Under_windows_constraints_or_strict_a_local_path_with_a_colon_is_unsafe(string os, bool strict)
     {
         var native = os switch
         {
@@ -676,7 +660,7 @@ public class BundleProviderLoadTests
         };
         var bundle = LoadWithDriveShapedNames(native, strict ? StrictOptions : BundleLoadOptions.Default, out var concept);
 
-        foreach (var raw in new[] { "a:b.sql", "/a:b.sql", "C:x.sql", "C:/Windows/win.ini", "/C:/Windows/win.ini", "e:q.sql", "./C:/x.sql", "C:/x/" })
+        foreach (var raw in new[] { "/a%3Ab.sql", "/a:b.sql", "./C:x.sql", "/C:/Windows/win.ini", "./C:/x.sql", "/C:/x/" })
         {
             Assert.True(bundle.TryResolveResourceKey(concept, raw, out var key, out var status));
             Assert.Equal(ResourceResolutionStatus.Unsafe, status);
@@ -726,10 +710,12 @@ public class BundleProviderLoadTests
             .Add("tables/q.sql", "select 1")
             .Add("log.md", "# Log\n\n## not-a-date\n\n- x\n");
         var bundle = Bundle.Load(p);
+        p.ClearCalls();
         var report = BundleValidator.Validate(bundle);
         Assert.Contains(report.Diagnostics, d => d.Code == DiagnosticCode.IndexHasFrontmatter);
         Assert.Contains(report.Diagnostics, d => d.Code == DiagnosticCode.LogDateInvalid);
-        var missing = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.FrontmatterPathMissing);
-        Assert.Contains("a file exists at tables/q.sql", missing.Message); // the concept-relative hint, now through the provider
+        Assert.DoesNotContain(report.Diagnostics, d => d.Code == DiagnosticCode.FrontmatterPathMissing);
+        Assert.Contains("exists tables/q.sql", p.Calls);
+        Assert.DoesNotContain("exists q.sql", p.Calls);
     }
 }

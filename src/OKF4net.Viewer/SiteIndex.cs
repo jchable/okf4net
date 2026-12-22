@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 using System.Globalization;
 using System.Text;
+using OKF4net.Internal;
 
 namespace OKF4net.Viewer;
 
@@ -25,7 +26,7 @@ public static class SiteIndex
             .ToDictionary(f => f.Id.ToString(), StringComparer.Ordinal);
 
         var position = new Dictionary<string, int>(StringComparer.Ordinal);
-        var types = RankTypes(ordered.Select(c => c.Document.Frontmatter.Type ?? string.Empty));
+        var types = RankTypes(ordered.Select(c => c.Document.StoredFrontmatter.Type ?? string.Empty));
         var typePosition = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var i = 0; i < types.Count; i++)
         {
@@ -37,18 +38,19 @@ public static class SiteIndex
         {
             var id = concept.Id.ToString();
             var finding = findings[id];
-            var frontmatter = concept.Document.Frontmatter;
+            var frontmatter = concept.Document.StoredFrontmatter;
             position[id] = concepts.Count;
             concepts.Add(new IndexConcept(
                 concept.Id,
                 SiteModel.DisplayTitle(concept),
                 frontmatter.Type ?? string.Empty,
-                frontmatter.Tags,
-                SiteModel.PagePath(concept.Id),
+                new SnapshotList<string>(frontmatter.Tags.ToArray()),
+                SiteModel.PagePath(concept.Id), // Root-relative file path, URI-encoded by OkfSite.resolve.
                 AuditVocabulary.Name(finding.Trust),
-                CeilingMilliseconds(finding.Lifecycle.StaleAfter),
+                OkfTimestamp.CeilingUnixMilliseconds(finding.Lifecycle.StaleAfter),
                 finding.Lifecycle.StaleAfterDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
             {
+                StaleAfterMalformed = finding.Freshness == Freshness.Unreadable,
                 TypeIndex = typePosition[frontmatter.Type ?? string.Empty],
                 Description = Describe(frontmatter.Description, DescriptionLimit),
             });
@@ -59,9 +61,9 @@ public static class SiteIndex
         {
             foreach (var link in bundle.LinksFrom(concept.Id))
             {
-                if (!link.Exists)
+                if (link.IsBroken && link.Target is { } target)
                 {
-                    absent.Add(link.Target);
+                    absent.Add(target);
                 }
             }
         }
@@ -82,7 +84,12 @@ public static class SiteIndex
             var counts = new SortedDictionary<(bool ToGhost, int To), int>();
             foreach (var link in bundle.LinksFrom(ordered[from].Id))
             {
-                var target = link.Target.ToString();
+                if (link.GraphTarget is not { } graphTarget)
+                {
+                    continue;
+                }
+
+                var target = graphTarget.ToString();
                 var key = link.Exists ? (false, position[target]) : (true, ghostPosition[target]);
                 counts[key] = counts.TryGetValue(key, out var n) ? n + 1 : 1;
             }
@@ -93,7 +100,14 @@ public static class SiteIndex
             }
         }
 
-        return new ViewerIndex(concepts, ghosts, edges, BuildTree(concepts)) { Types = types };
+        return new ViewerIndex(
+            new SnapshotList<IndexConcept>(concepts),
+            new SnapshotList<IndexGhost>(ghosts),
+            new SnapshotList<IndexEdge>(edges),
+            BuildTree(concepts))
+        {
+            Types = new SnapshotList<IndexType>(types),
+        };
     }
 
     /// <summary>
@@ -105,8 +119,6 @@ public static class SiteIndex
 
     /// <summary>The slot every type past the fifth, and the empty type, share (the "other" shape).</summary>
     internal const int OtherSlot = 5;
-
-    private const char Ellipsis = (char)0x2026;
 
     /// <summary>
     /// The types table (spec §12.1): one entry per distinct value, by count
@@ -170,46 +182,10 @@ public static class SiteIndex
             collapsed.Append(ch);
         }
 
-        var text = collapsed.ToString();
-        var cut = 0;
-        var points = 0;
-        for (var i = 0; i < text.Length; points++)
-        {
-            if (points == limit - 1)
-            {
-                cut = i;
-            }
-
-            i += char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? 2 : 1;
-        }
-
-        return points <= limit ? text : text[..cut].TrimEnd() + Ellipsis;
+        return DisplayText.TruncateCodePoints(collapsed.ToString(), limit);
     }
 
-    /// <summary>
-    /// <paramref name="instant"/> as milliseconds since the Unix epoch,
-    /// rounded UP: <c>Date.now()</c> is a whole number of milliseconds, so
-    /// <c>now &gt;= ceiling(deadline)</c> holds exactly when
-    /// <c>now &gt;= deadline</c> (spec §4.4).
-    /// </summary>
-    private static long? CeilingMilliseconds(DateTimeOffset? instant)
-    {
-        if (instant is not { } value)
-        {
-            return null;
-        }
-
-        var ticks = value.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks;
-        var milliseconds = ticks / TimeSpan.TicksPerMillisecond;
-        if (ticks % TimeSpan.TicksPerMillisecond > 0)
-        {
-            milliseconds++;
-        }
-
-        return milliseconds;
-    }
-
-    private static List<IndexTreeNode> BuildTree(List<IndexConcept> concepts)
+    private static SnapshotList<IndexTreeNode> BuildTree(List<IndexConcept> concepts)
     {
         var root = new TreeBuilder(string.Empty);
         for (var i = 0; i < concepts.Count; i++)
@@ -245,7 +221,8 @@ public static class SiteIndex
             return child;
         }
 
-        public List<IndexTreeNode> Freeze()
-            => _children.Values.Select(c => new IndexTreeNode(c.Name, c.Concept, c.Freeze())).ToList();
+        public SnapshotList<IndexTreeNode> Freeze() => _children.Count == 0
+            ? SnapshotList<IndexTreeNode>.Empty
+            : new(_children.Values.Select(c => new IndexTreeNode(c.Name, c.Concept, c.Freeze())).ToList());
     }
 }

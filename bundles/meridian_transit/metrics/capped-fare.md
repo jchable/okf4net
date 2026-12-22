@@ -10,7 +10,7 @@ status: stable
 stale_after: 2027-06-30T00:00:00Z
 sources:
   - id: fare-capping
-    resource: policies/fare-capping.md
+    resource: /policies/fare-capping.md
     title: Daily Fare Capping Policy (2026)
     author: human:rkaur@meridian
     last_modified: 2026-08-20T00:00:00Z

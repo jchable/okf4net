@@ -25,7 +25,7 @@ public class CliDisplayPathTests
     {
         using var tmp = new TempDir();
         tmp.Write("tables/orders.md", "---\ntype: Table\ntitle: Orders\ndescription: d\nresource: missing.sql\n---\n");
-        tmp.Write("tables/broken.md", "---\ntype: Note\nk: *a\n---\nbody\n"); // a YAML alias: the subset rejects it, so it lands in ParseErrors
+        tmp.Write("tables/broken.md", "---\ntype: Note\nk: *a\n---\nbody\n"); // an alias with no anchor: the reader rejects it, so it lands in ParseErrors
         var expectedOrders = Path.Combine(tmp.Path, "tables", "orders.md");
         var expectedBroken = Path.Combine(tmp.Path, "tables", "broken.md");
 
@@ -94,20 +94,17 @@ public class CliDisplayPathTests
     /// provider seam: <c>Path.Combine(root, …)</c> over the name as found on disk, unquoted —
     /// in <see cref="Bundle.ParseErrors"/>, in <see cref="Diagnostic.Path"/>, in
     /// <c>validate</c>'s text and in <c>validate --json</c>'s <c>path</c> (JSON-escaped by the
-    /// writer, never pre-quoted). A decomposed <c>é</c> is an unparseable document on every
-    /// OS, as on <c>dev</c>: its name is a key every native set holds, but no concept id (the
-    /// id rule is ASCII). Under the default policy it is also a non-portable name, reported
-    /// under the same display path.
+    /// writer, never pre-quoted). A decomposed <c>é</c> is a valid concept name under
+    /// the Native policy (OKF v0.3 §2, §3.2). Its portability warning uses the same display path.
     /// </summary>
     [Fact]
-    public void A_rejected_name_keeps_its_unquoted_display_path_on_every_os()
+    public void A_decomposed_name_keeps_its_unquoted_display_path_on_every_os()
     {
         using var tmp = new TempDir();
         var nfd = "cafe\u0301.md";
         tmp.Write(nfd, "---\ntype: Note\n---\n");
         tmp.Write("sub/cafe\u0301.md", "---\ntype: Note\n---\n");
         string[] expected = [Path.Combine(tmp.Path, nfd), Path.Combine(tmp.Path, "sub", nfd)];
-        AssertRejectedDisplayPaths(tmp.Path, expected);
         AssertNotPortableDisplayPaths(tmp.Path, expected);
     }
 
@@ -116,8 +113,7 @@ public class CliDisplayPathTests
     /// printed as <c>root\con.md</c>. It still loads on every OS, Windows included (Windows 11
     /// creates and opens such names through ordinary APIs; only the portable profile refuses
     /// them), with a non-portable-name warning under the same path string. A name the Windows
-    /// native set still refuses keeps its rejected display path in the two tests around this
-    /// one (a decomposed name on every OS, the U+0085 name on Windows included). Skipped on a
+    /// native set still refuses keeps its rejected display path in the control name test below. Skipped on a
     /// Windows that maps reserved names to devices, where the file cannot be created.
     /// </summary>
     [SkippableFact]

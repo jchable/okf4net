@@ -77,9 +77,12 @@ export default function Agents() {
           <p>
             Each tool is a plain string in, string out <code>AIFunction</code>. On any failure — the tool
             returns a plain-text failure message (<code>Error: ...</code>, <code>Concept '...' not found</code>,
-            or <code>Usage: ...</code>) instead of throwing, so a single bad call never crashes the agent loop. Every value a
-            tool or the context provider prints goes through one fold rule, which also removes invisible format
-            characters such as tag characters.
+            or <code>Usage: ...</code>) instead of throwing, so a single bad call never crashes the agent loop. Every value
+            a tool or the context provider interpolates into a result line (a title, an id, a path, a message) goes
+            through one fold rule, which also removes invisible format characters such as tag characters. Fenced
+            content — a concept body, a computation's source, an index — is shown as written inside a fence longer than
+            any run it contains, and a concept's frontmatter keeps its characters so it round-trips, so invisible
+            characters can still appear there.
           </p>
           <MapTable
             head={['Tool', 'Does']}
@@ -122,6 +125,8 @@ export default function Agents() {
                   Validate and write a concept atomically, under a per-bundle lock, auto-stamping{' '}
                   <code>generated</code> (§5.2) when the caller didn't supply one. Refused unless this session read the
                   concept in full, or was shown it absent.
+                  Resend every frontmatter key shown by <code>okf_read_concept</code>, including <code>x-...</code>{' '}
+                  extension keys, because omitted keys are removed.
                 </>,
               ],
               [
@@ -130,6 +135,8 @@ export default function Agents() {
                   Record a review (§5.2): adds — or, from the same actor, replaces — a{' '}
                   <code>{'{by, at}'}</code> entry in each named concept's <code>verified</code> list. A dated
                   declaration, not a proof — never inferred from a PR approval.
+                  If the whole trimmed input matches an existing concept ID, verify that concept alone. Otherwise
+                  split on commas and newlines and trim each ID. Pass an ID containing a comma by itself.
                 </>,
               ],
               [
@@ -139,7 +146,7 @@ export default function Agents() {
               ['okf_regenerate_indexes', <>Regenerate every <code>index.md</code> in the bundle (§8).</>],
               [
                 'okf_validate_bundle',
-                <>Run <code>BundleValidator</code> and report the full diagnostics list plus a conformance verdict.</>,
+                'Validate the bundle against OKF v0.3 conformance (§11). Returns the diagnostics report.',
               ],
               [
                 'okf_changes_since',
@@ -216,7 +223,7 @@ export default function Agents() {
           </p>
         </Chapter>
 
-        <Chapter id="v02" title="v0.2 wiring" refText="§5 — provenance, trust, lifecycle">
+        <Chapter id="v02" title="Provenance, trust and lifecycle" refText="§5 — provenance, trust, lifecycle">
           <p>
             <code>okf_write_concept</code> auto-stamps <code>generated: {'{'} by, at {'}'}</code> (§5.2) when the
             caller's frontmatter has none — opt-in per tool; the scoped-memory write path never auto-stamps.{' '}

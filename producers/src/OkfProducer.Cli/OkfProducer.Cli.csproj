@@ -28,16 +28,8 @@
   </PropertyGroup>
 
   <!--
-    RID-specific `dotnet tool` packaging (design 7.1). A PORTABLE tool package would carry the
-    tree-sitter natives for every RID at once - ~590 MB, and not trimmable by hand, because it is
-    `deps.json` that feeds NATIVE_DLL_SEARCH_DIRECTORIES, not the contents of the folder. .NET 10
-    can emit one pointer package plus one package per RID, and `dotnet tool install` picks the
-    right one.
-
-    One figure, one dimension, measured 2026-09-01 at 0.1.0: 80.7-87.6 MB INSTALLED per RID
-    (11.5-13.3 MB to download). The design's "~69 MB" was an estimate of the installed size and
-    came in low; the "below ~40 MB" follow-up in producers/README.md targets that same installed
-    dimension.
+    RID-specific `dotnet tool` packaging (design 7.1). .NET 10 can emit one pointer package
+    plus one package per RID, and `dotnet tool install` picks the right one.
 
     `ToolPackageRuntimeIdentifiers` WITHOUT `RuntimeIdentifiers` fails `dotnet pack` with NETSDK1047.
     That was measured, not reasoned about: both are required, and every sub-package must be pushed,
@@ -50,9 +42,8 @@
     would have to be built per OS. Framework-dependent RID-specific is the right form. (The `okf`
     CLI in src/ stays AOT; that is unrelated.)
 
-    NOT covered by any automated test: `producers/` is outside CI by decision (design 8.6), so
-    `dotnet pack` and a per-RID `dotnet tool install` are a documented manual release step. See
-    producers/README.md.
+    The producer's local suite checks the packed grammar set. Installing each RID package
+    remains a manual release step. See producers/README.md.
   -->
   <PropertyGroup>
     <PackAsTool>true</PackAsTool>
@@ -60,5 +51,26 @@
     <RuntimeIdentifiers>win-x64;linux-x64;osx-arm64</RuntimeIdentifiers>
     <ToolPackageRuntimeIdentifiers>win-x64;linux-x64;osx-arm64</ToolPackageRuntimeIdentifiers>
   </PropertyGroup>
+
+  <!--
+    The SDK feeds these resolved items to both its copy-local list and GenerateDepsFile.
+    Keep the engine plus the grammars registered by GenerateRun.CodeProfiles. ToolPackageTests
+    compares the installed filenames and deps.json entries with that registration.
+  -->
+  <Target Name="PruneUnusedTreeSitterGrammars" AfterTargets="ResolvePackageAssets"
+          Condition="'$(RuntimeIdentifier)' != ''">
+    <PropertyGroup>
+      <_TreeSitterToolNativePattern>^(lib)?tree-sitter(-(c-sharp|typescript))?$</_TreeSitterToolNativePattern>
+    </PropertyGroup>
+    <ItemGroup>
+      <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)"
+        Condition="'%(NativeCopyLocalItems.NuGetPackageId)' == 'TreeSitter.DotNet'
+          And !$([System.Text.RegularExpressions.Regex]::IsMatch('%(NativeCopyLocalItems.Filename)', '$(_TreeSitterToolNativePattern)'))" />
+      <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)"
+        Condition="'%(RuntimeTargetsCopyLocalItems.NuGetPackageId)' == 'TreeSitter.DotNet'
+          And '%(RuntimeTargetsCopyLocalItems.AssetType)' == 'native'
+          And !$([System.Text.RegularExpressions.Regex]::IsMatch('%(RuntimeTargetsCopyLocalItems.Filename)', '$(_TreeSitterToolNativePattern)'))" />
+    </ItemGroup>
+  </Target>
 
 </Project>

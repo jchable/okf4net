@@ -1,14 +1,18 @@
 # `okfgen` — the OKF producer
 
-A standalone CLI that reads a repository and writes an OKF v0.2 bundle describing it:
-a repository `overview`, one concept per detected package and doc, and — for C# —
-one concept per namespace, type and member, with `## Calls` links between them.
+A standalone CLI that reads a repository and writes an OKF v0.3 bundle describing it:
+a repository `overview`, one concept per detected package and doc, and C# and
+TypeScript code concepts with `## Calls` links between them.
 
 It lives in its own solution (`producers/OkfProducer.sln`), references `src/OKF4net`
 by project reference, is **not** part of `OKF4net.sln`, is **not** published to NuGet
 today, and is exempt from the repository's zero-third-party-dependency rule
 (`Microsoft.Extensions.Hosting`, `System.CommandLine`, `Microsoft.CodeAnalysis.CSharp`,
 `TreeSitter.DotNet`). `OkfProducer.Core` itself still references only `OKF4net`.
+
+The root `index.md` declares `okf_version: "0.3"` when the index has no frontmatter.
+Index regeneration keeps any existing root frontmatter, including a version already
+declared there (OKF v0.3 §8.1).
 
 ## Before you touch this code
 
@@ -41,21 +45,69 @@ dotnet run --project producers/src/OkfProducer.Cli -- generate --repo . --out ./
 dotnet run --project producers/src/OkfProducer.Cli -- validate --okf ./bundle
 ```
 
+### Package detection
+
+The scanner visits ecosystems in this order.
+
+| Ecosystem | Manifest |
+|---|---|
+| npm | Root `package.json` |
+| NuGet | Projects referenced by repository solutions, or recursive `*.csproj` discovery when there is no solution |
+| Python | Root `pyproject.toml` with PEP 621 `[project]` metadata, or one root `requirements*.txt` if project metadata is unavailable |
+| Go | Root `go.mod` with a `module` directive |
+| Rust | Root `Cargo.toml` with a `[package]` table |
+
+The Python fallback uses the repository directory name. It prefers a readable
+`requirements.txt`, then the first readable match in ordinal order. Requirements
+files support UTF-8 with or without a BOM and UTF-16 LE or BE with a BOM. The Python,
+Go, and Rust detectors skip linked, unreadable, and over-1-MiB manifests.
+
+The TOML reader extracts strings from explicit `[project]` and `[package]` tables.
+It silently skips a manifest with arrays nested deeper than 32 or TOML 1.1-only
+syntax such as `\e` and non-ASCII bare keys. Root-level dotted keys such as
+`project.name = ...` and inline tables such as `project = {...}` leave the package
+undetected. Python and Rust versions up to 128 characters appear in the package
+body (OKF v0.3 §4.2). Go's `go` directive specifies the toolchain language version.
+Dependency lists and inherited workspace metadata are outside the scan.
+
+A FIFO in a local tree named like a manifest or README can block a read. Git
+cannot store FIFOs.
+
+### Code graphs
+
+C# emits namespace, type, and member concepts. TypeScript emits modules, named
+types, functions, classes, and class methods from `.ts` files. Module paths are
+repository-relative file paths without the extension. Exported declarations and
+their public methods are in the default scope. Use `--include-internal` for
+unexported declarations and protected methods. The nearest enclosing detected
+manifest package links to its TypeScript modules. C# attribution uses MSBuild
+`Compile` items.
+
+TypeScript matches calls by unique declaration name across the repository, without
+import resolution. A bare call through a parameter, local, or global can match a
+same-named declaration. For example, a single local wrapper declaration named
+`fetch` can capture calls to global `fetch()`. A `this.method()` call also requires
+the name to be unique among all TypeScript declarations. Two classes that each
+declare `render()` leave both `this.render()` calls unresolved. By-name links render
+like exact links. Roslyn supplies exact resolution for C#.
+
+### Flags
+
 `generate` flags:
 
 | Flag | Default | What it does |
 |---|---|---|
 | `--repo <path>` | required | Repository to scan. |
 | `--out <path>` | required | Bundle to write. |
-| `--update` | off | Write into a non-empty `--out`. Concepts this run does not generate are preserved — except under `code`, where a concept the previous run claimed and this one no longer produces is pruned. |
+| `--update` | off | Write into a non-empty `--out`. Regenerated concepts keep all frontmatter keys okfgen does not own, including nested keys, with best-effort preservation of comments (§4 and §4.1). Concepts this run does not generate are preserved — except under `code`, where a concept the previous run claimed and this one no longer produces is pruned. Without it or `--reset`, a non-empty `--out` is refused; a directory holding nothing but the `.okf-write-<32 hex>.tmp` files an interrupted write leaves behind counts as empty. Those files are never copied into a bundle, and the run names the ones it leaves in place (here, and in a directory pruning would otherwise have removed). A directory kept only for such files gets an `index.md` that lists nothing, written before the indexes are regenerated, so that its parent's index lists it as a later `okf index` would (index regeneration skips names starting with a dot, so it sees the directory through that index only), never as a missing file. |
 | `--reset` / `--force` | off | Delete and recreate `--out` first. Refused when `--out` is, or contains, `--repo`, and refused when `--out` holds a symbolic link or junction (see below). The delete happens at the commit boundary, so a run that fails while *generating* leaves the old bundle — but a run interrupted during the commit itself leaves an empty or half-repopulated directory, and unlike every other operation here that costs the hand-written concepts outside `code` too. `--reset` means "throw this bundle away and write it again"; `--update` is the flag with no such window. |
 | `--repo-url <url>` | absent | Permalink base, e.g. `https://github.com/owner/repo`. With a ref, every concept gets a forge-URL `resource`: a code concept links to its declaration with a line span, a `packages/`/`docs/` one to the whole file it describes. Without both, a code concept emits **no `resource` at all** and a `packages/`/`docs/` one falls back to its repository-relative path — see below. |
 | `--rev <ref>` | current branch | The ref permalinks point at. Never a commit sha by default: a sha would rewrite every code concept's `resource` on the next commit. On a detached HEAD there is no branch name, so this becomes required for permalinks. |
 | `--check` | off | Regenerate over a copy of the bundle and exit non-zero if anything differs. Never writes to `--out`. Refused with `--reset`/`--force` (it would delete nothing while the operator believed a reset happened) and with `--no-code` (see below). |
-| `--include-tests` | off | Walk test projects and `test`/`tests`/`spec` directories too. |
+| `--include-tests` | off | Walk test projects, `test`/`tests`/`spec`/`__tests__`/`__mocks__` directories, and TypeScript files with `.test` or `.spec` suffixes. TypeScript declaration files stay excluded. |
 | `--include-internal` | off | Emit `internal` declarations, not only public ones. The filter is on **effective** visibility, so a `public` member of an `internal` type is capped at internal and stays out by default — it used to be emitted, and tagged `public`, a visibility C# does not give it. |
 | `--no-code` | off | Skip the code-graph stage entirely: `overview`, `packages/` and `docs/` only. |
-| `--no-msbuild` | off | Do not run `dotnet msbuild` on the scanned repository, and skip the Roslyn resolver built on it. Costs **two** things: call links then come from name matching alone, so an ambiguous name is left unlinked instead of resolved exactly; and the run has no source-ownership map, so **no `packages` → namespace containment link is emitted at all** — under `--update` that overwrites the ones a previous run wrote. **Read the section below before deciding you do not need this.** |
+| `--no-msbuild` | off | Skip the MSBuild queries and the Roslyn resolver. Call links come from name matching alone. MSBuild package containment links require compiler inputs, and `--update` removes those links from previous runs. |
 | `--roslyn-timeout <seconds>` | *none* | Wall-clock budget for the whole Roslyn stage — the `dotnet msbuild` queries and the compilations after them. **Absent means unbounded**, which is the default and is deliberate: each query is capped at two minutes on its own, but nothing caps their sum, so a large repository runs for as long as it runs, and a budget would make the emitted bundle a function of how fast this machine is (§6.2 pins determinism at a fixed extractor version, not a fixed CPU). If the budget runs out the stage is abandoned **whole**, never truncated — you get the same uniformly name-matched bundle `--no-msbuild` produces, with a note naming the same two losses, rather than one whose exact and name-matched links are divided by machine speed with nothing recording where the line fell. The budget is consulted between individual project queries and between compilations, never only once at the top of a stage — the finest thing it can interrupt is the gap between two projects, since one `dotnet msbuild` invocation has its own two-minute cap and is not interruptible by this. |
 | `--max-file-size <bytes>` | 2 MiB | Largest source file the code stage will read — by **both** engines. The tree-sitter engine skips a larger one *and counts it*, which makes the run partial: the concepts it owned are then not pruned. The Roslyn engine applies the same cap to the `Compile` items MSBuild reports, but drops an over-cap item **silently** — for a file the scan also walked the counted skip covers it, and for one it did not (a linked out-of-repository source, an SDK-generated file in the query's scratch directory) nothing reports it: the project simply fails to compile and is named as such. |
 
@@ -150,40 +202,38 @@ no MSBuild logic from the scanned tree is evaluated**, and calls are resolved by
 name-matching baseline — which refuses an ambiguous name rather than guessing it, so the call
 links you lose are edges, not correctness. The run says so in a note.
 
-Two things it is **not**. It does not make the run process-free: `okfgen` runs `git` in the
-scanned tree, with the repository as the working directory, reading its `.git/config`. How
-many times depends on the flags, so here is the whole of it rather than a number. `git show
--s` and `git rev-parse` run on *every* generate — they stamp `overview`'s `generated.at`
-and `revision`. `git symbolic-ref` runs as well, **unless `--rev` already named the ref**, in
-which case the branch is never read — and where it succeeds it is followed by a second
-`git rev-parse --verify HEAD`, because an *unborn* branch (`git init` with no commit yet) is a
-branch name that names no commit, and permalinks built against it point at nothing. And
-`--check` runs one further `git rev-parse` in the scanned tree before the regeneration it
-compares against, on top of that regeneration's own. Two to five invocations, then. Far less exposure than MSBuild — none of them triggers a hook,
-an fsmonitor, or a pager with stdout redirected — but it is not nothing, and this section
-used to say "no process is spawned". And it is not free of structural cost: the source-ownership
-map comes out of the same MSBuild query, so with the flag on there is **no `packages` →
-namespace containment link at all**, and under `--update` those links are overwritten.
+`okfgen` runs `git` with the scanned repository as its working directory. Every
+generation runs `git rev-parse` to resolve HEAD, then `git show -s` to read the
+resolved commit's timestamp. When `--rev` is omitted, `git symbolic-ref` looks
+up the branch and `git rev-parse --verify HEAD` checks that the branch has a
+commit before it is used for permalinks. `--check` reads HEAD once more before
+regeneration. These commands read the repository's `.git/config` and run with
+stdout redirected, without invoking hooks, fsmonitor, or a pager.
+
+MSBuild package ownership comes from the same query. With `--no-msbuild`, those
+package concepts omit their namespace containment links. Manifest-directory
+attribution still links modules to their packages.
 
 It is **off by default on purpose**. Turning it on by default would silently degrade the
 resolution quality of every run that exists today, which is a worse trade than a documented
 hazard with a lever next to it.
 
-### What `revision` on `overview` does and does not say
+### Source provenance and generation timestamps
 
-`overview` carries a `revision` field holding the exact HEAD sha, and it names the
-**committed HEAD — never the working tree**. Both `git show -s` and `git rev-parse` report
-the commit currently checked out regardless of any uncommitted change to the source the run
-actually scanned, so on a dirty tree `revision` names a commit this bundle was **not**, byte
-for byte, generated from. There is no attempt to detect that and no fabricated value in its
-place: a sha is either the checked-out one or absent.
+`x-okfgen-revision` records the checked-out HEAD SHA. For content derived from a
+source commit, okfgen uses that commit's UTC committer time as `generated.at`
+on both `overview` and every `code/` concept, including containers. This is
+okfgen's reading of the last meaningful content change in OKF v0.3 §5.2.
+Generation scans the working tree, so uncommitted edits can affect the output.
+The timestamp and verification currency only see those edits after they are committed.
+Reproducing the bundle from the recorded SHA requires a clean source tree. With
+no readable HEAD, generation omits the timestamp and revision and `--check`
+excludes the two overview fields for compatibility with older bundles.
 
-Two consequences worth stating rather than discovering. A reader treating `revision` as
-"check out this commit and you get this bundle" is right only when the tree was clean at
-generation time. And `--check` cannot see the difference either: both sides carry the same
-revision, so a bundle generated from uncommitted edits can be reported as having no drift.
-
-Generating from a clean tree is what makes the field mean what it appears to mean.
+`generated.x-okfgen-engines` records the versions of the engines that ran.
+These producer keys and `x-okfgen-description-source` use the namespace from
+§4.1. During update, the current description-source key takes precedence over
+the legacy `description_source` label.
 
 
 ### What a run says about itself
@@ -319,37 +369,22 @@ unlabelled bullet means the mapping has not been checked, not that it holds.
   *library* compilation has no errors to report, so `Compiled` overstates it. A project
   that declares no `Compile` item at all is **not** this case and is not reported — it
   owns nothing because it has nothing, with no refusal behind it and no links to lose;
-- code containers no package's `Compile` item set claims, so they hang off their own
-  parent but off no package concept;
-- (`ConceptGenerator.AttributePackages`) no source-ownership map at all, so the
-  package → namespace level of the containment spine is missing entirely. This note is
-  gated on nothing but the loss itself — no map supplied, at least one package concept,
-  at least one namespace group — so it is what **every** shape of the loss has in common,
-  and it says the same thing in each. Three run shapes leave the map unsupplied
-  (`GenerateRun.Execute` assigns it at exactly one site, inside the branch that queries
-  MSBuild): `--no-msbuild`, which additionally prints its own note naming this loss
-  beside the call-resolution one; the stage running but MSBuild able to answer for no
-  project at all (no `dotnet` on `PATH`, a repository that was never restored), where
-  `GenerateRun.Attribution` additionally points at `dotnet restore`; and a scan that
-  detected no `.csproj` to query at all, where neither of those branches runs and this
-  note is the only signal there is. (`--no-code` leaves the map unsupplied too, but
-  analyses no source, so there is no namespace to attribute and no note.)
-  Nothing is guessed from the directory tree instead: a project can add, remove and
-  link sources across directories, so a directory-derived link would attribute a
-  namespace to the wrong package;
+- (`ConceptGenerator.AttributePackages`) code containers whose source paths fall
+  outside every detected manifest package, or whose C# sources were unclaimed by
+  MSBuild's `Compile` items. With no source-ownership map, the note reports that
+  MSBuild package links could not be emitted;
 - `--repo-url` on a detached HEAD, where there is no branch name to build permalinks
   from and a sha is refused as a default;
 - `--rev` supplied without `--repo-url`, which does nothing;
 - **a file under `code` that this run took ownership of.** §6.3 stops this producer
   *deleting* a concept no manifest claims; nothing stops it *overwriting* one, because
-  the moment the generator produces the same id the staged file is moved over it. A
-  concept you wrote by hand at an id the producer later generates is replaced — body and
-  all — and this note, naming the file, is the only signal there is. The note says which
-  of the two happened to the *description*: a concept carrying a `description_source` this
+  the moment the generator produces the same id, it updates the concept's body and
+  producer-owned fields. The note names the concept and says what happened to its
+  *description*: a concept carrying an `x-okfgen-description-source` this
   producer does not derive (`manual`, `llm`, anything it never wrote) keeps its
   description under §4.2 and the note says so; anything else loses it with the body. Field
-  preservation applies to concepts this producer wrote before, so the way to keep a
-  hand-written concept whole is to give it an id the producer does not generate;
+  preservation applies to the description, so use a separate id to keep an
+  entire hand-written concept;
 - **a scope narrower than the run that wrote the manifest**, e.g. dropping
   `--include-internal`. Nothing is pruned in that run: a concept missing from it may
   simply be out of scope rather than gone from the repository, and the two are
@@ -357,6 +392,14 @@ unlabelled bullet means the mapping has not been checked, not that it holds.
   again. The refusal **persists**: the manifest that run writes records the widest scope
   covering the concepts it kept, not its own narrow one, so running the same narrowed
   command a second and a third time refuses again rather than deleting on the next pass;
+- **a manifest written under another scope rule.** The same flags can cover less in a later
+  build — scope moving from the declared modifier to effective visibility did — so the manifest
+  records the rule too (`scope.rule`). When it differs, or is absent as in every manifest written
+  before the field existed, a concept this run did not generate is kept and named, not pruned.
+  A run that generates every id the manifest claims records the current rule and nothing is
+  said. Otherwise the refusal **persists**: check the named concepts, delete the files you agree
+  are gone, and run again — a claimed concept whose file is gone leaves the manifest, and once
+  none is left pruning resumes. `--reset` ends it too, at the cost of everything hand-written;
 - **a manifest this build cannot read**, which is a corrupt one or one written by a
   producer whose schema version this build does not know — including every bundle
   produced before schema 2. That run prunes nothing and cannot say which files under
@@ -505,6 +548,61 @@ behind; choosing "follow" keeps the current behaviour and the current exposure. 
 have a real cost and neither was picked here. A maintainer changing either site should settle
 this first, and change both.
 
+### Parallel MSBuild query measurement (#172)
+
+Queries remain sequential. The September 2026 experiment lost projects on a cold tree
+when queries built the same reference into a shared `obj/` directory. E13 disabled those
+builds and redirected generated inputs to scratch. The 2026-12-21 re-measurement used
+.NET SDK 11.0.101 on Windows 11 build 26300 with 20 logical processors, and a generated
+graph of 24 SDK-style `net10.0` projects in four layers of six. Every project outside the
+first layer referenced the one six positions earlier. Projects in the last five
+columns of those layers also referenced `P00` directly. Each project used implicit usings and one
+source file.
+
+The [benchmark harness](tools/issue172-bench/) restores the fixture once and times
+the production `MsBuildProjectQuery.Query(project, scratch)` in project path order
+(degree 1) or through `Parallel.For` with the stated `MaxDegreeOfParallelism`.
+Cold means restored but with no `bin/` or query scratch from a previous pass. Warm means
+an immediate repeat reusing both. The project and scratch paths were fixed across runs
+so the serialized query results and hashes of scratch-generated C# could be compared
+byte for byte. The commands ran from the worktree root.
+
+```powershell
+dotnet build producers/tools/issue172-bench/QueryBench.csproj -c Release -p:NuGetAudit=false
+dotnet producers/tools/issue172-bench/bin/Release/net10.0/OkfProducer.Tests.dll 1 2 4 8
+dotnet producers/tools/issue172-bench/bin/Release/net10.0/OkfProducer.Tests.dll --cold-only 1 8 8 8 8 8 8 8 8 8 8
+```
+
+Each child ran the following command from its project directory, with `$project` set
+to the absolute project path and `$intermediate` to the per-project scratch path.
+
+```powershell
+dotnet msbuild $project -nodeReuse:false -p:BuildProjectReferences=false "-p:IntermediateOutputPath=$intermediate" `
+  -t:ResolveReferences -t:GenerateGlobalUsings -t:GenerateAssemblyInfo -t:AddImplicitDefineConstants `
+  -getItem:ReferencePath -getItem:Compile -getProperty:DefineConstants -getProperty:LangVersion `
+  -getProperty:Nullable -getProperty:AllowUnsafeBlocks -getProperty:TargetFramework -getProperty:OutputType `
+  -getProperty:AssemblyName -getProperty:SignAssembly -getProperty:KeyOriginatorFile -getProperty:AssemblyOriginatorKeyFile
+```
+
+| Degree | Cold (seconds) | Warm (seconds) |
+|---:|---:|---:|
+| 1 | 21.462 | 21.507 |
+| 2 | 12.814 | 14.036 |
+| 4 | 6.404 | 6.028 |
+| 8 | 3.490 | 3.722 |
+
+Ten further cold runs at degree 8 took 4.343, 5.147, 4.989, 4.665, 3.805,
+3.688, 3.595, 3.431, 3.552 and 3.310 seconds. All runs returned 24 results
+byte-identical to the sequential cold baseline and preserved the scanned files
+and their hashes. Every cold run created 72 directories (`bin/Debug/net10.0/`
+and its parents for each project), including the sequential run. Every warm run
+added zero directories.
+
+Degree 8 cleared the 25% speed threshold. Queries stay sequential because
+repository-authored MSBuild logic can run in several processes and write outside
+scratch. The measured gain did not justify adding an opt-in without a way to
+contain those concurrent runs safely.
+
 ### What `--repo-url` changes, and what each family does without it
 
 **With** a repo URL and a ref, there is one rule and no family is exempt: `resource` is a
@@ -533,29 +631,32 @@ Measured on this repository (701 concepts, `okf validate`, 2026-09-03): with
 Stripping `resource` from those same 10 concepts by hand gives **701** as well, which is
 the "costs the same" claim above, measured rather than assumed.
 
-## Packaging — a manual release step, not a guarantee
+## Packaging
 
 `okfgen` packs as a **RID-specific `dotnet tool`**: one pointer package plus one
-package per RID (`win-x64`, `linux-x64`, `osx-arm64`). A portable tool package would
-carry every RID's tree-sitter natives at once (~590 MB), and they cannot be trimmed by
-hand — `deps.json` is what feeds `NATIVE_DLL_SEARCH_DIRECTORIES`, not the contents of
-the folder.
+package per RID (`win-x64`, `linux-x64`, `osx-arm64`). The RID build filters
+`TreeSitter.DotNet`'s native assets before the SDK copies them and generates
+`deps.json`. This keeps the tree-sitter engine and the grammar for each registered
+profile. The dependency manifest feeds `NATIVE_DLL_SEARCH_DIRECTORIES` when the
+installed tool loads a grammar.
 
 ```sh
 dotnet pack producers/src/OkfProducer.Cli -c Release
 ```
 
-Expect four packages in `producers/src/OkfProducer.Cli/bin/Release/`. Measured on
-2026-09-01, version 0.1.0. **The size that matters is the installed one** — what a
-`dotnet tool install` leaves on disk; the download column is given because it is what
-the feed serves, not as a second target:
+Expect four packages in `producers/src/OkfProducer.Cli/bin/Release/`. On 2026-12-21,
+SDK 11.0.101 and `win-x64` tool version 0.1.0, local packing and installation
+measured the following sizes in bytes. The last column includes TypeScript (#169)
+and the producer review fixes.
 
-| Package | Installed | Download |
-|---|---|---|
-| `OkfProducer.Cli.0.1.0.nupkg` (pointer) | — | 2 KB (5 entries, no payload) |
-| `OkfProducer.Cli.win-x64.0.1.0.nupkg` | 87.6 MB | 13.3 MB |
-| `OkfProducer.Cli.linux-x64.0.1.0.nupkg` | 83.7 MB | 11.6 MB |
-| `OkfProducer.Cli.osx-arm64.0.1.0.nupkg` | 80.7 MB | 11.5 MB |
+| Measurement | Before #170 | After #170 | With TypeScript |
+|---|---:|---:|---:|
+| RID archive | 14,395,154 | 7,787,228 | 7,995,543 |
+| Extracted RID archive | 93,515,528 | 27,384,967 | 28,928,474 |
+| Installed RID tool payload | 93,513,193 | 27,382,632 | 28,926,139 |
+| Entire tool directory, including cached archives | 122,318,634 | 42,970,419 | 44,930,627 |
+
+The pointer archive was 1,986 bytes in the first two packs and 1,988 with TypeScript.
 
 **Every sub-package must be pushed, not only the pointer** — the pointer contains
 nothing but `DotnetToolSettings.xml`, and an install resolves the RID package from the
@@ -563,18 +664,10 @@ feed. `ToolPackageRuntimeIdentifiers` **without** `RuntimeIdentifiers` fails
 `dotnet pack` with `NETSDK1047`; both properties are set in the `.csproj` and the
 comment there says why.
 
-**This is a manual step performed at release time, and it is not covered by any
-test.** `producers/` is outside CI, so a per-RID `dotnet tool install` smoke test
-cannot be honest: nothing would run it. Verifying the pack means running the command
-above and, for a real release, installing the resulting package on each target OS by
-hand. Saying otherwise would claim coverage that does not exist.
-
-Two related facts, recorded rather than fixed. The installed size is dominated by
-grammars this producer never loads (`verilog` 17.3 MB, `razor` 10.5 MB, `cpp` 5.1 MB
-on `linux-x64`), which cannot be removed one file at a time — `deps.json` is what feeds
-`NATIVE_DLL_SEARCH_DIRECTORIES`, not the contents of the folder. Getting the
-**installed** size below ~40 MB is a documented follow-up, not a v1 promise; the design
-spec's "~69 MB" was an estimate of that same installed dimension and came in low.
+The standalone producer suite runs `ToolPackageTests`, which packs a RID tool and
+compares the native libraries in both the archive and `deps.json` with the grammars
+registered by the CLI. For a release, install the resulting package on each target OS
+and run `okfgen --version` and a generation smoke test.
 
 None of this is applied to `src/OKF4net.Mcp`, which has real users and declares no
 `RuntimeIdentifier(s)` — so .NET 10's RID-specific tool behaviour does not touch it.
@@ -584,44 +677,16 @@ None of this is applied to `src/OKF4net.Mcp`, which has real users and declares 
 | Project | Depends on | Holds |
 |---|---|---|
 | `src/OkfProducer.Core` | `OKF4net` only | Scanning, the code-graph contracts, concept generation, the bundle writer, `--check`, the generation manifest. |
-| `src/OkfProducer.CodeGraph.TreeSitter` | Core + `TreeSitter.DotNet` | The `ILanguageExtractor` and the C# profile. |
+| `src/OkfProducer.CodeGraph.TreeSitter` | Core + `TreeSitter.DotNet` | The shared `ILanguageExtractor` and the C# and TypeScript profiles. |
 | `src/OkfProducer.CodeGraph.Roslyn` | Core + `Microsoft.CodeAnalysis.CSharp` | The exact `ISymbolResolver`, and the `dotnet msbuild` query behind it. |
 | `src/OkfProducer.Cli` | all of the above | The composition root — the only project that can assemble the pipeline — and the `okfgen` command surface. |
 | `tests/OkfProducer.Tests` | all of the above | xunit, the fixture repository and the golden bundle. |
 
-### Adding a second language means editing Core, not only adding a profile
-
-That row used to say Core holds the **language-agnostic** code-graph contracts, and
-that word was doing work the code does not do. Three pieces of C#/MSBuild knowledge
-live in Core today, and each of them is a place a second language has to touch:
-
-- `LanguageProfile.SplitContainer` picks its separator from the language name —
-  `.` for `csharp` and `java`, `/` for everything else. It is not a profile field
-  on purpose: `ConceptGenerator.ProfileFor` synthesizes a throwaway profile from a
-  bare language name when a symbol's language matches none the caller supplied, and
-  that fallback produces the right concept ids only while this method is a pure
-  function of `Language`. Making the separator a field would silently mis-slug
-  every affected id (§3.1 treats id churn as unrecoverable), so the fallback would
-  have to become a hard requirement in the same change. Both ends say so.
-- `LanguageProfile.VisibilityOf` collapses modifier text using C#'s real access
-  rules, including its default-visibility rules per declaration kind.
-- `FileEligibility` reads `.csproj` XML to decide what a project owns and what is a
-  test project.
-
-And one that is not code organization but correctness, so it is the first thing to
-budget for: **`CallSite` carries no language field at all.** A call names its caller
-and its target as `(container, name)`, so both joins in `ConceptGenerator` are
-language-blind — unambiguous today only because v1 ships exactly one profile. With
-two, the same `(container, name)` declared in each attributes one call to *both*
-concepts, and a wrong edge in a knowledge bundle is worse than a missing one: an
-agent reading it gets a confidently false answer. That assumption does not sit in a
-comment waiting to be missed — `ConceptGenerator` **throws** on a graph carrying more
-than one language, and the throw is the specification of the fix: give both joins a
-language component, which means `CallSite` gaining a `Language` the resolvers supply.
-
-None of this is a defect to fix now — a second language is not on the roadmap, and
-inventing a general abstraction for one hypothetical consumer would be the worse
-trade. It is written down because the alternative is discovering it halfway through
-adding that language, having budgeted for "just add a profile".
+The scanner calls one internal detector per package ecosystem. The tree-sitter
+extractor shares its file handling, query execution, and offsets across profiles.
+Each grammar supplies its declaration queries and container and visibility rules.
+The graph keys declarations and call edges by language, container, and name.
+`LanguageProfile.SplitContainer` derives its separator from the language name so
+scope checks and concept IDs agree even when the caller supplies no profile.
 
 Design: [`docs/superpowers/specs/2026-08-31-okf-producer-code-graph-design.md`](../docs/superpowers/specs/2026-08-31-okf-producer-code-graph-design.md).

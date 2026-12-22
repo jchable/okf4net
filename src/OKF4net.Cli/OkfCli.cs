@@ -2,13 +2,14 @@
 using System.Globalization;
 using System.Text;
 using OKF4net.Internal;
+using OKF4net.Yaml;
 
 namespace OKF4net.Cli;
 
 /// <summary>
-/// The <c>okf</c> command-line tool. Eight subcommands (<c>validate</c>,
+/// The <c>okf</c> command-line tool. Nine subcommands (<c>validate</c>,
 /// <c>audit</c>, <c>verify</c>, <c>info</c>, <c>index</c>, <c>graph</c>,
-/// <c>parse</c>, <c>fmt</c>) over hand-rolled argument parsing -- no
+/// <c>passages</c>, <c>parse</c>, <c>fmt</c>) over hand-rolled argument parsing -- no
 /// third-party dependencies. (The <c>render</c> verb — static HTML site
 /// generation — lives in the separate <c>okf-render</c> binary,
 /// <c>OKF4net.Render</c>, so this CI-facing validator does not carry the
@@ -48,12 +49,13 @@ public static class OkfCli
         "    okf <command> [args]\n" +
         "\n" +
         "COMMANDS:\n" +
-        "    validate <bundle>    Check a bundle against OKF v0.2 conformance (§11)\n" +
+        $"    validate <bundle>    Check a bundle against OKF v{OkfSpec.Version} conformance (§11)\n" +
         "    audit    <bundle>    Report trust, freshness and lifecycle across the bundle\n" +
         "    verify   <bundle> <id>…   Record a review of one or more concepts (--by <actor>)\n" +
         "    info     <bundle>    Summarize a bundle (concepts, types, links, version)\n" +
         "    index    <bundle>    (Re)generate every index.md in the bundle\n" +
         "    graph    <bundle>    Print the cross-link graph (--dot for Graphviz DOT)\n" +
+        "    passages <bundle>    Export a bundle as JSONL passages for an embedding pipeline\n" +
         "    parse    <file>      Parse one concept document and print its structure\n" +
         "    fmt      <file>      Normalize a document by parse + re-serialize (-w writes)\n" +
         "    help                 Show this help (same as -h, --help)\n" +
@@ -67,6 +69,7 @@ public static class OkfCli
         "        --by <actor>     Who is recording the review, for `verify` (required)\n" +
         "        --at <ts>        UTC timestamp yyyy-MM-ddTHH:mm:ssZ for `verify` (default: now)\n" +
         "        --dry-run        Show what `verify` would record, write nothing\n" +
+        "        --max-chars <n>  Re-split sections whose embedText exceeds n characters\n" +
         "        --stale, --trust <tiers>, --status <s>, --type <t>, --review-outdated\n" +
         "                         Filter `audit`'s worklist";
 
@@ -89,6 +92,8 @@ public static class OkfCli
 
     /// <summary>The flag that pins "today", shared by <c>validate</c> and <c>audit</c>.</summary>
     private const string AsOfFlag = "--as-of";
+
+    private const string MaxCharsFlag = "--max-chars";
 
     /// <summary>Every <c>audit</c> flag that consumes the following token as its value.</summary>
     private static readonly string[] AuditValuedFlags = ["--trust", "--status", "--type", AsOfFlag];
@@ -120,7 +125,7 @@ public static class OkfCli
         string[] ValuedFlags,
         string[] ValuelessFlags,
         string[] OptionLines,
-        Func<CliArgs, TextReader, TextWriter, int> Run,
+        Func<CliArgs, TextReader, TextWriter, TextWriter, int> Run,
         bool Variadic = false);
 
     /// <summary>
@@ -137,7 +142,7 @@ public static class OkfCli
     {
         ["validate"] = new(
             "okf validate <bundle> [--as-of <date>] [--json]",
-            "Check a bundle against OKF v0.2 conformance (§11).",
+            $"Check a bundle against OKF v{OkfSpec.Version} conformance (§11).",
             [AsOfFlag], ["--json"],
             ["    --as-of <date>   Evaluate staleness (§5.5) as of YYYY-MM-DD, not today",
              "    --json           Machine-readable output"],
@@ -146,11 +151,11 @@ public static class OkfCli
             "okf audit <bundle> [filters] [--as-of <date>] [--json]",
             "Report trust, freshness and lifecycle across the bundle (§5.3–§5.5).",
             AuditValuedFlags, ["--stale", "--review-outdated", "--json"],
-            ["    --stale           Only concepts past their stale_after",
+            ["    --stale           Concepts past stale_after or with an unreadable deadline",
              "    --trust <tiers>   Filter by trust tier (comma-separated)",
-             "    --status <s>      Filter by lifecycle status",
+             "    --status <s>      Filter by draft, stable, deprecated or unknown status",
              "    --type <t>        Filter by concept type",
-             "    --review-outdated Only concepts changed (generated.at) after their latest review",
+             "    --review-outdated Only concepts with verification events but none current",
              "    --as-of <date>    Evaluate staleness as of YYYY-MM-DD, not today",
              "    --json            Machine-readable output"],
             CmdAudit),
@@ -159,6 +164,7 @@ public static class OkfCli
             "Record a review of one or more concepts (§5.2).",
             ["--by", "--at"], ["--dry-run"],
             ["    --by <actor>     Who is recording the review (required)",
+             "                     <scheme>:<id> or <producer>/<version> (§7); only human: gives human-reviewed trust",
              "    --at <ts>        UTC timestamp yyyy-MM-ddTHH:mm:ssZ (default: now)",
              "    --dry-run        Show what would be recorded, write nothing"],
             CmdVerify,
@@ -182,6 +188,12 @@ public static class OkfCli
             [], ["--dot"],
             ["    --dot            Emit Graphviz DOT instead of plain text"],
             CmdGraph),
+        ["passages"] = new(
+            "okf passages <bundle> [--max-chars <n>]",
+            "Export a bundle as JSONL passages for an embedding pipeline.",
+            [MaxCharsFlag], [],
+            ["    --max-chars <n>  Re-split sections whose embedText exceeds n characters"],
+            CmdPassages),
         ["parse"] = new(
             "okf parse <file>",
             "Parse one concept document and print its structure.",
@@ -189,7 +201,16 @@ public static class OkfCli
             CmdParse),
         ["fmt"] = new(
             "okf fmt <file> [-w]",
-            "Normalize a document by parse + re-serialize.",
+            "Normalize a document by parse + re-serialize.\n\n"
+                + "The whole document is rewritten. Lost: comments, aliases (each one is written\n"
+                + "out in full), %YAML and %TAG directives, number spellings (0.30 becomes 0.3),\n"
+                + "the digits a double cannot hold, line endings (CRLF becomes LF where there is a\n"
+                + "frontmatter) and one trailing blank line per run. A file without frontmatter\n"
+                + "gets an empty {} frontmatter in front of it and loses a leading byte-order mark.\n"
+                + "No value or tag changes: the output is read back first, and if it differs in\n"
+                + "anything else, nothing is written and the command fails. So does a file whose\n"
+                + "first line only looks like a `---` fence, or whose `---` after blank lines\n"
+                + "opens, up to a closing `---`, lines shaped like YAML keys.",
             [], ["-w", "--write"],
             ["    -w, --write      Rewrite the file in place instead of printing to stdout"],
             CmdFmt),
@@ -213,9 +234,10 @@ public static class OkfCli
     /// <summary>
     /// Internal control-flow signal for a command failure: caught once at the
     /// top of <see cref="Run"/> and rendered as <c>error: {msg}</c> on stderr
-    /// with exit code 1. Never escapes this file.
+    /// with exit code 1. <see cref="Run"/> never lets it out; it is internal only
+    /// so a test can call <see cref="FormatChecked"/>.
     /// </summary>
-    private sealed class CliOperationException(string message) : Exception(message);
+    internal sealed class CliOperationException(string message) : Exception(message);
 
     /// <summary>
     /// Runs the CLI against <paramref name="args"/> (excluding the program
@@ -285,7 +307,7 @@ public static class OkfCli
                 return 0;
             }
 
-            return spec.Run(parsed, stdin, stdout);
+            return spec.Run(parsed, stdin, stdout, stderr);
         }
         catch (CliOperationException e)
         {
@@ -334,6 +356,36 @@ public static class OkfCli
         }
     }
 
+    /// <summary>Implements the <c>passages</c> subcommand.</summary>
+    private static int CmdPassages(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
+    {
+        PassageBudget? budget = null;
+        if (parsed.Value(MaxCharsFlag) is { } value)
+        {
+            if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var n) || n <= 0)
+            {
+                throw new CliArgumentException($"{MaxCharsFlag} expects a positive integer, got '{value}'");
+            }
+
+            budget = new PassageBudget(n);
+        }
+
+        var bundle = Load(parsed.Positional("<bundle>"));
+        foreach (var passage in PassageExport.Enumerate(bundle, budget))
+        {
+            JsonOutput.WritePassage(stdout, passage);
+        }
+
+        foreach (var problem in bundle.ParseProblems)
+        {
+            // With an opening frontmatter fence, invalid UTF-8 is a §4/§11.1 error.
+            var severity = problem.Code == DiagnosticCode.NotUtf8 ? "error" : "warning";
+            stderr.Write($"{severity}: skipped {bundle.DisplayPath(problem)}: {problem.Error}\n");
+        }
+
+        return bundle.ParseProblems.Count > 0 ? 1 : 0;
+    }
+
     /// <summary>
     /// Fails into the CLI's error arm when <paramref name="path"/> is not an
     /// existing directory.
@@ -341,7 +393,7 @@ public static class OkfCli
     /// <c>index</c> and <c>verify</c> need this explicitly; every other bundle
     /// verb goes through <see cref="Load"/> and so inherits the identical
     /// check <see cref="Bundle.Load(string)"/> performs. <c>index</c> hands its path
-    /// straight to <see cref="IndexGenerator.RegenerateIndexes"/>, whose
+    /// straight to <see cref="IndexGenerator.RegenerateIndexesWith(string, IndexGenerator.Synthesize)"/>, whose
     /// documented contract is to return an empty list rather than throw —
     /// which the CLI used to render as "no index files written (empty
     /// bundle?)" and exit 0, making <c>index</c> the one verb that reported
@@ -428,7 +480,7 @@ public static class OkfCli
     // ----------------------------------------------------------------
 
     /// <summary>Implements the <c>validate</c> subcommand.</summary>
-    private static int CmdValidate(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdValidate(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
 
         // --as-of is parsed before the positional, so an unvalued flag names
@@ -471,7 +523,7 @@ public static class OkfCli
     }
 
     /// <summary>Implements the <c>audit</c> subcommand.</summary>
-    private static int CmdAudit(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdAudit(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         // Flag values are read BEFORE the positional is asked for. An unvalued
         // flag is the more specific diagnosis, so `okf audit --as-of` -- the
@@ -558,7 +610,7 @@ public static class OkfCli
             if (!AuditVocabulary.TryParseStatus(statusRaw.Trim(), out var parsed))
             {
                 throw new CliOperationException(
-                    $"unknown status \"{statusRaw.Trim()}\"; expected draft, stable or deprecated");
+                    $"unknown status \"{statusRaw.Trim()}\"; expected draft, stable, deprecated or unknown");
             }
 
             status = parsed;
@@ -594,7 +646,15 @@ public static class OkfCli
     }
 
     /// <summary>Implements the <c>verify</c> subcommand.</summary>
-    private static int CmdVerify(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static void WarnForVerification(VerificationRecord record, TextWriter stderr, bool dryRun = false)
+    {
+        foreach (var warning in AuditText.VerificationWarnings(record, dryRun))
+        {
+            stderr.Write($"warning: {DebugQuote.Quote(record.ConceptId)}: {warning}\n");
+        }
+    }
+
+    private static int CmdVerify(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         // Both values are READ first, so a flag present without a value names
         // itself ("--by requires a value") rather than surfacing later as a
@@ -638,7 +698,7 @@ public static class OkfCli
             throw new CliOperationException("--by must not contain control, bidirectional or invisible format characters");
         }
 
-        if (!Actor.Parse(by).IsWellFormed)
+        if (!VerificationActor.IsValid(by))
         {
             throw new CliOperationException($"--by is not a well-formed §7 actor: \"{by}\"");
         }
@@ -713,7 +773,7 @@ public static class OkfCli
         // own (see its constructor) and writes nothing.
         var writer = new BundleConceptWriter(path);
 
-        // The single governed §11 floor (BundleConceptWriter.CheckVerificationTargets,
+        // The shared concept eligibility check (§3.2) (BundleConceptWriter.CheckVerificationTargets,
         // also called first thing inside RecordVerifications itself) — this
         // call does not exist to prevent a half-stamped batch, since the real
         // write below refuses the whole batch atomically on its own. What it
@@ -740,7 +800,7 @@ public static class OkfCli
             throw new CliOperationException(p.Kind switch
             {
                 VerificationTargetProblemKind.NotConformant =>
-                    $"concept {DebugQuote.Quote(p.ConceptId)} has no `type` and is not §11-conformant",
+                    $"concept {DebugQuote.Quote(p.ConceptId)} has no `type` and does not qualify as a concept (§3.2)",
                 VerificationTargetProblemKind.DuplicateName =>
                     $"concept {DebugQuote.Quote(p.ConceptId)} is named more than once",
                 // The file exists and names its own parse error: falling
@@ -751,7 +811,7 @@ public static class OkfCli
                 VerificationTargetProblemKind.ParseFailure =>
                     $"concept {DebugQuote.Quote(p.ConceptId)} could not be parsed as a valid OKF document: {p.Detail}",
                 VerificationTargetProblemKind.Unreadable =>
-                    $"concept {DebugQuote.Quote(p.ConceptId)} could not be read: {p.Detail}",
+                    p.HasStorageDiagnostic ? p.Detail! : $"concept {DebugQuote.Quote(p.ConceptId)} could not be read: {p.Detail}",
                 // Already a complete sentence naming the id (ValidateConceptTarget's
                 // own return value, captured once by CheckVerificationTargets), so
                 // it is rendered as-is minus the "Error: " prefix the CLI supplies
@@ -775,12 +835,16 @@ public static class OkfCli
 
         if (parsed.Has("--dry-run"))
         {
-            // A dry run writes nothing, so there is no timestamp to report. It
-            // could format one (OkfTimestamp is reachable here), but printing a
-            // date the real run would not reproduce is worse than saying "now".
-            foreach (var id in ids)
+            var preview = new List<VerificationRecord>(ids.Count);
+            if (writer.PreviewVerifications(ids, by, at, preview) is { } refusal)
             {
-                stdout.Write(AuditText.FormatDryRunRecord(id, by, at));
+                throw new CliOperationException(AuditText.FormatVerificationRefusal(refusal, dryRun: true));
+            }
+
+            foreach (var record in preview)
+            {
+                WarnForVerification(record, stderr, dryRun: true);
+                stdout.Write(AuditText.FormatDryRunRecord(record.ConceptId, by, at));
                 stdout.Write("\n");
             }
 
@@ -798,13 +862,15 @@ public static class OkfCli
         {
             // record.At is the timestamp the writer actually used — the CLI
             // reports it rather than recomputing one that could differ.
+            WarnForVerification(record, stderr);
+
             stdout.Write(AuditText.FormatVerificationRecord(record, by));
             stdout.Write("\n");
         }
 
         if (!outcome.Recorded)
         {
-            throw new CliOperationException(outcome.Message.Replace(WriterErrorPrefix, string.Empty, StringComparison.Ordinal));
+            throw new CliOperationException(AuditText.FormatVerificationRefusal(outcome.Message));
         }
 
         return 0;
@@ -837,7 +903,7 @@ public static class OkfCli
     }
 
     /// <summary>Implements the <c>info</c> subcommand.</summary>
-    private static int CmdInfo(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdInfo(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         var path = parsed.Positional("<bundle>");
         var bundle = Load(path);
@@ -849,13 +915,34 @@ public static class OkfCli
         }
 
         stdout.Write($"bundle:     {bundle.Location}\n");
-        var okfVersion = bundle.OkfVersion;
-        if (okfVersion is not null)
+        var metadata = bundle.Metadata;
+        WriteMetadataField("okf_version", metadata.OkfVersion);
+        WriteMetadataField("title", metadata.Title);
+        WriteMetadataField("description", metadata.Description);
+        WriteMetadataField("license", metadata.License);
+        if (JsonOutput.FormatExtensions(metadata) is { } extensions)
         {
-            stdout.Write($"okf_version: {okfVersion}\n");
+            stdout.Write("extensions:\n");
+            foreach (var line in LfLines.Split(extensions))
+            {
+                stdout.Write($"  {line}\n");
+            }
+        }
+
+        void WriteMetadataField(string name, string? value)
+        {
+            if (value is not null)
+            {
+                stdout.Write($"{name}: {(LineSafeText.ContainsControlCharacter(value) ? DebugQuote.Quote(value) : value)}\n");
+            }
         }
 
         stdout.Write($"concepts:   {bundle.Count}\n");
+        if (bundle.NonConceptFiles.Count > 0)
+        {
+            stdout.Write($"non-concepts: {bundle.NonConceptFiles.Count}\n");
+        }
+
         stdout.Write($"index.md:   {bundle.IndexKeys.Count}\n");
         stdout.Write($"log.md:     {bundle.LogKeys.Count}\n");
 
@@ -892,22 +979,29 @@ public static class OkfCli
     }
 
     /// <summary>Implements the <c>index</c> subcommand.</summary>
-    private static int CmdIndex(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdIndex(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         var path = parsed.Positional("<bundle>");
         RequireBundleRoot(path);
 
         IReadOnlyList<string> written;
+        string? rootLeft;
         try
         {
-            written = IndexGenerator.RegenerateIndexes(path);
+            written = IndexGenerator.RegenerateIndexesWith(path, IndexGenerator.DefaultSynthesize, out rootLeft);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             throw new CliOperationException(e.Message);
         }
 
-        if (written.Count == 0)
+        if (written.Count == 0 && rootLeft is not null)
+        {
+            // The only index left as it is, rather than an empty bundle: the reason names
+            // index.md and its cause (read, parse, fence or edit refusal), never the file's content.
+            stdout.Write($"no index files written: {rootLeft}\n");
+        }
+        else if (written.Count == 0)
         {
             stdout.Write("no index files written (empty bundle?)\n");
         }
@@ -919,6 +1013,10 @@ public static class OkfCli
             }
 
             stdout.Write($"\n{written.Count} index file(s) regenerated.\n");
+            if (rootLeft is not null)
+            {
+                stdout.Write($"{rootLeft}\n");
+            }
         }
 
         return 0;
@@ -930,7 +1028,7 @@ public static class OkfCli
     /// methods because they share nothing but the bundle — the shape that was
     /// obscured while both loop nests sat inline in one <c>if/else</c>.
     /// </summary>
-    private static int CmdGraph(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdGraph(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         var bundle = Load(parsed.Positional("<bundle>"));
 
@@ -961,8 +1059,13 @@ public static class OkfCli
         {
             foreach (var link in bundle.LinksFrom(c.Id))
             {
+                if (link.GraphTarget is not { } target)
+                {
+                    continue;
+                }
+
                 var style = link.Exists ? "" : " [style=dashed, color=red]";
-                stdout.Write($"  {DebugQuote.Quote(c.Id.ToString())} -> {DebugQuote.Quote(link.Target.ToString())}{style};\n");
+                stdout.Write($"  {DebugQuote.Quote(c.Id.ToString())} -> {DebugQuote.Quote(target.ToString())}{style};\n");
             }
         }
 
@@ -979,7 +1082,7 @@ public static class OkfCli
     {
         foreach (var c in bundle.Concepts)
         {
-            var links = bundle.LinksFrom(c.Id);
+            var links = bundle.LinksFrom(c.Id).Where(l => l.GraphTarget is not null).ToList();
             if (links.Count == 0)
             {
                 continue;
@@ -989,13 +1092,14 @@ public static class OkfCli
             foreach (var link in links)
             {
                 var mark = link.Exists ? "->" : "-x";
-                stdout.Write($"  {mark} {link.Target}\n");
+                var field = link.Field is { } name ? $" ({name})" : string.Empty;
+                stdout.Write($"  {mark} {link.Target}{field}\n");
             }
         }
     }
 
     /// <summary>Implements the <c>parse</c> subcommand.</summary>
-    private static int CmdParse(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdParse(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         var path = parsed.Positional("<file>");
         var text = ReadFileStrict(path);
@@ -1049,7 +1153,7 @@ public static class OkfCli
     }
 
     /// <summary>Implements the <c>fmt</c> subcommand.</summary>
-    private static int CmdFmt(CliArgs parsed, TextReader stdin, TextWriter stdout)
+    private static int CmdFmt(CliArgs parsed, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         var path = parsed.Positional("<file>");
         var write = parsed.Has("-w") || parsed.Has("--write");
@@ -1064,7 +1168,26 @@ public static class OkfCli
             throw new CliOperationException(e.Message);
         }
 
-        var outText = doc.Serialize();
+        // A frontmatter demoted by a first line that only looks like a fence, or by blank lines
+        // before a fenced block of YAML-key-shaped lines (ruling R39): formatting would put an empty
+        // frontmatter in front of the file and turn the author's own into body text, which the
+        // re-read below cannot see, the library reading that file as all body already.
+        if (doc.DemotedFrontmatterProblem() is { } lookalike)
+        {
+            throw new CliOperationException(lookalike + " (nothing was written)");
+        }
+
+        // A byte-order mark leading a file without frontmatter is an encoding mark, like its line
+        // endings (ruling R34): kept, it would follow the added {} block into the middle of the file.
+        // A file with frontmatter cannot have one: a mark before its fence makes it a lookalike.
+        if (!doc.HasFrontmatterBlock && doc.Body.StartsWith((char)0xFEFF))
+        {
+            doc = new OkfDocument(doc.Frontmatter, doc.Body[1..]);
+        }
+
+        // Checked before either mode: nothing is written, to the file or to stdout, on a refusal.
+        BundleConceptWriter.ApplyContentChange(doc.Frontmatter.AsMapping(), ContentChange.Trivial);
+        var outText = FormatChecked(doc, d => d.Serialize());
 
         if (write)
         {
@@ -1077,5 +1200,38 @@ public static class OkfCli
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// The text <paramref name="serialize"/> writes for <paramref name="document"/>, once
+    /// read back: <c>fmt</c> may change how a document is spelled, never what it holds
+    /// (design §6.6). The frontmatter must read back equal, tags included, a <c>NaN</c>
+    /// counting as equal to a <c>NaN</c>; the body must read back as the same text, line
+    /// endings and the line breaks ending it aside. "Same line endings aside" means in the
+    /// form <see cref="OkfDocument.Parse"/> gives the body of a document with frontmatter:
+    /// that body is compared as it is (a CRLF still in it is a lone CR before a line
+    /// break, a character of the body), while the raw body of a document without
+    /// frontmatter has its CRLFs folded to LF once.
+    /// </summary>
+    /// <exception cref="CliOperationException">
+    /// The text does not parse, or reads back as a different document.
+    /// </exception>
+    internal static string FormatChecked(OkfDocument document, Func<OkfDocument, string> serialize)
+    {
+        var text = serialize(document);
+        if (!OkfDocument.TryParse(text, out var reread, out _)
+            || !YamlValue.EqualsTreatingNaNAsEqual(document.Frontmatter.AsMapping(), reread.Frontmatter.AsMapping())
+            || !ComparableBody(document).SequenceEqual(ComparableBody(reread)))
+        {
+            throw new CliOperationException("fmt would change a value; nothing was written");
+        }
+
+        return text;
+
+        static ReadOnlySpan<char> ComparableBody(OkfDocument d)
+        {
+            var body = d.HasFrontmatterBlock ? d.Body : d.Body.Replace("\r\n", "\n", StringComparison.Ordinal);
+            return body.AsSpan().TrimEnd('\n');
+        }
     }
 }

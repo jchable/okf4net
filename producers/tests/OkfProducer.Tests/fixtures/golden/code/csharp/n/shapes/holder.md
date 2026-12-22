@@ -7,7 +7,7 @@ tags:
   - csharp
   - type
   - public
-description_source: doc-comment
+x-okfgen-description-source: doc-comment
 generated:
   by: okfgen/0.1.0
 ---
@@ -22,4 +22,4 @@ Non-generic, and the first of three declarations that differ only by arity.
 
 ## Contains
 
-- [Holder.Count](/code/csharp/n/shapes/holder/count)
+- [Holder.Count](/code/csharp/n/shapes/holder/count.md)

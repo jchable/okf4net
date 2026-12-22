@@ -6,6 +6,20 @@ namespace OKF4net.Tests.Viewer;
 /// <summary>The centre column's model: display body (C4), page head (C5), frontmatter view (C6), bundle name.</summary>
 public class PageModelTests
 {
+    [Fact]
+    public void The_page_chip_names_the_event_with_the_latest_at()
+    {
+        using var tmp = new TempDir();
+        var head = Page(tmp, "type: Note\nverified:\n"
+            + "  - {by: 'tool:latest', at: '2026-07-01T08:00:00Z'}\n"
+            + "  - {by: 'human:equal', at: '2026-07-01T10:00:00+02:00'}\n"
+            + "  - {by: 'human:older', at: '2026-07-01T09:00:00+02:00'}\n").Head!;
+        Assert.Equal("human-reviewed", head.Trust);
+        Assert.Equal("tool:latest", head.Verifier);
+        Assert.Equal("2026-07-01", head.VerifiedDate);
+        Assert.Equal(2, head.MoreVerifications);
+    }
+
     private static ViewerPage Page(TempDir tmp, string frontmatter, string body = "")
     {
         tmp.Write("c.md", $"---\n{frontmatter}---\n{body}");
@@ -62,12 +76,12 @@ public class PageModelTests
     [Theory]
     [InlineData("", null)]
     [InlineData("status: \"\"\n", null)]
-    [InlineData("status: [draft]\n", null)]
+    [InlineData("status: [draft]\n", "unknown")]
     [InlineData("status: draft\n", "draft")]
     [InlineData("status: ~\n", null)]
-    [InlineData("status: { a: 1 }\n", null)]
-    [InlineData("status: \"   \"\n", null)]
-    [InlineData("status: \"<b>x</b>\"\n", "<b>x</b>")]
+    [InlineData("status: { a: 1 }\n", "unknown")]
+    [InlineData("status: \"   \"\n", "unknown (   )")]
+    [InlineData("status: \"<b>x</b>\"\n", "unknown (<b>x</b>)")]
     public void Status_is_shown_only_as_a_non_empty_scalar_and_raw(string extra, string? expected)
     {
         using var tmp = new TempDir();
@@ -88,7 +102,7 @@ public class PageModelTests
         Assert.Equal("human-reviewed", head.Trust);
         Assert.Equal("bob", head.Verifier);
         Assert.Equal("2026-07-01", head.VerifiedDate);
-        Assert.Equal(1, head.MoreVerifications);
+        Assert.Equal(2, head.MoreVerifications);
     }
 
     [Fact]
@@ -101,9 +115,12 @@ public class PageModelTests
             + "  - { by: \"process:nightly\", at: \"yesterday\" }\n").Head!;
 
         Assert.Equal("machine-confirmed", head.Trust);
-        Assert.Equal("process:nightly", head.Verifier);
-        Assert.Equal("yesterday", head.VerifiedDate);
-        Assert.Equal(1, head.MoreVerifications);
+        Assert.Equal("tool:okf-ci", head.Verifier);
+        Assert.Equal("2026-06-02", head.VerifiedDate);
+        Assert.Equal(0, head.MoreVerifications);
+        // Design §3 excludes unreadable dates from the chip; the raw history stays visible.
+        Assert.Contains("yesterday", Page(tmp,
+            "type: Note\nverified: {by: 'process:nightly', at: yesterday}\n").Frontmatter.Single(e => e.Key == "verified").Value);
     }
 
     [Fact]
@@ -112,23 +129,23 @@ public class PageModelTests
         using var tmp = new TempDir();
         var head = Page(tmp, "type: Note\ntitle: T\nverified:\n  - { by: \"human:\", at: \"2026-07-01\" }\n").Head!;
 
-        Assert.Equal("human-reviewed", head.Trust);
+        Assert.Equal("machine-confirmed", head.Trust);
         Assert.Equal("human:", head.Verifier);
         Assert.Equal("2026-07-01", head.VerifiedDate);
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("   ")]
-    [InlineData("human:   ")]
-    public void An_empty_or_whitespace_verifier_is_absent_but_the_tier_and_date_stand(string by)
+    [InlineData("", null)] // OKF v0.3 §11.2: empty by reads like a missing by.
+    [InlineData("   ", "2026-06-01")]
+    [InlineData("human:   ", "2026-06-01")]
+    public void An_empty_verifier_reads_like_missing_while_whitespace_keeps_its_date(string by, string? date)
     {
         using var tmp = new TempDir();
         var head = Page(tmp, $"type: Note\ntitle: T\nverified:\n  - {{ by: \"{by}\", at: \"2026-06-01T08:00:00Z\" }}\n").Head!;
 
         Assert.Null(head.Verifier);
-        Assert.Equal("2026-06-01", head.VerifiedDate);
-        Assert.Equal(by.StartsWith("human:", StringComparison.Ordinal) ? "human-reviewed" : "machine-confirmed", head.Trust);
+        Assert.Equal(date, head.VerifiedDate);
+        Assert.Equal(by.Length == 0 ? "unverified" : by.StartsWith("human:", StringComparison.Ordinal) ? "human-reviewed" : "machine-confirmed", head.Trust);
     }
 
     [Fact]
@@ -146,7 +163,7 @@ public class PageModelTests
         using var tmp = new TempDir();
         var head = Page(tmp, "type: Note\ntitle: T\nverified: { at: \"2026-07-01\" }\n").Head!;
 
-        Assert.Equal("machine-confirmed", head.Trust);
+        Assert.Equal("unverified", head.Trust);
         Assert.Null(head.Verifier);
         Assert.Null(head.VerifiedDate);
         Assert.Equal(0, head.MoreVerifications);
@@ -160,7 +177,8 @@ public class PageModelTests
 
         using var other = new TempDir();
         var head = Page(other, "type: Note\ntitle: T\nverified:\n  - { by: \"human:alice\" }\n").Head!;
-        Assert.Equal("alice", head.Verifier);
+        Assert.Null(head.Verifier); // v0.3 §11.2: the incomplete event is ignored.
+        Assert.Equal("unverified", head.Trust);
         Assert.Null(head.VerifiedDate);
     }
 
@@ -174,9 +192,8 @@ public class PageModelTests
         Assert.Equal("2026-12-31", head.StaleAfterDate);
 
         using var untyped = new TempDir();
-        var bare = Page(untyped, "title: T\n").Head!;
-        Assert.Equal(string.Empty, bare.Type);
-        Assert.Null(bare.StaleAfterDate);
+        untyped.Write("c.md", "---\ntitle: T\n---\n");
+        Assert.Empty(SiteModel.Build(Bundle.Load(untyped.Path)).Pages); // OKF v0.3 §3.2.
     }
 
     [Fact]
@@ -189,6 +206,21 @@ public class PageModelTests
 
         Assert.Equal(new[] { "type", "title", "status", "a", "verified", "b", "c", "stale_after", "d", "e" }, page.Frontmatter.Select(e => e.Key));
         Assert.Equal(new[] { "a", "b", "c", "d" }, page.Frontmatter.Where(e => !e.Extra).Select(e => e.Key));
+    }
+
+    /// <summary>
+    /// T4 review: a tagged key (<c>!x title</c>) is not the key the title shows, by the rule
+    /// <see cref="OKF4net.Yaml.YamlMapping.Get"/> follows (untagged string keys only), so it is one
+    /// of the four unfolded entries.
+    /// </summary>
+    [Fact]
+    public void A_tagged_key_spelled_like_one_shown_above_is_not_folded_as_one()
+    {
+        using var tmp = new TempDir();
+        var page = Page(tmp, "type: Note\ntitle: T\n!x title: tagged\na: 1\nb: 2\nc: 3\nd: 4\n");
+
+        Assert.Equal(new[] { "tagged", "1", "2", "3" }, page.Frontmatter.Where(e => !e.Extra).Select(e => e.Value));
+        Assert.Equal(new[] { "T", "4" }, page.Frontmatter.Where(e => e.Extra && e.Value != "Note").Select(e => e.Value));
     }
 
     [Fact]

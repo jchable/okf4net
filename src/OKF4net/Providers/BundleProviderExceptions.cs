@@ -73,10 +73,9 @@ public sealed class BundleWriteOutcomeUnknownException(BundleKey key, Exception 
 }
 
 /// <summary>
-/// A write was not committed because the storage kept refusing the commit with a failure that
-/// changes nothing (spec §4) — on Windows, <c>ReplaceFile</c>'s
-/// <c>ERROR_UNABLE_TO_REMOVE_REPLACED</c> (1175) or a sharing violation — on every one of a
-/// bounded number of attempts. The object holds its previous content; a provider documents what
+/// A write was not committed because the storage kept refusing the commit without effect
+/// (spec §4), or because the filesystem commit lock did not become available within its
+/// wait budget. This call leaves the object unchanged. A provider documents what
 /// it may leave behind (the filesystem provider: its temporary, when a link has entered its
 /// path or its removal fails). The message names the key and the raw failure's type only; the raw failure is the
 /// <see cref="Exception.InnerException"/>, for the host's log.
@@ -89,11 +88,22 @@ public sealed class BundleWriteNotCommittedException(BundleKey key, Exception in
 }
 
 /// <summary>A read with an expected version found a different one (pinning, spec §5.4).</summary>
-public sealed class BundleVersionMismatchException(BundleKey key)
-    : BundleProviderException($"'{key}' is no longer the version that was observed")
+public sealed class BundleVersionMismatchException : BundleProviderException
 {
+    /// <summary>Creates a version mismatch reported by a provider.</summary>
+    public BundleVersionMismatchException(BundleKey key)
+        : this(key, $"'{key}' is no longer the version that was observed")
+    {
+    }
+
+    internal static BundleVersionMismatchException ForLoadedVersion(BundleKey key) =>
+        new(key, "The object changed since the bundle was loaded. Refresh required.");
+
+    private BundleVersionMismatchException(BundleKey key, string message)
+        : base(message) => Key = key;
+
     /// <summary>The key whose version changed.</summary>
-    public BundleKey Key { get; } = key;
+    public BundleKey Key { get; }
 }
 
 /// <summary>No object under the key.</summary>

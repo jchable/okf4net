@@ -6,17 +6,18 @@ import { PageDoc, Chapter, MapTable, Next } from '../../components/doc'
 // Whitespace-significant code samples (blank lines are part of the displayed
 // code) mixing inline syntax-highlighting spans with literal text — kept as
 // verbatim HTML strings per the technique established in Home.tsx, since JSX
-// would collapse the blank lines. Sourced verbatim from
-// website/docs/cli.html.
+// would collapse the blank lines.
 const versionHtml = `$ okf --version
-okf 0.8.0 (OKF spec v0.2)`
+okf ${__OKF4NET_VERSION__} (OKF spec v0.3)`
 
-const validateHtml = `$ okf validate tests/fixtures/appendix_a
-<span class="c">[warning] tests/fixtures/appendix_a/tables/users.md: missing recommended frontmatter field \`description\`</span>
-<span class="c">[warning] tests/fixtures/appendix_a/tables/users.md: missing recommended frontmatter field \`timestamp\`</span>
+const validateHtml = `$ okf validate bundles/acme_retail --as-of 2026-12-18
+[warning] bundles/acme_retail/metrics/gross-margin-legacy.md: missing recommended frontmatter field \`resource\`
+[warning] bundles/acme_retail/metrics/gross-margin.md: missing recommended frontmatter field \`resource\`
+[warning] bundles/acme_retail/metrics/revenue.md: missing recommended frontmatter field \`resource\`
+[warning] bundles/acme_retail/skills/run-on-bq.md: missing recommended frontmatter field \`resource\`
 
-4 concept(s); 0 error(s), 2 warning(s), 0 info.
-<span class="ok">✓ conformant with OKF v0.2</span>`
+9 concept(s); 0 error(s), 4 warning(s), 0 info.
+<span class="ok">✓ conformant with OKF v0.3</span>`
 
 const auditHtml = `$ okf audit bundles/acme_retail --as-of 2027-06-01
 bundle:     bundles/acme_retail
@@ -44,23 +45,22 @@ needs attention (7):
   policies/revenue-recognition  stale 2026-12-31  human-reviewed  stable
   tables/orders  stale 2026-12-31  human-reviewed  stable`
 
-const auditQueryHtml = `<span class="c"># any filter flag switches to one line per concept — pipe-friendly</span>
-$ okf audit bundles/acme_retail --trust unverified
+const auditQueryHtml = `<span class="c"># filter flags produce one line per matching concept</span>
+$ okf audit acme_retail --trust unverified --as-of 2026-12-18
 skills/run-on-bq  no-stale-after  unverified  stable`
 
-const verifyHtml = `$ okf verify bundles/acme_retail metrics/revenue --by human:ada --at 2026-08-28T09:14:00Z
-recorded metrics/revenue  human:ada  2026-08-28T09:14:00Z
+const verifyHtml = `$ okf verify acme_retail metrics/revenue --by human:ada --at 2026-12-18T09:00:00Z
+recorded metrics/revenue  human:ada  2026-12-18T09:00:00Z
 
-<span class="c"># a repeat review from the same actor replaces its own stamp</span>
-$ okf verify bundles/acme_retail metrics/revenue --by human:ada --at 2026-09-15T09:00:00Z
-recorded metrics/revenue  human:ada  2026-09-15T09:00:00Z  (replaces 2026-08-28T09:14:00Z)`
+<span class="c"># a later review appends a second event for the same actor</span>
+$ okf verify acme_retail metrics/revenue --by human:ada --at 2026-12-18T10:00:00Z
+recorded metrics/revenue  human:ada  2026-12-18T10:00:00Z`
 
-const verifyLoopHtml = `<span class="c"># "-" reads concept ids from standard input, one per line -- audit's worklist becomes verify's input</span>
-$ okf audit bundles/acme_retail --trust unverified | cut -d' ' -f1 | okf verify bundles/acme_retail --by human:ada -
-recorded skills/run-on-bq  human:ada  2026-08-28T21:22:23Z`
+const verifyLoopHtml = `$ okf audit acme_retail --trust unverified --as-of 2026-12-18 | cut -d' ' -f1 | okf verify acme_retail --by human:ada --at 2026-12-18T10:00:00Z -
+recorded skills/run-on-bq  human:ada  2026-12-18T10:00:00Z`
 
-const verifyDryRunHtml = `$ okf verify bundles/acme_retail metrics/gross-margin --by human:ada --dry-run
-would record metrics/gross-margin  human:ada  (now)`
+const verifyDryRunHtml = `$ okf verify acme_retail metrics/gross-margin --by human:ada --at 2026-12-18T10:00:00Z --dry-run
+would record metrics/gross-margin  human:ada  2026-12-18T10:00:00Z`
 
 const infoHtml = `$ okf info tests/fixtures/appendix_a
 bundle:     tests/fixtures/appendix_a
@@ -163,14 +163,14 @@ const buildHtml = `$ git clone https://github.com/jchable/okf4net
 $ dotnet publish src/OKF4net.Cli -c Release   <span class="c"># self-contained okf binary</span>`
 
 /**
- * Port of `website/docs/cli.html` — the eight `okf` subcommands: synopsis,
+ * Reference for the nine `okf` subcommands: synopsis,
  * per-command reference with real captured output, exit codes, build.
  */
 export default function Cli() {
   return (
     <DocsLayout
       title="CLI reference — OKF4net docs"
-      description="Reference for the okf command-line tool: validate, audit, verify, info, index, graph, parse and fmt — arguments, flags, real output, and exit codes. A self-contained Native AOT binary."
+      description="Arguments, flags, examples and exit codes for the nine okf commands."
       current="cli"
     >
       <PageDoc
@@ -187,7 +187,7 @@ export default function Cli() {
         }
         lede={
           <>
-            Eight subcommands over a bundle or a file, a self-contained <strong>Native AOT binary</strong> with no
+            Nine subcommands over a bundle or a file, a self-contained <strong>Native AOT binary</strong> with no
             runtime to install. <code>validate</code> exits non-zero on a non-conformant bundle, so the whole tool
             drops into CI as one line.
           </>
@@ -210,7 +210,7 @@ export default function Cli() {
                   <a href="#validate">validate</a>
                 </td>
                 <td>&lt;bundle&gt;</td>
-                <td>Check a bundle against OKF v0.2 conformance (§11)</td>
+                <td>Check a bundle against OKF v0.3 conformance (§11)</td>
               </tr>
               <tr>
                 <td>
@@ -251,6 +251,13 @@ export default function Cli() {
                 <td>
                   Print the cross-link graph; <code>--dot</code> for Graphviz
                 </td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="#passages">passages</a>
+                </td>
+                <td>&lt;bundle&gt;</td>
+                <td>Export JSONL passages for embedding pipelines</td>
               </tr>
               <tr>
                 <td>
@@ -354,9 +361,10 @@ export default function Cli() {
 
         <Chapter id="verify" title="verify <bundle> <id>… --by <actor>" refText="§5.2 — the verb that answers audit">
           <p>
-            Records a review: adds — or, for a repeat review from the same actor, replaces — a{' '}
-            <code>{'{by, at}'}</code> entry in each named concept's <code>verified</code> list. Every id is checked
-            for existence and §11 conformance <strong>before anything is written</strong>, so a batch with one bad id
+            In these commands, <code>acme_retail</code> is a writable copy of <code>bundles/acme_retail</code>.
+            The command appends a{' '}
+            <code>{'{by, at}'}</code> entry to each named concept's <code>verified</code> history. Every id is checked
+            for existence and concept eligibility (§3.2) <strong>before anything is written</strong>, so a batch with one bad id
             is rejected as a whole at that stage; a failure partway through the write phase (I/O, permissions) can
             still leave the concepts already written stamped, and the output says exactly what landed. Exits{' '}
             <code>0</code> on success, <code>1</code> otherwise.
@@ -376,8 +384,7 @@ export default function Cli() {
             is still an error.
           </p>
           <p>
-            Re-running <code>okf audit … --trust unverified</code> afterward prints nothing — the concept it just
-            stamped left the worklist. <code>--dry-run</code> shows what would be recorded without writing;{' '}
+            With a current stamp, the concept leaves the <code>--trust unverified</code> worklist. <code>--dry-run</code> shows what would be recorded without writing;{' '}
             <code>--at &lt;yyyy-MM-ddTHH:mm:ssZ&gt;</code> overrides the default of "now" for reproducible scripting.
           </p>
           <pre className="block" dangerouslySetInnerHTML={{ __html: verifyDryRunHtml }} />
@@ -421,6 +428,20 @@ export default function Cli() {
           </p>
           <pre className="block" dangerouslySetInnerHTML={{ __html: graphHtml }} />
           <pre className="block" dangerouslySetInnerHTML={{ __html: graphDotHtml }} />
+        </Chapter>
+
+        <Chapter id="passages" title="passages <bundle> [--max-chars <n>]" refText="okf-passages/1">
+          <p>
+            Export each concept's Markdown sections to stdout as JSONL with passage IDs, embedding hashes, and
+            OKF v0.3 trust and lifecycle metadata (§3.2, §4.2, §5.2–§5.5). The export uses the OKF4net
+            <code> okf-passages/1</code> format. <code>--max-chars</code> counts Unicode code points in the
+            complete embedding text and splits oversized sections at block boundaries.
+          </p>
+          <pre className="block">{'okf passages ./my_bundle --max-chars 1200 > passages.jsonl.tmp && mv passages.jsonl.tmp passages.jsonl'}</pre>
+          <p>
+            Publish the export after exit code <code>0</code>. A recoverable parse problem returns code <code>1</code>
+            and can leave valid rows on stdout.
+          </p>
         </Chapter>
 
         <Chapter id="parse" title="parse <file>" refText="§4 — one document">

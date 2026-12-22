@@ -36,9 +36,9 @@ public enum Mutation
 ///
 /// <para><b>Every mutation but the last is left uncommitted on purpose.</b> The fixture repository is
 /// a real git checkout here (unlike <see cref="CheckTests"/>, which needs the outside-git case), so
-/// <c>overview</c>'s <c>generated.at</c> and <c>revision</c> track HEAD. Editing the working tree
-/// without committing leaves HEAD alone, which is what isolates the code churn from the stamp --
-/// and it is also why the last row, which does commit, moves <c>overview</c> and nothing else.</para>
+/// the overview and code concepts' <c>generated.at</c> track HEAD. Editing the working tree
+/// without committing leaves HEAD alone and isolates the code churn from the stamp. The last row
+/// makes a new commit and checks which concepts receive the new time.</para>
 /// </summary>
 public class BlastRadiusTests
 {
@@ -107,19 +107,12 @@ public class BlastRadiusTests
     }
 
     [Fact]
-    public void A_commit_that_does_not_touch_code_changes_only_overview()
+    public void A_commit_that_does_not_touch_code_updates_the_overview_and_every_code_stamp()
     {
-        // This row LOOKS like it says "nothing" and does not. `overview` carries `revision` and
-        // `generated.at`, both read off the HEAD commit, so any commit rewrites it -- one file out of
-        // the bundle. That bound is the property being asserted; "nothing changes" would be false, and
-        // an assertion that can never pass is worse than none.
-        //
-        // This comment used to end "with a wall-clock stamp instead of the HEAD one, this same
-        // assertion would come back with every concept in the bundle", and that is false: only
-        // `overview` carries `at` and `revision` at all -- `DeterminismTests.Only_overview_carries_at_and_revision`
-        // pins it -- so a wall-clock stamp would still return exactly `["overview"]` here and this row
-        // would stay green. The leak IS caught, by the `AddPrivateMember` row, not by this one.
-        Assert.Equal(["overview"], ConceptsChangedBy(Mutation.CommitUnrelatedFile));
+        var expected = ConceptIds(ProducerFixture.GoldenBundle)
+            .Where(id => id == "overview" || id.StartsWith("code/", StringComparison.Ordinal));
+
+        Assert.Equal(expected, ConceptsChangedBy(Mutation.CommitUnrelatedFile).Order(StringComparer.Ordinal));
     }
 
     // -- fixture ----------------------------------------------------------------------------------
@@ -136,7 +129,7 @@ public class BlastRadiusTests
     {
         ProducerFixture.RequireGit();
 
-        using var workspace = ProducerFixture.CopyRepoIntoGit();
+        using var workspace = ProducerFixture.CopyRepoIntoGit(committerDate: "2026-06-29T12:00:00Z");
         var repo = Path.Combine(workspace.Path, ProducerFixture.RepoDirectoryName);
         var bundle = Path.Combine(workspace.Path, "bundle");
 
@@ -210,7 +203,8 @@ public class BlastRadiusTests
                 // C# profile matches, so nothing the producer reads changes -- only the commit does.
                 File.WriteAllText(Path.Combine(repo, "NOTES.txt"), "Nothing here is code.\n");
                 ProducerFixture.Git(repo, "add", "-A");
-                ProducerFixture.Git(repo, "commit", "-q", "-m", "docs: a commit that touches no code");
+                ProducerFixture.Git(repo, ["commit", "-q", "-m", "docs: a commit that touches no code"],
+                    committerDate: "2026-06-30T12:00:00Z");
                 break;
 
             default:

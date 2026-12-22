@@ -2,13 +2,34 @@
 namespace OKF4net.Providers;
 
 /// <summary>An opaque version token for one object; only the provider knows how it is built. Compared ordinally.</summary>
-public readonly record struct BundleObjectVersion(string Token);
+public readonly record struct BundleObjectVersion(string Token)
+{
+    // Filesystem write evidence, outside the opaque content token's identity.
+    internal long? CommittedModifiedTicks { get; init; }
+
+    /// <summary>Compares the provider's opaque tokens.</summary>
+    public bool Equals(BundleObjectVersion other) => Token == other.Token;
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => Token is null ? 0 : StringComparer.Ordinal.GetHashCode(Token);
+}
 
 /// <summary>An opaque version token for a whole bundle, cheap to obtain; drives refresh decisions. Compared ordinally.</summary>
 public readonly record struct BundleVersion(string Token);
 
 /// <summary>One entry of a provider listing: the raw name (relative to the root, <c>/</c>-separated, not yet validated), its length and version when the backend gives them for free.</summary>
-public sealed record BundleListing(string RawName, long? Length, BundleObjectVersion? Version);
+public sealed record BundleListing(string RawName, long? Length, BundleObjectVersion? Version)
+{
+    // Filesystem listing evidence. Its object version is a content hash and is not known at listing time.
+    internal long? ModifiedTicks { get; init; }
+
+    /// <summary>Compares the provider's public listing fields.</summary>
+    public bool Equals(BundleListing? other) =>
+        other is not null && RawName == other.RawName && Length == other.Length && Version == other.Version;
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => HashCode.Combine(RawName, Length, Version);
+}
 
 /// <summary>An object read from a provider: its content stream (owned by this instance) and its version. The core reads the stream counting bytes (spec §6).</summary>
 public sealed class BundleObject : IDisposable, IAsyncDisposable
@@ -73,7 +94,7 @@ public sealed record BundleLimits
 {
     /// <summary>
     /// The spec's defaults: finite, so that a hostile or runaway provider cannot exhaust
-    /// memory, and large enough that no real bundle reaches them (OKF §11 imposes no size
+    /// memory, and large enough that no real bundle reaches them (OKF §11.1 imposes no size
     /// constraint). Hosts reading untrusted storage should lower them.
     /// </summary>
     public static BundleLimits Default { get; } = new();
@@ -81,12 +102,18 @@ public sealed record BundleLimits
     /// <summary>Largest object the core reads, in bytes (256 MiB).</summary>
     public long MaxObjectBytes { get; init; } = 256L * 1024 * 1024;
 
-    /// <summary>Largest listing, every entry counted whatever its name (10 000 000).</summary>
+    /// <summary>
+    /// Largest listing, every listed entry counted whatever its name (10 000 000).
+    /// Bundle loading through the filesystem provider or its in-library wrappers does not enter dot
+    /// directories (their names count, their contents do not). Its public listing, also used through a host's own
+    /// decorator, counts them; S3 and embedded-resource listings count dot objects too.
+    /// </summary>
     public int MaxEntries { get; init; } = 10_000_000;
 
     /// <summary>
-    /// Deepest name a listing may hold, in segments (1 024). Every listed name counts,
-    /// <c>.git</c>, <c>node_modules</c> and non-<c>.md</c> files included, so the default sits
+    /// Deepest name a listing may hold, in segments (1 024). The core skips dot names
+    /// (OKF v0.3 §3.2); a public filesystem listing applies this bound to every name.
+    /// Other directories and non-<c>.md</c> files count, so the default sits
     /// well above the deepest key the 1 024-byte <see cref="BundleKey.MaxUtf8Bytes"/> admits
     /// (at most 512 segments).
     /// <para><b>Stack.</b> <see cref="FileSystemBundleProvider"/> walks the tree recursively and

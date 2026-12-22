@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using OKF4net.Internal;
@@ -10,8 +11,11 @@ namespace OKF4net.Providers;
 /// (<see cref="WriteAsync"/> commits each object atomically, issue #157).
 /// <see cref="EnumerateAsync"/> is eager — the walk completes inside the call — so no
 /// deferred storage access exists; every directory passes the STRICT guard before it
-/// is listed, a reparse-point entry is skipped (never followed), every inspected entry
-/// is counted before the skip and before sorting, and with a confinement boundary the
+/// is listed, and every entry counts before reparse points are skipped (never followed) and
+/// names sorted. Dot directories and files are included, also through a host's own decorator,
+/// so scope erasure sees every object. Bundle loading and versioning use an internal walk that
+/// does not enter dot directories (OKF v0.3 §3.2; their names count, their contents do not); a host decorator using only the public
+/// listing counts them against MaxEntries. With a confinement boundary the
 /// chain boundary→root is re-checked before every storage access. Versions are SHA-256
 /// of content; the bundle token is a digest of the listing (name, length, mtime),
 /// deliberately weak and never used for pinning. A key is matched against the stored names
@@ -21,7 +25,7 @@ namespace OKF4net.Providers;
 /// walk examined (link or not, length, last-write time) is examined once (<c>IProviderScope.BeginScope</c>);
 /// nothing is kept past it.
 /// </summary>
-public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
+public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope, IPrunedBundleListing
 {
     private static readonly StringComparison PathComparison = StringComparison.Ordinal;
 
@@ -84,6 +88,20 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// <summary>Test hook: how many directory listings this provider has asked the OS for so far (walks and exact-case lookups alike).</summary>
     internal int DirectoryListings => Volatile.Read(ref _directoryListings);
 
+    private int _peakMaterializedNames;
+
+    /// <summary>Test hook: the most names one memoised lookup ever held in memory at once.</summary>
+    internal int PeakMaterializedNames => Volatile.Read(ref _peakMaterializedNames);
+
+    private void NoteMaterialized(int count)
+    {
+        int seen;
+        while (count > (seen = Volatile.Read(ref _peakMaterializedNames))
+            && Interlocked.CompareExchange(ref _peakMaterializedNames, count, seen) != seen)
+        {
+        }
+    }
+
     /// <summary>Test hook: how many entries the walks of this provider have examined by their path so far (a link check, a type, and for a file its length and last-write time); a file a walk of the same scope already examined is not examined again.</summary>
     internal int EntryExaminations => Volatile.Read(ref _entryExaminations);
 
@@ -93,6 +111,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// in that window (a directory swapped for a junction). <see langword="null"/> outside tests.
     /// </summary>
     internal Action<string>? BeforeWalkEntersDirectory { get; set; }
+
+    /// <summary>Test hook: replaces an exact-name lookup's listing of a directory and search pattern.</summary>
+    internal Func<string, string, IEnumerable<string>>? ExactListingForTest { get; set; }
 
     /// <summary>
     /// Opens a listing scope on the calling flow (<see cref="IProviderScope"/>): until the handle
@@ -181,7 +202,8 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
         var counter = new Counter();
         Walk(_fullRoot, string.Empty, 0, limits, counter, entry =>
         {
-            if (entry.IsDirectory)
+            // The token covers the bundle: a dot file is listed but is not part of it (§3.2).
+            if (entry.IsDirectory || BundleNames.HasDotSegment(entry.RawName))
             {
                 return;
             }
@@ -197,14 +219,87 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     public IAsyncEnumerable<BundleListing> EnumerateAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
         SyncAsyncEnumerable.Create(() => EnumerateCore(prefix, limits), ct);
 
+    IAsyncEnumerable<BundleListing> IPrunedBundleListing.EnumeratePrunedAsync(BundleKey? prefix, BundleLimits limits, CancellationToken ct) =>
+        SyncAsyncEnumerable.Create(() => EnumerateCore(prefix, limits, includeDotNames: false), ct);
+
+    /// <summary>Lists sibling names at each level of a creation path without opening unrelated subtrees.</summary>
+    internal IEnumerable<BundleListing> EnumerateCreationNeighbors(BundleKey key, BundleLimits limits, CancellationToken ct)
+    {
+        CheckBoundary();
+        GuardStrictKey(key);
+        var directory = _fullRoot;
+        var prefix = string.Empty;
+        var count = 0;
+        for (var level = 0; level < key.Segments.Count; level++)
+        {
+            var segment = key.Segments[level];
+            string? exact = null;
+            IEnumerable<string> entries;
+            try
+            {
+                Interlocked.Increment(ref _directoryListings);
+                entries = Directory.EnumerateFileSystemEntries(directory);
+            }
+            catch (DirectoryNotFoundException) when (level == 0)
+            {
+                // The first write is allowed to create the bundle root.
+                yield break;
+            }
+
+            foreach (var entry in entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                var name = Path.GetFileName(entry);
+                if (++count > limits.MaxEntries)
+                {
+                    throw new BundleLimitExceededException(BundleBound.Entries, limits.MaxEntries);
+                }
+
+                if (string.Equals(name, segment, StringComparison.Ordinal))
+                {
+                    exact = entry;
+                }
+                else
+                {
+                    yield return new BundleListing(prefix + name, null, null);
+                }
+            }
+
+            if (exact is null)
+            {
+                yield break;
+            }
+
+            var isDirectory = InspectResolved(key, exact);
+            if (level == key.Segments.Count - 1 || isDirectory is null)
+            {
+                yield break;
+            }
+
+            if (!isDirectory.Value)
+            {
+                yield return new BundleListing(prefix + segment, null, null);
+                yield break;
+            }
+
+            directory = exact;
+            prefix += segment + "/";
+        }
+    }
+
     /// <summary>The synchronous body of <see cref="EnumerateAsync"/>: the listing is materialized, then handed out one name at a time.</summary>
-    internal IEnumerable<BundleListing> EnumerateCore(BundleKey? prefix, BundleLimits limits)
+    internal IEnumerable<BundleListing> EnumerateCore(BundleKey? prefix, BundleLimits limits, bool includeDotNames = true)
     {
         ArgumentNullException.ThrowIfNull(limits);
         CheckBoundary();
         var start = _fullRoot;
         if (prefix is not null)
         {
+            if (!includeDotNames && BundleNames.HasDotSegment(prefix.ToString()))
+            {
+                return Array.Empty<BundleListing>();
+            }
+
             var resolved = ResolveExact(prefix);
             if (resolved is null)
             {
@@ -230,8 +325,11 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
 
             long? length = entry.Length < 0 ? null : entry.Length; // unknown when it could not be read (Examine)
             var raw = prefix is null ? entry.RawName : prefix + "/" + entry.RawName;
-            result.Add(new BundleListing(raw, length, null));
-        }, isStart: true);
+            result.Add(new BundleListing(raw, length, null)
+            {
+                ModifiedTicks = entry.ModifiedTicks < 0 ? null : entry.ModifiedTicks,
+            });
+        }, isStart: true, includeDotNames: includeDotNames);
 
         return result;
     }
@@ -265,13 +363,14 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     }
 
     /// <summary>The synchronous body of <see cref="ReadAsync"/>: this provider completes every operation before it returns.</summary>
-    internal BundleObject ReadCore(BundleKey key, BundleObjectVersion? expected)
+    internal BundleObject ReadCore(BundleKey key, BundleObjectVersion? expected, long maxBytes = long.MaxValue)
     {
         ArgumentNullException.ThrowIfNull(key);
+        var max = Math.Min(maxBytes, _limits.MaxObjectBytes);
         for (var attempt = 1; ; attempt++)
         {
             CheckBoundary();
-            var path = ResolveExact(key) ?? throw new BundleObjectNotFoundException(key);
+            var path = ResolveExact(key, reportStorageFailure: true) ?? throw new BundleObjectNotFoundException(key);
             // The leaf's own inspection says whether it is a directory; only when it did not find
             // a plain entry (it vanished since its name was matched) is the OS asked, as before.
             if (InspectResolved(key, path) ?? (!File.Exists(path) && Directory.Exists(path)))
@@ -287,12 +386,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
                 // Shares writing and deletion: a read must never make a concurrent replacement
                 // (File.Replace) or delete fail on Windows with a sharing violation.
                 using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                if (fs.Length > _limits.MaxObjectBytes)
-                {
-                    throw new BundleObjectTooLargeException(key, fs.Length, _limits.MaxObjectBytes);
-                }
-
-                bytes = ReadBounded(fs, _limits.MaxObjectBytes, key);
+                bytes = ReadBounded(fs, max, key);
             }
             catch (Exception failure) when (failure is FileNotFoundException or DirectoryNotFoundException || IsSharingViolation(failure))
             {
@@ -332,11 +426,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// <remarks>
     /// Refuses, like <see cref="ReadAsync"/>, rather than answering <see langword="false"/>, when the
     /// key or its path is refused: outside the confinement boundary, through a reparse point, or
-    /// through an entry that cannot be inspected. A directory on the path that cannot be
-    /// listed — the listing is denied (an execute-only directory on Unix), or fails with any
-    /// other I/O error — answers <see langword="false"/> on every OS, as an absent entry does,
-    /// since exact matching must list it: no object is read and nothing outside the root is
-    /// reached.
+    /// through an entry that cannot be inspected. If a directory listing is denied or fails
+    /// with an I/O error, a name already found in the listing can still be matched. If the
+    /// listing fails before finding the name, the probe answers <see langword="false"/>.
     /// </remarks>
     /// <exception cref="BundleAccessRefusedException">The key or its path is refused.</exception>
     public ValueTask<bool> ExistsAsync(BundleKey key, CancellationToken ct)
@@ -388,8 +480,8 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// before it is closed, while a new object's temporary gets the mode any new file gets in that
     /// directory (except that an object created because its predecessor vanished after its mode
     /// was read carries that predecessor's mode). The bytes are flushed to stable storage and the handle closed. (3) Under an
-    /// in-process lock per object, shared by every instance of this provider, the boundary, the
-    /// chain and the temporary are STRICT-checked again, the target's exact name and current
+    /// OS lock when available and then the in-process stripe, the boundary, the chain and the
+    /// temporary are STRICT-checked again, the target's exact name and current
     /// SHA-256 are read again, and the condition is checked against them. (4) The commit:
     /// <see cref="File.Replace(string, string, string?)"/> over an existing object,
     /// <see cref="File.Move(string, string, bool)"/> without overwrite for a new one.</para>
@@ -473,7 +565,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// <c>ReplaceFile</c> is atomic for the stored state but not for readers: while it runs, a
     /// reader can for a moment find no entry under the name or meet a sharing violation (measured
     /// on Windows 11); <see cref="ReadAsync"/> shares writing and deletion, so it never denies a
-    /// replacement the sharing it needs, and retries that window a bounded number of times.</para>
+    /// replacement the sharing it needs, and retries that window a bounded number of times.
+    /// If a pinned body read on an evictable image still reports the object missing, the image
+    /// treats that absence as a version mismatch until the next reload.</para>
     /// <para><b>Durability.</b> When this method returns, the new bytes reached stable
     /// storage (<see cref="FileStream.Flush(bool)"/>) before the rename. A process crash or an I/O
     /// error during the write never leaves a part of either content: the object holds its whole
@@ -484,7 +578,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// flushed (no .NET API flushes a directory).</para>
     /// <para><b>Orphaned temporaries.</b> A temporary left behind — a process crash between its
     /// creation and the commit, an unknown outcome (on Windows, ordinary contention between
-    /// two processes writing one object can cause it: <c>ReplaceFile</c> errors 1176 and 1177), or a
+    /// writers outside the shared lock can cause it: <c>ReplaceFile</c> errors 1176 and 1177), or a
     /// failure whose temporary could no longer be reached safely or could not be removed — is not a <c>.md</c>, so the
     /// core ignores it as a concept; it still counts toward <see cref="BundleLimits.MaxEntries"/>
     /// and a producer that requires an empty output directory sees it. Nothing removes it
@@ -494,27 +588,29 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// the committed object (measured). An object whose explicit ACL is narrower than its
     /// directory's is therefore readable under the directory's ACL, through the temporary, while
     /// its next content is being written.</para>
-    /// <para><b>Inter-process window.</b> The condition of a write is checked atomically with
-    /// the replacement only within one process: the commit lock is an in-process lock, and
-    /// between the re-check and the commit another process can write the same object (issue
-    /// #178, the tracked follow-up; nothing here promises a cross-process lock). That write is
-    /// then overwritten although the condition held when it was checked, and its caller was told
-    /// it was committed. Measured during the review of this provider, with two processes each
-    /// making 150 <c>AppendLog</c>/<c>AppendToConceptAtomic</c> appends to one bundle: on Linux up to
-    /// 100 of 297 appends reported committed were lost; on Windows 17 were lost, with
-    /// <c>ReplaceFile</c> errors 1176/1177 (<see cref="BundleWriteOutcomeUnknownException"/>), a log
-    /// momentarily absent and <c>.okf-write-*.tmp</c> temporaries left behind by ordinary
-    /// contention (the former in-place writer lost more entries in the same Windows test but never
-    /// left a temporary). On Unix <see cref="File.Move(string, string, bool)"/> without
-    /// overwrite is an <c>lstat</c> then a <c>rename</c> (measured), so a name another process
-    /// creates in that window is replaced.</para>
+    /// <para><b>Cross-process writes (issue #178).</b> The provider acquires an exclusive
+    /// per-bundle file handle under <c>LocalApplicationData/okf4net/locks</c> before taking the
+    /// in-process stripe. The OS releases the handle on process exit. Contention waits
+    /// synchronously for up to five seconds, honoring <paramref name="ct"/>, and then raises
+    /// <see cref="BundleWriteNotCommittedException"/>.</para>
+    /// <para>Cooperating processes must see the same lock directory and use the same bundle
+    /// root spelling after reparse-point resolution and case folding. A virtualized data
+    /// directory (snap, MSIX, macOS sandbox), 8.3 names, substituted or mapped drives versus
+    /// UNC, NFC versus NFD on macOS, and bind mounts can lead to different lock files.
+    /// The provider leaves one empty file per distinct lock root it has written (one per
+    /// <c>FileMemoryStore</c> scope). The directory can be removed while no writers are running.</para>
+    /// <para>An unsafe or unavailable cache, or any failure to open the lock file other than
+    /// contention (such as EMFILE, EACCES, or ENOLCK), silently leaves only the in-process stripe.
+    /// On Unix the lock is advisory. .NET ignores <c>flock</c> failures other than EWOULDBLOCK,
+    /// so locking may be ineffective on CIFS, NFS with <c>nolock</c>, or FUSE.
+    /// <c>DOTNET_SYSTEM_IO_DISABLEFILELOCKING</c> disables .NET file locking on Unix.</para>
     /// </remarks>
     public ValueTask<BundleObjectVersion> WriteAsync(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition, CancellationToken ct)
     {
         try
         {
             ct.ThrowIfCancellationRequested();
-            return ValueTask.FromResult(WriteCore(key, content, condition));
+            return ValueTask.FromResult(WriteCore(key, content, condition, ct));
         }
         catch (Exception e)
         {
@@ -523,7 +619,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     }
 
     /// <summary>The synchronous body of <see cref="WriteAsync"/>: this provider completes every operation before it returns.</summary>
-    internal BundleObjectVersion WriteCore(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition)
+    private BundleObjectVersion WriteCore(BundleKey key, ReadOnlyMemory<byte> content, BundleWriteCondition condition, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
         var written = new BundleObjectVersion(Convert.ToHexStringLower(SHA256.HashData(content.Span)));
@@ -538,10 +634,21 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
             }
 
             var temporary = WriteTemporary(parent, existing, content, out var preparedAsReplacement);
-            if (CommitTemporary(key, parent, temporary, preparedAsReplacement, written, condition))
+            long? modifiedTicks = null;
+            try
+            {
+                // A rename or replace carries the new file's last-write time to the destination.
+                modifiedTicks = File.GetLastWriteTimeUtc(temporary).Ticks;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The commit does not depend on obtaining a timestamp for verification.
+            }
+
+            if (CommitTemporary(key, parent, temporary, preparedAsReplacement, written, condition, ct))
             {
                 ForgetListings(key);
-                return written;
+                return written with { CommittedModifiedTicks = modifiedTicks };
             }
 
             if (attempt == MaxPreparations)
@@ -561,14 +668,15 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// Like a write, a delete needs the right to write the object's directory (an unprivileged
     /// process in a 0555 directory gets <see cref="UnauthorizedAccessException"/>, the file kept).
     /// A key that names a directory names no object, so nothing is deleted. The same exact-name
-    /// resolution, STRICT guards, boundary re-check and per-object lock as <see cref="WriteAsync"/>.
+    /// resolution, STRICT guards, boundary re-check and lock order as <see cref="WriteAsync"/>:
+    /// the per-bundle OS lock when available, followed by the in-process stripe.
     /// </remarks>
     public ValueTask DeleteAsync(BundleKey key, BundleWriteCondition condition, CancellationToken ct)
     {
         try
         {
             ct.ThrowIfCancellationRequested();
-            DeleteCore(key, condition);
+            DeleteCore(key, condition, ct);
             return ValueTask.CompletedTask;
         }
         catch (Exception e)
@@ -578,7 +686,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     }
 
     /// <summary>The synchronous body of <see cref="DeleteAsync"/>: this provider completes every operation before it returns.</summary>
-    internal void DeleteCore(BundleKey key, BundleWriteCondition condition)
+    private void DeleteCore(BundleKey key, BundleWriteCondition condition, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
         CheckBoundary();
@@ -593,8 +701,10 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
             return;
         }
 
+        using var commitLock = AcquireCommitLock(key, ct);
         lock (CommitLockFor(Path.Join(parent, key.Name)))
         {
+            ct.ThrowIfCancellationRequested();
             CheckBoundary();
             GuardStrict(key, parent);
             DeleteLockedForTest?.Invoke(parent);
@@ -717,10 +827,129 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// reach its temporary safely. Read through <see cref="EnumerateCore"/>, so it adds no walk.
     /// </summary>
     internal IReadOnlyList<string> ListOrphanedTemporaries(BundleLimits limits) =>
-        [.. EnumerateCore(null, limits).Select(l => l.RawName).Where(n => IsTemporaryName(n[(n.LastIndexOf('/') + 1)..]))];
+        [.. EnumerateCore(null, limits, includeDotNames: true).Select(l => l.RawName).Where(n => IsTemporaryName(n[(n.LastIndexOf('/') + 1)..]))];
 
     private static Lock CommitLockFor(string path) =>
-        CommitLocks[(StringComparer.OrdinalIgnoreCase.GetHashCode(path) & int.MaxValue) % CommitLocks.Length];
+        CommitLocks[CommitLockStripeIndex(path)];
+
+    internal static int CommitLockStripeIndex(string path) =>
+        (StringComparer.Ordinal.GetHashCode(FoldCommitPath(path)) & int.MaxValue) % CommitLocks.Length;
+
+    // Both locks fold case, even on a volume whose stored names are case-sensitive.
+    private static string FoldCommitPath(string path) => path.ToUpperInvariant();
+
+    /// <summary>Overrides LocalApplicationData for tests. An empty string disables the OS lock.</summary>
+    internal string? CommitLockCacheForTest { get; set; }
+
+    /// <summary>Overrides LocalApplicationData for the test process when there is no per-instance override.</summary>
+    internal static string? DefaultCommitLockCacheForTest { get; set; }
+
+    /// <summary>Called on the first failed attempt to acquire a held OS lock, in tests only.</summary>
+    internal Action? CommitLockContendedForTest { get; set; }
+
+    private static readonly TimeSpan CommitLockWait = TimeSpan.FromSeconds(5);
+
+    internal string? ResolveCommitLockPath() =>
+        ResolveCommitLockPath(_fullRoot, CommitLockCacheForTest ?? DefaultCommitLockCacheForTest, Environment.GetFolderPath);
+
+    internal static string? ResolveCommitLockPath(string fullRoot, string? cacheOverride,
+        Func<Environment.SpecialFolder, Environment.SpecialFolderOption, string> resolveFolder)
+    {
+        var local = cacheOverride ?? resolveFolder(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        if (!Path.IsPathFullyQualified(local)
+            || !ReparsePoints.TryResolveLockKey(local, out var cacheRoot)
+            || !ReparsePoints.TryResolveLockKey(fullRoot, out var bundleRoot))
+        {
+            return null;
+        }
+
+        var directory = Path.Join(cacheRoot, "okf4net", "locks");
+        if (ReparsePoints.IsWithin(bundleRoot, directory, StringComparison.OrdinalIgnoreCase)
+            || ReparsePoints.IsWithin(fullRoot, ReparsePoints.CanonicalizeRoot(Path.Join(local, "okf4net", "locks")), StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var name = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(FoldCommitPath(bundleRoot))));
+        return Path.Join(directory, name + ".lock");
+    }
+
+    /// <summary>Acquires the per-user lock before the in-process stripe, or falls back to the stripe alone.</summary>
+    private FileStream? AcquireCommitLock(BundleKey key, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            var path = ResolveCommitLockPath();
+            if (path is null)
+            {
+                return null;
+            }
+
+            var directory = Path.GetDirectoryName(path)!;
+            var volume = Path.GetPathRoot(path)!;
+            if (ReparsePoints.HasReparsePointOrUninspectableAncestor(volume, path, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None };
+            if (OperatingSystem.IsWindows())
+            {
+                Directory.CreateDirectory(directory);
+            }
+            else
+            {
+                Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            var started = Stopwatch.GetTimestamp();
+            var delay = 2;
+            while (Stopwatch.GetElapsedTime(started) < CommitLockWait)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (ReparsePoints.HasReparsePointOrUninspectableAncestor(volume, path, StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                try
+                {
+                    // The file stays in place. Only the handle's lifetime represents ownership.
+                    return new FileStream(path, options);
+                }
+                catch (IOException e) when (IsCommitLockContention(e))
+                {
+                    if (delay == 2)
+                    {
+                        CommitLockContendedForTest?.Invoke();
+                    }
+
+                    var remaining = CommitLockWait - Stopwatch.GetElapsedTime(started);
+                    if (remaining > TimeSpan.Zero)
+                    {
+                        Thread.Sleep(TimeSpan.FromMilliseconds(Math.Min(remaining.TotalMilliseconds, delay)));
+                    }
+
+                    delay = Math.Min(50, delay * 2);
+                }
+            }
+
+            ct.ThrowIfCancellationRequested();
+            throw new BundleWriteNotCommittedException(key, new TimeoutException("The filesystem commit lock stayed busy."));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            // An unavailable cache must not prevent a write through the in-process stripe.
+            return null;
+        }
+    }
+
+    // .NET reports a failed nonblocking flock with the raw EWOULDBLOCK errno on Unix.
+    private static bool IsCommitLockContention(IOException e) => OperatingSystem.IsWindows()
+        ? IsSharingViolation(e)
+        : e.HResult == (OperatingSystem.IsLinux() || OperatingSystem.IsAndroid() ? 11 : 35);
 
     /// <summary>Whether <paramref name="condition"/> holds for an object that <paramref name="exists"/> with version <paramref name="current"/> (read for <see cref="BundleWriteConditionKind.IfMatch"/> only).</summary>
     private static bool Holds(BundleWriteCondition condition, bool exists, BundleObjectVersion? current) => condition.Kind switch
@@ -763,7 +992,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
         // link or cannot be inspected is refused as such, rather than surfacing as the raw
         // access-denied error of listing a directory that denies it (the early guard the writer
         // ran before #140).
-        GuardStrict(key, Path.Join(_fullRoot, string.Join(Path.DirectorySeparatorChar, key.Segments)));
+        GuardStrictKey(key);
 
         // A root that does not exist yet is created, as the writer's Directory.CreateDirectory of
         // the target's parent did before the provider seam (a first write into a new bundle). The
@@ -835,7 +1064,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
         // answers "absent" for it, as before), since the OS would read that path as another one.
         if (!key.Segments.Any(CannotBeStoredLiterally))
         {
-            GuardStrict(key, Path.Join(_fullRoot, string.Join(Path.DirectorySeparatorChar, key.Segments)));
+            GuardStrictKey(key);
         }
 
         // A root that does not exist holds nothing, as for Exists: listing it would throw.
@@ -1018,13 +1247,13 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     }
 
     /// <summary>
-    /// Re-checks and commits under the object's lock (see <see cref="WriteAsync"/>): <see langword="true"/>
+    /// Re-checks and commits under the commit locks (see <see cref="WriteAsync"/>): <see langword="true"/>
     /// once committed; <see langword="false"/>, with the temporary removed, when on Unix the object
     /// appeared since an unconditional creation was prepared — its temporary has a new file's mode
     /// where the object has its own, so <see cref="WriteAsync"/> prepares again as a replacement — or
     /// when an unconditional write found the object gone as it opened it to probe it.
     /// </summary>
-    private bool CommitTemporary(BundleKey key, string parent, string temporary, bool preparedAsReplacement, BundleObjectVersion written, BundleWriteCondition condition)
+    private bool CommitTemporary(BundleKey key, string parent, string temporary, bool preparedAsReplacement, BundleObjectVersion written, BundleWriteCondition condition, CancellationToken ct)
     {
         var settled = false;
         try
@@ -1039,8 +1268,10 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
                     Thread.Sleep(Random.Shared.Next(5, 26));
                 }
 
+                using var commitLock = AcquireCommitLock(key, ct);
                 lock (CommitLockFor(target))
                 {
+                    ct.ThrowIfCancellationRequested();
                     CheckBoundary();
                     GuardStrict(key, temporary); // the temporary and every directory up to the root
                     var current = FindExactForWrite(key, parent, key.Name);
@@ -1197,7 +1428,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// before anything is read: a guard that refuses, or a state that cannot be read, is
     /// <see cref="CommitFailure.Unknown"/> (the temporary is kept), never a success read through a
     /// path a link has entered since the commit's checks. That narrows the window between a check
-    /// and an access; it does not close it (issue #178). Then a temporary still present means the
+    /// and an access. Then a temporary still present means the
     /// rename did not happen: the target is as before (<see cref="CommitFailure.NothingChanged"/>)
     /// or changed by another writer (<see cref="CommitFailure.ChangedByAnother"/>; a directory
     /// under the key is <see cref="CommitFailure.NameTaken"/>, and an entry under the key that
@@ -1443,6 +1674,9 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
         }
     }
 
+    private void GuardStrictKey(BundleKey key) =>
+        GuardStrict(key, Path.Join(_fullRoot, string.Join(Path.DirectorySeparatorChar, key.Segments)));
+
     /// <summary>
     /// The walk's guard for a directory below its start: under the root, and itself neither a
     /// reparse point nor uninspectable (one inspection). Its ancestors between the start and it
@@ -1502,8 +1736,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// within that window an <see cref="ExistsAsync"/> answer about a name under it, or a read through
     /// it, is possible. That window lasts one call of this method plus the open. It lies inside the
     /// inter-process window already accepted for every path-based guard (a check on a path
-    /// always precedes the open of that path, and another process can act in between; the OS
-    /// lock that would close it is deferred to issue #178); a second walk would only have
+    /// always precedes the open of that path, and another process can act in between); a second walk would only have
     /// narrowed it, never closed it. Inside a scope, the name correspondence itself — which entry
     /// a segment names — comes from the scope's first listing of that directory, so for names
     /// that window is the whole scope, from the start of a load or a validation until it
@@ -1514,7 +1747,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// call, before the names are used, and the leaf check and the open still follow, so nothing
     /// outside the root and no reparse point is reached that an unmemoised lookup would refuse.</para>
     /// </summary>
-    private string? ResolveExact(BundleKey key)
+    private string? ResolveExact(BundleKey key, bool reportStorageFailure = false)
     {
         var memo = ActiveMemo;
         var current = _fullRoot;
@@ -1538,7 +1771,19 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
                 return null;
             }
 
-            var match = memo is null ? FindEntry(current, segment) : FindEntryMemoised(memo, current, segment);
+            string? match;
+            try
+            {
+                match = memo is null
+                    ? FindEntry(current, segment, reportStorageFailure)
+                    : FindEntryMemoised(memo, current, segment, reportStorageFailure);
+            }
+            catch (IOException e) when (reportStorageFailure && StorageFailure.IsStorageFailure(e))
+            {
+                // OKF v0.3 §7: only the host's exception chain carries the filesystem path.
+                throw new IOException($"the storage failed while looking up '{key}'", e) { HResult = e.HResult };
+            }
+
             if (match is null)
             {
                 return null;
@@ -1554,27 +1799,32 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// Outside a scope: lists <paramref name="directory"/> for one entry named
     /// <paramref name="segment"/> exactly (ordinal), stopping at the first match; its full path,
     /// or <see langword="null"/> when there is none or the listing is denied or fails.
+    /// A read propagates a storage failure if the listing failed before a match.
     /// </summary>
-    private string? FindEntry(string directory, string segment)
+    private string? FindEntry(string directory, string segment, bool reportStorageFailure)
     {
         var pattern = NeedsFullListing(segment) ? "*" : segment;
-        Interlocked.Increment(ref _directoryListings);
+        string? match = null;
         try
         {
-            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos(pattern, SearchOption.TopDirectoryOnly))
+            foreach (var full in ListExactEntries(directory, pattern))
             {
-                if (string.Equals(entry.Name, segment, StringComparison.Ordinal))
+                if (string.Equals(Path.GetFileName(full), segment, StringComparison.Ordinal))
                 {
-                    return entry.FullName;
+                    match = full;
+                    break;
                 }
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return null;
+            if (match is null && reportStorageFailure && e is IOException io && StorageFailure.IsStorageFailure(io))
+            {
+                throw;
+            }
         }
 
-        return null;
+        return match;
     }
 
     /// <summary>
@@ -1582,13 +1832,16 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// <paramref name="directory"/>'s names, listing it in full (and keeping the names, sorted
     /// ordinally) only the first time the scope needs it. A listing that fails, at once or after
     /// returning some entries, is not kept: this lookup answers from the entries read before the
-    /// failure — none, or those <see cref="FindEntry"/>, which reads the same entries in the same
-    /// order and stops at its first match, would have reached — and the next lookup lists again.
-    /// Once the memo has stopped (its bound was reached), a directory it does not hold is
+    /// failure and the next lookup lists again. A match takes precedence over the failure.
+    /// A read with no match propagates a storage failure, as in <see cref="FindEntry"/>.
+    /// A listing is copied only while the memo could still keep it: past that, the memo is stopped
+    /// and the lookup streams, so one lookup never holds more names than the budget (lookups of flows
+    /// forked inside the scope each hold their own). Once the memo has
+    /// stopped (its bound was reached), a directory it does not hold is
     /// looked up by <see cref="FindEntry"/>, which streams the listing instead of copying and
     /// sorting names the memo would drop.
     /// </summary>
-    private string? FindEntryMemoised(ListingMemo memo, string directory, string segment)
+    private string? FindEntryMemoised(ListingMemo memo, string directory, string segment, bool reportStorageFailure)
     {
         if (memo.TryGet(directory, out var known))
         {
@@ -1599,27 +1852,63 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
 
         if (memo.IsStopped)
         {
-            return FindEntry(directory, segment);
+            return FindEntry(directory, segment, reportStorageFailure);
         }
 
-        Interlocked.Increment(ref _directoryListings);
         var listed = new List<string>();
+        var room = memo.Room;
+        var overBudget = false;
         try
         {
-            foreach (var full in Directory.EnumerateFileSystemEntries(directory))
+            foreach (var full in ListExactEntries(directory, "*"))
             {
+                // The memo drops a listing past its budget, so never copy more names than it
+                // could keep: stop it and stream this lookup instead (PR #343 review).
+                if (listed.Count >= room)
+                {
+                    memo.Stop();
+                    overBudget = true;
+                    break;
+                }
+
                 listed.Add(Path.GetFileName(full));
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return listed.Contains(segment, StringComparer.Ordinal) ? Path.Join(directory, segment) : null;
+            if (listed.Contains(segment, StringComparer.Ordinal))
+            {
+                return Path.Join(directory, segment);
+            }
+
+            if (reportStorageFailure && e is IOException io && StorageFailure.IsStorageFailure(io))
+            {
+                throw;
+            }
+
+            return null;
+        }
+        finally
+        {
+            NoteMaterialized(listed.Count);
+        }
+
+        if (overBudget)
+        {
+            return FindEntry(directory, segment, reportStorageFailure);
         }
 
         var names = listed.ToArray();
         Array.Sort(names, StringComparer.Ordinal);
         memo.Add(directory, names);
         return Array.BinarySearch(names, segment, StringComparer.Ordinal) >= 0 ? Path.Join(directory, segment) : null;
+    }
+
+    private IEnumerable<string> ListExactEntries(string directory, string pattern)
+    {
+        Interlocked.Increment(ref _directoryListings);
+        return ExactListingForTest?.Invoke(directory, pattern)
+            ?? Directory.EnumerateFileSystemEntries(directory, pattern, SearchOption.TopDirectoryOnly);
     }
 
     /// <summary>
@@ -1649,6 +1938,27 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
                 {
                     return _stopped;
                 }
+            }
+        }
+
+        /// <summary>How many names one more listing can be kept with: the budget less what is held and the directory's own unit; 0 once stopped.</summary>
+        public long Room
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _stopped ? 0 : Math.Max(0, budget - _held - 1);
+                }
+            }
+        }
+
+        /// <summary>Stops the memo for good, as a listing that passes the budget does.</summary>
+        public void Stop()
+        {
+            lock (_gate)
+            {
+                _stopped = true;
             }
         }
 
@@ -1857,7 +2167,8 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// hands each entry to <paramref name="visit"/>. Before listing any directory it re-checks
     /// the boundary and the directory itself STRICTly (a directory replaced by a junction
     /// since the parent was listed is refused, not entered). Every entry a listing returns is
-    /// counted before the reparse-point skip and before sorting. Inside a scope
+    /// counted before the reparse-point skip and before sorting, the NAME of a dot directory in a
+    /// pruned bundle walk included (its contents are never entered). Inside a scope
     /// (<see cref="IProviderScope.BeginScope"/>) the sorted names of each listed directory are
     /// kept, and a directory the scope already listed is not listed again: its kept names are
     /// counted the same way and visited after the same guards, so the second walk of a load
@@ -1888,7 +2199,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
     /// <see cref="ReadAsync"/> resolves the key again and re-inspects each of its path segments
     /// STRICTly.</para>
     /// </summary>
-    private void Walk(string dir, string rel, int depth, BundleLimits limits, Counter counter, Action<WalkEntry> visit, bool isStart)
+    private void Walk(string dir, string rel, int depth, BundleLimits limits, Counter counter, Action<WalkEntry> visit, bool isStart, bool includeDotNames = false)
     {
         CheckBoundary();
         // The path alone: a directory whose relative name is no valid key (U+0085, > 1 024
@@ -1908,14 +2219,16 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
         EntryFact[]? facts = null;
         if (memo is not null && memo.TryGet(dir, out var known, out facts))
         {
-            // Listed earlier in this scope: counted as a fresh listing would be, every entry
-            // before the skip (the bound throws iff the running total passes it).
-            if (known.Length > limits.MaxEntries - counter.Entries)
+            // The memo keeps all storage names, so raw erasure and bundle walks can share
+            // a scope. Every name counts, exactly as for a fresh walk: a dot directory's NAME is
+            // listed and examined, so only its contents are exempt (§3.2 rule 4; PR #340 review).
+            var included = known.Length;
+            if (included > limits.MaxEntries - counter.Entries)
             {
                 throw new BundleLimitExceededException(BundleBound.Entries, limits.MaxEntries);
             }
 
-            counter.Entries += known.Length;
+            counter.Entries += included;
             names = known;
         }
         else
@@ -1924,12 +2237,13 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
             var listed = new List<string>();
             foreach (var full in Directory.EnumerateFileSystemEntries(dir))
             {
+                var name = Path.GetFileName(full);
                 if (++counter.Entries > limits.MaxEntries)
                 {
                     throw new BundleLimitExceededException(BundleBound.Entries, limits.MaxEntries);
                 }
 
-                listed.Add(Path.GetFileName(full));
+                listed.Add(name);
             }
 
             names = listed.ToArray();
@@ -1963,12 +2277,20 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
                 examined[i] = fact;
             }
 
+            // Do not descend into a dot directory (OKF v0.3 §3.2 rule 4; the root itself is
+            // never tested). A dot file is listed, and trips no depth bound.
+            var dotFile = !includeDotNames && BundleNames.HasDotSegment(name);
+            if (dotFile && fact.Type == EntryType.Directory)
+            {
+                continue;
+            }
+
             if (fact.Type == EntryType.Link)
             {
                 continue; // lenient: a walk skips, the read gate refuses
             }
 
-            if (depth + 1 > limits.MaxDepth)
+            if (!dotFile && depth + 1 > limits.MaxDepth)
             {
                 throw new BundleLimitExceededException(BundleBound.Depth, limits.MaxDepth);
             }
@@ -1978,7 +2300,7 @@ public sealed class FileSystemBundleProvider : IBundleProvider, IProviderScope
             {
                 visit(new WalkEntry(raw, true, -1, -1));
                 BeforeWalkEntersDirectory?.Invoke(full);
-                Walk(full, raw, depth + 1, limits, counter, visit, isStart: false);
+                Walk(full, raw, depth + 1, limits, counter, visit, isStart: false, includeDotNames: includeDotNames);
             }
             else if (fact.Type == EntryType.File)
             {

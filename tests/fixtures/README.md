@@ -26,10 +26,12 @@ Design and rationale: `docs/superpowers/specs/2026-09-22-golden-fixtures-authori
   - `tables/users.md` — a deliberately **non-strict** concept document: it
     has `type` and `title` but none of the recommended `description`,
     `resource` and `tags`, so `validate` emits one "missing recommended
-    frontmatter field" warning for each of the three (§11 soft guidance —
+    frontmatter field" warning for each of the three (§4.1 guidance —
     the bundle stays conformant, exit code 0).
 - `okf_v02/`, `okf_v02_computation/`, `okf_v02_reserved/` — hand-authored
   v0.2 input bundles; see the revision log below for what each isolates.
+- `okf_v03/` — hand-authored v0.3 corpus covering metadata, graph edges,
+  replacement, verification history, freshness, reserved files and inline computation.
 - `golden/` — one group of snapshot files per test in `GoldenParityTests`.
   Exit codes are asserted in the tests, not stored as files. The `validate`
   invocations run from the repository root with the relative path shown,
@@ -40,7 +42,7 @@ Design and rationale: `docs/superpowers/specs/2026-09-22-golden-fixtures-authori
 | `Validate_output_and_exitcode_match_golden` | `validate.out` | `okf validate tests/fixtures/appendix_a --as-of 2026-09-25` | line wording and order | the verdict, every diagnostic, the counts (`MachineOutputTests`, `ValidateTests`), exit code 0 |
 | `Validate_v02_fixture_matches_golden` | `validate-v02.out` | `okf validate tests/fixtures/okf_v02 --as-of 2026-09-25` | line wording | the rules behind these diagnostics, on their own inputs (`ValidateTests`); exit code 0 — this fixture's own diagnostic set and counts are guarded by the snapshot and the semantic regime |
 | `Validate_computation_fixture_matches_golden` | `validate-computation.out` | `okf validate tests/fixtures/okf_v02_computation --as-of 2026-09-25` | line wording | the §10/§6.2 rules, on their own inputs (`AttestedComputationTests`, `ValidateTests`); exit code 0 — this fixture's own diagnostic set and counts are guarded by the snapshot and the semantic regime |
-| `Validate_reserved_fixture_matches_golden` | `validate-reserved.out` | `okf validate tests/fixtures/okf_v02_reserved --as-of 2026-09-25` | line wording | the four §11 errors and the non-conformant verdict (`MachineOutputTests`), exit code 1 |
+| `Validate_reserved_fixture_matches_golden` | `validate-reserved.out` | `okf validate tests/fixtures/okf_v02_reserved --as-of 2026-09-25` | line wording | the three §11.1 errors and the non-conformant verdict (`MachineOutputTests`), exit code 1 |
 | `Info_output_matches_golden` | `info.out` | `okf info tests/fixtures/appendix_a` | column alignment, the `types:` block | every count (`MachineOutputTests.Info_json_*`), both numbers of the `links:` line |
 | `Audit_report_matches_golden` | `audit-v02.out` | `okf audit tests/fixtures/okf_v02 --as-of 2099-06-01` | column layout | the selection, tiers, statuses, staleness (`MachineOutputTests.Audit_json_*`, `AuditTests`) |
 | `Audit_json_matches_golden` | `audit-v02.json` | `okf audit tests/fixtures/okf_v02 --as-of 2099-06-01 --json` | property order | every value (`MachineOutputTests.Audit_json_projects_a_stale_finding_completely`) |
@@ -48,6 +50,11 @@ Design and rationale: `docs/superpowers/specs/2026-09-22-golden-fixtures-authori
 | `Fmt_output_matches_golden` | `fmt/users.md` | `okf fmt <appendix_a>/tables/users.md` | nothing beyond the envelope | the envelope, idempotence, the stdout branch (`DocumentTests`, `CliTests`) |
 | `Index_generation_matches_golden` | `index-input/index.md`, `index-input/datasets/index.md`, `index-input/tables/index.md` | `IndexGenerator.RegenerateIndexes` on a copy of `appendix_a` | the order of sections and entries for this bundle | §8 structure and no frontmatter, `# Other`, no description suffix, self-listing, the default synthesizer's text (`IndexTests`) |
 | `Verify_output_matches_golden` | `verify.out`, `verify-dau.md` | `okf verify <copy of okf_v02> metrics/dau metrics/legacy --by human:ada --at 2026-08-28T09:14:00Z` | the two stdout lines' wording | the written `verified` block (§5.2) and that nothing else moved (`RecordVerificationTests`) |
+| `Validate_v03_fixture_matches_golden` | `validate-v03.out` | `okf validate tests/fixtures/okf_v03 --as-of 2026-09-25` | line wording and order | verdict, counts and diagnostic codes, locations and fields (`MachineOutputTests`) |
+| `Info_v03_fixture_matches_golden` | `info-v03.out` | `okf info tests/fixtures/okf_v03` | column alignment and field order | metadata, file and link counts (`MachineOutputTests`) |
+| `Audit_report_v03_fixture_matches_golden`, `Audit_json_v03_fixture_matches_golden` | `audit-v03.out`, `audit-v03.json` | `okf audit tests/fixtures/okf_v03 --as-of 2026-09-25`, with and without `--json` | column layout and JSON property order | counts, findings, trust, review dates, status and freshness (`MachineOutputTests`) |
+| `Graph_dot_v03_fixture_matches_golden` | `graph-v03.dot` | `okf graph tests/fixtures/okf_v03 --dot` | edge order | five edges and their targets (`MachineOutputTests`) |
+| `Index_generation_v03_fixture_matches_golden` | `index-v03/index.md`, `index-v03/metrics/index.md` | `IndexGenerator.RegenerateIndexes` on a copy of `okf_v03` | section and entry order | files written and preservation of the seven other files (parity test), root metadata and URI encoding rules (`RootIndexMetadataTests`, `Lot6NameTests`) |
 
 ## Two regimes for a change to a snapshot
 
@@ -136,7 +143,7 @@ So the procedure is two runs, not one:
 ## Comparison contract
 
 Snapshots are committed with LF endings, UTF-8 without BOM, and compared after
-being read as text: the four `validate` outputs and `audit-v02.json` are
+being read as text: the `validate` outputs and both audit JSON snapshots are
 compared **after** the OUTPUT's native path separators are normalised to `/`
 (the snapshots were captured on Linux and embed paths); every other file is
 compared as read. The update mode writes the normalised text, UTF-8 without
@@ -167,6 +174,134 @@ existed and was abandoned by decision on 2026-09-30. These four groups follow
 the same two regimes as every other snapshot.
 
 ## Revision log
+
+## OKF v0.3 snapshot corpus (2026-12-18, lot 8)
+
+**New input bundle and snapshots, semantic by definition and listed for review.**
+Under the maintainer's directive to run the lots without intermediate
+arbitration, the orchestrator ruled in lot 8 closure design D5 and §3 that
+`okf_v03/` and its seven snapshots should be added. The expectations below
+were derived by hand before executing the fixture, using midnight UTC on
+2026-09-25 for validation and audit. All five CLI invocations should exit 0.
+
+The eight new input files, relative to `okf_v03/`, are `index.md`, `log.md`,
+`metrics/Café Sales.md`, `metrics/legacy.md`, `metrics/old.md`, `notes.md`,
+`pending.md` and `sample.txt`. The snapshots below are under `golden/`.
+
+- **`validate-v03.out`** has four concepts and five warnings, with zero errors
+  and zero infos. `notes.md` has no frontmatter (§3.2). The bare source path
+  `sample.txt` in `metrics/legacy.md` is missing from its containing directory
+  and has no root retry (§6.2, §12.1). `metrics/old.md` becomes stale exactly
+  at the pinned instant (§5.5). `pending.md` has both an unknown status
+  and an unreadable deadline (§5.4–§5.5). The root metadata and two descending
+  log days satisfy §8–§9, and the H2 computation satisfies §10.3. The bundle
+  is conformant under §11.1.
+- **`info-v03.out`** shows version 0.3, the root title, description, license,
+  and `x-owner: retail` (§8.1), with one index, one log, one non-concept
+  Markdown file and four concepts (one Attested Computation, two Metrics and
+  one Note). Seven internal link records consist of four body links and three
+  path-field edges. The body links to the non-concept and asset are valid
+  (§6.1), so the broken count is zero.
+- **`audit-v03.out` and `audit-v03.json`** show one human-reviewed concept
+  (Café Sales), one machine-confirmed concept (Legacy Sales), and two
+  unverified concepts. The status totals are zero draft, one stable, two
+  deprecated and one unknown. The default worklist has two findings.
+  `metrics/old` is stale, deprecated and unverified because its latest check
+  (September 23) predates its last change (September 24). JSON records both
+  instants at midnight UTC and `reviewOutdated: true`. `pending` is
+  unverified and unknown (`retired`), with `staleAfter: "next-week"`,
+  `stale: null`, null review dates and `reviewOutdated: false`. One parsed
+  deadline has passed and one is unreadable. Café Sales is fresh until
+  September 26, and Legacy Sales has no deadline (§5.2–§5.5).
+- **`graph-v03.dot`** has five solid edges (§6.1, §6.4). The body links
+  are `metrics/Café Sales → pending` and `metrics/legacy → metrics/Café Sales`.
+  The executor field points from Café Sales to `metrics/old`. The two
+  replacement fields form `metrics/legacy → metrics/old → metrics/Café Sales`
+  (§5.4). Links to the non-concept Markdown file and the asset make no DOT
+  edges. The encoded destination resolves to the stored spelling.
+- **`index-v03/index.md` and `index-v03/metrics/index.md`** (§8–§8.1). The root keeps the metadata
+  block verbatim, including its comment, and lists Pending Review under Note
+  and the metrics index under Subdirectories. The metrics index has no
+  frontmatter. It lists Café Sales under Attested Computation with
+  `Caf%C3%A9%20Sales.md` as its destination, then Legacy Sales and Old Sales
+  under Metric. The seven other input files, including the log, non-concept
+  and asset, stay byte for byte.
+
+## OKF v0.3 validation verdicts (2026-12-18, lot 8)
+
+**Semantic change by criterion 1, listed for review.** Under the maintainer's
+directive to run the lots without intermediate arbitration, the orchestrator
+ruled that validation should report OKF v0.3 as its conformance target.
+The verdict lines in `golden/validate.out`, `golden/validate-v02.out`,
+`golden/validate-computation.out`, and `golden/validate-reserved.out` change
+from `OKF v0.2` to `OKF v0.3`. All four lines were derived and edited by
+hand. Diagnostics, counts, exit codes, and input bundles are unchanged.
+
+## okfgen v0.3 snapshots (2026-12-18, lot 8)
+
+The lot 8 closure design (D4 and §3) records the producer snapshot ruling
+under the maintainer's directive. Commit `22a917d6` changes 34 snapshots in
+`producers/tests/OkfProducer.Tests/fixtures/golden/` for the namespaced
+extension keys and the root version. The paths below are relative to that
+directory.
+
+- `index.md` and `overview.md`.
+- Under `code/csharp/`, `n.md`.
+- Under `code/csharp/n/`, `registry.md`, `registry/count.md`,
+  `registry/register.md`, `scanner.md`, `shapes.md` and `sub.md`.
+- Under `code/csharp/n/scanner/`, `gone.md`, `normalize.md`, `root.md`, `scan.md`.
+- Under `code/csharp/n/shapes/`, `boxed.md`, `boxed/boxed.md`,
+  `boxed/builder.md`, `boxed/builder/build.md`, `boxed/changed.md`,
+  `boxed/render.md`, `corner.md`, `holder-1.md`, `holder-1/value.md`,
+  `holder-2.md`, `holder-2/find.md`, `holder.md`, `holder/count.md`,
+  `i-shape.md`, `i-shape/render.md`, `point.md`, `point/x.md`,
+  `point/y.md` and `size.md`.
+- Under `code/csharp/n/sub/`, `formatter.md`, `formatter/format.md`.
+
+## v0.3 lot 7: root index metadata (2026-12-18)
+
+**Semantic change, listed for review.** Under the maintainer's directive to run
+the lots without intermediate arbitration, the orchestrator ruled that
+`golden/validate-reserved.out` should reflect OKF v0.3 §8.1. The root index may
+declare bundle metadata and extension keys. The root-index error line was
+removed by hand and the footer now reports 3 errors instead of 4. The verdict
+and exit code 1 are unchanged. This is the only lot 7 snapshot change under
+`tests/fixtures/golden/`. No fixture input bundle changed in lot 7.
+
+The producer snapshots also changed in commit `6c3eb6ec`. Under
+`producers/tests/OkfProducer.Tests/fixtures/golden/code/csharp/n/shapes/`,
+`index.md`, `holder-1/index.md` and `holder-2/index.md` were updated for the
+revised backtick escaping in generated link titles.
+
+## v0.3 lot 5: verification history (2026-12-16)
+
+Semantic change: a document a verb writes. The maintainer approved
+append-instead-of-replace in the lot 5 trust design §§6 and 10 (2026-12-15).
+Hand-derived and hand-edited expectations: `golden/verify.out` loses only the
+DAU line's `  (replaces 2026-07-03T00:00:00Z)` suffix;
+`golden/verify-dau.md` retains Ada's original `2026-07-03T00:00:00Z` event
+and appends a third event, `by: human:ada`, `at: 2026-08-28T09:14:00Z`,
+in block-list form. The other event, all other frontmatter and the body stay
+byte for byte. No input bundle or other golden is changed, and no snapshot
+update mode is used.
+
+## v0.3 lot 4: RFC 3339 dates (2026-12-11)
+
+Approved in the lot 4 values design §8 and implementation plan Task 1:
+hand-edited `golden/validate-computation.out` to remove the two legacy date-only
+warnings for `sources[].last_modified` and `stale_after`, and changed
+`5 warning(s)` to `3 warning(s)`. OKF v0.3 §5 accepts full dates as midnight
+UTC. No snapshot was regenerated, no other snapshot changed, and no input
+bundle was edited. The conformant verdict and exit code remain unchanged.
+
+## v0.3 lot 3: generated indexes (2026-12-10)
+
+Maintainer arbitration on 2026-12-10 (lot 3 design §6): remove the whole
+`# Other` section from `golden/index-input/index.md` (its heading and its only
+entry, `* [log](log.md)`), by hand, without regenerating the snapshot. This is
+a semantic change: OKF v0.3 §3.1 reserves `log.md`, and design §4.5 excludes it
+from generated indexes. No input bundle is changed. `IndexTests.Regenerate_does_not_list_a_reserved_log` pins the new
+expectation directly.
 
 ## v0.1 → v0.2 bump (2026-07-28)
 
@@ -494,3 +629,57 @@ Arbitration: `docs/superpowers/specs/2026-09-22-golden-fixtures-authority-design
 Arbitration: the maintainer, 2026-11-16 — #156 compares the latest review with `generated.at` (§5.2, falling back to the legacy `timestamp`, §13.1) inside the library, and exposes the result additively: new `--json` fields and a new filter, the text lines unchanged. Semantic (criteria 1 and 2: new facts, new elements), hence recorded here.
 
 - **`golden/audit-v02.json`**: `query` gains `reviewOutdated` (`false` here, no `--review-outdated`), and each finding gains `lastVerifiedAt`, `lastChangedAt` (the compared instants, emitted UTC form, `null` when unknown) and `reviewOutdated`. No existing value moves. `audit-v02.out` is unchanged.
+
+## YAML 1.2 reader: `validate-reserved.out` line 1 (2026-12-01, lot 2 of OKF v0.3)
+
+Arbitration: `docs/superpowers/specs/2026-11-30-okf-v0.3-lot2-yaml-design.md`, §8, row 1, approved by the maintainer — a presentation diff, recorded here by caution because the line number may move with the new reader.
+
+- **`golden/validate-reserved.out`, line 1**: the frontmatter of `okf_v02_reserved/broken/index.md` (`title: [unterminated`) is now read by the YAML 1.2 reader, which reports the open flow sequence where it finds it unterminated, at the end of the block: `YAML error at line 1: expected ',' or ']' in flow sequence` becomes `YAML error at line 2: a flow collection is not closed: its ']' or '}' is missing`. The line stays an error on `broken/index.md`, with the same code (`UnparseableIndex`) and the same `unparseable index.md: Invalid YAML in frontmatter:` prefix; lines 2 and after, the counts and the verdict (exit code 1) are unchanged. No input bundle changed.
+
+## Targeted edit: `verify-dau.md` (2026-12-08, lot 2 of OKF v0.3)
+
+Arbitration: `docs/superpowers/specs/2026-11-30-okf-v0.3-lot2-yaml-design.md`, §8, row 2, approved by the maintainer. Semantic (a document a verb writes), hence recorded here.
+
+- **`golden/verify-dau.md`**: `okf verify` now writes through the targeted edit (design §6.5) and touches only the stamp it records, where it used to emit the whole `verified` list again. The `process:nightly` stamp keeps the source file's form, `  - { by: process:nightly, at: 2026-07-02T00:00:00Z }`, as in `okf_v02/metrics/dau.md`, and the replaced `human:ada` stamp keeps its flow form with only its date rewritten in place, `  - { by: human:ada, at: 2026-08-28T09:14:00Z }`. The values, the order of the stamps and every other line are unchanged; the file now differs from its source by that one date. `verify.out` is unchanged. No input bundle changed.
+
+## Unknown status in audit and validation (2026-12-15, lot 5 of OKF v0.3)
+
+Arbitration: the maintainer approved the semantic change in
+`docs/superpowers/specs/2026-12-15-okf-v0.3-lot5-trust-design.md`, §5 and §10,
+on 2026-12-15. OKF v0.3 §5.4 makes an unrecognized status unknown, not stable.
+The expectations below were derived by hand before editing the three goldens;
+the golden update mode was not used.
+
+- **`golden/audit-v02.out`**: `okf_v02/metrics/legacy.md` still contains
+  `status: retired`. The stable count goes from 2 to 1, and a `1  unknown`
+  row follows the deprecated row. The stale worklist still contains only
+  `metrics/dau`; every other line is unchanged.
+- **`golden/audit-v02.json`**: the status histogram changes from
+  `{"draft":0,"stable":2,"deprecated":0}` to
+  `{"draft":0,"stable":1,"deprecated":0,"unknown":1}`. No finding changes:
+  the default stale query does not select `metrics/legacy`, so no `statusRaw`
+  property is added. There is no unreadable deadline, so no
+  `unreadableStaleAfter` property is added either.
+- **`golden/validate-v02.out`**: the warning suffix `treated as stable`
+  becomes `excluded from current knowledge filters (§5.4)`. Its severity,
+  location, diagnostic counts, verdict and exit code are unchanged.
+
+All fixture bundles and goldens were checked for unknown statuses and
+unreadable `stale_after` values: only that `retired` status is unknown, and
+every deadline is readable. No input bundle or other golden is changed.
+
+## `okf passages` golden (2026-12-21, #282)
+
+`golden/passages.jsonl` is new: the output of `okf passages tests/fixtures/okf_v02`
+(format `okf-passages/1`, an OKF4net verb with no upstream counterpart), a
+snapshot of our own CLI output, not a reference implementation's bytes. It is
+added with the verb the maintainer asked to ship (#282); no existing golden and
+no input bundle changed, so no arbitration of a changed snapshot applies. It
+still awaits the maintainer's own read of its contents before release. The
+projected trust and lifecycle fields come from the shared computations
+(`ConceptAudit`, `Trust`, `Lifecycle`, `Bundle.ReplacementOf`) under OKF v0.3:
+`metrics/legacy` reads `"status":"unknown"` with `"statusRaw":"retired"` (§5.4),
+and both rows carry `"stale":false`, `"supersededBy":null` and
+`"replacementId":null`. The 2026-11-19 capture on the old branch (v0.2 reading)
+differs only in those fields. The scoped update mode captured the file and failed
+once by design, then passed on rerun.

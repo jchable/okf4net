@@ -15,6 +15,31 @@ namespace OKF4net.Tests.Catalog;
 /// </summary>
 public class CatalogHandleTests
 {
+    [Theory]
+    [InlineData(true, (BundleBodyStorageMode)42, BundleBodySearchMode.Exact)]
+    [InlineData(false, (BundleBodyStorageMode)42, BundleBodySearchMode.Exact)]
+    [InlineData(true, BundleBodyStorageMode.Compact, BundleBodySearchMode.Fast)]
+    [InlineData(false, BundleBodyStorageMode.Compact, BundleBodySearchMode.Fast)]
+    [InlineData(true, BundleBodyStorageMode.Evictable, (BundleBodySearchMode)42)]
+    [InlineData(false, BundleBodyStorageMode.Evictable, (BundleBodySearchMode)42)]
+    public void Invalid_body_options_are_reported_as_catalog_configuration(
+        bool useSelector, BundleBodyStorageMode storage, BundleBodySearchMode search)
+    {
+        using var root = new TempDir();
+        root.Write("a/x.md", Doc);
+        root.Write("catalog.json", """{ "version": 1, "sources": [ { "id": "a", "path": "./a" } ] }""");
+        var invalid = new BundleBodyOptions { Storage = storage, Search = search };
+        var failure = Assert.Throws<CatalogException>(() => new FileKnowledgeCatalog(new KnowledgeCatalogOptions
+        {
+            CatalogRoot = root.Path,
+            CatalogFilePath = Path.Combine(root.Path, "catalog.json"),
+            WatchForChanges = false,
+            LoadOptions = new BundleLoadOptions { BodyOptions = useSelector ? null : invalid },
+            BodyOptionsFor = _ => useSelector ? invalid : null,
+        }));
+        Assert.Contains("InvalidBodyOptions", failure.Message, StringComparison.Ordinal);
+    }
+
     private const string Doc = "---\ntype: Note\ntitle: A\ndescription: d\n---\nAlpha.\n";
 
     private static FileKnowledgeCatalog Catalog(

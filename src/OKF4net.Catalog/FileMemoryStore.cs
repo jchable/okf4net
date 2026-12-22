@@ -152,6 +152,7 @@ public sealed class FileMemoryStore : IMemoryStore
 
         var passages = new List<KnowledgePassage>();
         var diagnostics = new List<KnowledgeDiagnostic>();
+        var coverage = new List<ConceptSearchCoverage>();
 
         foreach (var tier in ReadOrder)
         {
@@ -208,21 +209,37 @@ public sealed class FileMemoryStore : IMemoryStore
                 continue;
             }
 
-            foreach (var hit in ConceptSearch.Search(bundle.Concepts, query.Text, query.Tag))
+            var search = await ConceptSearch.SearchAsync(bundle, query.Text, query.Tag, includeExcerpts: true, ct).ConfigureAwait(false);
+            if (search.Coverage.UsesEvictableBodies)
             {
-                var fm = hit.Concept.Document.Frontmatter;
+                coverage.Add(search.Coverage);
+            }
+
+            if (KnowledgeDiagnostic.ForBodyCoverage($"memory:{tier}", search.Coverage) is { } diagnostic)
+            {
+                diagnostics.Add(diagnostic);
+            }
+
+            foreach (var result in search.Hits)
+            {
+                var hit = result.Match;
+                var fm = hit.Concept.Document.StoredFrontmatter;
                 passages.Add(new KnowledgePassage(
                     SourceId: $"memory:{tier}",
                     ConceptId: $"{conceptIdPrefix}/{hit.Concept.Id}",
                     Title: fm.Title,
-                    Excerpt: ConceptSearch.Excerpt(hit.Concept.Document.Body, query.Text) ?? string.Empty,
+                    Excerpt: result.Excerpt ?? string.Empty,
                     Score: hit.Score,
                     BundleRelativePath: OkfBundleKnowledgeSource.RelativePathOf(bundle, hit.Concept),
+                    TrustTier: fm.TrustTier,
                     Lifecycle: fm.Lifecycle));
             }
         }
 
-        return new MemoryReadResult(passages.AsReadOnly(), diagnostics.AsReadOnly());
+        return new MemoryReadResult(passages.AsReadOnly(), diagnostics.AsReadOnly())
+        {
+            BodyCoverage = coverage.Count == 0 ? [] : coverage.AsReadOnly(),
+        };
     }
 
     /// <inheritdoc/>
@@ -247,7 +264,7 @@ public sealed class FileMemoryStore : IMemoryStore
                 conceptId,
                 entry.FrontmatterYamlIfCreating,
                 current => current is null ? section : current.TrimEnd('\n') + "\n\n" + section,
-                ct).ConfigureAwait(false);
+                ct, change: ContentChange.Meaningful).ConfigureAwait(false);
         }
         catch (BundleReadOnlyException e)
         {
@@ -402,7 +419,7 @@ public sealed class FileMemoryStore : IMemoryStore
 
             foreach (var concept in bundle.Concepts)
             {
-                concepts.Add(new MemoryConcept(tier, $"{conceptIdPrefix}/{concept.Id}", concept.Document.Frontmatter.Title));
+                concepts.Add(new MemoryConcept(tier, $"{conceptIdPrefix}/{concept.Id}", concept.Document.StoredFrontmatter.Title));
             }
         }
 
@@ -449,7 +466,9 @@ public sealed class FileMemoryStore : IMemoryStore
         try
         {
             await scopeProvider.ExistsAsync(ProbeKey, ct).ConfigureAwait(false);
-            var (names, overLength) = await Bundle.ListNamesAsync(tierProvider, ProbeLimitsForTest, ct, prefix).ConfigureAwait(false);
+            // A scope's existence and erasure include every stored object, even a temporary
+            // or dot directory outside the knowledge bundle (OKF v0.3 §3.2).
+            var (names, overLength) = await Bundle.ListNamesAsync(tierProvider, ProbeLimitsForTest, ct, prefix, includeDotNames: true).ConfigureAwait(false);
             List<string> all = [.. names, .. overLength];
             return new ScopeProbe(all.Count > 0 ? ScopeState.Present : ScopeState.Absent, null, all);
         }

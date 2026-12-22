@@ -543,13 +543,8 @@ public class HtmlWriterTests
         using var src = new TempDir();
         using var dest = new TempDir();
         src.Write("index.md", "---\ntype: index\ntitle: Root\ndescription: Root\n---\n");
-        // A well-formed, terminated frontmatter block that merely omits
-        // `type` would NOT reach Bundle.ParseErrors -- neither
-        // OkfDocument.Parse nor ConceptId.FromPath require it (§11 `type`
-        // conformance is a *validation* concern, not a *parse* one), so it
-        // loads as an ordinary concept instead. An unterminated frontmatter
-        // block is a genuine parse failure that Bundle.Load does collect
-        // into ParseErrors (see SiteModelTests.Build_surfaces_parse_errors_rather_than_dropping_them).
+        // A mapping that omits `type` is a non-concept (§3.2). Bundle.Load
+        // records unterminated frontmatter as a parse failure (§11.1).
         src.Write("broken.md", "---\ntitle: No closing delimiter\nBody\n");
         var site = SiteModel.Build(Bundle.Load(src.Path));
 

@@ -1,0 +1,11 @@
+{
+  "name": "okf-commonmark-diff",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node compare.cjs"
+  },
+  "devDependencies": {
+    "commonmark": "0.31.2"
+  }
+}

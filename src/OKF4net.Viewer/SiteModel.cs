@@ -1,21 +1,31 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using OKF4net.Internal;
+using OKF4net.Providers;
 using OKF4net.Yaml;
 
 namespace OKF4net.Viewer;
 
 /// <summary>
 /// Projects a loaded <see cref="Bundle"/> into the display model the viewer
-/// renders. Pure: performs no I/O, so it is fully testable without touching
-/// the filesystem.
+/// renders. The asynchronous projection can fetch evicted concept bodies.
 /// </summary>
 public static class SiteModel
 {
+    internal const string ImageDirectory = "~okf-images";
+
+    /// <summary>Maximum distinct image bytes copied to one generated site (32 MiB).</summary>
+    internal const int MaxCopiedAssetBytes = 32 * 1024 * 1024;
+
+    /// <summary>Maximum bytes copied for an individual image (8 MiB).</summary>
+    internal const int MaxCopiedAssetFileBytes = 8 * 1024 * 1024;
+
     /// <summary>
     /// The href of <paramref name="to"/>'s generated page, relative to
     /// <paramref name="from"/>'s. Always <c>/</c>-separated and suffixed
-    /// <c>.html</c>, so the generated site is navigable straight off the
+    /// <c>.html</c>, with each segment URI-encoded, so the generated site is navigable straight off the
     /// filesystem (<c>file://</c>) at any nesting depth.
     /// </summary>
     /// <param name="from">The concept whose page contains the link.</param>
@@ -24,20 +34,20 @@ public static class SiteModel
     {
         // Only the directory part of `from` matters: a page at a/b/c.html
         // sits in directory a/b, so it is 2 levels deep.
-        var fromDir = from.Segments.Take(from.Segments.Count - 1).ToList();
+        var fromDir = from.Segments;
         var toPath = to.Segments;
 
         var common = 0;
-        while (common < fromDir.Count
+        while (common < fromDir.Count - 1
                && common < toPath.Count - 1
                && string.Equals(fromDir[common], toPath[common], StringComparison.Ordinal))
         {
             common++;
         }
 
-        var up = Enumerable.Repeat("..", fromDir.Count - common);
-        var down = toPath.Skip(common);
-        return string.Join('/', up.Concat(down)) + ".html";
+        var up = Enumerable.Repeat("..", fromDir.Count - 1 - common);
+        var down = PageSegments(to).Skip(common);
+        return OkfPathResolver.EncodePath(string.Join('/', up.Concat(down)));
     }
 
     /// <summary>
@@ -47,8 +57,28 @@ public static class SiteModel
     /// <see cref="ViewerSite.ParseErrors"/> rather than aborting.
     /// </summary>
     /// <param name="bundle">The loaded bundle to project.</param>
-    public static ViewerSite Build(Bundle bundle)
+    /// <exception cref="InvalidOperationException">The bundle has evictable bodies. Use <see cref="BuildAsync"/>.</exception>
+    public static ViewerSite Build(Bundle bundle) => Build(bundle, MaxSiteDisplayChars);
+
+    /// <summary>Projects the loaded bundle, reading each evicted body at its loaded version.</summary>
+    /// <exception cref="BundleVersionMismatchException">A required body changed or disappeared.</exception>
+    public static ValueTask<ViewerSite> BuildAsync(Bundle bundle, CancellationToken ct = default) =>
+        BuildCoreAsync(bundle, MaxSiteDisplayChars, ct);
+
+    /// <summary><see cref="Build(Bundle)"/> with the site's display limit as a parameter, so tests can reach it cheaply.</summary>
+    internal static ViewerSite Build(Bundle bundle, int siteDisplayChars)
     {
+        if (bundle.UsesEvictableBodies)
+        {
+            throw new InvalidOperationException("The concept body is not resident. Use BuildAsync.");
+        }
+
+        return SyncBridge.RunCancellable(ct => BuildCoreAsync(bundle, siteDisplayChars, ct));
+    }
+
+    private static async ValueTask<ViewerSite> BuildCoreAsync(Bundle bundle, int siteDisplayChars, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         // The index first: the page head reads the trust tier and the stale
         // date from it and never re-derives them (spec §11.3, C5).
         var index = SiteIndex.Build(bundle);
@@ -61,46 +91,50 @@ public static class SiteModel
         var concepts = bundle.Concepts;
         var pages = new List<ViewerPage>(concepts.Count);
         var entries = new List<IndexEntry>(concepts.Count);
+        var budget = new DisplayBudget(siteDisplayChars);
 
         foreach (var concept in concepts)
         {
-            // BuildPage already read this concept's frontmatter; reuse it
-            // here instead of a second bundle.Get(id) lookup for the index
-            // entry's Type/Description. The `?? string.Empty` fallbacks are
-            // load-bearing: IndexGenerator groups an empty `type` under
-            // "Other", so they must match the old TypeOf/DescriptionOf
-            // behaviour exactly.
-            var page = BuildPage(bundle, concept, indexed[concept.Id.ToString()]);
+            // IndexGenerator groups an empty `type` under "Other" and expects
+            // a non-null description.
+            var frontmatter = concept.Document.StoredFrontmatter;
+            var body = await concept.Document.GetBodyAsync(ct).ConfigureAwait(false);
+            var page = BuildPage(bundle, concept, indexed[concept.Id.ToString()], budget, body);
             pages.Add(page);
             entries.Add(new IndexEntry(
-                Type: concept.Document.Frontmatter.Type ?? string.Empty,
+                Type: frontmatter.Type ?? string.Empty,
                 Title: page.Title,
-                Link: page.RelativeHtmlPath,
-                Description: concept.Document.Frontmatter.Description ?? string.Empty));
+                Link: OkfPathResolver.EncodePath(page.RelativeHtmlPath),
+                Description: frontmatter.Description ?? string.Empty));
         }
 
         // The location and the §8 display path of each problem (spec §9, Viewer row): the
         // same strings the path-based members projected, so the generated HTML does not change.
         return new ViewerSite(
             bundle.Location,
-            pages,
+            new SnapshotList<ViewerPage>(pages),
             IndexGenerator.BuildIndexText(entries),
-            bundle.ParseProblems.Select(p => new ViewerParseError(bundle.DisplayPath(p), p.Error)).ToList())
+            new SnapshotList<ViewerParseError>(bundle.ParseProblems.Select(p => new ViewerParseError(bundle.DisplayPath(p), p.Error)).ToList()))
         {
             Index = index,
             BundleName = BundleNameOf(bundle.Location),
             GraphPagePath = FreeGraphPagePath(pages),
+            SourceBundle = bundle,
         };
     }
 
-    private static ViewerPage BuildPage(Bundle bundle, Concept concept, IndexConcept indexed)
+    private static ViewerPage BuildPage(Bundle bundle, Concept concept, IndexConcept indexed, DisplayBudget budget, string body)
     {
-        var frontmatter = concept.Document.Frontmatter;
+        var frontmatter = concept.Document.StoredFrontmatter;
 
         var title = DisplayTitle(concept);
 
         var links = bundle.LinksFrom(concept.Id)
-            .Select(l => new ViewerLink(l.Raw, RelativeHref(concept.Id, l.Target) + FragmentOf(l.Raw), l.Exists))
+            .Where(l => l.Field is null && (l.GraphTarget is not null || l.TargetIsNonConceptFile))
+            .Select(l => new ViewerLink(l.Raw, l.Target is { } target ? RelativeHref(concept.Id, target) + FragmentOf(l.Raw) : string.Empty, l.Exists)
+            {
+                TargetIsNonConceptFile = l.TargetIsNonConceptFile,
+            })
             .ToList();
 
         var backlinks = bundle.Backlinks(concept.Id)
@@ -110,38 +144,88 @@ public static class SiteModel
                 Exists: true))
             .ToList();
 
+        var displayBody = StripDuplicateTitle(body, title);
         return new ViewerPage(
             concept.Id,
             title,
             PagePath(concept.Id),
-            FrontmatterEntries(frontmatter),
-            concept.Document.Body,
-            links,
-            backlinks)
+            new SnapshotList<ViewerFrontmatterEntry>(FrontmatterEntries(frontmatter, budget)),
+            body,
+            new SnapshotList<ViewerLink>(links),
+            new SnapshotList<ViewerLink>(backlinks))
         {
-            DisplayBody = StripDuplicateTitle(concept.Document.Body, title),
+            DisplayBody = displayBody,
             Head = BuildHead(frontmatter, indexed),
+            ImageTargets = ResolveImages(bundle, concept.Key ?? concept.Id.ToKey(), displayBody),
         };
+    }
+
+    private static IReadOnlyDictionary<string, PathResolution> ResolveImages(Bundle bundle, BundleKey fileKey, string body)
+    {
+        var images = new Dictionary<string, PathResolution>(StringComparer.Ordinal);
+        foreach (var raw in LinkScanner.ExtractImageTargets(body).Distinct(StringComparer.Ordinal))
+        {
+            var path = OkfPathResolver.Resolve(fileKey, raw, PathContext.Link);
+            if (path.Kind == PathResolutionKind.Key && (path.Key is not { IsMarkdown: false } candidate
+                || BundleNames.HasDotSegment(candidate.ToString()) || !bundle.IsKeyAllowed(candidate, out _)))
+            {
+                path = new(PathResolutionKind.Unresolvable);
+            }
+
+            images.TryAdd(raw, path);
+        }
+
+        return images.Count == 0 ? SnapshotDictionary<string, PathResolution>.Empty : new SnapshotDictionary<string, PathResolution>(images);
     }
 
     /// <summary>The display title: the frontmatter <c>title</c>, else the concept id.</summary>
     internal static string DisplayTitle(Concept concept)
     {
-        var title = concept.Document.Frontmatter.Title;
+        var title = concept.Document.StoredFrontmatter.Title;
         return string.IsNullOrWhiteSpace(title) ? concept.Id.ToString() : title;
     }
 
-    /// <summary>The generated page's path relative to the site root.</summary>
-    internal static string PagePath(ConceptId id) => id + ".html";
+    /// <summary>The generated page's filesystem path relative to the site root.</summary>
+    internal static string PagePath(ConceptId id) => string.Join('/', PageSegments(id));
+
+    private static readonly BundleKeyValidator PageNameValidator = new(
+        BundleKeyConstraintSets.Windows | BundleKeyConstraints.WindowsReservedNames
+        | BundleKeyConstraints.WellFormedUnicode | BundleKeyConstraints.RequireNfc, BundleKeyPolicy.Native);
+
+    private static IEnumerable<string> PageSegments(ConceptId id)
+    {
+        for (var i = 0; i < id.Segments.Count; i++)
+        {
+            var segment = id.Segments[i];
+            var extension = i == id.Segments.Count - 1 ? ".html" : string.Empty;
+            var name = segment + extension;
+            // Every page leaf ends in .html. Keep those names available for pages
+            // at every depth, including the generated index and graph at the root.
+            if (name[0] != '~'
+                && (extension.Length != 0 || !name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+                && !(id.Segments[0].Equals("assets", StringComparison.OrdinalIgnoreCase)
+                     && ViewerAssets.OutputFiles.Contains(string.Join('/', id.Segments.Take(i + 1)) + extension))
+                && BundleKey.TryParse(name, out var key, out _)
+                && key.Utf8ByteCount <= 255 && PageNameValidator.CheckKey(key) is null)
+            {
+                yield return name;
+            }
+            else
+            {
+                // Reserve '~' for names remapped to a bounded, portable component. Hash the
+                // original code units so the result preserves distinctions between spellings.
+                var bytes = MemoryMarshal.AsBytes(segment.AsSpan());
+                yield return "~" + Convert.ToHexStringLower(SHA256.HashData(bytes)) + extension;
+            }
+        }
+    }
 
     /// <summary>
     /// The <c>#fragment</c> suffix of a raw link target, including the
     /// <c>#</c>, or the empty string when the target carries none.
     ///
-    /// <see cref="ConceptLink.Resolve"/> strips the fragment before turning
-    /// the target into a <see cref="ConceptId"/> (concept ids cannot contain
-    /// <c>#</c>), so <see cref="RelativeHref"/> -- which operates on that
-    /// resolved id -- never sees it. Re-attaching it here, onto the
+    /// <see cref="ConceptLink.Resolve"/> strips the fragment before decoding
+    /// the ID. Re-attaching it here, onto the
     /// generated href, is what keeps a deep link such as
     /// <c>[usage](a/b.md#usage)</c> landing on <c>a/b.html#usage</c> instead
     /// of the top of the target page. Applied unconditionally, including for
@@ -157,24 +241,116 @@ public static class SiteModel
     }
 
     /// <summary>
+    /// What a page shows in place of a frontmatter key or value the emitter refuses to write
+    /// (a <see cref="YamlEmitException"/>), so one such value never stops the site from being
+    /// built (ruling R21 d). A value read from a file reaches it through a tag only a
+    /// <c>%TAG</c> directive can write: the reader already refuses what is nested too deep, and
+    /// an emit that would pass the emitter's output bounds passes the display limit first
+    /// (<see cref="PageLimitNote"/>).
+    /// </summary>
+    internal const string UnwritableValueNote = "(not shown: this value cannot be written as YAML)";
+
+    /// <summary>
+    /// What a page shows in place of a key or value whose text would take the page's structured
+    /// frontmatter past <see cref="YamlEmitter.MaxDisplayChars"/> (ruling R31: a value nested deep
+    /// is written with twice its depth in indentation per scalar, so 8 KB of YAML can make 6.9 MB).
+    /// </summary>
+    internal const string PageLimitNote = "(not shown: this value's text would pass the 4 MiB of frontmatter a page shows)";
+
+    /// <summary>
+    /// What a page shows in place of a key or value whose text would take the whole site's
+    /// structured frontmatter past <see cref="MaxSiteDisplayChars"/> (ruling R36).
+    /// </summary>
+    internal const string SiteLimitNote = "(not shown: this value's text would pass the 64 MiB of frontmatter the site shows)";
+
+    /// <summary>
+    /// The most emitted frontmatter text a whole site shows, in characters: 64 MiB (ruling R36).
+    /// Each page is limited to <see cref="YamlEmitter.MaxDisplayChars"/>, but a bundle has as many
+    /// pages as concepts, and the site model holds every page before it is written: this bounds
+    /// that text in memory and on disk (128 MB of UTF-16 at most).
+    /// </summary>
+    internal const int MaxSiteDisplayChars = 64 * 1024 * 1024;
+
+    /// <summary>
+    /// What is left of the page's and the site's display limits. One per site, its page part reset
+    /// for each page (<see cref="StartPage"/>).
+    /// </summary>
+    private sealed class DisplayBudget(int site)
+    {
+        private int _page = YamlEmitter.MaxDisplayChars;
+        private int _site = site;
+
+        public void StartPage() => _page = YamlEmitter.MaxDisplayChars;
+
+        /// <summary>
+        /// Takes <paramref name="length"/> characters of text a page is about to show from both
+        /// limits, before that text is built (a joined list, a scalar copied by aliases), and says
+        /// whether they fit; otherwise nothing is taken and <paramref name="note"/> is the note that
+        /// says why it is not shown.
+        /// </summary>
+        public bool Reserve(long length, out string note)
+        {
+            if (length > Math.Min(_page, _site))
+            {
+                note = _site < _page ? SiteLimitNote : PageLimitNote;
+                return false;
+            }
+
+            _page -= (int)length;
+            _site -= (int)length;
+            note = "";
+            return true;
+        }
+
+        /// <summary>
+        /// <paramref name="value"/>'s compact YAML emission without its final line break, taken from
+        /// both limits; otherwise the note that says why it is not shown.
+        /// </summary>
+        public (string Text, bool Shown) Emit(YamlValue value)
+        {
+            var limit = Math.Min(_page, _site);
+            try
+            {
+                var text = YamlEmitter.EmitForDisplay(value, limit);
+                _page -= text.Length;
+                _site -= text.Length;
+                return (text.TrimEnd('\n'), true);
+            }
+            catch (YamlEmitException e) when (e.Message.EndsWith(YamlEmitter.DisplaySizeExceededMessage, StringComparison.Ordinal))
+            {
+                return (_site < _page ? SiteLimitNote : PageLimitNote, false);
+            }
+            catch (YamlEmitException)
+            {
+                return (UnwritableValueNote, false);
+            }
+        }
+    }
+
+    /// <summary>
     /// A frontmatter value as one display string, and whether it is a
-    /// structure (spec §11.3, C6). A scalar is shown as written; a non-empty
+    /// structure (spec §11.3, C6). A scalar is shown as written (but for the budget below); a non-empty
     /// sequence of scalars is joined by <c>", "</c> (the mockup's
     /// <c>finance, margin, attested</c>); anything else keeps P1's compact YAML
     /// emission, line breaks kept (the cell shows it as pre-formatted text) --
     /// dropping it would silently hide <c>sources</c> and every structured
-    /// producer key -- and is never truncated.
+    /// producer key -- and is never truncated. A value the emitter refuses to
+    /// write, or whose text would pass what is left of the page's or the
+    /// site's <paramref name="budget"/>, is shown as the note that says which.
     /// </summary>
-    private static (string Text, bool Structured) DisplayValue(YamlValue value)
+    private static (string Text, bool Structured) DisplayValue(YamlValue value, DisplayBudget budget)
     {
+        // Every text built here is taken from the budget first: aliases copy a scalar for free, so a
+        // small file can ask for far more text than it holds (a Codex review: 25 KB made 8 MB).
         if (value.AsDisplayString() is { } scalar)
         {
-            return (scalar, false);
+            return budget.Reserve(scalar.Length, out var scalarNote) ? (scalar, false) : (scalarNote, false);
         }
 
         if (value.AsSequence() is { Count: > 0 } items)
         {
             var parts = new List<string>(items.Count);
+            long joined = 0;
             foreach (var item in items)
             {
                 if (item.AsDisplayString() is not { } part)
@@ -184,15 +360,18 @@ public static class SiteModel
                 }
 
                 parts.Add(part);
+                joined += part.Length + 2;
             }
 
             if (parts is not null)
             {
-                return (string.Join(", ", parts), false);
+                joined -= 2;   // the separators: one fewer than the items
+                return budget.Reserve(joined, out var listNote) ? (string.Join(", ", parts), false) : (listNote, false);
             }
         }
 
-        return (value.ToYamlString().TrimEnd('\n'), value is YamlSequence or YamlMapping);
+        var (text, shown) = budget.Emit(value);
+        return (text, shown && value is YamlSequence or YamlMapping);
     }
 
     /// <summary>The keys the title and the chips already show: never among the four unfolded entries (A27).</summary>
@@ -201,16 +380,22 @@ public static class SiteModel
     /// <summary>How many entries the folded frontmatter box shows (A27).</summary>
     internal const int FoldedEntries = 4;
 
-    private static List<ViewerFrontmatterEntry> FrontmatterEntries(Frontmatter frontmatter)
+    private static List<ViewerFrontmatterEntry> FrontmatterEntries(Frontmatter frontmatter, DisplayBudget budget)
     {
         var entries = new List<ViewerFrontmatterEntry>();
         var unfolded = 0;
+        budget.StartPage();
         foreach (var e in frontmatter.AsMapping().Entries)
         {
-            var key = e.Key.AsDisplayString() ?? e.Key.ToYamlString().TrimEnd('\n');
-            var (text, structured) = DisplayValue(e.Value);
+            var key = e.Key.AsDisplayString() is { } keyText
+                ? (budget.Reserve(keyText.Length, out var keyNote) ? keyText : keyNote)
+                : budget.Emit(e.Key).Text;
+            var (text, structured) = DisplayValue(e.Value, budget);
             var extra = true;
-            if (!ShownAbove.Contains(key) && unfolded < FoldedEntries)
+            // Matched as YamlMapping.Get matches: an untagged string key only (`!x title` is not
+            // the title), whatever the display text of the key.
+            var shownAbove = e.Key is YamlString { Tag: null } plain && ShownAbove.Contains(plain.Value);
+            if (!shownAbove && unfolded < FoldedEntries)
             {
                 unfolded++;
                 extra = false;
@@ -224,31 +409,31 @@ public static class SiteModel
 
     /// <summary>
     /// The chips' data (spec §11.3, C5). The tier and the stale date come from
-    /// the index. Retained verifications are those with a <c>by</c>; the
-    /// tier's set is the retained human ones for the human tier, all retained
-    /// ones for the machine tier, none otherwise; the last of the set, in
-    /// document order, is shown.
+    /// the index. OKF v0.3 §5.2–§5.4: the latest readable event is shown,
+    /// preferring current events to history; unknown status retains its raw scalar.
     /// </summary>
     private static ViewerPageHead BuildHead(Frontmatter frontmatter, IndexConcept indexed)
     {
+        var lifecycle = frontmatter.Lifecycle;
         var status = frontmatter.Get("status")?.AsDisplayString();
-        if (string.IsNullOrWhiteSpace(status))
+        if (lifecycle.Status == ConceptStatus.Unknown)
+        {
+            status = AuditVocabulary.Name(lifecycle.Status);
+            if (lifecycle.StatusRaw is { } raw) { status += $" ({raw})"; }
+        }
+        else if (string.IsNullOrWhiteSpace(status))
         {
             status = null;
         }
 
-        var retained = frontmatter.Verified.Where(s => s.By is not null).ToList();
-        var set = indexed.Trust == AuditVocabulary.Name(TrustTier.HumanReviewed)
-            ? retained.Where(s => s.By!.Value.IsHuman).ToList()
-            : indexed.Trust == AuditVocabulary.Name(TrustTier.MachineConfirmed)
-                ? retained
-                : new List<Stamp>();
+        var current = frontmatter.CurrentVerified;
+        var set = current.Count > 0 ? current : frontmatter.Verified;
 
         string? verifier = null;
         string? date = null;
-        if (set.Count > 0)
+        var latest = Trust.LatestEvent(set);
+        if (latest is { } last)
         {
-            var last = set[^1];
             var by = last.By!.Value;
             // Trimmed; an empty or whitespace-only verifier is absent, so the
             // chip never renders an empty segment. The tier (above) is untouched.
@@ -267,8 +452,11 @@ public static class SiteModel
             indexed.Trust,
             verifier,
             date,
-            Math.Max(0, set.Count - 1),
-            indexed.StaleAfterDate);
+            latest is null ? 0 : Math.Max(0, set.Count - 1),
+            indexed.StaleAfterDate)
+        {
+            StaleAfterMalformedText = indexed.StaleAfterMalformed ? AuditVocabulary.Freshness(lifecycle, false) : null,
+        };
     }
 
     /// <summary>A verification date for display: <c>YYYY-MM-DD</c> when <paramref name="at"/> starts so, else as written; null when absent.</summary>

@@ -7,7 +7,7 @@ tags:
   - csharp
   - type
   - public
-description_source: doc-comment
+x-okfgen-description-source: doc-comment
 generated:
   by: okfgen/0.1.0
 ---
@@ -22,5 +22,5 @@ A struct, so the value-type arm of the declaration query is exercised.
 
 ## Contains
 
-- [Point.X](/code/csharp/n/shapes/point/x)
-- [Point.Y](/code/csharp/n/shapes/point/y)
+- [Point.X](/code/csharp/n/shapes/point/x.md)
+- [Point.Y](/code/csharp/n/shapes/point/y.md)

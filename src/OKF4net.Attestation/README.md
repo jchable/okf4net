@@ -1,6 +1,6 @@
 # OKF4net.Attestation
 
-Host-plugged orchestration of [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)
+Host-plugged orchestration of [Open Knowledge Format (OKF) v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
 §10 Attested Computations, over the [OKF4net](https://www.nuget.org/packages/OKF4net)
 format core. This project defines the host contracts a runtime plugs in
 (`IParameterBinder`, `IComputationExecutor`, `IAttester`, resolved per

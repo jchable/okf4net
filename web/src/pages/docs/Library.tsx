@@ -48,7 +48,7 @@ export default function Library() {
         lede={
           <>
             The <code>OKF4net</code> namespace mirrors the spec: <code>Bundle</code> (§3), <code>ConceptId</code>{' '}
-            (§2), <code>OkfDocument</code>/<code>Frontmatter</code> (§4), links (§6, §13.1), <code>IndexGenerator</code>{' '}
+            (§2), <code>OkfDocument</code>/<code>Frontmatter</code> (§4), links (§6, Appendix B.1), <code>IndexGenerator</code>{' '}
             (§8), <code>ChangeLog</code> (§9), <code>BundleValidator</code> (§11). <strong>Zero third-party
             dependencies</strong> — the YAML subset and link scanner are the library's own.
           </>
@@ -84,7 +84,12 @@ export default function Library() {
                   reading concepts with at most <code>MaxConcurrentRequests</code> reads in flight. With{' '}
                   <code>MemoryCeilingBytes</code> set, a load whose estimated image
                   (<code>EstimatedMemoryBytes</code>) would exceed it is refused before any read when the listed sizes
-                  already do, otherwise as soon as the running estimate crosses it.{' '}
+                  already do, otherwise as soon as the running estimate crosses it. A host can opt into{' '}
+                  <code>BodyOptions</code> to serve a bundle whose bodies would not fit: <code>Compact</code> keeps
+                  each body as UTF-8, <code>Evictable</code> keeps a skeleton and an LRU of bodies re-read at the
+                  loaded version (synchronous <code>Body</code> then refuses; use <code>GetBodyAsync</code> and{' '}
+                  <code>ConceptSearch.SearchAsync</code>, whose coverage reports every concept scored without its
+                  body).{' '}
                   <code>Load(string)</code> is the same implementation over a <code>FileSystemBundleProvider</code>,
                   through a bridge that never waits.
                 </>,
@@ -278,9 +283,9 @@ export default function Library() {
           <p>
             <code>Frontmatter</code> keeps the <strong>full ordered mapping</strong> and layers typed getters on top,
             so producer-defined keys survive round-trips. Two validation levels:{' '}
-            <code>ValidateConformance()</code> enforces only §11 (non-empty <code>type</code>); <code>Validate()</code>{' '}
-            is the stricter producer check (<code>type</code>, <code>title</code>, <code>description</code>,{' '}
-            <code>timestamp</code>).
+            <code>ValidateConformance()</code> checks concept eligibility (non-empty <code>type</code>, §3.2).
+            <code>Validate()</code> also requires <code>title</code> and <code>description</code> for producers.
+            Use <code>BundleValidator</code> for bundle conformance (§11.1).
           </p>
           <MapTable
             head={['OkfDocument', 'Description']}
@@ -360,16 +365,16 @@ export default function Library() {
               [
                 'GeneratedAt → string? · LastChangedAt → string?',
                 <>
-                  <code>Generated?.At</code>, and its §13.1 fallback to the legacy <code>Timestamp</code>.
+                  <code>Generated?.At</code>, and its Appendix B.1 fallback to the legacy <code>Timestamp</code>.
                 </>,
               ],
             ]}
           />
         </Chapter>
 
-        <Chapter id="provenance" title="Provenance, trust &amp; lifecycle" refText="§5 — new in v0.2">
+        <Chapter id="provenance" title="Provenance, trust &amp; lifecycle" refText="§5 — provenance, trust and lifecycle">
           <p>
-            Five small, dependency-free value types, added for v0.2 and shared by the core, <code>Agents</code>,
+            Five small, dependency-free value types shared by the core, <code>Agents</code>,
             and <code>Catalog</code>. Every accessor is <strong>lenient</strong>: a malformed field yields a
             default or empty value rather than throwing — judgment is left entirely to{' '}
             <code>BundleValidator</code> (§11), never made at parse time.
@@ -511,7 +516,7 @@ export default function Library() {
           />
         </Chapter>
 
-        <Chapter id="links" title="Links & citations" refText="§6, §13.1 — the graph edges">
+        <Chapter id="links" title="Links & citations" refText="§6, Appendix B.1 — the graph edges">
           <MapTable
             head={['Member', 'Description']}
             rows={[
@@ -602,7 +607,7 @@ export default function Library() {
               [
                 'OkfSpec.Version → string',
                 <>
-                  The implemented spec version (<code>"0.2"</code>).
+                  The implemented spec version (<code>"0.3"</code>).
                 </>,
               ],
             ]}

@@ -19,6 +19,12 @@ charset = unset
 insert_final_newline = unset
 trim_trailing_whitespace = unset
 
+# The vendored yaml-test-suite: the bytes of each case are the test — never normalize them.
+[tests/yaml-test-suite/**]
+charset = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+
 [*.cs]
 csharp_style_namespace_declarations = file_scoped:warning
 csharp_using_directive_placement = outside_namespace:warning

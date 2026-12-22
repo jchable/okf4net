@@ -98,6 +98,17 @@ public sealed class OkfBundleDiscoveryTests
     }
 
     [Fact]
+    public void Empty_string_okf_version_is_not_a_bundle()
+    {
+        // OKF v0.3 §11.2: an empty value is an absent key, including the marker.
+        const string empty = "---\nokf_version: \"\"\n---\n# Index\n";
+        Assert.False(OkfBundleDiscovery.TryDiscover(At("proj"), Fs((At("proj"), empty)), out _));
+        Assert.True(OkfBundleDiscovery.TryDiscover(At("proj"),
+            Fs((At("proj"), empty), (At("proj", "knowledge"), Marked)), out var root));
+        Assert.Equal(At("proj", "knowledge"), root);
+    }
+
+    [Fact]
     public void Sequence_okf_version_is_not_a_bundle()
     {
         var ok = OkfBundleDiscovery.TryDiscover(At("proj"), Fs((At("proj"), SequenceOkfVersion)), out _);

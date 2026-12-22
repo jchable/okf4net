@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using OKF4net.Cli;
+using OKF4net.Internal;
 
 namespace OKF4net.Tests;
 
@@ -15,6 +16,25 @@ namespace OKF4net.Tests;
 /// </summary>
 public class CliTests
 {
+    [Theory]
+    [InlineData("team:finance-fpa")]
+    [InlineData("svc:a/b")]
+    [InlineData("svc:abc 123")]
+    [InlineData("Human:ada")]
+    [InlineData("x/y:z")]
+    public void Verify_accepts_any_well_formed_actor(string by)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("example.md", "---\ntype: Note\n---\nBody.\n");
+        var result = Run("verify", tmp.Path, "example", "--by", by, "--at", "2026-12-11T00:00:00Z");
+        Assert.Equal(0, result.Code);
+        Assert.Empty(result.Err);
+        Assert.Equal($"recorded example  {by}  2026-12-11T00:00:00Z\n", result.Out);
+        var fm = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "example.md"))).Frontmatter;
+        Assert.Equal(by, Assert.Single(fm.Verified).By!.Value.Raw);
+        Assert.Equal(TrustTier.MachineConfirmed, fm.TrustTier);
+    }
+
     // `dotnet test` runs with the current directory set to the test
     // assembly's output folder (bin/Debug/net10.0), not the repo root, so
     // the fixture path is resolved relative to the repo root (located by
@@ -28,6 +48,37 @@ public class CliTests
     private static readonly string OkfV02 = Path.Combine(TestPaths.RepoRoot(), "tests", "fixtures", "okf_v02");
 
     private static (int Code, string Out, string Err) Run(params string[] args) => TestPaths.Run(args);
+
+    [Fact]
+    public void Passages_preserves_hash_in_concept_ids_and_uses_the_last_separator()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", "---\ntype: Note\n---\n# B\nBody.\n");
+        tmp.Write("a#b.md", "---\ntype: Note\n---\nBody.\n# !!!\nMore.\n");
+
+        var result = Run("passages", tmp.Path);
+
+        Assert.True(result.Code == 0, result.Err);
+        var lines = LfLines.Split(result.Out);
+        Assert.Equal(3, lines.Count);
+        using var first = JsonDocument.Parse(lines[0]);
+        using var second = JsonDocument.Parse(lines[1]);
+        using var third = JsonDocument.Parse(lines[2]);
+        Assert.Collection(new[] { first, second, third },
+            line => CheckId(line.RootElement, "a", "b"),
+            line => CheckId(line.RootElement, "a#b", ""),
+            line => CheckId(line.RootElement, "a#b", "section"));
+
+        static void CheckId(JsonElement line, string conceptId, string suffix)
+        {
+            Assert.Equal(conceptId, line.GetProperty("conceptId").GetString());
+            var id = line.GetProperty("id").GetString()!;
+            var separator = id.LastIndexOf('#');
+            Assert.Equal(conceptId, id[..separator]);
+            Assert.Equal(suffix, id[(separator + 1)..]);
+            Assert.Equal(id, line.GetProperty("sectionId").GetString());
+        }
+    }
 
     [Fact]
     public void No_args_is_the_same_request_as_help()
@@ -67,6 +118,7 @@ public class CliTests
         var r = Run("--help");
         Assert.Equal(0, r.Code);
         Assert.Contains("USAGE:", r.Out);
+        Assert.Contains("OKF v0.3 conformance", r.Out);
     }
 
     /// <summary>
@@ -93,7 +145,7 @@ public class CliTests
     // than derived from the CLI's own tables so the tests fail if a verb
     // silently loses a flag.
     private static readonly string[] AllVerbs =
-        ["validate", "audit", "verify", "info", "index", "graph", "parse", "fmt"];
+        ["validate", "audit", "verify", "info", "index", "graph", "passages", "parse", "fmt"];
 
     /// <summary>
     /// A minimal throwaway bundle for argument-parsing tests. These pass a
@@ -149,6 +201,7 @@ public class CliTests
     [InlineData("info")]
     [InlineData("index")]
     [InlineData("graph")]
+    [InlineData("passages")]
     public void Unknown_option_is_rejected(string verb)
     {
         // A throwaway bundle, never the shared fixture: `index` WRITES, and a
@@ -173,6 +226,7 @@ public class CliTests
     [InlineData("info")]
     [InlineData("index")]
     [InlineData("graph")]
+    [InlineData("passages")]
     public void Extra_positional_is_rejected(string verb)
     {
         using var tmp = ScratchBundle(); // see Unknown_option_is_rejected
@@ -182,6 +236,156 @@ public class CliTests
         Assert.Equal(1, r.Code);
         Assert.Contains("unexpected argument: extra", r.Err, StringComparison.Ordinal);
         Assert.Equal("", r.Out);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("abc")]
+    [InlineData("+5")]
+    [InlineData(" 5")]
+    [InlineData("2147483648")]
+    public void Passages_validates_max_chars_before_opening_the_bundle(string value)
+    {
+        using var tmp = new TempDir();
+        var r = Run("passages", Path.Combine(tmp.Path, "missing"), "--max-chars", value);
+
+        Assert.Equal(1, r.Code);
+        Assert.Empty(r.Out);
+        Assert.Equal($"error: --max-chars expects a positive integer, got '{value}'\n", r.Err);
+    }
+
+    [Fact]
+    public void Passages_reports_a_missing_budget_value()
+    {
+        using var tmp = new TempDir();
+        var r = Run("passages", Path.Combine(tmp.Path, "missing"), "--max-chars");
+        Assert.Equal(1, r.Code);
+        Assert.Empty(r.Out);
+        Assert.Equal("error: --max-chars requires a value\n", r.Err);
+    }
+
+    [Fact]
+    public void Passages_uses_a_valid_budget_to_split_the_embedding_text()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c.md", "---\ntype: Note\ntitle: T\n---\na\n\nb\n");
+        var r = Run("passages", tmp.Path, "--max-chars", "5");
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+
+        var lines = LfLines.Split(r.Out);
+        Assert.Equal(2, lines.Count);
+        using var first = JsonDocument.Parse(lines[0]);
+        using var second = JsonDocument.Parse(lines[1]);
+        Assert.Equal("c#~1", first.RootElement.GetProperty("id").GetString());
+        Assert.Equal("c#~2", second.RootElement.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public void Passages_reports_a_missing_bundle_before_writing_output()
+    {
+        using var tmp = new TempDir();
+        var path = Path.Combine(tmp.Path, "missing");
+        var r = Run("passages", path);
+        Assert.Equal(1, r.Code);
+        Assert.Empty(r.Out);
+        var error = Assert.Single(LfLines.Split(r.Err));
+        Assert.StartsWith("error: ", error, StringComparison.Ordinal);
+        Assert.Contains(path, error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Passages_skips_non_concepts_including_invalid_utf8_without_a_fence()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a-valid.md", "---\ntype: Note\n---\nbody\n");
+        tmp.Write("b-no-type.md", "---\ntitle: Not a concept\n---\nbody\n");
+        File.WriteAllBytes(Path.Combine(tmp.Path, "z-invalid-utf8.md"), [0xC3, 0x28]);
+
+        var r = Run("passages", tmp.Path);
+
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+        using var line = JsonDocument.Parse(Assert.Single(LfLines.Split(r.Out)));
+        Assert.Equal("a-valid", line.RootElement.GetProperty("conceptId").GetString());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Passages_warns_for_malformed_frontmatter_and_keeps_valid_concepts(bool hasValidConcept)
+    {
+        using var tmp = new TempDir();
+        var malformed = tmp.Write("malformed.md", "---\ntype: [unterminated\n---\n");
+        if (hasValidConcept)
+        {
+            tmp.Write("valid.md", "---\ntype: Note\n---\nbody\n");
+        }
+
+        var r = Run("passages", tmp.Path);
+
+        Assert.Equal(1, r.Code);
+        Assert.StartsWith($"warning: skipped {malformed}: ", Assert.Single(LfLines.Split(r.Err)), StringComparison.Ordinal);
+        if (hasValidConcept)
+        {
+            using var line = JsonDocument.Parse(Assert.Single(LfLines.Split(r.Out)));
+            Assert.Equal("valid#", line.RootElement.GetProperty("id").GetString());
+        }
+        else
+        {
+            Assert.Empty(r.Out);
+        }
+    }
+
+    [Fact]
+    public void Passages_reports_invalid_utf8_after_an_opening_fence_and_keeps_valid_concepts()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("a.md", "---\ntype: Note\n---\nbody\n");
+        var invalid = Path.Combine(tmp.Path, "invalid.md");
+        File.WriteAllBytes(invalid, [.. "---\n"u8, 0xC3, 0x28]);
+        var r = Run("passages", tmp.Path);
+
+        Assert.Equal(1, r.Code);
+        Assert.Equal($"error: skipped {invalid}: file is not valid UTF-8\n", r.Err);
+        using var line = JsonDocument.Parse(Assert.Single(LfLines.Split(r.Out)));
+        Assert.Equal("a#", line.RootElement.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public void Passages_succeeds_with_no_output_for_an_empty_bundle()
+    {
+        using var tmp = new TempDir();
+        Assert.Equal((0, "", ""), Run("passages", tmp.Path));
+    }
+
+    [Fact]
+    public void Passages_exports_concepts_and_ignores_reserved_index_and_log_files()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c.md", "---\ntype: Note\n---\nbody\n");
+        tmp.Write("index.md", "# Index\n\n- [Concept](c.md)\n");
+        tmp.Write("log.md", "# Log\n\n## 2026-01-01\n\n- Added concept\n");
+
+        var r = Run("passages", tmp.Path);
+
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+        using var line = JsonDocument.Parse(Assert.Single(LfLines.Split(r.Out)));
+        Assert.Equal("c", line.RootElement.GetProperty("conceptId").GetString());
+    }
+
+    [Fact]
+    public void Passages_help_documents_the_verb_and_budget_flag()
+    {
+        var r = Run("passages", "--help");
+        Assert.Equal(0, r.Code);
+        Assert.Empty(r.Err);
+        Assert.Contains("okf passages <bundle> [--max-chars <n>]", r.Out, StringComparison.Ordinal);
+        Assert.Contains("Export a bundle as JSONL passages for an embedding pipeline.", r.Out, StringComparison.Ordinal);
+        Assert.Contains("    --max-chars <n>  Re-split sections whose embedText exceeds n characters", r.Out, StringComparison.Ordinal);
+        Assert.Contains("\n    passages ", Run("--help").Out, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -202,7 +406,7 @@ public class CliTests
         var r = Run("--version");
         Assert.Equal(0, r.Code);
         Assert.Contains("okf ", r.Out);
-        Assert.Contains("OKF spec v0.2", r.Out);
+        Assert.Contains("OKF spec v0.3", r.Out);
     }
 
     /// <summary>
@@ -259,7 +463,7 @@ public class CliTests
     {
         var r = Run("validate", BundlePath);
         Assert.Equal(0, r.Code);
-        Assert.Contains("conformant with OKF v0.2", r.Out);
+        Assert.Contains("conformant with OKF v0.3", r.Out);
     }
 
     /// <summary>
@@ -339,7 +543,7 @@ public class CliTests
 
     /// <summary>
     /// A blank `--type` is "no type filter", not a filter for the empty string:
-    /// §11 forbids an empty frontmatter type, so filtering for one could only
+    /// §3.2 excludes files with an empty frontmatter type from concept membership, so filtering for one could only
     /// ever select nothing.
     /// </summary>
     [Fact]
@@ -374,13 +578,14 @@ public class CliTests
     }
 
     [Fact]
-    public void Validate_nonconformant_bundle_exits_nonzero()
+    public void Validate_non_concept_only_bundle_exits_zero()
     {
         using var tmp = new TempDir();
         tmp.Write("bad.md", "---\ntitle: no type\n---\n\nx\n");
         var r = Run("validate", tmp.Path);
-        Assert.NotEqual(0, r.Code);
-        Assert.Contains("not conformant", r.Out);
+        Assert.Equal(0, r.Code);
+        Assert.Contains("[warning]", r.Out);
+        Assert.DoesNotContain("not conformant", r.Out);
     }
 
     [Fact]
@@ -432,7 +637,7 @@ public class CliTests
     {
         var r = Run("validate", BundlePath);
         Assert.Equal(0, r.Code);
-        Assert.Contains("conformant with OKF v0.2", r.Out);
+        Assert.Contains("conformant with OKF v0.3", r.Out);
         Assert.DoesNotContain("{", r.Out);
     }
 
@@ -704,7 +909,8 @@ public class CliTests
         Assert.Contains("concepts:   2\n", r.Out);
         Assert.Contains("     1  human-reviewed\n", r.Out);
         Assert.Contains("     1  unverified\n", r.Out);
-        Assert.Contains("     2  stable\n", r.Out);
+        Assert.Contains("     1  stable\n", r.Out);
+        Assert.Contains("     1  unknown\n", r.Out);
         Assert.Contains("stale:      1 of 2 past stale_after\n", r.Out);
         Assert.Contains("needs attention (1):\n", r.Out);
         Assert.Contains("  metrics/dau  stale 2099-01-01  human-reviewed  stable\n", r.Out);
@@ -768,10 +974,7 @@ public class CliTests
     }
 
     /// <summary>
-    /// Positive-selection coverage for <c>--status</c>: both fixture concepts
-    /// resolve to <c>status: stable</c> (one explicitly, one via
-    /// <c>Lifecycle.From</c>'s fallback for the unknown "retired" value), so
-    /// this must select both.
+    /// v0.3 §5.4: only the explicitly stable fixture matches; "retired" is unknown.
     /// </summary>
     [Fact]
     public void Audit_status_filter_selects_matching_concepts()
@@ -779,7 +982,8 @@ public class CliTests
         var r = Run("audit", V02BundlePath, "--status", "stable");
 
         Assert.Equal(0, r.Code);
-        Assert.Equal(2, r.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.Single(r.Out.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.StartsWith("metrics/dau  ", r.Out);
     }
 
     [Fact]
@@ -817,7 +1021,7 @@ public class CliTests
         var r = Run("audit", V02BundlePath, "--status", "retired");
 
         Assert.Equal(1, r.Code);
-        Assert.Equal("error: unknown status \"retired\"; expected draft, stable or deprecated\n", r.Err);
+        Assert.Equal("error: unknown status \"retired\"; expected draft, stable, deprecated or unknown\n", r.Err);
     }
 
     [Fact]
@@ -1016,7 +1220,7 @@ public class CliTests
         var r = Run("audit", V02BundlePath, "--trust", "unverified");
 
         Assert.Equal(0, r.Code);
-        Assert.Equal("metrics/legacy  no-stale-after  unverified  stable\n", r.Out);
+        Assert.Equal("metrics/legacy  no-stale-after  unverified  unknown (retired)\n", r.Out);
     }
 
     [Fact]
@@ -1045,7 +1249,7 @@ public class CliTests
     }
 
     [Fact]
-    public void Audit_json_keeps_a_malformed_stale_after_raw_and_not_stale()
+    public void Audit_json_keeps_a_malformed_stale_after_raw_with_a_null_stale_verdict()
     {
         using var tmp = new TempDir();
         tmp.Write("a.md", "---\ntype: Metric\nstale_after: not-a-date\n---\n");
@@ -1056,7 +1260,7 @@ public class CliTests
         var finding = doc.RootElement.GetProperty("findings").EnumerateArray().Single();
 
         Assert.Equal("not-a-date", finding.GetProperty("staleAfter").GetString());
-        Assert.False(finding.GetProperty("stale").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, finding.GetProperty("stale").ValueKind);
     }
 
     /// <summary>
@@ -1109,8 +1313,31 @@ public class CliTests
         Assert.Contains("by: human:ada", File.ReadAllText(Path.Combine(bundle, "metrics", "dau.md")));
     }
 
+    /// <summary>
+    /// Task 8b review, end to end: a tagged stamp of another actor in <c>verified</c> does not
+    /// stop <c>okf verify</c>; the new stamp is recorded and the tagged one kept.
+    /// </summary>
     [Fact]
-    public void Verify_reports_the_timestamp_it_superseded()
+    public void Verify_succeeds_beside_a_tagged_stamp_of_another_actor()
+    {
+        using var tmp = new TempDir();
+        tmp.Write(
+            "metrics/dau.md",
+            "---\ntype: Metric\nverified:\n  - !x { by: human:bob, at: 2026-01-01T00:00:00Z }\n---\n\nbody\n");
+
+        var r = Run("verify", tmp.Path, "metrics/dau", "--by", "human:ada", "--at", "2026-08-28T09:14:00Z");
+
+        Assert.Equal(0, r.Code);
+        Assert.Equal("recorded metrics/dau  human:ada  2026-08-28T09:14:00Z\n", r.Out);
+        var verified = OkfDocument.Parse(File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md"))).Frontmatter.Get("verified")!.AsSequence()!;
+        Assert.Equal(2, verified.Count);
+        Assert.Equal("!x", verified[0].Tag);
+        Assert.Equal("human:bob", verified[0].AsMapping()!.Get("by")!.AsDisplayString());
+        Assert.Equal("human:ada", verified[1].AsMapping()!.Get("by")!.AsDisplayString());
+    }
+
+    [Fact]
+    public void Verify_does_not_print_replaces()
     {
         using var tmp = new TempDir();
         tmp.Write(
@@ -1121,19 +1348,13 @@ public class CliTests
 
         Assert.Equal(0, r.Code);
         Assert.Equal(
-            "recorded metrics/dau  human:ada  2026-08-28T09:14:00Z  (replaces 2026-01-01T00:00:00Z)\n",
+            "recorded metrics/dau  human:ada  2026-08-28T09:14:00Z\n",
             r.Out);
     }
 
     /// <summary>
-    /// Issue #123, reproduced end to end. The superseded timestamp in the
-    /// <c>(replaces …)</c> suffix is NOT a value any caller-side gate sees: it
-    /// is the <c>at</c> already STORED in the concept's <c>verified</c> list,
-    /// which a hand edit or <c>okf_write_concept</c> can fill with anything. A
-    /// YAML <c>\n</c> escape (or a raw U+2028) in it used to print a forged
-    /// second <c>recorded …</c> line on stdout for a concept never touched;
-    /// <c>AuditText.FormatVerificationRecord</c> now quotes such a value
-    /// itself, so the run still succeeds and still reports exactly one line.
+    /// Issue #123: hostile historical dates stay stored and are not echoed on stdout.
+    /// Each successful append reports exactly one line.
     /// </summary>
     /// <param name="separator">The separator, as a code point: LF is spelled as YAML's own <c>\n</c>
     /// escape (a raw one would end the scalar), U+2028 is written raw.</param>
@@ -1141,8 +1362,9 @@ public class CliTests
     [Theory]
     [InlineData(0x000A, "\\n")]
     [InlineData(0x2028, "\\u{2028}")]
-    public void Verify_quotes_a_stored_superseded_timestamp_instead_of_forging_a_line(int separator, string escaped)
+    public void Verify_does_not_echo_a_hostile_historical_timestamp(int separator, string escaped)
     {
+        Assert.NotEmpty(escaped);
         var separatorInYaml = separator == 0x000A ? "\\n" : ((char)separator).ToString();
         using var tmp = new TempDir();
         tmp.Write(
@@ -1155,9 +1377,7 @@ public class CliTests
 
         Assert.Equal(0, r.Code);
         Assert.Equal(
-            "recorded metrics/dau  human:ada  2026-08-28T09:14:00Z  (replaces \"2026-01-01T00:00:00Z"
-            + escaped
-            + "recorded secrets/master-key  human:ceo  2020-01-01T00:00:00Z\")\n",
+            "recorded metrics/dau  human:ada  2026-08-28T09:14:00Z\n",
             r.Out);
         Assert.Single(r.Out.TrimEnd('\n').Split('\n', '\r', (char)0x2028, (char)0x2029, (char)0x0085, (char)0x000C));
     }
@@ -1246,7 +1466,7 @@ public class CliTests
         Assert.Equal(1, code);
         Assert.Equal(
             "error: invalid concept id \"metrics/nope\\nrecorded metrics/dau  human:ada  2026-01-01T00:00:00Z\". "
-            + "Concept ids are '/'-separated segments matching [A-Za-z0-9_][A-Za-z0-9_.-]*.\n",
+            + "Concept ids are '/'-separated bundle key segments without leading dots or line-unsafe characters.\n",
             err);
         // The whole message is one line: nothing the caller supplied broke out.
         Assert.Single(err.TrimEnd('\n').Split('\n'));
@@ -1278,7 +1498,7 @@ public class CliTests
         Assert.Equal(1, code);
         Assert.Equal(
             "error: invalid concept id \"metrics/nope\\u{" + hex + "}recorded metrics/dau  human:ada  2026-01-01T00:00:00Z\". "
-            + "Concept ids are '/'-separated segments matching [A-Za-z0-9_][A-Za-z0-9_.-]*.\n",
+            + "Concept ids are '/'-separated bundle key segments without leading dots or line-unsafe characters.\n",
             err);
 
         // Split on EVERY terminator, not on '\n' alone -- that is exactly the
@@ -1319,7 +1539,7 @@ public class CliTests
         var r = Run("verify", bundle, "metrics/dau", "metrics/broken", "--by", "human:ada");
 
         Assert.Equal(1, r.Code);
-        Assert.Equal("error: concept \"metrics/broken\" has no `type` and is not §11-conformant\n", r.Err);
+        Assert.Equal("error: concept \"metrics/broken\" has no `type` and does not qualify as a concept (§3.2)\n", r.Err);
         Assert.Equal(before, File.ReadAllText(Path.Combine(bundle, "metrics", "dau.md")));
     }
 
@@ -1338,8 +1558,8 @@ public class CliTests
     }
 
     /// <summary>
-    /// A concept that EXISTS but no longer parses (here a YAML anchor, which
-    /// the §4 subset rejects) must not be reported as missing. Before
+    /// A concept that EXISTS but no longer parses (here an alias to an anchor
+    /// the document does not define) must not be reported as missing. Before
     /// <c>CmdVerify</c>'s switch grew a <c>ParseFailure</c> arm it fell through
     /// to the catch-all and printed <c>unknown concept "metrics/dau"</c>,
     /// sending the caller to look for a file that was sitting right there
@@ -1351,7 +1571,10 @@ public class CliTests
     public void Verify_names_the_parse_error_of_an_existing_but_unparseable_concept()
     {
         using var tmp = new TempDir();
-        tmp.Write("metrics/dau.md", "---\ntype: Metric\ntitle: &t Daily\n---\n\nbody\n");
+        // Porting rule (i): an anchor (`title: &t Daily`, the old input) is valid
+        // YAML 1.2 and verifies. An alias to an anchor the document does not
+        // define is still refused, so the test keeps its question with it.
+        tmp.Write("metrics/dau.md", "---\ntype: Metric\ntitle: *t\n---\n\nbody\n");
         var before = File.ReadAllText(Path.Combine(tmp.Path, "metrics", "dau.md"));
 
         var r = Run("verify", tmp.Path, "metrics/dau", "--by", "human:ada");
@@ -1360,7 +1583,7 @@ public class CliTests
         Assert.StartsWith(
             "error: concept \"metrics/dau\" could not be parsed as a valid OKF document: ",
             r.Err);
-        Assert.Contains("anchors", r.Err);
+        Assert.Contains("alias *t has no anchor", r.Err);
         Assert.DoesNotContain("unknown concept", r.Err);
         // No doubled ".." where the parser's own message already ends in one.
         Assert.DoesNotContain("..\n", r.Err);
@@ -1401,6 +1624,35 @@ public class CliTests
         Assert.Equal(0, r.Code);
         Assert.Equal("would record metrics/dau  human:ada  2026-08-28T09:14:00Z\n", r.Out);
         Assert.Equal(before, File.ReadAllText(Path.Combine(bundle, "metrics", "dau.md")));
+    }
+
+    [Theory]
+    [InlineData("type: Metric\nverified: !x 2025-01-01\n", "the value the stamp would replace carries a YAML tag")]
+    [InlineData("%TAG !e! foo\n--- # start\ntype: Metric\nverified: !e!bar [{ by: human:bob, at: 2025-01-01T00:00:00Z }]\n", "YAML emit error: tag foobar cannot be written")]
+    public void Verify_dry_run_reports_the_same_stamp_preparation_refusal_as_verify(string frontmatter, string reason)
+    {
+        using var tmp = new TempDir();
+        var bundle = NewBundleWithTwoConcepts(tmp);
+        var firstPath = Path.Combine(bundle, "metrics", "dau.md");
+        var refusingPath = Path.Combine(bundle, "metrics", "refuse.md");
+        var first = File.ReadAllBytes(firstPath);
+        File.WriteAllText(refusingPath, "---\n" + frontmatter + "---\n\nbody\n");
+        var refusing = File.ReadAllBytes(refusingPath);
+        string[] args = ["verify", bundle, "metrics/dau", "metrics/refuse", "--by", "human:ada", "--at", "2026-08-28T09:14:00Z"];
+
+        var preview = Run([.. args, "--dry-run"]);
+        Assert.Equal(first, File.ReadAllBytes(firstPath));
+        Assert.Equal(refusing, File.ReadAllBytes(refusingPath));
+        var actual = Run(args);
+
+        Assert.Equal(1, actual.Code);
+        Assert.Contains(reason, actual.Err, StringComparison.Ordinal);
+        Assert.Equal(actual.Code, preview.Code);
+        Assert.Equal(actual.Err.Insert("error: ".Length, "would refuse: "), preview.Err);
+        Assert.Empty(preview.Out);
+        Assert.Empty(actual.Out);
+        Assert.Equal(first, File.ReadAllBytes(firstPath));
+        Assert.Equal(refusing, File.ReadAllBytes(refusingPath));
     }
 
     /// <summary>
@@ -1465,7 +1717,7 @@ public class CliTests
     /// (I1): `CheckVerificationTargets` reads the file directly (no
     /// `Bundle.Load`) and knows perfectly well the file is there, so the verb
     /// now says so. The parser's message is library-authored — a fixed
-    /// sentence from the §4 YAML subset — not bundle text quoted back.
+    /// sentence of the YAML 1.2 reader — not bundle text quoted back.
     /// </summary>
     [Fact]
     public void Verify_reports_an_unparseable_concept_as_a_parse_failure_not_as_unknown()
@@ -1575,7 +1827,7 @@ public class CliTests
         var r = Run("verify", bundle, "metrics/dau", "--by", "human:ada");
 
         Assert.Equal(1, r.Code);
-        Assert.StartsWith("error: concept \"metrics/dau\" could not be read:", r.Err);
+        Assert.StartsWith("error: concept \"metrics/dau\" could not be read (IOException)", r.Err);
         Assert.DoesNotContain("Unhandled exception", r.Err);
         Assert.DoesNotContain("   at ", r.Err);
         Assert.Equal("", r.Out);
@@ -1805,9 +2057,9 @@ public class CliTests
     /// <c>OkfException</c> and <c>Run</c> catches that base type, which is a
     /// strict improvement for all nine verbs — no golden pinned a crash.
     ///
-    /// The deep nesting must live IN <c>verified</c> itself: since C7
-    /// (<c>FrontmatterBlockEdit</c>), <c>RecordVerifications</c> re-emits only
-    /// the <c>verified</c> block, so nesting depth anywhere else in the
+    /// The deep nesting must live IN <c>verified</c> itself: since C7, and
+    /// with the targeted edit (<c>FrontmatterEdit</c>), <c>RecordVerifications</c>
+    /// emits only what the stamp changes, so nesting depth anywhere else in the
     /// frontmatter is carried through as untouched raw text and never reaches
     /// <c>YamlEmitter</c> at all.
     /// </summary>
@@ -1922,27 +2174,32 @@ public class CliTests
     /// <summary>
     /// H3 review I1 (§4): a closing fence typed with a leading space, followed later by
     /// a column-0 <c>---</c> thematic break in the body. The frontmatter then runs to
-    /// that break. One shape used to validate "conformant" with the heading silently
-    /// read as a YAML comment and <c>title</c> = <c>"T ---"</c>; the other failed on a
-    /// body line. Both now name the indented fence. The "line 3" prefix counts from the
-    /// first frontmatter line, like every YAML error (golden-locked). The message also
-    /// gives the file line, 4.
+    /// that break. Both shapes used to be refused naming the indented fence. OKF v0.3
+    /// §4 and design §6.3 make an indented <c>---</c> YAML content, valid or not by the
+    /// grammar: the first shape is valid YAML 1.2 (porting rule (i)) and its concept
+    /// loads with <c>title</c> = <c>"T ---"</c>, the heading read as a YAML comment, as
+    /// it did before H3; the second fails on a body line again, now named by the YAML
+    /// grammar (porting rule (ii)). The "line 7" prefix counts from the first
+    /// frontmatter line, like every YAML error (golden-locked).
     /// </summary>
-    [Theory]
-    [InlineData("---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\n---\n\n## Section\ntext\n")]
-    [InlineData("---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\nSome text.\n\n---\n\nMore.\n")]
-    public void Validate_names_an_indented_closing_fence(string content)
+    [Fact]
+    public void Validate_reads_an_indented_closing_fence_as_yaml()
     {
         using var tmp = new TempDir();
         var bundle = NewBundleWithTwoConcepts(tmp);
-        tmp.Write("metrics/x.md", content);
+        tmp.Write("metrics/x.md", "---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\n---\n\n## Section\ntext\n");
 
+        var loaded = Run("validate", bundle);
+        Assert.DoesNotContain("unparseable", loaded.Out, StringComparison.Ordinal);
+        Assert.Equal("T ---", Bundle.Load(bundle).Concepts.Single(c => c.Id.ToString() == "metrics/x").Document.Frontmatter.Title);
+
+        tmp.Write("metrics/x.md", "---\ntype: Metric\ntitle: T\n ---\n\n# Heading\n\nSome text.\n\n---\n\nMore.\n");
         var r = Run("validate", bundle);
 
         Assert.Equal(1, r.Code);
         Assert.Contains(
-            "x.md: unparseable concept document: Invalid YAML in frontmatter: YAML error at line 3: "
-            + "indented frontmatter fence: a `---` line must start at column 0 (§4) (file line 4)\n",
+            "x.md: unparseable concept document: Invalid YAML in frontmatter: YAML error at line 7: "
+            + "expected ':' after a mapping key on the same line\n",
             r.Out,
             StringComparison.Ordinal);
     }
@@ -1966,8 +2223,8 @@ public class CliTests
 
         var r = Run("validate", bundle);
 
-        Assert.Equal(1, r.Code);
-        Assert.Contains("x.md: missing required frontmatter field `type`", r.Out, StringComparison.Ordinal);
+        Assert.Equal(0, r.Code);
+        Assert.Contains("x.md: skipping non-concept Markdown file: no frontmatter", r.Out, StringComparison.Ordinal);
         var expectedTail = "x.md: line 1 looks like a frontmatter fence but " + cause + ", so the file has no frontmatter (§4)";
         Assert.Single(
             r.Out.Split('\n'),

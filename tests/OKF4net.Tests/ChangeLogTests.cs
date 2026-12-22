@@ -9,6 +9,31 @@ namespace OKF4net.Tests;
 public class ChangeLogTests
 {
     [Fact]
+    public void A_self_closing_script_tag_hides_a_day_until_the_blank_line()
+    {
+        var log = ChangeLog.Parse("<script/>\n## not-a-date\n\n## 2024-02-29\n* A\n");
+
+        var day = Assert.Single(log.Days);
+        Assert.Equal("2024-02-29", day.Date);
+        Assert.Equal("A", Assert.Single(day.Entries).Text);
+        Assert.Empty(log.InvalidDates());
+    }
+
+    /// <summary>Ruling R33: a byte-order mark opening the text hides neither the title nor a day on line 1.</summary>
+    [Fact]
+    public void Parse_reads_the_first_line_after_a_byte_order_mark()
+    {
+        var bom = ((char)0xFEFF).ToString();
+
+        var titled = ChangeLog.Parse(bom + "# Log\n\n## 2026-01-01\n* a\n");
+        var dayFirst = ChangeLog.Parse(bom + "## 2026-01-01\n* a\n");
+
+        Assert.Equal("Log", titled.Title);
+        Assert.Equal("2026-01-01", Assert.Single(titled.Days).Date);
+        Assert.Equal("a", Assert.Single(Assert.Single(dayFirst.Days).Entries).Text);
+    }
+
+    [Fact]
     public void Parse_roundtrips_wellformed_log()
     {
         // NOTE: ToMarkdown never inserts a blank line between a "## "
@@ -64,6 +89,66 @@ public class ChangeLogTests
         Assert.Equal(days, ChangeLog.Parse(text).Days.Select(d => d.Date));
     }
 
+    /// <summary>
+    /// The adversarial review's input: a lone CR ends the block's last line, so the closing fence
+    /// is <c>---</c> on a line of its own for <see cref="OkfDocument.Parse"/>. A log split on LF
+    /// alone saw no closing fence there, took the later thematic break for it, and hid the day
+    /// <c>not-a-date</c> from the validator. The block ends where Parse ends it.
+    /// </summary>
+    [Fact]
+    public void A_lone_cr_before_the_closing_fence_ends_the_block_where_parse_ends_it()
+    {
+        const string text = "---\ntitle: x\r---\r\n# Log\n\n## not-a-date\n- hidden entry\n\n---\n\n## 2026-01-01\n- visible\n";
+        var log = ChangeLog.Parse(text);
+        Assert.Equal("Log", log.Title);
+        Assert.Equal(["not-a-date", "2026-01-01"], log.Days.Select(d => d.Date));
+        Assert.Equal(["not-a-date"], log.InvalidDates());
+        Assert.Equal(18, ChangeLog.FrontmatterBlockLength(text, out var lineEnd));
+        Assert.Equal("\r\n", lineEnd);
+    }
+
+    /// <summary>
+    /// <see cref="ChangeLog"/> and <see cref="OkfDocument.Parse"/> agree on where the block ends,
+    /// whatever the line ends (LF, CRLF, a lone CR, mixed): the lengths are hand-counted, and
+    /// Parse of the text cut there reads the same frontmatter and no body. The line end the
+    /// writer reuses is the closing fence's, else the opening fence's.
+    /// </summary>
+    [Theory]
+    [InlineData("---\ntitle: x\n---\n## 2026-01-01\n* a\n", 17, "\n")]
+    [InlineData("---\r\ntitle: x\r\n---\r\n## 2026-01-01\r\n* a\r\n", 20, "\r\n")]
+    [InlineData("---\rtitle: x\r---\r## 2026-01-01\r* a\r", 17, "\r")]
+    [InlineData("---\ntitle: x\r---\n## 2026-01-01\n* a\n", 17, "\n")]
+    [InlineData("---\rtitle: x\n---\r\n## 2026-01-01\n* a\n", 18, "\r\n")]
+    [InlineData("---\ntitle: x\r---", 16, "\n")]
+    [InlineData("---\rtitle: x\r---", 16, "\r")]
+    [InlineData("---\rtitle: |\r  a\r  ---\r---\r\n## 2026-01-01\n", 28, "\r\n")]
+    public void The_block_ends_where_parse_ends_it_whatever_the_line_ends(string text, int length, string lineEnd)
+    {
+        Assert.Equal(length, ChangeLog.FrontmatterBlockLength(text, out var end));
+        Assert.Equal(lineEnd, end);
+
+        var whole = OkfDocument.Parse(text);
+        var block = OkfDocument.Parse(text[..length]);
+        Assert.True(whole.HasFrontmatterBlock);
+        Assert.True(block.HasFrontmatterBlock);
+        Assert.Equal(whole.Frontmatter, block.Frontmatter);
+        Assert.Equal(string.Empty, block.Body);
+    }
+
+    /// <summary>
+    /// A block that is not a non-empty mapping is still no frontmatter with a lone CR or CRLF:
+    /// the region is read as the log.
+    /// </summary>
+    [Theory]
+    [InlineData("---\r# c\r---\r\n## 2026-07-21\n* b\n", new[] { "2026-07-21" })]
+    [InlineData("---\r\n## 2026-07-22\r\n---\r\n## 2026-07-21\n* b\n", new[] { "2026-07-22", "2026-07-21" })]
+    public void A_region_that_is_not_a_mapping_is_log_whatever_the_line_ends(string text, string[] days)
+    {
+        Assert.Equal(0, ChangeLog.FrontmatterBlockLength(text, out var lineEnd));
+        Assert.Equal("\n", lineEnd);
+        Assert.Equal(days, ChangeLog.Parse(text).Days.Select(d => d.Date));
+    }
+
     [Fact]
     public void Invalid_dates_are_reported_not_fatal()
     {
@@ -88,12 +173,79 @@ public class ChangeLogTests
     [InlineData("26-07-21", false)] // wrong length (8, not 10)
     [InlineData("2026-00-01", false)] // month 0 out of range
     [InlineData("2026-07-00", false)] // day 0 out of range
-    [InlineData("2026-07-32", false)] // day out of range: IsIsoDate only checks 1-31, no calendar awareness
-    [InlineData("2026-02-30", true)] // IsIsoDate is NOT calendar-aware: Feb 30 passes the 1-31 day check
+    [InlineData("2026-07-32", false)]
     [InlineData("2026/07/21", false)] // wrong separator
     [InlineData("2026-07-2a", false)] // non-digit in day
     public void IsIsoDate_checks_shape_and_ranges(string s, bool ok)
         => Assert.Equal(ok, ChangeLog.IsIsoDate(s));
+
+    [Theory]
+    [InlineData("2026-02-30", false)]
+    [InlineData("2026-13-01", false)]
+    [InlineData("0000-01-01", true)]
+    [InlineData("0000-02-29", true)]
+    [InlineData("0000-02-30", false)]
+    [InlineData("1900-02-29", false)]
+    [InlineData("2000-02-29", true)]
+    public void IsIsoDate_is_calendar_aware(string date, bool valid)
+        => Assert.Equal(valid, ChangeLog.IsIsoDate(date));
+
+    [Theory]
+    [InlineData("```md\n## not a day\n~~~\n## still code\n```\n")]
+    [InlineData("    ## indented code\n    ```\n")]
+    [InlineData("<!--\n## hidden in a comment\n```\n-->\n")]
+    [InlineData("<script>\n## hidden in HTML\n```\n</script>\n")]
+    [InlineData("> ## in a quote\n> ```\n> ## inside the quote's fence\n> ```\n")]
+    [InlineData("- Item\n\n  ## in a list item\n  ```\n  ## inside the item's fence\n  ```\n")]
+    public void A_heading_in_a_code_block_or_comment_is_not_a_day(string block)
+    {
+        var log = ChangeLog.Parse("# Log\n\n" + block + "\n## 2026-07-21\n* Entry.\n");
+        Assert.Equal("2026-07-21", Assert.Single(log.Days).Date);
+    }
+
+    [Theory]
+    [InlineData("\n", "")]
+    [InlineData("\r\n", "\uFEFF")]
+    [InlineData("\r", "\uFEFF")]
+    public void A_closed_atx_date_heading_is_a_day(string lineEnd, string prefix)
+    {
+        var log = ChangeLog.Parse(prefix + string.Join(lineEnd, "##\t2026-07-21 ###", "* Entry."));
+        var day = Assert.Single(log.Days);
+        Assert.Equal("2026-07-21", day.Date);
+        Assert.Equal("Entry.", Assert.Single(day.Entries).Text);
+    }
+
+    [Fact]
+    public void A_setext_date_heading_is_a_day()
+    {
+        var log = ChangeLog.Parse("2026-07-21\n----------\n* Entry.\n");
+        var day = Assert.Single(log.Days);
+        Assert.Equal("2026-07-21", day.Date);
+        Assert.Equal("Entry.", Assert.Single(day.Entries).Text);
+    }
+
+    [Fact]
+    public void A_prose_entry_is_kept_whole()
+    {
+        var log = ChangeLog.Parse(
+            "## 2026-07-21\nA plain entry\nwritten on two lines.\n\n"
+            + "* **Update**: A wrapped bullet\n  with more detail.\n\n"
+            + "  ```md\n  ## part of the entry\n  ```\n* Last entry.\n");
+        var day = Assert.Single(log.Days);
+        Assert.Collection(day.Entries,
+            entry => Assert.Equal(new LogEntry(null, "A plain entry\nwritten on two lines."), entry),
+            entry => Assert.Equal(new LogEntry("Update", "A wrapped bullet\nwith more detail.\n\n```md\n## part of the entry\n```"), entry),
+            entry => Assert.Equal(new LogEntry(null, "Last entry."), entry));
+    }
+
+    [Fact]
+    public void A_ten_megabyte_log_keeps_the_whole_entry()
+    {
+        var text = new string('x', 10 * 1024 * 1024);
+        var log = ChangeLog.Parse("## 2026-07-21\n" + text + "\n## 2026-07-20\n* Earlier.\n");
+        Assert.Equal(2, log.Days.Count);
+        Assert.Equal(text, Assert.Single(log.Days[0].Entries).Text);
+    }
 
     [Fact]
     public void Parse_never_throws_on_arbitrary_garbage()
@@ -203,15 +355,12 @@ public class ChangeLogTests
     }
 
     [Fact]
-    public void Parse_ignores_a_second_h1_heading_once_a_day_has_started()
+    public void A_second_h1_heading_ends_the_day_without_replacing_the_title()
     {
-        // title is only ever set while the open day is still absent; a "# "
-        // line seen after the first "## " heading is simply dropped (it
-        // matches neither bullet nor "## " prefix).
         var log = ChangeLog.Parse("# Log\n\n## 2026-07-21\n# Not a title\n* Entry.\n");
         Assert.Equal("Log", log.Title);
-        Assert.Single(log.Days[0].Entries);
-        Assert.Equal("Entry.", log.Days[0].Entries[0].Text);
+        Assert.Empty(Assert.Single(log.Days).Entries);
+        Assert.True(log.HasEntriesOutsideDays);
     }
 
     [Fact]
@@ -252,6 +401,34 @@ public class ChangeLogTests
     {
         var log = ChangeLog.Parse("## 2026-07-21\n* a\n\n## 2026-07-20\n* b\n");
         Assert.Empty(log.InvalidDates());
+    }
+
+    [Fact]
+    public void ToMarkdown_keeps_a_multiline_entry_with_a_list_marker_as_one_entry()
+    {
+        var entry = new LogEntry(null, "First line\n2. continues");
+        var log = new ChangeLog(null, [new LogDay("2026-07-21", [entry])]);
+
+        Assert.Equal(entry, Assert.Single(Assert.Single(ChangeLog.Parse(log.ToMarkdown()).Days).Entries));
+    }
+
+    [Theory]
+    [InlineData("First line\n2. continues\n\nLast paragraph.")]
+    [InlineData("* **Update**: First line\n  continuation\n\n  ```md\n  ## code\n  ```\n* Last.")]
+    [InlineData("- First.\n\n  Second paragraph.\n- Last.")]
+    [InlineData("  10. First line\r\n      continuation\r\n  11. Last.")]
+    [InlineData("First line\rsecond line\r* Last.")]
+    public void Rendered_parse_output_round_trips_the_entry_model(string entries)
+    {
+        var original = ChangeLog.Parse("# Log\n\n## 2026-07-21\n" + entries + "\n\n## 2026-07-20\n* Earlier.");
+        var rendered = ChangeLog.Parse(original.ToMarkdown());
+
+        Assert.Equal(original.Title, rendered.Title);
+        Assert.Equal(original.Days.Select(day => day.Date), rendered.Days.Select(day => day.Date));
+        for (var i = 0; i < original.Days.Count; i++)
+        {
+            Assert.Equal(original.Days[i].Entries, rendered.Days[i].Entries);
+        }
     }
 
     [Fact]

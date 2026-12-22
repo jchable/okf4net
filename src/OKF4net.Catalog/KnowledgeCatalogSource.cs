@@ -7,7 +7,7 @@ namespace OKF4net.Catalog;
 /// </summary>
 /// <param name="Id">
 /// The source's unique identifier; validated as a single OKF concept-id
-/// segment (<see cref="OKF4net.ConceptId.ValidateSegment"/>) and unique
+/// segment matching <c>[A-Za-z0-9_][A-Za-z0-9_.-]*</c> and unique
 /// within the owning <see cref="KnowledgeCatalogSnapshot"/>.
 /// </param>
 /// <param name="Path">

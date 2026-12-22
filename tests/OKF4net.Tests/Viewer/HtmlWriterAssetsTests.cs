@@ -53,8 +53,6 @@ public class HtmlWriterAssetsTests
         {
             Assert.DoesNotContain('\\', path);
             Assert.False(path.StartsWith('/'), path);
-            // GuardNoCaseCollisions leaves assets/ out of its set because no
-            // asset path ends in .html: this pins that half of its argument.
             Assert.False(path.EndsWith(".html", StringComparison.OrdinalIgnoreCase), path);
             Assert.NotEqual("okf-index.js", path);
         }

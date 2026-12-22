@@ -9,8 +9,9 @@ trust:
 
 status:
      0  draft
-     2  stable
+     1  stable
      0  deprecated
+     1  unknown
 
 stale:      1 of 2 past stale_after
 

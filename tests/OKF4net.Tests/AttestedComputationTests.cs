@@ -10,6 +10,29 @@ public class AttestedComputationTests
     private static Frontmatter Parse(string yaml) =>
         Frontmatter.FromMapping((YamlMapping)YamlValue.Parse(yaml));
 
+    [Theory]
+    [InlineData("[/refs/query.sql]")]
+    [InlineData("{path: /refs/query.sql}")]
+    [InlineData("{}")]
+    public void A_non_text_computation_value_never_falls_back_to_the_inline_block(string value)
+    {
+        var doc = OkfDocument.Parse($"---\ntype: Attested Computation\ncomputation: {value}\n---\n# Computation\n\n```sql\nSELECT 1\n```\n");
+
+        Assert.Null(doc.Computation().InlineCode);
+        Assert.Null(doc.Computation().Path);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("''")]
+    [InlineData("[]")]
+    public void An_absent_computation_value_still_allows_the_inline_block(string value)
+    {
+        var doc = OkfDocument.Parse($"---\ntype: Attested Computation\ncomputation: {value}\n---\n# Computation\n\n```sql\nSELECT 1\n```\n");
+
+        Assert.Equal("SELECT 1", doc.Computation().InlineCode);
+    }
+
     [Fact]
     public void Projects_full_contract_from_frontmatter()
     {
@@ -46,15 +69,16 @@ public class AttestedComputationTests
     [Fact]
     public void Malformed_fields_never_throw_and_degrade()
     {
-        // runtime absent ; parameters entrée sans name ; executor.receipt non-liste
+        // runtime absent ; parameters entrée sans name ; executor.receipt scalaire
         var fm = Parse(
             "type: Attested Computation\n" +
             "parameters:\n  - { type: integer }\n" +
             "executor:\n  receipt: nope\n");
         var c = fm.ComputationContract;              // ne throw pas
         Assert.Null(c.Runtime);
-        Assert.Equal(string.Empty, c.Parameters[0].Name);   // name absent → ""
-        Assert.Empty(c.Executor!.Value.Receipt);            // receipt non-liste → []
+        Assert.Empty(c.Parameters); // v0.3 §11.2: name absent → ignored.
+        Assert.True(c.HasIgnoredParameters);
+        Assert.Equal(new[] { "nope" }, c.Executor!.Value.Receipt); // v0.3 §11.2: un élément vaut une liste
     }
 
     [Fact]

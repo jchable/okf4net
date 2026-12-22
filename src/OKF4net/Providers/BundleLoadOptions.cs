@@ -13,7 +13,7 @@ public sealed record BundleLoadOptions
     /// <summary>
     /// The portability policy applied on top of the provider's native constraints.
     /// <see cref="BundleKeyPolicy.Native"/> by default: the load refuses only what this
-    /// provider's storage itself cannot hold or would alias, because OKF §11 makes a bundle
+    /// provider's storage itself cannot hold or would alias, because OKF §11.1 makes a bundle
     /// conformant whatever its names. What the portable profile would refuse beyond that is
     /// reported in <see cref="Bundle.PortabilityIssues"/> and, by the validator, as
     /// <see cref="DiagnosticCode.KeyNotPortable"/> warnings. <see cref="BundleKeyPolicy.Strict"/>
@@ -25,12 +25,59 @@ public sealed record BundleLoadOptions
     /// <summary>Host validators that may only restrict further; each returns a reason or <see langword="null"/>.</summary>
     public IReadOnlyList<Func<BundleKey, string?>>? ExtraKeyValidators { get; init; }
 
+    /// <summary>Storage for parsed concept bodies. The default (<see langword="null"/>) keeps UTF-16 strings.</summary>
+    public BundleBodyOptions? BodyOptions { get; init; }
+
+    internal void ValidateBodyOptions(bool validateCeiling = true)
+    {
+        if (BodyOptions is not { } body)
+        {
+            return;
+        }
+
+        if (body.Storage is not (BundleBodyStorageMode.Compact or BundleBodyStorageMode.Evictable))
+        {
+            throw new ArgumentOutOfRangeException(nameof(BodyOptions), body.Storage, "unknown body storage mode");
+        }
+
+        if (body.Search is not (BundleBodySearchMode.Exact or BundleBodySearchMode.Fast))
+        {
+            throw new ArgumentOutOfRangeException(nameof(BodyOptions), body.Search, "unknown body search mode");
+        }
+
+        if (body.Search == BundleBodySearchMode.Fast && body.Storage != BundleBodyStorageMode.Evictable)
+        {
+            throw new ArgumentException("fast body search requires evictable storage", nameof(BodyOptions));
+        }
+
+        if (body.MaxCacheBytes is < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(BodyOptions), body.MaxCacheBytes, "the body cache limit must be nonnegative");
+        }
+
+        if (body.Storage == BundleBodyStorageMode.Compact && body.MaxCacheBytes.HasValue)
+        {
+            throw new ArgumentException("a body cache limit requires evictable storage", nameof(BodyOptions));
+        }
+
+        if (validateCeiling && body.Storage == BundleBodyStorageMode.Evictable && MemoryCeilingBytes is null)
+        {
+            throw new ArgumentException("evictable body storage requires a positive memory ceiling", nameof(MemoryCeilingBytes));
+        }
+
+        if (body.Storage == BundleBodyStorageMode.Evictable && Limits.MaxConcurrentRequests <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(Limits), Limits.MaxConcurrentRequests, "evictable body storage requires a positive request limit");
+        }
+    }
+
     /// <summary>
     /// The most memory the image may take, in bytes, as <see cref="Bundle.EstimatedMemoryBytes"/> estimates it
     /// (#151), or <see langword="null"/> (the default) for no ceiling. A load that would exceed it is refused
     /// with <see cref="BundleMemoryCeilingExceededException"/> (inside the <see cref="BundleLoadException"/>):
-    /// before any concept is read when the sizes the listing declares already exceed it, else as soon as the
-    /// running estimate crosses it. It bounds one image: during a refresh the previous image is still held, so
+    /// as soon as the running estimate crosses it. The default load also checks the declared concept sizes
+    /// before reading any concept. Compact loads base the estimate on retained storage. The ceiling bounds
+    /// one image: during a refresh the previous image is still held, so
     /// the peak can reach twice the ceiling. Refused, a <see cref="BundleHandle"/> keeps serving its previous
     /// image, flagged stale.
     /// </summary>

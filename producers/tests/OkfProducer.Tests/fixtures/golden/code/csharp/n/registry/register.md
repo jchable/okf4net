@@ -7,7 +7,7 @@ tags:
   - csharp
   - member
   - public
-description_source: doc-comment
+x-okfgen-description-source: doc-comment
 generated:
   by: okfgen/0.1.0
 ---
@@ -23,4 +23,4 @@ Registers a scanner against the repository root.
 
 ## Calls
 
-- [Scanner.Normalize](/code/csharp/n/scanner/normalize)
+- [Scanner.Normalize](/code/csharp/n/scanner/normalize.md)

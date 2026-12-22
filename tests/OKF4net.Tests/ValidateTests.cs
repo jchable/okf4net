@@ -1,18 +1,108 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma warning disable CS0618 // pins the obsolete path-based projections (lot D): the strings they always were, until their removal
+
+using OKF4net.Providers;
+
 namespace OKF4net.Tests;
 
 /// <summary>
 /// Conformance-checking tests, exercised rule-by-rule against
 /// <c>BundleValidator.Validate</c>. Each test targets exactly one
 /// diagnostic-producing rule and asserts its exact severity and message
-/// shape: only true §11 violations -- unparseable frontmatter, missing/empty
-/// `type`, and reserved files that fail to follow their §8/§9 structure
+/// shape: only true §11.1 violations -- unparseable frontmatter
+/// and reserved files that fail to follow their §8/§9 structure
 /// (malformed/unreadable `index.md`/`log.md`) -- are <see cref="Severity.Error"/>;
 /// everything else is <see cref="Severity.Warning"/> or <see cref="Severity.Info"/>.
 /// </summary>
 public class ValidateTests
 {
+    [Theory]
+    [InlineData("", "\n")]
+    [InlineData("```md\n# Hidden\n```\n\n", "\n")]
+    [InlineData("    # Indented\n\n", "\n")]
+    [InlineData("<!--\n# Comment\n-->\n\n", "\r\n")]
+    [InlineData("<div>\n# HTML\n</div>\n\n", "\r")]
+    [InlineData("> # Quoted\n\n", "\n")]
+    [InlineData("* # Nested\n\n", "\n")]
+    [InlineData("\uFEFF<!--\n# Comment\n-->\n\n", "\r\n")]
+    public void An_index_body_with_entries_and_no_section_heading_warns(string prefix, string lineEnd)
+    {
+        using var tmp = new TempDir();
+        const string entry = "* [A](a.md) - First.\n";
+        tmp.Write("index.md", (prefix + entry).Replace("\n", lineEnd, StringComparison.Ordinal));
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: First.\n---\n");
+        // A real ATX or setext heading groups entries. Prose and hidden entries do not need a heading.
+        tmp.Write("atx/index.md", "## Section ###\r" + entry.Replace("\n", "\r", StringComparison.Ordinal));
+        tmp.Write("setext/index.md", "Section\r\n=======\r\n" + entry.Replace("\n", "\r\n", StringComparison.Ordinal));
+        tmp.Write("empty/index.md", "Intro prose.\n\n```md\n" + entry + "```\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.IndexMissingSectionHeading);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.Equal(Path.Combine(tmp.Path, "index.md"), diagnostic.Path);
+        Assert.Null(diagnostic.Field);
+        Assert.True(report.IsConformant);
+    }
+
+    [Fact]
+    public void A_non_link_index_entry_before_the_first_section_warns_for_both_problems()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "* Entry\n\n# Section\n* [Title](a.md) - D\n");
+        tmp.Write("a.md", "---\ntype: Note\n---\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.Contains(report.Of(Severity.Warning), d => d.Code == DiagnosticCode.IndexMissingSectionHeading);
+        Assert.Contains(report.Of(Severity.Warning), d => d.Code == DiagnosticCode.IndexEntryNotALink);
+    }
+
+    [Fact]
+    public void An_index_entry_before_the_first_section_heading_warns()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "* [A](a.md) - First.\n\n# Later section\n\n* [A](a.md) - Grouped.\n");
+        tmp.Write("a.md", "---\ntype: Note\ntitle: A\ndescription: First.\n---\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.IndexMissingSectionHeading);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.Equal(Path.Combine(tmp.Path, "index.md"), diagnostic.Path);
+        Assert.True(report.IsConformant);
+    }
+
+    [Theory]
+    [InlineData("bob")]
+    [InlineData(":x")]
+    [InlineData("x:")]
+    [InlineData("a b:c/d")]
+    public void A_malformed_source_author_is_warned(string author)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("example.md", $"---\ntype: Note\nsources: {{resource: 'https://example.com', author: '{author}'}}\n---\nBody.\n");
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code.ToString() == "SourceInvalidAuthor");
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.Equal("sources.author", diagnostic.Field);
+        Assert.True(report.IsConformant);
+    }
+
+    [Theory]
+    [InlineData("team:finance-fpa")]
+    [InlineData("svc:a/b")]
+    [InlineData("svc:abc 123")]
+    [InlineData("Human:ada")]
+    [InlineData("x/y:z")]
+    public void Every_actor_field_accepts_well_formed_schemes(string actor)
+    {
+        using var tmp = new TempDir();
+        tmp.Write("example.md", $"---\ntype: Note\ngenerated: {{by: '{actor}', at: 2026-12-11}}\nverified: {{by: '{actor}', at: 2026-12-11}}\nsources: {{resource: 'https://example.com', author: '{actor}'}}\n---\nBody.\n");
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+        Assert.DoesNotContain(report.Diagnostics, d => d.Code is DiagnosticCode.GeneratedInvalidActor or DiagnosticCode.VerifiedInvalidActor || d.Code.ToString() == "SourceInvalidAuthor");
+    }
+
     [Fact]
     public void ToString_ignores_Code_and_Field()
     {
@@ -92,24 +182,25 @@ public class ValidateTests
     }
 
     [Fact]
-    public void Missing_type_is_an_error()
+    public void Missing_type_is_a_warning()
     {
         using var tmp = new TempDir();
         tmp.Write("bad.md", "---\ntitle: No Type\n---\nbody\n");
         var bundle = Bundle.Load(tmp.Path);
         var report = BundleValidator.Validate(bundle);
 
-        var diag = Assert.Single(report.Of(Severity.Error));
-        Assert.Equal("missing required frontmatter field `type`", diag.Message);
+        var diag = Assert.Single(report.Diagnostics);
+        Assert.Equal(Severity.Warning, diag.Severity);
+        Assert.Equal("skipping non-concept Markdown file: missing or empty frontmatter field `type`", diag.Message);
         Assert.Equal(DiagnosticCode.MissingType, diag.Code);
         Assert.Equal("type", diag.Field);
-        Assert.False(report.IsConformant);
+        Assert.True(report.IsConformant);
     }
 
     /// <summary>
     /// H3 review I1 (§4): when a concept has no frontmatter block and its first line,
     /// with a leading U+FEFF and leading spaces/tabs removed, is a fence, a warning
-    /// names the cause next to the <see cref="DiagnosticCode.MissingType"/> error.
+    /// names the cause next to the <see cref="DiagnosticCode.MissingType"/> warning.
     /// </summary>
     [Theory]
     [InlineData(" ---\ntype: M\n---\nbody\n", "line 1 looks like a frontmatter fence but is not at column 0, so the file has no frontmatter (§4)")]
@@ -128,6 +219,26 @@ public class ValidateTests
         Assert.Equal(message, hint.Message);
         Assert.Null(hint.Field);
         Assert.Contains(report.Diagnostics, d => d.Code == DiagnosticCode.MissingType);
+    }
+
+    [Theory]
+    [InlineData("index.md", "\uFEFF---", "starts with a byte-order mark")]
+    [InlineData("nested/index.md", "\uFEFF\t---", "starts with a byte-order mark and is not at column 0")]
+    public void An_index_fence_preceded_by_a_bom_gets_the_same_hint_as_a_concept(string path, string opening, string cause)
+    {
+        using var tmp = new TempDir();
+        tmp.Write(path, opening + "\r\ntitle: Hidden title\r\n---\r\n\r\n# Contents\r\n");
+        var bundle = Bundle.Load(tmp.Path);
+        var report = BundleValidator.Validate(bundle);
+
+        var hint = Assert.Single(report.Diagnostics);
+        Assert.Equal(DiagnosticCode.FrontmatterFenceNotAtColumn0, hint.Code);
+        Assert.Equal(Severity.Warning, hint.Severity);
+        Assert.Equal(BundleKey.Parse(path), hint.Key);
+        Assert.Null(hint.Field);
+        Assert.Equal($"line 1 looks like a frontmatter fence but {cause}, so the file has no frontmatter (§4)", hint.Message);
+        Assert.Null(bundle.Metadata.Title);
+        Assert.True(report.IsConformant);
     }
 
     /// <summary>
@@ -153,16 +264,17 @@ public class ValidateTests
     }
 
     [Fact]
-    public void Empty_type_string_is_an_error()
+    public void Empty_type_string_is_a_warning()
     {
-        // Document.ValidateConformance requires a non-empty `type`; an
-        // explicit empty string counts as empty too.
+        // OKF v0.3 §3.2: an explicit empty type is a non-concept, with one warning.
         using var tmp = new TempDir();
         tmp.Write("bad.md", "---\ntype: \"\"\ntitle: T\ndescription: D\ntimestamp: 2026-05-28\n---\nbody\n");
         var bundle = Bundle.Load(tmp.Path);
         var report = BundleValidator.Validate(bundle);
 
-        Assert.Contains(report.Of(Severity.Error), d => d.Message == "missing required frontmatter field `type`");
+        var diagnostic = Assert.Single(report.Diagnostics);
+        Assert.Equal(DiagnosticCode.MissingType, diagnostic.Code);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
     }
 
     [Fact]
@@ -225,39 +337,26 @@ public class ValidateTests
     }
 
     /// <summary>
-    /// The limit of S4.1-8's carve-out: it suppresses the warning for an
-    /// ABSENT `resource` key only. §4.1's sentence licenses absence
-    /// ("**Absent** for concepts that describe abstract ideas rather than
-    /// physical resources") -- it does not license declaring the key with a
-    /// value that is not the "URI that uniquely identifies the underlying
-    /// asset" §4.1 specifies. An empty string, an explicit null, an empty
-    /// list and an empty mapping are each a malformed value, not an expression
-    /// of abstractness, so they keep warning exactly as they do for
-    /// `title`/`description`/`tags`
-    /// (see <see cref="Empty_recommended_field_values_are_also_warnings"/>).
-    ///
-    /// `false` and `0` are in here because
-    /// <see cref="OKF4net.Yaml.YamlValue.IsEmptyValue"/> is a falsiness test,
-    /// not an emptiness test: a carve-out that skipped the value check
-    /// entirely swallowed those too, and no reading of "absent" covers
-    /// `resource: 0`.
+    /// OKF v0.3 §11.2: null, empty text and an empty list count as absent,
+    /// including for the §4.1 abstract-computation resource exemption.
+    /// Empty mappings, false and zero remain present and keep their warning.
     /// </summary>
     [Theory]
-    [InlineData("resource: \"\"")]
-    [InlineData("resource: null")]
-    [InlineData("resource:")]
-    [InlineData("resource: []")]
-    [InlineData("resource: {}")]
-    [InlineData("resource: false")]
-    [InlineData("resource: 0")]
-    public void An_attested_computation_is_still_warned_for_a_present_but_empty_resource(string resourceLine)
+    [InlineData("resource: \"\"", false)]
+    [InlineData("resource: null", false)]
+    [InlineData("resource:", false)]
+    [InlineData("resource: []", false)]
+    [InlineData("resource: {}", true)]
+    [InlineData("resource: false", true)]
+    [InlineData("resource: 0", true)]
+    public void An_attested_computation_warns_only_for_a_present_unusable_resource(string resourceLine, bool warns)
     {
         using var tmp = new TempDir();
         tmp.Write("c/rev.md", $"---\ntype: Attested Computation\nruntime: bigquery\ntitle: T\ndescription: D\ntags: [x]\n{resourceLine}\n---\n# Computation\n\n```sql\nSELECT 1\n```\n");
         var bundle = Bundle.Load(tmp.Path);
         var report = BundleValidator.Validate(bundle);
 
-        Assert.Contains(report.Of(Severity.Warning), d => d.Field == "resource" && d.Code == DiagnosticCode.MissingRecommendedField);
+        Assert.Equal(warns, report.Of(Severity.Warning).Any(d => d.Field == "resource" && d.Code == DiagnosticCode.MissingRecommendedField));
     }
 
     /// <summary>
@@ -356,17 +455,25 @@ public class ValidateTests
         Assert.DoesNotContain(report.Diagnostics, d => d.Message.Contains("index.md"));
     }
 
-    [Fact]
-    public void Root_index_frontmatter_with_extra_keys_is_an_error()
+    /// <summary>
+    /// End to end: the YAML 1.2 reader keeps a tag outside the core schema on the
+    /// key (design §6.1), so a tagged key on disk is another key than
+    /// <c>okf_version</c>, beside it or alone: a bundle extension (v0.3 §8.1).
+    /// </summary>
+    [Theory]
+    [InlineData("---\nokf_version: \"0.2\"\n!x other: 1\n---\n\n# Listing\n")]
+    [InlineData("---\n!x okf_version: \"0.2\"\n---\n\n# Listing\n")]
+    [InlineData("---\nokf_version: \"0.2\"\n!x okf_version: \"0.2\"\n---\n\n# Listing\n")]
+    public void Root_index_frontmatter_with_a_tagged_key_is_conformant(string index)
     {
         using var tmp = new TempDir();
-        tmp.Write("a.md", "---\ntype: Note\ntitle: T\ndescription: D\ntimestamp: 2026-05-28\n---\nbody\n");
-        tmp.Write("index.md", "---\nokf_version: \"0.2\"\ntitle: extra\n---\n\n# Listing\n");
+        tmp.Write("index.md", index);
         var bundle = Bundle.Load(tmp.Path);
         var report = BundleValidator.Validate(bundle);
 
-        Assert.Contains(report.Of(Severity.Error), d => d.Message == "root index.md frontmatter must declare only `okf_version` (§12)" && d.Code == DiagnosticCode.RootIndexExtraFrontmatter && d.Field == "okf_version");
-        Assert.False(report.IsConformant);
+        Assert.True(report.IsConformant);
+        Assert.Equal(DiagnosticCode.CustomYamlTag, Assert.Single(report.Diagnostics).Code);
+        Assert.Equal("!x", Assert.Single(bundle.Metadata.Extensions.Entries).Key.Tag);
     }
 
     [Fact]
@@ -395,17 +502,135 @@ public class ValidateTests
 
         var diag = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.LogDateInvalid);
         Assert.Equal("log date heading is not ISO-8601 `YYYY-MM-DD`: \"2026-13-45\"", diag.Message);
+        Assert.Contains(report.Of(Severity.Error), d => d.Code == DiagnosticCode.LogHasFrontmatter);
     }
 
-    /// <summary>#258: a real frontmatter block in a log is not log content: a block-scalar line in it that looks like a day heading is not checked as one.</summary>
-    [Fact]
-    public void A_log_frontmatter_line_is_not_checked_as_a_date_heading()
+    [Theory]
+    [InlineData("log.md", "type: Log\nnotes: |\n  ## not-a-date")]
+    [InlineData("nested/log.md", "{}")]
+    [InlineData("nested/log.md", "# YAML comment looks like a log title\n## not-a-date\ntype: Log")]
+    public void A_log_with_frontmatter_is_an_error_and_the_block_is_ignored(string path, string yaml)
     {
         using var tmp = new TempDir();
-        tmp.Write("log.md", "---\ntype: Log\nnotes: |\n  ## not-a-date\n---\n\n## 2026-07-21\n* b\n");
+        var text = $"---\n{yaml}\n---\n\n## 2026-07-21\n* b\n";
+        tmp.Write(path, text);
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
 
-        Assert.DoesNotContain(report.Diagnostics, d => d.Code == DiagnosticCode.LogDateInvalid);
+        Assert.False(report.IsConformant);
+        Assert.Equal(DiagnosticCode.LogHasFrontmatter, Assert.Single(report.Diagnostics).Code);
+        var log = ChangeLog.Parse(text);
+        Assert.Null(log.Title);
+        Assert.Equal("2026-07-21", Assert.Single(log.Days).Date);
+    }
+
+    [Fact]
+    public void A_log_with_a_non_mapping_envelope_is_an_error_even_when_its_body_is_readable()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("log.md", "---\n# comment only\n---\n## 2026-07-21\n* Entry\n");
+        tmp.Write("list/log.md", "---\n- one\n- two\n---\n## 2026-07-21\n* Entry\n");
+        tmp.Write("scalar/log.md", "\uFEFF---\r123\r---\r## 2026-07-21\r* Entry\r");
+        tmp.Write("invalid/log.md", "---\nbroken: [\n---\n## 2026-07-21\n* Entry\n");
+        tmp.Write("empty/log.md", "---\n---\n## 2026-07-21\n* Entry\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var frontmatterErrors = report.Of(Severity.Error).Where(d => d.Code == DiagnosticCode.LogHasFrontmatter);
+        Assert.Equal(5, frontmatterErrors.Count());
+    }
+
+    [Fact]
+    public void Out_of_order_duplicate_and_ungrouped_entries_warn()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("log.md", "# Log\n\n* Orphan.\n\n"
+            + "## 2026-07-20\n* Old.\n\n## 2026-07-21\n* New.\n\n## 2026-07-20\n* Duplicate.\n");
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.True(report.IsConformant);
+        Assert.Equal(
+            [DiagnosticCode.LogDayOutOfOrder, DiagnosticCode.LogDateDuplicate, DiagnosticCode.LogEntryOutsideDay],
+            report.Of(Severity.Warning).Select(d => d.Code).Order());
+    }
+
+    [Theory]
+    [InlineData("meridian_transit")]
+    [InlineData("acme_retail")]
+    public void The_migrated_bundle_logs_have_no_log_errors(string name)
+    {
+        var path = Path.Combine(TestPaths.RepoRoot(), "bundles", name);
+        var report = BundleValidator.Validate(Bundle.Load(path), new FixedClock(new DateOnly(2026, 12, 18)));
+
+        Assert.DoesNotContain(report.Of(Severity.Error), d => Path.GetFileName(d.Path) == "log.md");
+        Assert.StartsWith("# Bundle history", File.ReadAllText(Path.Combine(path, "log.md")), StringComparison.Ordinal);
+        if (name == "acme_retail")
+        {
+            Assert.Equal(4, report.Diagnostics.Count);
+            Assert.All(report.Diagnostics, diagnostic =>
+            {
+                Assert.Equal(Severity.Warning, diagnostic.Severity);
+                Assert.Equal(DiagnosticCode.MissingRecommendedField, diagnostic.Code);
+                Assert.Equal("resource", diagnostic.Field);
+            });
+        }
+    }
+
+    [Theory]
+    [InlineData("bundles/meridian_transit", 4)]
+    [InlineData("bundles/attestation_containers_demo", 1)]
+    [InlineData("bundles/ga4", 0)]
+    [InlineData("samples/second-brain/bundle", 5)]
+    public void The_sample_bundle_declares_0_3_and_has_only_its_expected_warnings(string relativePath, int warnings)
+    {
+        var bundle = Bundle.Load(Path.Combine(TestPaths.RepoRoot(), relativePath));
+        var report = BundleValidator.Validate(bundle, new FixedClock(new DateOnly(2026, 12, 18)));
+
+        Assert.Equal("0.3", bundle.OkfVersion); // §8.1
+        Assert.True(report.IsConformant);
+        Assert.Equal(warnings, report.Diagnostics.Count);
+        Assert.All(report.Diagnostics, diagnostic =>
+        {
+            Assert.Equal(Severity.Warning, diagnostic.Severity);
+            Assert.Equal(DiagnosticCode.MissingRecommendedField, diagnostic.Code);
+            Assert.Equal("resource", diagnostic.Field);
+        });
+    }
+
+    [Theory]
+    [InlineData("computations/capped-fare", "attester.resource", "attesters/fare_cap.py")]
+    [InlineData("computations/capped-fare", "sources[0].resource", "policies/fare-capping.md")]
+    [InlineData("computations/daily-ridership", "attester.resource", "attesters/ridership_shape.py")]
+    [InlineData("computations/daily-ridership", "sources[0].resource", "policies/trip-counting.md")]
+    [InlineData("computations/daily-ridership", "sources[1].resource", "tables/trips.md")]
+    [InlineData("metrics/capped-fare", "sources[0].resource", "policies/fare-capping.md")]
+    [InlineData("metrics/daily-ridership", "sources[0].resource", "policies/trip-counting.md")]
+    public void Meridian_path_fields_resolve_from_the_root_without_the_legacy_fallback(string id, string field, string path)
+    {
+        var bundle = Bundle.Load(Path.Combine(TestPaths.RepoRoot(), "bundles", "meridian_transit"));
+        var conceptId = ConceptId.Parse(id);
+        var concept = Assert.Single(bundle.Concepts, c => c.Id.Equals(conceptId));
+        var resource = Assert.Single(concept.Document.FrontmatterResources(), r => r.Field == field);
+
+        Assert.Equal("/" + path, resource.RawPath); // §6.2, §12.1
+        Assert.True(bundle.TryResolveResourceKey(concept, resource.RawPath, out var key, out var status));
+        Assert.Equal(ResourceResolutionStatus.Resolved, status);
+        Assert.Equal(BundleKey.Parse(path), key);
+    }
+
+    /// <summary>
+    /// The adversarial review's log: a lone CR ends the block's last line, so the block closes
+    /// at the next <c>---</c> line, as <see cref="OkfDocument.Parse"/> closes it. The later
+    /// thematic break is log content, and the invalid day before it is reported.
+    /// </summary>
+    [Fact]
+    public void A_lone_cr_before_the_closing_fence_hides_no_log_date_heading()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("log.md", "---\ntitle: x\r---\r\n# Log\n\n## not-a-date\n- hidden entry\n\n---\n\n## 2026-01-01\n- visible\n");
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        var diag = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.LogDateInvalid);
+        Assert.Equal("log date heading is not ISO-8601 `YYYY-MM-DD`: \"not-a-date\"", diag.Message);
     }
 
     [Fact]
@@ -455,13 +680,13 @@ public class ValidateTests
     public void ErrorCount_and_WarningCount_reflect_only_their_own_severity()
     {
         using var tmp = new TempDir();
-        tmp.Write("bad.md", "---\ntitle: No Type\n---\nbody\n"); // 1 error (missing type), 3 recommended-field warnings (description, resource, tags)
+        tmp.Write("bad.md", "---\ntitle: No Type\n---\nbody\n"); // OKF v0.3 §3.2: 1 warning, no concept checks.
         tmp.Write("log.md", "# Log\n\n## nope\n* x\n"); // 1 more error (invalid log date, now Error instead of Warning)
         var bundle = Bundle.Load(tmp.Path);
         var report = BundleValidator.Validate(bundle);
 
-        Assert.Equal(2, report.ErrorCount);
-        Assert.Equal(3, report.WarningCount);
+        Assert.Equal(1, report.ErrorCount);
+        Assert.Equal(1, report.WarningCount);
         Assert.False(report.IsConformant);
     }
 
@@ -532,6 +757,29 @@ public class ValidateTests
         return BundleValidator.Validate(Bundle.Load(tmp.Path), clock);
     }
 
+    [Fact]
+    public void The_validator_no_longer_says_treated_as_stable()
+    {
+        var report = ValidateConcept("type: T\nstatus: archived\n");
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.StatusUnknown);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.DoesNotContain("treated as stable", diagnostic.Message);
+        Assert.Contains("excluded", diagnostic.Message);
+        Assert.Contains("current knowledge", diagnostic.Message);
+    }
+
+    [Theory]
+    [InlineData("[2026-01-01]")]
+    [InlineData("{a: b}")]
+    [InlineData("{}")]
+    public void A_non_scalar_stale_after_is_warned_with_the_field_code(string yaml)
+    {
+        var report = ValidateConcept($"type: T\nstale_after: {yaml}\n");
+        var diagnostic = Assert.Single(report.Diagnostics, d => d.Field == "stale_after");
+        Assert.Equal(DiagnosticCode.StaleAfterInvalid, diagnostic.Code);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+    }
+
     private static bool HasWarning(ValidationReport r, string needle)
         => r.Of(Severity.Warning).Any(d => d.Message.Contains(needle, StringComparison.Ordinal));
 
@@ -557,7 +805,6 @@ public class ValidateTests
     [InlineData("generated: human:me\n")]
     [InlineData("generated: [human:me]\n")]
     [InlineData("generated:\n  - by: human:me\n")]
-    [InlineData("generated: ''\n")]
     public void Generated_not_a_mapping_warns_but_stays_conformant(string generated)
     {
         // #271: Trust.ParseGenerated reads only a mapping, so before this code a
@@ -574,6 +821,7 @@ public class ValidateTests
     [Theory]
     [InlineData("")]               // absent
     [InlineData("generated:\n")]   // explicit null, like `verified:`
+    [InlineData("generated: ''\n")] // empty text is absent (v0.3 §11.2)
     [InlineData("generated: {by: 'human:me', at: '2026-07-27T00:00:00Z'}\n")]
     [InlineData("generated: {at: '2026-07-27T00:00:00Z'}\n")] // GeneratedMissingBy's case, not this one
     public void Generated_absent_null_or_mapping_is_not_malformed(string generated)
@@ -585,7 +833,7 @@ public class ValidateTests
     [Theory]
     [InlineData("generated: {by: , at: '2026-07-27T00:00:00Z'}\n", DiagnosticCode.GeneratedMissingBy)]
     [InlineData("generated: {by: [human:me], at: '2026-07-27T00:00:00Z'}\n", DiagnosticCode.GeneratedMissingBy)]
-    [InlineData("generated: {by: '', at: '2026-07-27T00:00:00Z'}\n", DiagnosticCode.GeneratedInvalidActor)]
+    [InlineData("generated: {by: '', at: '2026-07-27T00:00:00Z'}\n", DiagnosticCode.GeneratedMissingBy)] // v0.3 §11.2
     public void Generated_mapping_without_a_usable_by_is_already_reported(string generated, DiagnosticCode expected)
     {
         // #271 (b): a mapping with no non-empty `by` was already covered by the existing
@@ -596,10 +844,10 @@ public class ValidateTests
     }
 
     [Fact]
-    public void GeneratedMalformed_is_appended_after_every_existing_code()
+    public void GeneratedMalformed_is_appended_after_every_earlier_code()
     {
         // New members are appended, never inserted: a consumer compares codes by value.
-        Assert.Equal(DiagnosticCode.GeneratedMalformed, Enum.GetValues<DiagnosticCode>().Max());
+        // (The codes appended after this one are pinned by FrontmatterSyntaxDiagnosticsTests.)
         Assert.Equal((int)DiagnosticCode.KeyNotPortable + 1, (int)DiagnosticCode.GeneratedMalformed);
     }
 
@@ -687,7 +935,7 @@ public class ValidateTests
     {
         var r = ValidateConcept(
             "type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nsources:\n  - resource: https://x\n    last_modified: not-a-date\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("source last_modified could not be read as a timestamp") && d.Code == DiagnosticCode.SourceInvalidLastModified && d.Field == "sources.last_modified");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("source last_modified ") && d.Message.Contains("is not an RFC 3339 date-time with an offset or a full date (§5)") && d.Code == DiagnosticCode.SourceInvalidLastModified && d.Field == "sources.last_modified");
         Assert.True(r.IsConformant);
     }
 
@@ -717,19 +965,50 @@ public class ValidateTests
     }
 
     [Fact]
-    public void Root_okf_version_other_than_current_warns_but_stays_conformant()
+    public void A_bundle_declaring_0_2_is_silent()
     {
-        // §12 deliberately keeps this Warning (not Error, unlike the other
-        // reserved-file structural violations): "Consumers that do not
-        // understand the declared version SHOULD attempt best-effort
-        // consumption rather than refusing the bundle." Pinned as its own
-        // assertion so a future accidental promotion of this one path is
-        // caught here, not just left to whoever notices.
-        var dir = Directory.CreateTempSubdirectory("okfv02root").FullName;
-        File.WriteAllText(Path.Combine(dir, "index.md"), "---\nokf_version: \"0.9\"\n---\n\n# Index\n");
-        File.WriteAllText(Path.Combine(dir, "c.md"), "---\ntype: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\n---\nbody\n");
-        var r = BundleValidator.Validate(Bundle.Load(dir));
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("declared okf_version") && d.Code == DiagnosticCode.UnsupportedOkfVersion && d.Field == "okf_version");
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\nokf_version: \"0.2\"\n---\n# Index\n");
+
+        Assert.Empty(BundleValidator.Validate(Bundle.Load(tmp.Path)).Diagnostics);
+    }
+
+    [Fact]
+    public void A_bundle_declaring_0_3_is_silent()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("index.md", "---\nokf_version: \"0.3\"\n---\n# Index\n");
+
+        Assert.Empty(BundleValidator.Validate(Bundle.Load(tmp.Path)).Diagnostics);
+    }
+
+    [Fact]
+    public void A_bundle_declaring_an_unknown_future_version_warns()
+    {
+        AssertUnknownVersionWarns("9.9");
+    }
+
+    [Fact]
+    public void A_bundle_declaring_0_1_warns()
+    {
+        AssertUnknownVersionWarns("0.1");
+    }
+
+    private static void AssertUnknownVersionWarns(string version)
+    {
+        // §12 asks consumers to keep reading a bundle whose version they do not recognize.
+        using var tmp = new TempDir();
+        tmp.Write("index.md", $"---\nokf_version: \"{version}\"\n---\n# Index\n");
+        tmp.Write("c.md", "---\ntype: T\ntitle: X\ndescription: D\nresource: https://example.com\ntags: [a]\n---\nbody\n");
+        var bundle = Bundle.Load(tmp.Path);
+        var r = BundleValidator.Validate(bundle);
+
+        Assert.Single(bundle.Concepts);
+        var diagnostic = Assert.Single(r.Diagnostics, d => d.Code == DiagnosticCode.UnsupportedOkfVersion);
+        Assert.Equal(Severity.Warning, diagnostic.Severity);
+        Assert.Equal("okf_version", diagnostic.Field);
+        Assert.Contains($"declared okf_version \"{version}\"", diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains("consuming best-effort as v0.3", diagnostic.Message, StringComparison.Ordinal);
         Assert.True(r.IsConformant);
     }
 
@@ -739,9 +1018,11 @@ public class ValidateTests
         using var tmp = new TempDir();
         tmp.Write("c/comp.md", "---\ntype: Attested Computation\n# Computation absent + pas de computation:\n---\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
-        Assert.True(report.IsConformant);                                   // Error reste §11-only
+        Assert.True(report.IsConformant);                                   // Errors are reserved for §11.1 violations.
         Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("runtime") && d.Code == DiagnosticCode.ComputationMissingRuntime && d.Field == "runtime");
-        Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("no computation") && d.Code == DiagnosticCode.ComputationMissingBody);
+        var missing = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.ComputationMissingBody);
+        Assert.Equal(Severity.Warning, missing.Severity);
+        Assert.Equal("attested computation has no computation (inline Computation section or 'computation:' path)", missing.Message);
     }
 
     [Fact]
@@ -786,38 +1067,19 @@ public class ValidateTests
         Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("not found") && d.Code == DiagnosticCode.FrontmatterPathMissing && d.Field == "executor.resource");
     }
 
-    /// <summary>
-    /// The §6.2 concept-relative hint: a bare path that resolves from the
-    /// bundle root (S6.2-1) and doesn't exist there, but a file sits beside
-    /// the concept under that exact name -- the location a bare path resolved
-    /// to before this branch's bundle-root read. There is deliberately no
-    /// resolution fallback (Appendix A resolves bare paths from the root);
-    /// instead the diagnostic says where the file was found and what to write.
-    /// </summary>
     [Fact]
-    public void A_missing_bare_path_that_exists_beside_the_concept_gets_a_concept_relative_hint()
+    public void A_bare_path_beside_the_concept_has_no_missing_path_diagnostic()
     {
         using var tmp = new TempDir();
         tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: query.sql\n---\n");
         tmp.Write("computations/query.sql", "SELECT 1");
         tmp.Write("index.md", "---\ntype: Index\ntitle: I\ndescription: D\n---\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
-        var d = Assert.Single(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
-        Assert.Contains("a file exists at computations/query.sql; a bare path resolves from the bundle root (this implementation's reading of §6.2) — write ./query.sql for the concept-relative form", d.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
     }
 
-    /// <summary>
-    /// The hint's first guard: a leading <c>/</c> or <c>\</c> is an explicit
-    /// statement that the path is root-relative (still
-    /// <see cref="FrontmatterResourceKind.BundleRelative"/>, per
-    /// <c>FrontmatterResourceClassifier.KindOf</c>), so suggesting the
-    /// concept-relative <c>./</c> form would contradict what was written --
-    /// even though a file happens to sit beside the concept under the bare
-    /// name. The backslash spelling is refused outright, on every OS, and has its own test
-    /// (<c>A_backslash_rooted_path_is_unsafe_on_every_os_and_gets_no_hint</c>).
-    /// </summary>
     [Fact]
-    public void A_rooted_bare_path_gets_no_concept_relative_hint_even_if_a_sibling_file_exists()
+    public void A_rooted_path_is_missing_even_if_a_sibling_file_exists()
     {
         using var tmp = new TempDir();
         tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: /query.sql\n---\n");
@@ -825,17 +1087,11 @@ public class ValidateTests
         tmp.Write("index.md", "---\ntype: Index\ntitle: I\ndescription: D\n---\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
         var d = Assert.Single(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
-        Assert.DoesNotContain("a file exists at", d.Message);
+        Assert.EndsWith("not found", d.Message);
     }
 
-    /// <summary>
-    /// The backslash spelling of the same root-relative statement: a backslash is no
-    /// separator in a key, so the resolver refuses it on every OS (spec §2, point 7) and
-    /// the validator reports <see cref="DiagnosticCode.FrontmatterPathUnsafe"/> instead of
-    /// a missing file — still with no concept-relative hint.
-    /// </summary>
     [Fact]
-    public void A_backslash_rooted_path_is_unsafe_on_every_os_and_gets_no_hint()
+    public void A_backslash_rooted_path_is_unsafe_on_every_os()
     {
         using var tmp = new TempDir();
         tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: \\query.sql\n---\n");
@@ -843,7 +1099,7 @@ public class ValidateTests
         tmp.Write("index.md", "---\ntype: Index\ntitle: I\ndescription: D\n---\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
         var d = Assert.Single(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathUnsafe);
-        Assert.DoesNotContain("a file exists at", d.Message);
+        Assert.EndsWith("escapes the bundle", d.Message);
         Assert.DoesNotContain(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
     }
 
@@ -857,7 +1113,6 @@ public class ValidateTests
     /// </summary>
     [Theory]
     [InlineData("p.md", "/", DiagnosticCode.FrontmatterPathMissing)]
-    [InlineData("p.md", "//", DiagnosticCode.FrontmatterPathMissing)]
     [InlineData("p.md", ".", DiagnosticCode.FrontmatterPathMissing)]
     [InlineData("p.md", "./", DiagnosticCode.FrontmatterPathMissing)]
     [InlineData("p.md", "sub/..", DiagnosticCode.FrontmatterPathMissing)]
@@ -953,63 +1208,6 @@ public class ValidateTests
         Assert.Equal(DiagnosticCode.FrontmatterPathUnsafe, d.Code);
     }
 
-    /// <summary>
-    /// The hint's second guard, pinned at the black-box (<see cref="BundleValidator.Validate"/>)
-    /// level: an unadorned missing <c>./</c> path never gets a hint. This alone
-    /// does not prove the <see cref="FrontmatterResourceKind.ConceptRelative"/>
-    /// guard is load-bearing -- see
-    /// <see cref="ConceptRelativeHint_never_fires_for_an_already_concept_relative_path"/>
-    /// for why no <see cref="BundleValidator.Validate"/>-level test can prove
-    /// that, and for the test that actually does.
-    /// </summary>
-    [Fact]
-    public void A_missing_concept_relative_path_gets_no_hint()
-    {
-        using var tmp = new TempDir();
-        tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: ./query.sql\n---\n");
-        tmp.Write("index.md", "---\ntype: Index\ntitle: I\ndescription: D\n---\n");
-        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
-        var d = Assert.Single(report.Diagnostics, x => x.Code == DiagnosticCode.FrontmatterPathMissing);
-        Assert.DoesNotContain("a file exists at", d.Message);
-    }
-
-    /// <summary>
-    /// The hint's second guard, genuinely pinned: <c>BundleValidator.ConceptRelativeHint</c>
-    /// is called directly with a hand-built <see cref="FrontmatterResourceKind.ConceptRelative"/>
-    /// resource whose candidate file DOES exist, bypassing <see cref="Bundle.TryResolveResource"/>
-    /// entirely.
-    ///
-    /// This is not a style choice: no test that goes through
-    /// <see cref="BundleValidator.Validate"/> can turn red by deleting the
-    /// <see cref="FrontmatterResourceKind.ConceptRelative"/> guard. For that
-    /// route, the hint's candidate for a concept-relative resource is the
-    /// concept's own directory combined with the raw path -- byte-for-byte the
-    /// SAME candidate <see cref="Bundle.TryResolveResource"/> already tries for
-    /// that resource, since both use the concept's directory as the base for a
-    /// <see cref="FrontmatterResourceKind.ConceptRelative"/> path. Confirmed
-    /// empirically before writing this test: with the Kind check deleted from
-    /// <c>ConceptRelativeHint</c>, running this method's exact setup (a
-    /// concept at <c>computations/rev.md</c> with <c>computation: ./query.sql</c>
-    /// and a sibling <c>computations/query.sql</c>) through
-    /// <c>BundleValidator.Validate</c> produced zero
-    /// <see cref="DiagnosticCode.FrontmatterPathMissing"/> diagnostics -- the
-    /// sibling file resolves the reference outright
-    /// (<see cref="ResourceResolutionStatus.Resolved"/>), so
-    /// <c>ConceptRelativeHint</c> is never even reached, guard or no guard.
-    /// </summary>
-    [Fact]
-    public void ConceptRelativeHint_never_fires_for_an_already_concept_relative_path()
-    {
-        using var tmp = new TempDir();
-        tmp.Write("computations/rev.md", "---\ntype: Attested Computation\ntitle: R\ndescription: D\nruntime: python\ncomputation: ./query.sql\n---\n");
-        tmp.Write("computations/query.sql", "SELECT 1");
-        var bundle = Bundle.Load(tmp.Path);
-        var concept = Assert.Single(bundle.Concepts);
-        var resource = new FrontmatterResource("computation", "./query.sql", FrontmatterResourceKind.ConceptRelative);
-
-        Assert.Null(BundleValidator.ConceptRelativeHint(bundle, concept, resource));
-    }
-
     [Fact]
     public void Parameter_without_name_warns()
     {
@@ -1022,13 +1220,31 @@ public class ValidateTests
     }
 
     [Fact]
-    public void Executor_receipt_not_a_list_warns()
+    public void The_validator_warns_for_a_malformed_computation_and_an_ignored_receipt_item()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("c/comp.md", "---\ntype: Attested Computation\nruntime: bigquery\n" +
+            "computation: [/refs/query.sql]\nexecutor: {receipt: [job_id, {field: result}]}\n" +
+            "---\n# Computation\n\n```sql\nSELECT 1\n```\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning
+            && d.Code == DiagnosticCode.ComputationMalformed && d.Field == "computation");
+        Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning
+            && d.Code == DiagnosticCode.ExecutorReceiptItemIgnored && d.Field == "executor.receipt");
+        Assert.True(report.IsConformant);
+    }
+
+    [Fact]
+    public void Executor_receipt_scalar_is_one_field_without_warning()
     {
         using var tmp = new TempDir();
         tmp.Write("c/comp.md",
             "---\ntype: Attested Computation\nruntime: bigquery\nexecutor: { receipt: nope }\n---\n# Computation\n\n```\nSELECT 1\n```\n");
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
-        Assert.Contains(report.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains("executor.receipt is not a list") && d.Code == DiagnosticCode.ExecutorReceiptInvalid && d.Field == "executor.receipt");
+        // OKF v0.3 §10.2, §11.2: one receipt field is a list of one.
+        Assert.DoesNotContain(report.Diagnostics, d => d.Code == DiagnosticCode.ExecutorReceiptInvalid);
         Assert.True(report.IsConformant);
     }
 
@@ -1063,7 +1279,7 @@ public class ValidateTests
     public void Generated_invalid_date_warns()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\ngenerated: {by: 'human:bob', at: 'not-a-date'}\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("generated.at could not be read as a timestamp") && d.Code == DiagnosticCode.GeneratedInvalidDate && d.Field == "generated.at");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("generated.at ") && d.Message.Contains("is not an RFC 3339 date-time with an offset or a full date (§5)") && d.Code == DiagnosticCode.GeneratedInvalidDate && d.Field == "generated.at");
     }
 
     [Fact]
@@ -1077,7 +1293,7 @@ public class ValidateTests
     public void Verified_invalid_date_warns()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nverified:\n  - by: 'human:bob'\n    at: 'not-a-date'\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("verified.at could not be read as a timestamp") && d.Code == DiagnosticCode.VerifiedInvalidDate && d.Field == "verified.at");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("verified.at ") && d.Message.Contains("is not an RFC 3339 date-time with an offset or a full date (§5)") && d.Code == DiagnosticCode.VerifiedInvalidDate && d.Field == "verified.at");
     }
 
     [Fact]
@@ -1091,14 +1307,14 @@ public class ValidateTests
     public void Usage_window_invalid_from_warns()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nusage_window: {from: 'not-a-date', to: '2026-07-27'}\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("usage_window from could not be read as a timestamp") && d.Code == DiagnosticCode.UsageWindowInvalidFrom && d.Field == "usage_window.from");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("usage_window from ") && d.Message.Contains("is not an RFC 3339 date-time with an offset or a full date (§5)") && d.Code == DiagnosticCode.UsageWindowInvalidFrom && d.Field == "usage_window.from");
     }
 
     [Fact]
     public void Usage_window_invalid_to_warns()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nusage_window: {from: '2026-07-27', to: 'not-a-date'}\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("usage_window to could not be read as a timestamp") && d.Code == DiagnosticCode.UsageWindowInvalidTo && d.Field == "usage_window.to");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("usage_window to ") && d.Message.Contains("is not an RFC 3339 date-time with an offset or a full date (§5)") && d.Code == DiagnosticCode.UsageWindowInvalidTo && d.Field == "usage_window.to");
     }
 
     [Fact]
@@ -1114,7 +1330,7 @@ public class ValidateTests
     public void Stale_after_invalid_date_warns()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nstale_after: 'not-a-date'\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("stale_after could not be read as a timestamp") && d.Code == DiagnosticCode.StaleAfterInvalid && d.Field == "stale_after");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Message.Contains("stale_after ") && d.Message.Contains("is not an RFC 3339 date-time with an offset or a full date (§5)") && d.Code == DiagnosticCode.StaleAfterInvalid && d.Field == "stale_after");
     }
 
     [Fact]
@@ -1134,40 +1350,39 @@ public class ValidateTests
     }
 
     [Fact]
-    public void A_legacy_date_only_stale_after_warns_but_still_parses()
+    public void A_date_only_stale_after_produces_no_warning()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nstale_after: '2099-01-01'\n");
 
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.StaleAfterInvalid);
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "stale_after");
     }
 
     [Fact]
-    public void A_zoneless_datetime_stale_after_warns_as_legacy()
+    public void A_zoneless_datetime_stale_after_warns_as_invalid()
     {
-        // §5 wants an explicit offset; a bare datetime is read as UTC and flagged.
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nstale_after: '2099-01-01T12:00:00'\n");
 
         Assert.Contains(r.Of(Severity.Warning),
-            d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "stale_after");
+            d => d.Code == DiagnosticCode.StaleAfterInvalid && d.Field == "stale_after");
     }
 
     [Fact]
-    public void A_legacy_date_only_generated_at_warns()
+    public void A_date_only_generated_at_produces_no_warning()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\ngenerated:\n  by: tool:okfgen\n  at: '2026-01-01'\n");
 
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "generated.at");
     }
 
     [Fact]
-    public void A_legacy_date_only_verified_at_warns()
+    public void A_date_only_verified_at_produces_no_warning()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nverified:\n  - { by: human:ada, at: '2026-01-01' }\n");
 
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "verified.at");
     }
 
@@ -1192,7 +1407,7 @@ public class ValidateTests
     [Theory]
     [InlineData("2026-06-30T14:00:00Z", true)]
     [InlineData("2026-06-30T14:00:00+02:00", true)]
-    [InlineData("2026-06-30", false)]
+    [InlineData("2026-06-30", true)]
     [InlineData("2026-06-30T14:00:00", false)]
     [InlineData("not-a-date", false)]
     public void IsConformantInstant_recognises_only_the_section_5_form(string raw, bool expected)
@@ -1214,13 +1429,13 @@ public class ValidateTests
     }
 
     [Fact]
-    public void A_legacy_date_only_last_modified_warns_as_legacy_not_invalid()
+    public void A_date_only_last_modified_produces_no_warning()
     {
         var r = ValidateConcept(
             "type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nsources:\n  - resource: https://x\n    last_modified: '2026-06-30'\n");
 
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.SourceInvalidLastModified);
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "sources.last_modified");
     }
 
@@ -1246,15 +1461,15 @@ public class ValidateTests
     }
 
     [Fact]
-    public void A_legacy_date_only_usage_window_warns_once_per_bound()
+    public void A_date_only_usage_window_produces_no_warning()
     {
         var r = ValidateConcept(
             "type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nusage_window: {from: '2026-06-01', to: '2026-06-30'}\n");
 
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.UsageWindowInvalidFrom);
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "usage_window.from");
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "usage_window.to");
     }
 
@@ -1296,27 +1511,26 @@ public class ValidateTests
     }
 
     [Fact]
-    public void A_legacy_date_only_per_entry_usage_window_from_warns_as_legacy()
+    public void A_date_only_per_entry_usage_window_from_produces_no_warning()
     {
         var r = ValidateConcept(
             "type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\n" +
             "sources:\n  - resource: https://x\n    usage_window: {from: '2026-01-01'}\n");
 
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.UsageWindowInvalidFrom);
-        Assert.Contains(r.Of(Severity.Warning),
+        Assert.DoesNotContain(r.Of(Severity.Warning),
             d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp && d.Field == "sources.usage_window.from");
     }
 
     [Fact]
-    public void A_non_iso8601_spelling_per_entry_usage_window_from_warns_not_legacy_not_invalid()
+    public void A_non_rfc3339_spelling_per_entry_usage_window_from_warns_as_invalid()
     {
         var r = ValidateConcept(
             "type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\n" +
             "sources:\n  - resource: https://x\n    usage_window: {from: '2026-1-1T00:00:00Z'}\n");
 
         Assert.Contains(r.Of(Severity.Warning),
-            d => d.Code == DiagnosticCode.NonIso8601Timestamp && d.Field == "sources.usage_window.from");
-        Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.UsageWindowInvalidFrom);
+            d => d.Code == DiagnosticCode.UsageWindowInvalidFrom && d.Field == "sources.usage_window.from");
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
@@ -1335,7 +1549,7 @@ public class ValidateTests
         // ("usage_window from could not be read…") is a suffix of this one, so
         // a substring check would pass with either label.
         Assert.Contains(r.Of(Severity.Warning),
-            d => d.Message == "source usage_window from could not be read as a timestamp: \"not-a-date\"");
+            d => d.Message == "source usage_window from \"not-a-date\" is not an RFC 3339 date-time with an offset or a full date (§5)");
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
@@ -1361,7 +1575,7 @@ public class ValidateTests
         // for the `from` wording leaves the whole suite green, and a bad `to`
         // bound then reports a message naming `from`.
         Assert.Contains(r.Of(Severity.Warning),
-            d => d.Message == "source usage_window to could not be read as a timestamp: \"not-a-date\"");
+            d => d.Message == "source usage_window to \"not-a-date\" is not an RFC 3339 date-time with an offset or a full date (§5)");
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
@@ -1406,87 +1620,59 @@ public class ValidateTests
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
-    // A value that carries an explicit UTC offset and parses, but is not
-    // spelled ISO 8601 (unpadded month/day, a lowercase designator, a
-    // basic-format offset, ...), used to pass every one of these fields
-    // silently -- neither malformed nor legacy. It now gets its own code,
-    // distinct from both, across all six §5 keys.
+    // OKF v0.3 §5: only RFC 3339 date-time and full-date forms are readable.
 
     [Fact]
-    public void A_non_iso8601_spelling_stale_after_warns_not_legacy_not_invalid()
+    public void A_non_rfc3339_spelling_stale_after_warns_as_invalid()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nstale_after: '2026-6-3T14:00:00Z'\n");
 
         Assert.Contains(r.Of(Severity.Warning),
-            d => d.Message.Contains("stale_after \"2026-6-3T14:00:00Z\" is not an ISO-8601 spelling")
-                 && d.Code == DiagnosticCode.NonIso8601Timestamp && d.Field == "stale_after");
-        Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.StaleAfterInvalid);
+            d => d.Message.Contains("stale_after \"2026-6-3T14:00:00Z\" is not an RFC 3339 date-time with an offset or a full date (§5)")
+                 && d.Code == DiagnosticCode.StaleAfterInvalid && d.Field == "stale_after");
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
     [Fact]
-    public void A_non_iso8601_spelling_generated_at_warns_not_legacy_not_invalid()
+    public void A_lowercase_z_generated_at_produces_no_warning()
     {
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\ngenerated:\n  by: tool:okfgen\n  at: '2026-06-30T14:00:00z'\n");
 
-        Assert.Contains(r.Of(Severity.Warning),
-            d => d.Message.Contains("generated.at \"2026-06-30T14:00:00z\" is not an ISO-8601 spelling")
-                 && d.Code == DiagnosticCode.NonIso8601Timestamp && d.Field == "generated.at");
+        Assert.DoesNotContain(r.Diagnostics, d => d.Field == "generated.at");
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.GeneratedInvalidDate);
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
     [Fact]
-    public void A_non_iso8601_spelling_last_modified_warns_not_legacy_not_invalid()
+    public void A_basic_offset_last_modified_warns_as_invalid()
     {
         var r = ValidateConcept(
             "type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nsources:\n  - resource: https://x\n    last_modified: '2026-06-30T14:00:00+0200'\n");
 
         Assert.Contains(r.Of(Severity.Warning),
-            d => d.Message.Contains("source last_modified \"2026-06-30T14:00:00+0200\" is not an ISO-8601 spelling")
-                 && d.Code == DiagnosticCode.NonIso8601Timestamp && d.Field == "sources.last_modified");
-        Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.SourceInvalidLastModified);
+            d => d.Message.Contains("source last_modified \"2026-06-30T14:00:00+0200\" is not an RFC 3339 date-time with an offset or a full date (§5)")
+                 && d.Code == DiagnosticCode.SourceInvalidLastModified && d.Field == "sources.last_modified");
         Assert.DoesNotContain(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.LegacyDateOnlyTimestamp);
     }
 
     [Fact]
-    public void StaleAfterIsLegacyDate_is_false_for_a_non_iso8601_spelling_while_the_validator_still_warns()
+    public void A_non_rfc3339_stale_after_is_malformed_and_warns()
     {
-        // Public API: StaleAfterIsLegacyDate documents exactly "bare date, or
-        // datetime with no offset" -- 2026-6-3T14:00:00Z is neither (it carries
-        // an explicit Z offset, just spelled with an unpadded month/day), so
-        // widening it to also cover NonIso8601 would repeat the mislabelling
-        // fixed in 65b7d9b. The validator still warns, just under a different code.
         var lc = Lifecycle.From(null, "2026-6-3T14:00:00Z");
-        Assert.False(lc.StaleAfterIsLegacyDate);
-        Assert.False(lc.StaleAfterMalformed);
+        Assert.True(lc.StaleAfterMalformed);
+        Assert.Null(lc.StaleAfter);
 
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nstale_after: '2026-6-3T14:00:00Z'\n");
-        Assert.Contains(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.NonIso8601Timestamp && d.Field == "stale_after");
+        Assert.Contains(r.Of(Severity.Warning), d => d.Code == DiagnosticCode.StaleAfterInvalid && d.Field == "stale_after");
     }
 
     [Fact]
-    public void An_unreadable_value_is_not_told_it_is_not_iso8601()
+    public void An_unreadable_value_names_the_two_rfc3339_forms()
     {
-        // The Unreadable bucket is defined by what DateTimeOffset.TryParse can
-        // read, not by what ISO 8601 permits: the wholly-basic form used here,
-        // plus leap seconds, week dates and ordinal dates, are all genuine ISO
-        // 8601 datetimes with an explicit UTC offset that the BCL parser refuses
-        // (pinned in
-        // OkfTimestampTests.Iso8601_forms_the_bcl_parser_cannot_read_are_Unreadable).
-        // Reporting them as "not an ISO-8601 datetime" would be false, so the
-        // message states only that the value could not be read. The code is
-        // unchanged; only the wording is constrained.
-        //
-        // The input must be a form ISO 8601 genuinely permits, or this test
-        // proves nothing: it previously used end-of-day 24:00, which ISO 8601
-        // allows only inside a time interval and forbids for a single time point
-        // (§4.2.3 NOTE 3) -- so the premise did not hold for the one value the
-        // test was built on.
         var r = ValidateConcept("type: T\ntitle: X\ndescription: D\nresource: R\ntags: [a]\nstale_after: '20200630T140000Z'\n");
 
         var d = Assert.Single(r.Of(Severity.Warning), x => x.Code == DiagnosticCode.StaleAfterInvalid);
-        Assert.Equal("stale_after could not be read as a timestamp: \"20200630T140000Z\"", d.Message);
+        Assert.Equal("stale_after \"20200630T140000Z\" is not an RFC 3339 date-time with an offset or a full date (§5)", d.Message);
         Assert.DoesNotContain("ISO", d.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -1531,7 +1717,7 @@ public class ValidateTests
         var diag = Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.IndexEntryMissingDescription);
         Assert.Equal(Severity.Warning, diag.Severity);
         Assert.Contains("revenue.md", diag.Message, StringComparison.Ordinal);
-        // A SHOULD: warned, never a conformance failure (§11).
+        // A SHOULD: warned, never a conformance failure (§11.1).
         Assert.True(report.IsConformant);
     }
 
@@ -1763,6 +1949,7 @@ public class ValidateTests
     [InlineData("# Metrics\n\n* **[Revenue](revenue.md)** - Revenue, recognized.\n")]
     [InlineData("# Metrics\n\n* ![icon](icon.png) [Revenue](revenue.md) - Revenue, recognized.\n")]
     [InlineData("# Metrics\n\n* Revenue, recognized:\n  [Revenue](revenue.md)\n")]
+    [InlineData("# Metrics\n\n* ## [Revenue](revenue.md)\n")]
     public void Index_list_item_containing_a_link_anywhere_is_not_warned_as_having_none(string index)
     {
         using var tmp = new TempDir();
@@ -1846,6 +2033,18 @@ public class ValidateTests
 
         Assert.DoesNotContain(report.Diagnostics, d => d.Code == DiagnosticCode.IndexEntryNotALink);
         Assert.Equal(missingDescription, report.Diagnostics.Any(d => d.Code == DiagnosticCode.IndexEntryMissingDescription));
+    }
+
+    [Fact]
+    public void Index_entry_with_only_separators_has_no_description()
+    {
+        using var tmp = new TempDir();
+        tmp.Write("x.md", DescribedConcept);
+        tmp.Write("index.md", "* [X](x.md) --\n");
+
+        var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
+
+        Assert.Single(report.Diagnostics, d => d.Code == DiagnosticCode.IndexEntryMissingDescription);
     }
 
     /// <summary>
@@ -2183,5 +2382,43 @@ public class ValidateTests
         var report = BundleValidator.Validate(Bundle.Load(tmp.Path));
 
         Assert.DoesNotContain(report.Diagnostics, d => d.Code == DiagnosticCode.CitationMissingSourceId);
+    }
+
+    [Theory]
+    [InlineData("stale_after", "stale_after: VALUE", DiagnosticCode.StaleAfterInvalid)]
+    [InlineData("generated.at", "generated: {by: 'human:ada', at: VALUE}", DiagnosticCode.GeneratedInvalidDate)]
+    [InlineData("verified.at", "verified: [{by: 'human:ada', at: VALUE}]", DiagnosticCode.VerifiedInvalidDate)]
+    [InlineData("sources.last_modified", "sources: [{resource: 'https://x', last_modified: VALUE}]", DiagnosticCode.SourceInvalidLastModified)]
+    [InlineData("usage_window.from", "usage_window: {from: VALUE}", DiagnosticCode.UsageWindowInvalidFrom)]
+    [InlineData("usage_window.to", "usage_window: {to: VALUE}", DiagnosticCode.UsageWindowInvalidTo)]
+    [InlineData("sources.usage_window.from", "sources: [{resource: 'https://x', usage_window: {from: VALUE}}]", DiagnosticCode.UsageWindowInvalidFrom)]
+    [InlineData("sources.usage_window.to", "sources: [{resource: 'https://x', usage_window: {to: VALUE}}]", DiagnosticCode.UsageWindowInvalidTo)]
+    public void A_date_only_value_draws_no_warning(string field, string yaml, DiagnosticCode code)
+    {
+        foreach (var value in new[] { "2099-01-01", "'2099-01-01'" })
+        {
+            var r = ValidateConcept("type: T\n" + yaml.Replace("VALUE", value) + "\n");
+            Assert.DoesNotContain(r.Diagnostics, d => d.Field == field || d.Code == code);
+            Assert.DoesNotContain(r.Diagnostics, d => d.Code is DiagnosticCode.LegacyDateOnlyTimestamp or DiagnosticCode.NonIso8601Timestamp);
+        }
+    }
+
+    [Theory]
+    [InlineData("stale_after", "stale_after", "stale_after: VALUE", DiagnosticCode.StaleAfterInvalid)]
+    [InlineData("generated.at", "generated.at", "generated: {by: 'human:ada', at: VALUE}", DiagnosticCode.GeneratedInvalidDate)]
+    [InlineData("verified.at", "verified.at", "verified: [{by: 'human:ada', at: VALUE}]", DiagnosticCode.VerifiedInvalidDate)]
+    [InlineData("sources.last_modified", "source last_modified", "sources: [{resource: 'https://x', last_modified: VALUE}]", DiagnosticCode.SourceInvalidLastModified)]
+    [InlineData("usage_window.from", "usage_window from", "usage_window: {from: VALUE}", DiagnosticCode.UsageWindowInvalidFrom)]
+    [InlineData("usage_window.to", "usage_window to", "usage_window: {to: VALUE}", DiagnosticCode.UsageWindowInvalidTo)]
+    [InlineData("sources.usage_window.from", "source usage_window from", "sources: [{resource: 'https://x', usage_window: {from: VALUE}}]", DiagnosticCode.UsageWindowInvalidFrom)]
+    [InlineData("sources.usage_window.to", "source usage_window to", "sources: [{resource: 'https://x', usage_window: {to: VALUE}}]", DiagnosticCode.UsageWindowInvalidTo)]
+    public void An_unreadable_value_warns_with_the_field_code(string field, string label, string yaml, DiagnosticCode code)
+    {
+        const string raw = "2026-06-30T14:00:00";
+        var r = ValidateConcept("type: T\n" + yaml.Replace("VALUE", "'" + raw + "'") + "\n");
+        var d = Assert.Single(r.Diagnostics, d => d.Field == field);
+        Assert.Equal(Severity.Warning, d.Severity);
+        Assert.Equal(code, d.Code);
+        Assert.Equal($"{label} \"{raw}\" is not an RFC 3339 date-time with an offset or a full date (§5)", d.Message);
     }
 }

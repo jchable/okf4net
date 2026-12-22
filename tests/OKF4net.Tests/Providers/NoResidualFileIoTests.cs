@@ -31,6 +31,9 @@ namespace OKF4net.Tests.Providers;
 /// <see cref="IBundleProvider"/>) and by being a public method of the writer, the tool set or the
 /// knowledge source — a bundle consumer that takes none of those and is not one of those types is
 /// invisible to it.</para>
+/// <para>The filesystem provider's direct I/O includes its per-user commit lock (#178).
+/// It creates the lock directory and opens the lock file outside the bundle to coordinate
+/// filesystem writers. This runtime probe exercises consumers through the in-memory provider.</para>
 /// </summary>
 #pragma warning disable CS0618 // RunComputation is obsolete but still a public entry point: it must stay provider-only until removed
 [Collection(CurrentDirectoryCollection.Name)]
@@ -78,10 +81,43 @@ public class NoResidualFileIoTests
             Assert.Equal("memory://x", b.Location);
             Assert.True(b.Count > 0);
         });
+        Add(t, "BundleHandle..ctor(IBundleProvider,Boolean,BundleLoadOptions,BundleRefreshPolicy,TimeProvider)", c =>
+        {
+            using var handle = new BundleHandle(c.Mem, publishOwnWrites: true);
+            Assert.True(handle.PublishOwnWrites);
+            Assert.Empty(c.Mem.Calls);
+        });
         Add(t, "BundleValidator.Validate(Bundle,IOkfClock)", c => Assert.NotNull(BundleValidator.Validate(c.Bundle)));
         Add(t, "BundleValidator.ValidateAsync(Bundle,IOkfClock,CancellationToken)", async c => Assert.NotNull(await BundleValidator.ValidateAsync(c.Bundle)));
         Add(t, "ConceptAudit.Run(Bundle,AuditQuery,IOkfClock)", c => Assert.NotNull(ConceptAudit.Run(c.Bundle)));
+        Add(t, "PassageExport.Enumerate(Bundle,PassageBudget)", c =>
+        {
+            Assert.NotEmpty(PassageExport.Enumerate(c.Bundle).ToArray());
+        });
+        Add(t, "ConceptSearch.SearchAsync(Bundle,String,String,Boolean,CancellationToken)", async c =>
+        {
+            var compact = await Bundle.LoadAsync(c.Mem, CompactBodyTests.Compact);
+            c.Mem.ClearCalls();
+            foreach (var image in new[] { c.Bundle, compact })
+            {
+                var result = await ConceptSearch.SearchAsync(image, "revenue", includeExcerpts: true);
+                Assert.NotEmpty(result.Hits);
+            }
+
+            Assert.Empty(c.Mem.Calls);
+        });
         Add(t, "SiteModel.Build(Bundle)", c => Assert.NotNull(SiteModel.Build(c.Bundle)));
+        Add(t, "SiteModel.BuildAsync(Bundle,CancellationToken)", async c =>
+        {
+            var evictable = await Bundle.LoadAsync(c.Mem, EvictableBodyTests.Options());
+            c.Mem.ClearCalls();
+            var site = await SiteModel.BuildAsync(evictable);
+            Assert.Equal(evictable.Count, site.Pages.Count);
+            foreach (var concept in evictable.Concepts)
+            {
+                Assert.Single(c.Mem.Calls, call => call == $"read {concept.Key}");
+            }
+        });
         Add(t, "SiteIndex.Build(Bundle)", c => Assert.NotNull(SiteIndex.Build(c.Bundle)));
         Add(t, "BundleProviderExtensions.AsReadOnly(IBundleProvider)", c =>
         {
@@ -117,18 +153,27 @@ public class NoResidualFileIoTests
         });
         Add(t, "IndexGenerator.RegenerateIndexesWithAsync(IBundleProvider,Synthesize,BundleLoadOptions,CancellationToken)", async c =>
             Assert.NotNull(await IndexGenerator.RegenerateIndexesWithAsync(c.Mem, IndexGenerator.DefaultSynthesize)));
+        var indexOptions = new IndexOptions { OkfVersionWhenAbsent = "0.3" };
+        Add(t, "IndexGenerator.RegenerateIndexes(IBundleProvider,BundleLoadOptions,IndexOptions)", c =>
+            Assert.True(IndexGenerator.RegenerateIndexes(c.Mem, null, indexOptions).Succeeded));
+        Add(t, "IndexGenerator.RegenerateIndexesWith(IBundleProvider,Synthesize,BundleLoadOptions,IndexOptions)", c =>
+            Assert.True(IndexGenerator.RegenerateIndexesWith(c.Mem, IndexGenerator.DefaultSynthesize, null, indexOptions).Succeeded));
+        Add(t, "IndexGenerator.RegenerateIndexesAsync(IBundleProvider,BundleLoadOptions,CancellationToken,IndexOptions)", async c =>
+            Assert.True((await IndexGenerator.RegenerateIndexesAsync(c.Mem, null, default, indexOptions)).Succeeded));
+        Add(t, "IndexGenerator.RegenerateIndexesWithAsync(IBundleProvider,Synthesize,BundleLoadOptions,CancellationToken,IndexOptions)", async c =>
+            Assert.True((await IndexGenerator.RegenerateIndexesWithAsync(c.Mem, IndexGenerator.DefaultSynthesize, null, default, indexOptions)).Succeeded));
 
         // ----- the writer -----
         Add(t, "BundleConceptWriter..ctor(BundleHandle,Action)", c => Written(c, new BundleConceptWriter(c.Handle).WriteConcept("p/h", Fm, "b\n"), "p/h"));
         Add(t, "BundleConceptWriter..ctor(IBundleProvider,Action,BundleLoadOptions)", c => Written(c, new BundleConceptWriter(c.Mem).WriteConcept("p/pr", Fm, "b\n"), "p/pr"));
-        Add(t, "BundleConceptWriter.WriteConcept(String,String,String)", c => Written(c, Writer(c).WriteConcept("p/w1", Fm, "b\n"), "p/w1"));
-        Add(t, "BundleConceptWriter.WriteConcept(String,String,String,BundleWriteCondition)", c =>
+        Add(t, "BundleConceptWriter.WriteConcept(String,String,String,ContentChange)", c => Written(c, Writer(c).WriteConcept("p/w1", Fm, "b\n"), "p/w1"));
+        Add(t, "BundleConceptWriter.WriteConcept(String,String,String,BundleWriteCondition,ContentChange)", c =>
             Written(c, Writer(c).WriteConcept("p/w2", Fm, "b\n", BundleWriteCondition.MustNotExist), "p/w2"));
-        Add(t, "BundleConceptWriter.WriteConcept(String,Frontmatter,String)", c =>
+        Add(t, "BundleConceptWriter.WriteConcept(String,Frontmatter,String,ContentChange)", c =>
             Written(c, Writer(c).WriteConcept("p/w3", Doc().Frontmatter, "b\n"), "p/w3"));
-        Add(t, "BundleConceptWriter.WriteConcept(String,Frontmatter,String,BundleWriteCondition)", c =>
+        Add(t, "BundleConceptWriter.WriteConcept(String,Frontmatter,String,BundleWriteCondition,ContentChange)", c =>
             Written(c, Writer(c).WriteConcept("p/w4", Doc().Frontmatter, "b\n", BundleWriteCondition.MustNotExist), "p/w4"));
-        Add(t, "BundleConceptWriter.AppendToConceptAtomic(String,String,Func`2)", c =>
+        Add(t, "BundleConceptWriter.AppendToConceptAtomic(String,String,Func`2,ContentChange)", c =>
             Written(c, Writer(c).AppendToConceptAtomic("p/a", Fm, existing => (existing ?? string.Empty) + "line\n"), "p/a"));
         Add(t, "BundleConceptWriter.RecordVerifications(IReadOnlyList`1,String,String)", c =>
         {
@@ -142,15 +187,15 @@ public class NoResidualFileIoTests
         });
 
         // ----- the writer, asynchronous spellings (#152) -----
-        Add(t, "BundleConceptWriter.WriteConceptAsync(String,String,String,CancellationToken)", async c =>
+        Add(t, "BundleConceptWriter.WriteConceptAsync(String,String,String,CancellationToken,ContentChange)", async c =>
             Written(c, await Writer(c).WriteConceptAsync("p/aw1", Fm, "b\n"), "p/aw1"));
-        Add(t, "BundleConceptWriter.WriteConceptAsync(String,String,String,BundleWriteCondition,CancellationToken)", async c =>
+        Add(t, "BundleConceptWriter.WriteConceptAsync(String,String,String,BundleWriteCondition,CancellationToken,ContentChange)", async c =>
             Written(c, await Writer(c).WriteConceptAsync("p/aw2", Fm, "b\n", BundleWriteCondition.MustNotExist), "p/aw2"));
-        Add(t, "BundleConceptWriter.WriteConceptAsync(String,Frontmatter,String,CancellationToken)", async c =>
+        Add(t, "BundleConceptWriter.WriteConceptAsync(String,Frontmatter,String,CancellationToken,ContentChange)", async c =>
             Written(c, await Writer(c).WriteConceptAsync("p/aw3", Doc().Frontmatter, "b\n"), "p/aw3"));
-        Add(t, "BundleConceptWriter.WriteConceptAsync(String,Frontmatter,String,BundleWriteCondition,CancellationToken)", async c =>
+        Add(t, "BundleConceptWriter.WriteConceptAsync(String,Frontmatter,String,BundleWriteCondition,CancellationToken,ContentChange)", async c =>
             Written(c, await Writer(c).WriteConceptAsync("p/aw4", Doc().Frontmatter, "b\n", BundleWriteCondition.MustNotExist), "p/aw4"));
-        Add(t, "BundleConceptWriter.AppendToConceptAtomicAsync(String,String,Func`2,CancellationToken)", async c =>
+        Add(t, "BundleConceptWriter.AppendToConceptAtomicAsync(String,String,Func`2,CancellationToken,ContentChange)", async c =>
             Written(c, await Writer(c).AppendToConceptAtomicAsync("p/aa", Fm, existing => (existing ?? string.Empty) + "line\n"), "p/aa"));
         Add(t, "BundleConceptWriter.RecordVerificationsAsync(IReadOnlyList`1,String,String,CancellationToken)", async c =>
         {
@@ -162,6 +207,32 @@ public class NoResidualFileIoTests
             Assert.StartsWith("Appended", await Writer(c).AppendLogAsync("Update", "probe"), StringComparison.Ordinal);
             Assert.Contains(c.Mem.Calls, call => call.StartsWith("write log.md", StringComparison.Ordinal));
         });
+
+        // ----- the writer, typed results (#262) -----
+        Add(t, "BundleConceptWriter.TryWriteConcept(String,String,String,ContentChange)", c =>
+            Written(c, Writer(c).TryWriteConcept("p/typed", Fm, "b\n"), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryWriteConcept(String,String,String,BundleWriteCondition,ContentChange)", c =>
+            Written(c, Writer(c).TryWriteConcept("p/typed", Fm, "b\n", BundleWriteCondition.MustNotExist), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryWriteConcept(String,Frontmatter,String,ContentChange)", c =>
+            Written(c, Writer(c).TryWriteConcept("p/typed", Doc().Frontmatter, "b\n"), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryWriteConcept(String,Frontmatter,String,BundleWriteCondition,ContentChange)", c =>
+            Written(c, Writer(c).TryWriteConcept("p/typed", Doc().Frontmatter, "b\n", BundleWriteCondition.MustNotExist), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryAppendToConceptAtomic(String,String,Func`2,ContentChange)", c =>
+            Written(c, Writer(c).TryAppendToConceptAtomic("p/typed", Fm, _ => "line\n"), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryAppendLog(String,String,Nullable`1)", c =>
+            Written(c, Writer(c).TryAppendLog("Update", "probe"), "log.md"));
+        Add(t, "BundleConceptWriter.TryWriteConceptAsync(String,String,String,CancellationToken,ContentChange)", async c =>
+            Written(c, await Writer(c).TryWriteConceptAsync("p/typed", Fm, "b\n"), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryWriteConceptAsync(String,String,String,BundleWriteCondition,CancellationToken,ContentChange)", async c =>
+            Written(c, await Writer(c).TryWriteConceptAsync("p/typed", Fm, "b\n", BundleWriteCondition.MustNotExist), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryWriteConceptAsync(String,Frontmatter,String,CancellationToken,ContentChange)", async c =>
+            Written(c, await Writer(c).TryWriteConceptAsync("p/typed", Doc().Frontmatter, "b\n"), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryWriteConceptAsync(String,Frontmatter,String,BundleWriteCondition,CancellationToken,ContentChange)", async c =>
+            Written(c, await Writer(c).TryWriteConceptAsync("p/typed", Doc().Frontmatter, "b\n", BundleWriteCondition.MustNotExist), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryAppendToConceptAtomicAsync(String,String,Func`2,CancellationToken,ContentChange)", async c =>
+            Written(c, await Writer(c).TryAppendToConceptAtomicAsync("p/typed", Fm, _ => "line\n"), "p/typed.md"));
+        Add(t, "BundleConceptWriter.TryAppendLogAsync(String,String,Nullable`1,CancellationToken)", async c =>
+            Written(c, await Writer(c).TryAppendLogAsync("Update", "probe"), "log.md"));
 
         // ----- the tool set (public methods) -----
         Add(t, "OkfBundleTools..ctor(BundleHandle,AttestationOrchestrator)", c => Assert.NotNull(new OkfBundleTools(c.Handle).Handle));
@@ -273,6 +344,14 @@ public class NoResidualFileIoTests
     {
         Assert.StartsWith("Written", result, StringComparison.Ordinal);
         Assert.Contains(c.Mem.Calls, call => call.StartsWith($"write {id}.md", StringComparison.Ordinal));
+    }
+
+    private static void Written(Ctx c, ConceptWriteResult result, string key)
+    {
+        Assert.Equal(ConceptWriteReason.None, result.Reason);
+        Assert.Equal(BundleKey.Parse(key), result.Key);
+        Assert.NotNull(result.Version);
+        Assert.Contains(c.Mem.Calls, call => call.StartsWith($"write {key} ", StringComparison.Ordinal));
     }
 
     /// <summary>A run that succeeded: a rendered outcome starts with its header even when it is not displayable, so the displayable line is what proves the run went through.</summary>
