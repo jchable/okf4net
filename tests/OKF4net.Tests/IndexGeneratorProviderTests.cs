@@ -888,12 +888,14 @@ public class IndexGeneratorProviderTests
     }
 
     /// <summary>
-    /// A <c>sub/Index.md</c> on a volume that does not fold case: <c>Index.md</c> and <c>index.md</c>
-    /// are two distinct objects, so the name is no obstacle, the string overload does not throw, the
-    /// <c>Index.md</c> keeps its bytes and the generated <c>index.md</c> is a new file next to it.
+    /// A <c>sub/Index.md</c> on a volume that does not fold case. Before lot 6 the two names were
+    /// distinct objects and the generated <c>index.md</c> was written next to the variant. Since lot 6
+    /// (OKF v0.3 §6) writers reject a new case-only sibling under every key policy, on every volume:
+    /// the run ends with <c>NameUnavailable</c>, as on a volume that folds case, and the variant
+    /// keeps its bytes and nothing is written.
     /// </summary>
     [SkippableFact]
-    public void On_a_volume_that_does_not_fold_case_a_case_variant_of_index_md_is_a_distinct_object()
+    public void On_a_volume_that_does_not_fold_case_a_case_variant_of_index_md_still_ends_the_run()
     {
         Skip.If(VolumeFoldsCase(), "this volume folds case: see the case-variant test above");
         using var tmp = new TempDir();
@@ -901,11 +903,12 @@ public class IndexGeneratorProviderTests
         tmp.Write("sub/x.md", Doc("Note", "X", "x."));
         var before = File.ReadAllBytes(variantPath);
 
-        var written = IndexGenerator.RegenerateIndexes(tmp.Path);
+        var thrown = Assert.Throws<BundleWriteConflictException>(() => IndexGenerator.RegenerateIndexes(tmp.Path));
 
-        Assert.Contains(Path.Combine(tmp.Path, "sub", "index.md"), written);
+        Assert.Equal(BundleWriteConflictReason.NameUnavailable, thrown.Reason);
         Assert.Equal(before, File.ReadAllBytes(variantPath));
-        Assert.Equal(["Index.md", "index.md", "x.md"], OnDiskNames(Path.Combine(tmp.Path, "sub")));
+        Assert.Equal(["Index.md", "x.md"], OnDiskNames(Path.Combine(tmp.Path, "sub")));
+        Assert.False(File.Exists(Path.Combine(tmp.Path, "index.md")));
     }
 
     /// <summary>
